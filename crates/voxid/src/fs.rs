@@ -14,8 +14,8 @@ use crate::chain::{
     ChainExportError, ChainImportError, MAX_CHAIN_BYTES, PortableChainPreset, parse_portable_chain,
 };
 use crate::config::{
-    AudioAssetCategory, AudioAssetDirsConfig, ConfigProfile, MixerSnapshot, TomlError,
-    ValidationError, VoiceProfileConfig, VoxidConfig,
+    AudioAssetCategory, AudioAssetDirsConfig, ConfigProfile, MigrationReport, MixerSnapshot,
+    TomlError, ValidationError, VoiceProfileConfig, VoxidConfig,
 };
 
 /// Failure while reading or writing configuration files.
@@ -143,6 +143,14 @@ impl std::error::Error for FsError {
 /// Reads and validates `config.toml`.
 /// Returns `Ok(None)` when the file does not exist.
 pub fn load_config(path: &Path) -> Result<Option<VoxidConfig>, FsError> {
+    Ok(load_config_with_report(path)?.map(|(config, _)| config))
+}
+
+/// Same as [`load_config`], also returning what the ADR 0223 migration moved
+/// (`None` when the file had nothing to migrate).
+pub fn load_config_with_report(
+    path: &Path,
+) -> Result<Option<(VoxidConfig, Option<MigrationReport>)>, FsError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -153,20 +161,57 @@ pub fn load_config(path: &Path) -> Result<Option<VoxidConfig>, FsError> {
             });
         }
     };
-    let config = VoxidConfig::from_toml_str(&text).map_err(|source| FsError::Toml {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let (config, report) =
+        VoxidConfig::from_toml_str_with_report(&text).map_err(|source| FsError::Toml {
+            path: path.to_path_buf(),
+            source,
+        })?;
     config.validate().map_err(|source| FsError::Invalid {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(Some(config))
+    Ok(Some((config, report)))
+}
+
+/// Path of the copy of `config.toml` kept from before the ADR 0223 migration.
+#[must_use]
+pub fn pre_migration_backup_path(config_path: &Path) -> PathBuf {
+    let mut name = config_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".pre-adr0223.bak");
+    config_path.with_file_name(name)
+}
+
+/// Copies the file on disk to [`pre_migration_backup_path`] when overwriting it would lose
+/// per-asset file inputs (ADR 0223). An existing backup is never replaced.
+///
+/// Every writer of `config.toml` goes through [`save_config`], so checking the file itself covers
+/// the GUI, the daemon, and the CLI without any of them tracking whether a migration happened.
+fn back_up_before_migrating(path: &Path) -> Result<(), FsError> {
+    let backup = pre_migration_backup_path(path);
+    // Nothing readable to preserve; the write that follows reports any real problem.
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let needs_backup = !backup.exists()
+        && matches!(
+            VoxidConfig::from_toml_str_with_report(&text),
+            Ok((_, Some(_)))
+        );
+    if !needs_backup {
+        return Ok(());
+    }
+    write_atomic(&backup, text.as_bytes())
+        // The file can hold a local bridge token, so keep the original access rights.
+        .and_then(|()| fs::set_permissions(&backup, fs::metadata(path)?.permissions()))
+        .map_err(|source| FsError::Io {
+            path: backup,
+            source,
+        })
 }
 
 /// Validates and writes `config.toml` atomically: the canonical TOML is
 /// written to a temporary file in the same directory, synced, and renamed
-/// over the target.
+/// over the target. A file written before the ADR 0223 migration is backed up first.
 pub fn save_config(path: &Path, config: &VoxidConfig) -> Result<(), FsError> {
     config.validate().map_err(|source| FsError::Invalid {
         path: path.to_path_buf(),
@@ -185,6 +230,7 @@ pub fn save_config(path: &Path, config: &VoxidConfig) -> Result<(), FsError> {
             source,
         })?;
     }
+    back_up_before_migrating(path)?;
     write_atomic(path, text.as_bytes()).map_err(|source| FsError::Io {
         path: path.to_path_buf(),
         source,

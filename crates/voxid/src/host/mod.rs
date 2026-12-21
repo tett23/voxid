@@ -675,7 +675,8 @@ mod tests {
 
     #[test]
     fn adr0226_reload_from_disk_records_rebuild_warnings_for_io_diagnostics() {
-        use crate::config::{AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice};
+        use crate::config::{InputDevice, OutputDevice};
+        use crate::edit::TrackDeck;
 
         let dir = std::env::temp_dir().join(format!("vx226-reload-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -690,14 +691,10 @@ mod tests {
         let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
 
         // Adding an input rebuilds the I/O; the missing file yields a backend warning.
-        let mut next = cfg.clone();
-        let mut bgm = InputDevice::new("bgm", "BGM");
-        bgm.source_kind = InputSourceKind::LoopAudio;
-        bgm.audio_file = Some(AudioFileSourceConfig::new(
-            dir.join("missing.wav").display().to_string(),
-            false,
-        ));
-        next.inputs.push(bgm);
+        let missing = dir.join("missing.wav").display().to_string();
+        let next = crate::edit::add_track(&cfg, TrackDeck::Bgm, "BGM", &missing)
+            .unwrap()
+            .0;
         crate::fs::save_config(&path, &next).unwrap();
 
         let mut recent = VecDeque::new();

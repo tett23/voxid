@@ -5,13 +5,13 @@ use std::path::Path;
 use voxid::backend::DeviceLifecycleState;
 use voxid::capture::{CaptureBridgePool, CaptureSlotConfig};
 use voxid::config::{
-    AudioFileSourceConfig, InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice,
+    AudioTrackConfig, InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice,
     OutputTargetKind, SendTap, ValidationError, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, EngineCommand, RuntimeMode};
-use voxid::file_source::{AudioFileDecoder, FilePlaybackMode, WavFileDecoder};
+use voxid::file_source::{AudioFileDecoder, FilePlaybackMode, FilePlaybackSlot, WavFileDecoder};
 use voxid::io::{AudioIoDriver, MemoryIoDriver};
-use voxid::mixer::{InputId, StereoFrame};
+use voxid::mixer::StereoFrame;
 
 fn make_test_wav_pcm16(sample_rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
     let data_bytes = (samples.len() * 2) as u32;
@@ -224,40 +224,28 @@ fn adr0015_i3_a1_device_fault_or_missing_file_degrades_to_silence() {
 
 #[test]
 fn adr0015_i4_a2_file_source_requires_non_empty_path() {
-    let mut bad_missing = VoxidConfig::default();
-    bad_missing
-        .inputs
-        .push(base_input("bgm", "BGM", InputSourceKind::LoopAudio));
-    assert_eq!(
-        bad_missing.validate(),
-        Err(ValidationError::EmptyAudioFilePath {
-            id: "bgm".to_string()
-        })
-    );
-
-    let mut bad_blank = VoxidConfig::default();
-    let mut sfx = base_input("sfx", "SFX", InputSourceKind::OneShotAudio);
-    sfx.audio_file = Some(AudioFileSourceConfig {
-        path: "   ".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    bad_blank.inputs.push(sfx);
-    assert_eq!(
-        bad_blank.validate(),
-        Err(ValidationError::EmptyAudioFilePath {
-            id: "sfx".to_string()
-        })
-    );
+    // Files are deck tracks and foley loops since root ADR 0223.
+    for blank in ["", "   "] {
+        let mut bad = VoxidConfig::default();
+        bad.bgm_deck.tracks.push(track("bgm", blank));
+        assert!(matches!(
+            bad.validate(),
+            Err(ValidationError::EmptyTrackPath { id, .. }) if id == "bgm"
+        ));
+        let mut bad = VoxidConfig::default();
+        bad.foley_loops.tracks.push(track("rain", blank));
+        assert!(matches!(
+            bad.validate(),
+            Err(ValidationError::EmptyTrackPath { id, .. }) if id == "rain"
+        ));
+    }
 
     let mut valid = VoxidConfig::default();
-    let mut bgm = base_input("bgm", "BGM", InputSourceKind::LoopAudio);
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "assets/bgm.wav".to_string(),
-        auto_play: true,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    valid.inputs.push(bgm);
+    valid.bgm_deck.tracks.push(track("bgm", "assets/bgm.wav"));
+    valid
+        .foley_loops
+        .tracks
+        .push(track("rain", "assets/rain.wav"));
     assert!(valid.validate().is_ok());
 
     let toml_str = valid.to_toml_string().unwrap();
@@ -265,19 +253,23 @@ fn adr0015_i4_a2_file_source_requires_non_empty_path() {
     assert_eq!(valid, reparsed);
 }
 
+fn track(id: &str, path: &str) -> AudioTrackConfig {
+    AudioTrackConfig {
+        id: id.to_string(),
+        name: id.to_string(),
+        path: path.to_string(),
+    }
+}
+
 #[test]
 fn adr0015_i5_a2_loop_audio_wraps_seamlessly_across_block_boundary() {
     let mut cfg = VoxidConfig::default();
-    let mut bgm = base_input("bgm", "BGM", InputSourceKind::LoopAudio);
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm.wav".to_string(),
-        auto_play: true,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(bgm);
+    cfg.inputs
+        .push(base_input("loops", "Loops", InputSourceKind::FoleyLoops));
+    cfg.foley_loops.tracks.push(track("rain", "rain.wav"));
     cfg.outputs.push(base_output("main", "Main", true));
     cfg.sends.push(MixerSend {
-        input_id: "bgm".to_string(),
+        input_id: "loops".to_string(),
         output_id: "main".to_string(),
         level_db: 0.0,
         tap: SendTap::PostFader,
@@ -297,13 +289,12 @@ fn adr0015_i5_a2_loop_audio_wraps_seamlessly_across_block_boundary() {
 
     let mut runtime = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     runtime
-        .send_command(EngineCommand::LoadFileClip {
-            id: InputId(0),
-            mode: FilePlaybackMode::Loop,
+        .send_command(EngineCommand::FoleyLoadClip {
+            track_idx: 0,
             clip: clip.clone(),
-            auto_play: true,
         })
         .unwrap();
+    runtime.foley_play("rain", true).unwrap();
 
     let graph = runtime.take_graph().unwrap();
     let mut driver = MemoryIoDriver::new(128, 1, 1);
@@ -324,12 +315,7 @@ fn adr0015_i5_a2_loop_audio_wraps_seamlessly_across_block_boundary() {
     assert!((out2[0][0] - clip.frames[28][0] * pan_l).abs() < 1e-4);
 
     // Stop loop -> silence
-    runtime
-        .send_command(EngineCommand::SetLoopPlaying {
-            id: InputId(0),
-            playing: false,
-        })
-        .unwrap();
+    runtime.foley_play("rain", false).unwrap();
     driver.process_once().unwrap();
     let out3 = driver.last_output_frames(0);
     assert!(out3.iter().all(|&[l, r]| l == 0.0 && r == 0.0));
@@ -337,23 +323,6 @@ fn adr0015_i5_a2_loop_audio_wraps_seamlessly_across_block_boundary() {
 
 #[test]
 fn adr0015_i6_a2_oneshot_stops_at_end_and_retriggers_from_zero() {
-    let mut cfg = VoxidConfig::default();
-    let mut sfx = base_input("sfx", "SFX", InputSourceKind::OneShotAudio);
-    sfx.audio_file = Some(AudioFileSourceConfig {
-        path: "sfx.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(sfx);
-    cfg.outputs.push(base_output("main", "Main", true));
-    cfg.sends.push(MixerSend {
-        input_id: "sfx".to_string(),
-        output_id: "main".to_string(),
-        level_db: 0.0,
-        tap: SendTap::PostFader,
-        enabled: true,
-    });
-
     let mut pcm = Vec::with_capacity(200);
     for i in 0..100 {
         let v = ((i + 1) as i16) * 200;
@@ -363,55 +332,28 @@ fn adr0015_i6_a2_oneshot_stops_at_end_and_retriggers_from_zero() {
     let wav = make_test_wav_pcm16(48_000, 2, &pcm);
     let clip = WavFileDecoder.decode_bytes(&wav).unwrap();
 
-    let mut runtime = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
-    runtime
-        .send_command(EngineCommand::LoadFileClip {
-            id: InputId(0),
-            mode: FilePlaybackMode::OneShot,
-            clip: clip.clone(),
-            auto_play: false,
-        })
-        .unwrap();
-
-    let graph = runtime.take_graph().unwrap();
-    let mut driver = MemoryIoDriver::new(128, 1, 1);
-    driver.start(graph).unwrap();
+    // One-shot slots serve previews; one-shot inputs are gone (root ADR 0223).
+    let mut slot = FilePlaybackSlot::default();
+    slot.load_clip(FilePlaybackMode::OneShot, clip.clone(), false);
+    let silent = |block: &[StereoFrame]| block.iter().all(|f| *f == [0.0, 0.0]);
+    let mut out = [[1.0_f32; 2]; 128];
 
     // Before trigger -> silence
-    driver.process_once().unwrap();
-    assert!(
-        driver
-            .last_output_frames(0)
-            .iter()
-            .all(|&[l, r]| l == 0.0 && r == 0.0)
-    );
+    slot.fill_block(&mut out);
+    assert!(silent(&out));
 
     // Trigger -> plays 100 frames then 28 frames of silence and stops
-    let (pan_l, _) = voxid::mixer::pan_gains(0.0);
-    runtime
-        .send_command(EngineCommand::TriggerOneShot { id: InputId(0) })
-        .unwrap();
-    driver.process_once().unwrap();
-    let out1 = driver.last_output_frames(0).to_vec();
-    assert!((out1[0][0] - clip.frames[0][0] * pan_l).abs() < 1e-4);
-    assert!((out1[99][0] - clip.frames[99][0] * pan_l).abs() < 1e-4);
-    assert_eq!(out1[100], [0.0, 0.0]);
-    assert_eq!(out1[127], [0.0, 0.0]);
+    slot.trigger_one_shot();
+    slot.fill_block(&mut out);
+    assert_eq!(out[..100], clip.frames[..]);
+    assert!(silent(&out[100..]));
 
     // Subsequent block stays silent
-    driver.process_once().unwrap();
-    assert!(
-        driver
-            .last_output_frames(0)
-            .iter()
-            .all(|&[l, r]| l == 0.0 && r == 0.0)
-    );
+    slot.fill_block(&mut out);
+    assert!(silent(&out));
 
     // Retrigger -> starts from frame 0 again
-    runtime
-        .send_command(EngineCommand::TriggerOneShot { id: InputId(0) })
-        .unwrap();
-    driver.process_once().unwrap();
-    let out2 = driver.last_output_frames(0);
-    assert!((out2[0][0] - clip.frames[0][0] * pan_l).abs() < 1e-4);
+    slot.trigger_one_shot();
+    slot.fill_block(&mut out);
+    assert_eq!(out[0], clip.frames[0]);
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
-use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig, InputSourceKind, LoopAudioRole};
+use crate::config::{AudioAssetCategory, AudioAssetLibraryConfig};
 
 /// A single audio asset entry displayed in the asset browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,32 +235,33 @@ impl AudioAssetCatalog {
     }
 }
 
-/// Maps an asset category and optional loop override to `(InputSourceKind, auto_play)`.
-#[must_use]
-pub const fn resolve_drop_source_kind(
-    category: AudioAssetCategory,
-    loop_override: Option<bool>,
-) -> (InputSourceKind, bool) {
-    let loop_enabled = match loop_override {
-        Some(v) => v,
-        None => matches!(
-            category,
-            AudioAssetCategory::Bgm | AudioAssetCategory::Recorded
-        ),
-    };
-    if loop_enabled {
-        (InputSourceKind::LoopAudio, true)
-    } else {
-        (InputSourceKind::OneShotAudio, false)
-    }
+/// Deck that plays an asset. Assets never become mixer inputs themselves (ADR 0223).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetDeck {
+    Bgm,
+    Foley,
+    SePad,
 }
 
-/// Maps an asset category to its default [`LoopAudioRole`] when added as a loop input (ADR 0213).
-#[must_use]
-pub const fn resolve_drop_loop_role(category: AudioAssetCategory) -> LoopAudioRole {
-    match category {
-        AudioAssetCategory::Recorded => LoopAudioRole::Foley,
-        AudioAssetCategory::Bgm | AudioAssetCategory::Sfx => LoopAudioRole::Bgm,
+impl AssetDeck {
+    /// Default deck for assets of `category`.
+    #[must_use]
+    pub const fn for_category(category: AudioAssetCategory) -> Self {
+        match category {
+            AudioAssetCategory::Bgm => Self::Bgm,
+            AudioAssetCategory::Recorded => Self::Foley,
+            AudioAssetCategory::Sfx => Self::SePad,
+        }
+    }
+
+    /// Returns the user-facing deck name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bgm => "BGM Deck",
+            Self::Foley => "Foley Loops",
+            Self::SePad => "SE Pads",
+        }
     }
 }
 

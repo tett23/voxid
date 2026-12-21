@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use voxid::config::{
-    AudioFileSourceConfig, BgmDeckConfig, BgmTransitionMode, InputDevice, InputSourceKind,
+    AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, InputDevice, InputSourceKind,
     LocalBridgeConfig, MixerSend, OutputDevice, SeButtonConfig, SeQueueConfig, SendTap,
     VoxidConfig,
 };
@@ -28,30 +28,17 @@ fn make_const_clip(val: f32, frames: usize) -> DecodedAudioClip {
 fn make_bgm_se_config() -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
 
-    let mut bgm1 = InputDevice::new("bgm-1", "BGM 1");
-    bgm1.source_kind = InputSourceKind::LoopAudio;
-    bgm1.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-
-    let mut bgm2 = InputDevice::new("bgm-2", "BGM 2");
-    bgm2.source_kind = InputSourceKind::LoopAudio;
-    bgm2.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm2.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
+    let mut bgm_in = InputDevice::new("bgm-deck", "BGM Deck");
+    bgm_in.source_kind = InputSourceKind::BgmDeck;
 
     let mut se_q1_in = InputDevice::new("se-q1", "SE Queue 1");
     se_q1_in.source_kind = InputSourceKind::SeQueue;
     let mut se_q2_in = InputDevice::new("se-q2", "SE Queue 2");
     se_q2_in.source_kind = InputSourceKind::SeQueue;
 
-    cfg.inputs = vec![bgm1, bgm2, se_q1_in, se_q2_in];
+    cfg.inputs = vec![bgm_in, se_q1_in, se_q2_in];
     cfg.outputs = vec![OutputDevice::new("main", "Main")];
-    for inp in ["bgm-1", "bgm-2", "se-q1", "se-q2"] {
+    for inp in ["bgm-deck", "se-q1", "se-q2"] {
         cfg.sends.push(MixerSend {
             input_id: inp.to_string(),
             output_id: "main".to_string(),
@@ -60,7 +47,13 @@ fn make_bgm_se_config() -> VoxidConfig {
             enabled: true,
         });
     }
+    let track = |id: &str, path: &str| AudioTrackConfig {
+        id: id.to_string(),
+        name: id.to_string(),
+        path: path.to_string(),
+    };
     cfg.bgm_deck = BgmDeckConfig {
+        tracks: vec![track("bgm-1", "bgm1.wav"), track("bgm-2", "bgm2.wav")],
         active_track_id: Some("bgm-1".to_string()),
         transition_mode: BgmTransitionMode::Fade,
         fade_seconds: 2.0,

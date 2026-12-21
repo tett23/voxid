@@ -156,7 +156,7 @@ fn adr0140_i2_a1_set_input_enabled_toggles_capture_stream() {
     let mut driver = PlatformAudioIoDriver::new(128);
     driver.start_with_config(graph, &cfg).unwrap();
 
-    // Non-physical LoopAudio must not open OS stream on SetInputEnabled(true).
+    // Non-physical input must not open OS stream on SetInputEnabled(true).
     driver.set_input_enabled(0, true).unwrap();
     assert!(!driver.is_input_stream_open(0));
     driver.set_input_enabled(0, false).unwrap();

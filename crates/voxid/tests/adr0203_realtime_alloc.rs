@@ -43,20 +43,13 @@ fn adr0203_i6_a5_rt_xrun_isolation_and_startup_gate_zero_alloc() {
     cfg.audio.buffer_frames = block as u32;
     for (id, kind, enabled) in [
         ("disabled", InputSourceKind::PhysicalDevice, false),
-        ("loop", InputSourceKind::LoopAudio, true),
+        ("loop", InputSourceKind::FoleyLoops, true),
         ("unfed", InputSourceKind::PhysicalDevice, true),
         ("active", InputSourceKind::PhysicalDevice, true),
     ] {
         let mut inp = InputDevice::new(id, id);
         inp.source_kind = kind;
         inp.enabled = enabled;
-        if kind == InputSourceKind::LoopAudio {
-            inp.audio_file = Some(voxid::config::AudioFileSourceConfig {
-                path: "dummy.wav".to_string(),
-                auto_play: false,
-                role: voxid::config::LoopAudioRole::Bgm,
-            });
-        }
         cfg.inputs.push(inp);
     }
     let mut out = OutputDevice::new("main", "Main");

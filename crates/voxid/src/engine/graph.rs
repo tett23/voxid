@@ -3,7 +3,9 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::config::{HowlingGuardConfig, InputChannelMode, InputSourceKind, VoxidConfig};
+use crate::config::{
+    AudioTrackConfig, HowlingGuardConfig, InputChannelMode, InputSourceKind, VoxidConfig,
+};
 use crate::file_source::{
     BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackMode, FilePlaybackSlot,
     SeQueueSlot,
@@ -324,7 +326,11 @@ pub struct AudioGraph {
     ramp_samples: usize,
     master_bypass: bool,
     inputs: Vec<GraphInput>,
-    file_slots: Vec<FilePlaybackSlot>,
+    /// One slot per `foley_loops.tracks` entry.
+    foley_slots: Vec<FilePlaybackSlot>,
+    foley_tracks: Vec<AudioTrackConfig>,
+    foley_input_index: Option<usize>,
+    foley_scratch: Vec<StereoFrame>,
     file_scratch: Vec<StereoFrame>,
     preview_slot: FilePlaybackSlot,
     preview_cursor_frames: Arc<AtomicU64>,
@@ -332,7 +338,8 @@ pub struct AudioGraph {
     /// `LoadPreviewClip` commands consumed by the audio thread (root ADR 0230).
     preview_load_seq: Arc<AtomicU64>,
     bgm_deck: BgmDeckProcessor,
-    bgm_track_input_indices: Vec<usize>,
+    bgm_tracks: Vec<AudioTrackConfig>,
+    bgm_deck_input_index: Option<usize>,
     bgm_scratch: Vec<StereoFrame>,
     se_queues: Vec<SeQueueSlot>,
     se_queue_input_indices: Vec<Option<usize>>,
@@ -394,21 +401,18 @@ impl AudioGraph {
             waveform_tx,
         )?;
         graph.howling_guard = HowlingGuard::new(&config.howling_guard, config.audio.sample_rate);
-        graph.bgm_track_input_indices = config
-            .inputs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.is_bgm_loop_audio())
-            .map(|(i, _)| i)
-            .collect();
-        graph.bgm_deck = BgmDeckProcessor::new(
-            config.audio.sample_rate,
-            graph.bgm_track_input_indices.len().max(1),
-        );
+        graph.bgm_tracks.clone_from(&config.bgm_deck.tracks);
+        graph.bgm_deck =
+            BgmDeckProcessor::new(config.audio.sample_rate, graph.bgm_tracks.len().max(1));
         graph
             .bgm_deck
             .set_default_fade_seconds(config.bgm_deck.fade_seconds);
+        graph.foley_tracks.clone_from(&config.foley_loops.tracks);
+        graph.foley_slots = vec![FilePlaybackSlot::default(); graph.foley_tracks.len()];
         let norm = config.normalized();
+        let deck_input = |kind| norm.inputs.iter().position(|d| d.source_kind == kind);
+        graph.bgm_deck_input_index = deck_input(InputSourceKind::BgmDeck);
+        graph.foley_input_index = deck_input(InputSourceKind::FoleyLoops);
         graph.se_queues = norm
             .se_queues
             .iter()
@@ -575,8 +579,6 @@ impl AudioGraph {
         let total_meter_channels = inputs.len() + buses.len();
         let num_inputs = inputs.len();
         let num_buses = buses.len();
-        let file_slots = vec![FilePlaybackSlot::default(); num_inputs];
-        let bgm_track_input_indices = Vec::new();
         let bgm_deck = BgmDeckProcessor::new(sample_rate_hz, 1);
         let se_queues = Vec::new();
         let se_queue_input_indices = Vec::new();
@@ -589,14 +591,18 @@ impl AudioGraph {
             ramp_samples,
             master_bypass: false,
             inputs,
-            file_slots,
+            foley_slots: Vec::new(),
+            foley_tracks: Vec::new(),
+            foley_input_index: None,
+            foley_scratch: vec![[0.0, 0.0]; alloc_frames],
             file_scratch: vec![[0.0, 0.0]; alloc_frames],
             preview_slot: FilePlaybackSlot::default(),
             preview_cursor_frames: Arc::new(AtomicU64::new(0)),
             preview_playing: Arc::new(AtomicBool::new(false)),
             preview_load_seq: Arc::new(AtomicU64::new(0)),
             bgm_deck,
-            bgm_track_input_indices,
+            bgm_tracks: Vec::new(),
+            bgm_deck_input_index: None,
             bgm_scratch: vec![[0.0, 0.0]; alloc_frames],
             se_queues,
             se_queue_input_indices,
@@ -649,6 +655,31 @@ impl AudioGraph {
         std::mem::swap(&mut self.preview_playing, &mut rebuilt.preview_playing);
         std::mem::swap(&mut self.preview_load_seq, &mut rebuilt.preview_load_seq);
         std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
+        // Editing the track lists or the mixer must not interrupt tracks that are playing.
+        let index_of = |tracks: &[AudioTrackConfig], old: Option<&AudioTrackConfig>| {
+            let old = old?;
+            tracks
+                .iter()
+                .position(|t| t.id == old.id && t.path == old.path)
+        };
+        // A deck without an enabled input stops: its play and stop commands are rejected.
+        let bgm_audible = config.has_enabled_bgm_deck_input();
+        let foley_audible = config.has_enabled_foley_loops_input();
+        if self.sample_rate_hz == rebuilt.sample_rate_hz {
+            let (old_tracks, new_tracks) = (&self.bgm_tracks, &rebuilt.bgm_tracks);
+            rebuilt
+                .bgm_deck
+                .take_over_playback(&mut self.bgm_deck, |i| {
+                    index_of(new_tracks, old_tracks.get(i)).filter(|_| bgm_audible)
+                });
+            for (old, slot) in self.foley_tracks.iter().zip(&mut self.foley_slots) {
+                if let Some(i) =
+                    index_of(&rebuilt.foley_tracks, Some(old)).filter(|_| foley_audible)
+                {
+                    rebuilt.foley_slots[i] = std::mem::take(slot);
+                }
+            }
+        }
         rebuilt.recording_active = self.recording_active;
         rebuilt.recording_tap = self.recording_tap;
         rebuilt.stats = self.stats;
@@ -723,6 +754,25 @@ impl AudioGraph {
         &self.se_queue_input_indices
     }
 
+    /// Returns the input channel index that carries the BGM deck (ADR 0223).
+    #[must_use]
+    pub const fn bgm_deck_input_index(&self) -> Option<usize> {
+        self.bgm_deck_input_index
+    }
+
+    /// Returns the input channel index that carries the foley loops (ADR 0223).
+    #[must_use]
+    pub const fn foley_input_index(&self) -> Option<usize> {
+        self.foley_input_index
+    }
+
+    /// Returns the post-fader samples of input `index` from the latest block when a node graph is
+    /// configured (for diagnostics/tests).
+    #[must_use]
+    pub fn compiled_input_block(&self, index: usize, frames: usize) -> Option<&[StereoFrame]> {
+        self.inputs.get(index)?.compiled_scratch.get(..frames)
+    }
+
     /// Returns a reference to the BGM deck processor (for diagnostics/tests).
     #[must_use]
     pub const fn bgm_deck(&self) -> &BgmDeckProcessor {
@@ -769,6 +819,10 @@ impl AudioGraph {
                 self.file_scratch.as_ptr() as usize,
             ),
             (
+                self.foley_scratch.capacity(),
+                self.foley_scratch.as_ptr() as usize,
+            ),
+            (
                 self.bgm_scratch.capacity(),
                 self.bgm_scratch.as_ptr() as usize,
             ),
@@ -810,6 +864,7 @@ impl AudioGraph {
         let mut min_len = self
             .file_scratch
             .len()
+            .min(self.foley_scratch.len())
             .min(self.bgm_scratch.len())
             .min(self.scratch.len())
             .min(self.monitor_buffer.len())
@@ -873,8 +928,8 @@ impl AudioGraph {
             self.drain_commands();
         }
 
-        // Render BGM deck and SE FIFO queues once per block (zero allocation).
-        let (bgm_active, bgm_target_input) = {
+        // Render the BGM deck, foley loops, and SE FIFO queues once per block (zero allocation).
+        let (bgm_target_input, foley_target_input) = {
             profile_scope!(SPAN_DSP_BGM_SE_DECK);
             let bgm_active = self.bgm_deck.is_playing();
             if bgm_active {
@@ -882,11 +937,11 @@ impl AudioGraph {
             } else {
                 self.bgm_scratch[..n].fill([0.0, 0.0]);
             }
-            let bgm_target_input = self
-                .bgm_deck
-                .active_track_idx()
-                .and_then(|ti| self.bgm_track_input_indices.get(ti).copied())
-                .or_else(|| self.bgm_track_input_indices.first().copied());
+            let foley_active = self.foley_slots.iter().any(|slot| slot.playing);
+            self.foley_scratch[..n].fill([0.0, 0.0]);
+            for slot in self.foley_slots.iter_mut().filter(|slot| slot.playing) {
+                slot.mix_into(&mut self.foley_scratch[..n]);
+            }
 
             for q in 0..self.se_queues.len() {
                 let slot = &mut self.se_queues[q];
@@ -901,7 +956,10 @@ impl AudioGraph {
                     tel.queued.store(slot.queued_count(), Ordering::Relaxed);
                 }
             }
-            (bgm_active, bgm_target_input)
+            (
+                self.bgm_deck_input_index.filter(|_| bgm_active),
+                self.foley_input_index.filter(|_| foley_active),
+            )
         };
 
         if let Some(mut cg) = self.compiled_graph.take() {
@@ -921,11 +979,8 @@ impl AudioGraph {
             }
             for i in 0..count {
                 let raw_in = inputs.get(i).copied().unwrap_or(&[]);
-                let file_active = self.file_slots.get(i).is_some_and(|s| s.clip.is_some());
-                if file_active {
-                    self.file_slots[i].fill_block(&mut self.file_scratch[..n]);
-                }
-                let bgm_for_input = bgm_active && bgm_target_input == Some(i);
+                let bgm_for_input = bgm_target_input == Some(i);
+                let foley_for_input = foley_target_input == Some(i);
                 let group_idx = self.inputs[i].group_idx;
                 let group_solo = group_idx
                     .and_then(|gi| self.groups.get(gi))
@@ -940,17 +995,14 @@ impl AudioGraph {
                     } else {
                         [0.0, 0.0]
                     };
-                    let mut src = if file_active {
-                        [
-                            san(base[0] + self.file_scratch[f][0]),
-                            san(base[1] + self.file_scratch[f][1]),
-                        ]
-                    } else {
-                        base
-                    };
+                    let mut src = base;
                     if bgm_for_input {
                         src[0] = san(src[0] + self.bgm_scratch[f][0]);
                         src[1] = san(src[1] + self.bgm_scratch[f][1]);
+                    }
+                    if foley_for_input {
+                        src[0] = san(src[0] + self.foley_scratch[f][0]);
+                        src[1] = san(src[1] + self.foley_scratch[f][1]);
                     }
                     for (q, target_idx) in self.se_queue_input_indices.iter().enumerate() {
                         if *target_idx == Some(i) {
@@ -1059,22 +1111,15 @@ impl AudioGraph {
 
         // Stages 2, 3, 4 (per-input) & 6 (input metering)
         for (idx, input) in self.inputs.iter_mut().enumerate() {
-            // Stage 2: Capture input slice or pre-decoded file slot (missing/disabled/non-finite -> sanitized silence).
+            // Stage 2: Capture input slice plus deck audio (missing/disabled/non-finite -> sanitized silence).
             let scratch = &mut self.scratch[..n];
             {
                 profile_scope!(SPAN_GRAPH_STAGE2_INPUT);
-                let src: &[StereoFrame] = if let Some(slot) = self.file_slots.get_mut(idx)
-                    && slot.clip.is_some()
-                {
-                    let fs = &mut self.file_scratch[..n];
-                    slot.fill_block(fs);
-                    fs
-                } else {
-                    inputs.get(idx).copied().unwrap_or(&[])
-                };
+                let src: &[StereoFrame] = inputs.get(idx).copied().unwrap_or(&[]);
                 let ring_len = input.delay_ring.len();
 
-                let bgm_for_input = bgm_active && bgm_target_input == Some(idx);
+                let bgm_for_input = bgm_target_input == Some(idx);
+                let foley_for_input = foley_target_input == Some(idx);
                 for (f, slot) in scratch.iter_mut().enumerate() {
                     let mut raw = if input.enabled {
                         src.get(f).copied().unwrap_or([0.0, 0.0])
@@ -1084,6 +1129,10 @@ impl AudioGraph {
                     if input.enabled && bgm_for_input {
                         raw[0] += self.bgm_scratch[f][0];
                         raw[1] += self.bgm_scratch[f][1];
+                    }
+                    if input.enabled && foley_for_input {
+                        raw[0] += self.foley_scratch[f][0];
+                        raw[1] += self.foley_scratch[f][1];
                     }
                     if input.enabled {
                         for (q, target_idx) in self.se_queue_input_indices.iter().enumerate() {
@@ -1602,38 +1651,19 @@ impl AudioGraph {
                         cg.set_node_group_bypass(group_index, bypass);
                     }
                 }
-                EngineCommand::LoadFileClip {
-                    id,
-                    mode,
-                    clip,
-                    auto_play,
-                } => {
-                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
-                        && let Some(slot) = self.file_slots.get_mut(idx)
-                        && let Some(old_clip) = slot.load_clip(mode, clip, auto_play)
+                EngineCommand::FoleyLoadClip { track_idx, clip } => {
+                    let returned = match self.foley_slots.get_mut(track_idx) {
+                        Some(slot) => slot.load_loop_clip(clip),
+                        None => Some(clip),
+                    };
+                    if let Some(old_clip) = returned
                         && let Some(tx) = &self.file_return_tx
                     {
                         let _ = tx.push(old_clip);
                     }
                 }
-                EngineCommand::TriggerOneShot { id } => {
-                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
-                        && let Some(slot) = self.file_slots.get_mut(idx)
-                    {
-                        slot.trigger_one_shot();
-                    }
-                }
-                EngineCommand::StopFileSource { id } => {
-                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
-                        && let Some(slot) = self.file_slots.get_mut(idx)
-                    {
-                        slot.stop();
-                    }
-                }
-                EngineCommand::SetLoopPlaying { id, playing } => {
-                    if let Some(idx) = self.inputs.iter().position(|i| i.id == id)
-                        && let Some(slot) = self.file_slots.get_mut(idx)
-                    {
+                EngineCommand::FoleyLoopPlay { track_idx, playing } => {
+                    if let Some(slot) = self.foley_slots.get_mut(track_idx) {
                         slot.set_loop_playing(playing);
                     }
                 }

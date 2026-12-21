@@ -45,7 +45,9 @@ impl CatalogCapabilities {
             InputSourceKind::Virtual
             | InputSourceKind::LoopAudio
             | InputSourceKind::OneShotAudio
-            | InputSourceKind::SeQueue => true,
+            | InputSourceKind::SeQueue
+            | InputSourceKind::BgmDeck
+            | InputSourceKind::FoleyLoops => true,
             InputSourceKind::PhysicalDevice => self.supports_physical_inputs,
             InputSourceKind::Application => self.supports_application_audio,
             InputSourceKind::SystemAudio => self.supports_system_audio,

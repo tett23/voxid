@@ -681,6 +681,29 @@ impl FilePlaybackSlot {
         }
     }
 
+    /// Installs a loop clip without changing whether the slot plays, and returns the clip to drop
+    /// off-thread. Reloading the audio already loaded keeps the playhead (ADR 0223).
+    pub fn load_loop_clip(&mut self, clip: DecodedAudioClip) -> Option<DecodedAudioClip> {
+        let same_audio = self
+            .clip
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.frames, &clip.frames));
+        if same_audio {
+            return Some(clip);
+        }
+        let playing = self.playing;
+        self.load_clip(FilePlaybackMode::Loop, clip, playing)
+    }
+
+    /// Adds this slot's output onto `out` without allocating or locking. The sum stays finite.
+    pub fn mix_into(&mut self, out: &mut [StereoFrame]) {
+        for dst in out {
+            let frame = self.next_frame();
+            dst[0] = sanitize_sample(dst[0] + frame[0]);
+            dst[1] = sanitize_sample(dst[1] + frame[1]);
+        }
+    }
+
     /// Fills `out` with stereo frames without allocating or locking.
     pub fn fill_block(&mut self, out: &mut [StereoFrame]) {
         let Some(ref clip) = self.clip else {
@@ -918,6 +941,39 @@ impl BgmDeckProcessor {
             self.current.clip = Some(clip);
         }
         prev
+    }
+
+    /// Takes over the playback state of `previous` after the track list changed. `new_index` maps
+    /// an old track index to its new one, or `None` when the track is gone, which stops it
+    /// (ADR 0223). Must be called off the audio thread.
+    pub fn take_over_playback(
+        &mut self,
+        previous: &mut Self,
+        new_index: impl Fn(usize) -> Option<usize>,
+    ) {
+        let active = previous.active_track_idx.and_then(&new_index);
+        let next = previous.next_track_idx.and_then(&new_index);
+        if active.is_none() && next.is_none() {
+            return;
+        }
+        // Without the incoming track a cross-fade has no destination, so it ends as a fade-out.
+        self.fading_out_only =
+            previous.fading_out_only || (previous.fade_remaining_samples > 0 && next.is_none());
+        self.fade_remaining_samples = previous.fade_remaining_samples;
+        self.fade_total_samples = previous.fade_total_samples;
+        self.active_track_idx = active;
+        self.next_track_idx = next;
+        if active.is_some() {
+            self.current = std::mem::take(&mut previous.current);
+        }
+        if next.is_some() {
+            self.next = std::mem::take(&mut previous.next);
+        }
+        for (old_index, clip) in previous.track_clips.iter_mut().enumerate() {
+            if let Some(slot) = new_index(old_index).and_then(|i| self.track_clips.get_mut(i)) {
+                *slot = clip.take();
+            }
+        }
     }
 
     /// Returns the currently active track index, if any.

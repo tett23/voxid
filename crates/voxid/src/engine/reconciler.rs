@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{
-    BinauralMode, DuckingTarget, GraphNodeKind, InputSoloMode, SendTap as ConfigSendTap,
-    VoiceConversionLatencyMode, VoiceIsolationPreset, VoiceTuningMode, VoxidConfig,
+    AudioTrackConfig, BinauralMode, DuckingTarget, GraphNodeKind, InputSoloMode,
+    SendTap as ConfigSendTap, VoiceConversionLatencyMode, VoiceIsolationPreset, VoiceTuningMode,
+    VoxidConfig,
 };
 use crate::mixer::{BusId, GroupId, InputId, SendTap, SoloMode};
 
@@ -281,11 +282,22 @@ fn normalize_endpoint_enabled(
     Ok(())
 }
 
+/// Returns `true` when the playback slots preallocated in the graph no longer match the tracks.
+/// A rename alone leaves the slots valid.
+fn track_slots_differ(committed: &[AudioTrackConfig], desired: &[AudioTrackConfig]) -> bool {
+    !committed
+        .iter()
+        .map(|t| (&t.id, &t.path))
+        .eq(desired.iter().map(|t| (&t.id, &t.path)))
+}
+
 fn requires_stream_rebuild(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
     if committed.schema_version != desired.schema_version
         || committed.audio != desired.audio
         || committed.monitor_device != desired.monitor_device
         || committed.se_queues != desired.se_queues
+        || track_slots_differ(&committed.bgm_deck.tracks, &desired.bgm_deck.tracks)
+        || track_slots_differ(&committed.foley_loops.tracks, &desired.foley_loops.tracks)
     {
         return true;
     }
@@ -310,7 +322,6 @@ fn requires_stream_rebuild(committed: &VoxidConfig, desired: &VoxidConfig) -> bo
                     || c.source_kind != d.source_kind
                     || c.app_selector != d.app_selector
                     || c.driver_device != d.driver_device
-                    || c.audio_file != d.audio_file
                     || c.mute_system_output != d.mute_system_output
             })
     {

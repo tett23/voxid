@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
 use crate::config::{
-    BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind, OutputTargetKind,
-    RecordingTarget, SendTap as ConfigSendTap, VoxidConfig, is_recording_target_active,
+    AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind,
+    OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    is_recording_target_active,
 };
+use crate::edit::TrackDeck;
 use crate::file_source::{
     AudioFileDecoder, DEFAULT_FILE_RETURN_CAPACITY, DecodedAudioClip, FileClipReturnConsumer,
-    FileClipReturnQueue, FilePlaybackMode,
+    FileClipReturnQueue,
 };
 use crate::mixer::{
     BusId, BusSendConfig, DcaGroupConfig, GroupId, InputChannelConfig, InputId, MixerSnapshot,
@@ -187,13 +189,29 @@ struct CachedFileSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LoadedInputSlotState {
+struct LoadedTrackSlotState {
     graph_generation: u64,
-    input_id: InputId,
-    mode: FilePlaybackMode,
-    auto_play: bool,
-    bgm_track_idx: Option<usize>,
+    track_idx: usize,
     key: FileSourceCacheKey,
+}
+
+/// Identifies a track across decks; ids are unique only within one deck.
+type TrackKey = (TrackDeck, String);
+
+const fn track_fault_kind(deck: TrackDeck) -> super::FaultedSourceKind {
+    match deck {
+        TrackDeck::Bgm => super::FaultedSourceKind::BgmTrack,
+        TrackDeck::Foley => super::FaultedSourceKind::FoleyTrack,
+    }
+}
+
+#[cfg(any(feature = "ipc", not(target_arch = "wasm32")))]
+const fn track_deck_of(source_kind: InputSourceKind) -> Option<TrackDeck> {
+    match source_kind {
+        InputSourceKind::BgmDeck => Some(TrackDeck::Bgm),
+        InputSourceKind::FoleyLoops => Some(TrackDeck::Foley),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +224,8 @@ struct LoadedSeSlotState {
 /// Execution counters recorded during the latest `load_file_sources` call (ADR 0210).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FileSourceLoadStats {
-    pub decoded_inputs: usize,
+    /// BGM deck tracks and foley loops decoded from disk.
+    pub decoded_tracks: usize,
     pub decoded_se_buttons: usize,
     pub reused_cached_clips: usize,
     pub reused_predecoded_clips: usize,
@@ -263,10 +282,11 @@ pub struct AudioEngineRuntime {
     se_queue_index_map: BTreeMap<String, usize>,
     se_slot_assignments: Vec<Option<String>>,
     se_button_clip_map: BTreeMap<String, usize>,
-    input_file_cache: BTreeMap<String, CachedFileSource>,
+    foley_track_index_map: BTreeMap<String, usize>,
+    track_file_cache: BTreeMap<TrackKey, CachedFileSource>,
     se_button_cache: BTreeMap<String, CachedFileSource>,
     predecoded_clips: BTreeMap<PathBuf, CachedFileSource>,
-    loaded_input_slots: BTreeMap<String, LoadedInputSlotState>,
+    loaded_track_slots: BTreeMap<TrackKey, LoadedTrackSlotState>,
     loaded_se_slots: BTreeMap<usize, LoadedSeSlotState>,
     last_file_source_load_stats: FileSourceLoadStats,
     se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
@@ -322,6 +342,7 @@ impl AudioEngineRuntime {
         let se_slot_assignments = initial_se_slot_assignments(&norm);
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
             build_bgm_se_maps(&norm, &se_slot_assignments);
+        let foley_track_index_map = build_track_index_map(&norm.foley_loops.tracks);
         let graph_node_index_map = build_graph_node_index_map(&norm);
         let graph_node_group_index_map = build_graph_node_group_index_map(&norm);
         let profiler_aggregator = ProfilerAggregator::for_audio(
@@ -344,10 +365,11 @@ impl AudioEngineRuntime {
             se_queue_index_map,
             se_slot_assignments,
             se_button_clip_map,
-            input_file_cache: BTreeMap::new(),
+            foley_track_index_map,
+            track_file_cache: BTreeMap::new(),
             se_button_cache: BTreeMap::new(),
             predecoded_clips: BTreeMap::new(),
-            loaded_input_slots: BTreeMap::new(),
+            loaded_track_slots: BTreeMap::new(),
             loaded_se_slots: BTreeMap::new(),
             last_file_source_load_stats: FileSourceLoadStats::default(),
             se_queue_telemetry,
@@ -575,10 +597,26 @@ impl AudioEngineRuntime {
         &self.file_source_faults
     }
 
-    /// Removes a specific input or SE button fault from `file_source_faults` (ADR 0197).
-    pub fn clear_file_source_fault(&mut self, id: &str, source_kind: super::FaultedSourceKind) {
-        self.file_source_faults
-            .retain(|f| !(f.device_id == id && f.source_kind == source_kind));
+    /// Stops `deck` and removes the faults of its tracks, for when its mixer input is turned off
+    /// (ADR 0197, ADR 0223). Playback must not resume by itself when the input comes back.
+    #[cfg(any(feature = "ipc", not(target_arch = "wasm32")))]
+    fn stop_disabled_deck(&mut self, deck: TrackDeck) -> Result<(), EngineError> {
+        let kind = track_fault_kind(deck);
+        self.file_source_faults.retain(|f| f.source_kind != kind);
+        match deck {
+            TrackDeck::Bgm => self.send_command(EngineCommand::BgmStop {
+                mode: BgmTransitionMode::Instant,
+                fade_seconds: self.config.bgm_deck.fade_seconds,
+            }),
+            TrackDeck::Foley => {
+                (0..self.config.foley_loops.tracks.len()).try_for_each(|track_idx| {
+                    self.send_command(EngineCommand::FoleyLoopPlay {
+                        track_idx,
+                        playing: false,
+                    })
+                })
+            }
+        }
     }
 
     /// Stages a pre-decoded clip for reuse by the next `load_file_sources` call (ADR 0210).
@@ -599,20 +637,20 @@ impl AudioEngineRuntime {
     pub fn invalidate_file_source_cache(&mut self, path: Option<&Path>) {
         match path {
             None => {
-                self.input_file_cache.clear();
+                self.track_file_cache.clear();
                 self.se_button_cache.clear();
                 self.predecoded_clips.clear();
-                self.loaded_input_slots.clear();
+                self.loaded_track_slots.clear();
                 self.loaded_se_slots.clear();
             }
             Some(raw_path) => {
                 let canonical = canonicalize_file_source_path(raw_path);
-                self.input_file_cache
+                self.track_file_cache
                     .retain(|_, entry| entry.key.canonical_path != canonical);
                 self.se_button_cache
                     .retain(|_, entry| entry.key.canonical_path != canonical);
                 self.predecoded_clips.remove(&canonical);
-                self.loaded_input_slots
+                self.loaded_track_slots
                     .retain(|_, entry| entry.key.canonical_path != canonical);
                 self.loaded_se_slots
                     .retain(|_, entry| entry.key.canonical_path != canonical);
@@ -632,11 +670,11 @@ impl AudioEngineRuntime {
         self.graph_generation
     }
 
-    /// Decodes all configured `LoopAudio` and `OneShotAudio` inputs on the control thread
-    /// and dispatches [`EngineCommand::LoadFileClip`] to the audio thread.
+    /// Decodes the BGM deck tracks, foley loops, and SE pads on the control thread and hands the
+    /// clips to the audio thread (ADR 0223).
     ///
     /// Uses incremental caching keyed by `(canonical_path, file_size, modified_time_ns)` (ADR 0210).
-    /// Returns a list of `(input_id, error)` pairs for any sources that failed to load;
+    /// Returns a list of `(track or button id, error)` pairs for any sources that failed to load;
     /// failed sources degrade to silence without stopping the engine.
     pub fn load_file_sources(
         &mut self,
@@ -656,17 +694,26 @@ impl AudioEngineRuntime {
         let mut stats = FileSourceLoadStats::default();
         let mut failures = Vec::new();
 
-        let inputs = self.config.inputs.clone();
-        let active_input_ids: BTreeSet<String> = inputs
+        // A deck without an enabled mixer input makes no sound, so its files are not decoded.
+        let tracks: Vec<(TrackDeck, usize, AudioTrackConfig)> = [
+            (TrackDeck::Bgm, self.config.has_enabled_bgm_deck_input()),
+            (
+                TrackDeck::Foley,
+                self.config.has_enabled_foley_loops_input(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, enabled)| *enabled)
+        .flat_map(|(deck, _)| {
+            deck.tracks(&self.config)
+                .iter()
+                .enumerate()
+                .map(move |(idx, track)| (deck, idx, track.clone()))
+        })
+        .collect();
+        let active_tracks: BTreeSet<TrackKey> = tracks
             .iter()
-            .filter(|input| {
-                input.enabled
-                    && matches!(
-                        input.source_kind,
-                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-                    )
-            })
-            .map(|input| input.id.clone())
+            .map(|(deck, _, track)| (*deck, track.id.clone()))
             .collect();
         let buttons = self.config.se_buttons.clone();
         let active_se_ids: BTreeSet<String> = buttons.iter().map(|b| b.id.clone()).collect();
@@ -675,163 +722,95 @@ impl AudioEngineRuntime {
             .filter_map(|b| self.se_button_clip_map.get(&b.id).copied())
             .collect();
 
-        self.input_file_cache
-            .retain(|id, _| active_input_ids.contains(id));
+        self.track_file_cache
+            .retain(|key, _| active_tracks.contains(key));
         self.se_button_cache
             .retain(|id, _| active_se_ids.contains(id));
-        self.loaded_input_slots
-            .retain(|id, _| active_input_ids.contains(id));
+        self.loaded_track_slots
+            .retain(|key, _| active_tracks.contains(key));
         self.loaded_se_slots.retain(|slot_idx, state| {
             active_se_ids.contains(&state.button_id) && active_se_slots.contains(slot_idx)
         });
 
-        for input in inputs {
-            if !input.enabled {
-                continue;
-            }
-            let mode = match input.source_kind {
-                InputSourceKind::LoopAudio => FilePlaybackMode::Loop,
-                InputSourceKind::OneShotAudio => FilePlaybackMode::OneShot,
-                _ => continue,
-            };
-            let Some(ref file_cfg) = input.audio_file else {
-                self.input_file_cache.remove(&input.id);
-                self.loaded_input_slots.remove(&input.id);
-                let err = EngineError::InvalidConfig("missing audio_file config".to_string());
-                self.file_source_faults.push(super::FaultedDeviceEntry {
-                    device_id: input.id.clone(),
-                    display_name: input.name.clone(),
-                    source_kind: super::FaultedSourceKind::Input,
-                    direction: Some(super::FaultedDeviceDirection::Input),
-                    driver_device: None,
-                    reason_kind: super::FaultReasonKind::FileMissing,
-                    raw_error: err.to_string(),
-                });
-                failures.push((input.id.clone(), err));
-                continue;
-            };
-            let Some(input_id) = self.input_id(&input.id) else {
-                continue;
-            };
-
-            let key_opt = file_source_cache_key(Path::new(&file_cfg.path));
+        for (deck, track_idx, track) in tracks {
+            let track_key: TrackKey = (deck, track.id.clone());
+            let path = Path::new(&track.path);
+            let key_opt = file_source_cache_key(path);
             let clip_res = if !force_reload
                 && let Some(ref key) = key_opt
-                && let Some(cached) = self.input_file_cache.get(&input.id)
+                && let Some(cached) = self.track_file_cache.get(&track_key)
                 && cached.key == *key
             {
                 stats.reused_cached_clips += 1;
                 Ok(cached.clip.clone())
-            } else if !force_reload
-                && let Some(ref key) = key_opt
-                && let Some(predecoded) = self.predecoded_clips.remove(&key.canonical_path)
-                && predecoded.key == *key
-            {
-                stats.reused_predecoded_clips += 1;
-                let clip = predecoded.clip;
-                self.input_file_cache.insert(
-                    input.id.clone(),
-                    CachedFileSource {
-                        key: key.clone(),
-                        clip: clip.clone(),
-                    },
-                );
-                Ok(clip)
             } else {
-                self.input_file_cache.remove(&input.id);
-                self.loaded_input_slots.remove(&input.id);
-                stats.decoded_inputs += 1;
-                match decoder.decode_stereo_48khz(Path::new(&file_cfg.path)) {
-                    Ok(clip) => {
-                        if let Some(ref key) = key_opt {
-                            self.input_file_cache.insert(
-                                input.id.clone(),
-                                CachedFileSource {
-                                    key: key.clone(),
-                                    clip: clip.clone(),
-                                },
-                            );
-                        }
-                        Ok(clip)
-                    }
-                    Err(err) => Err(err),
+                let decoded = if !force_reload
+                    && let Some(ref key) = key_opt
+                    && let Some(predecoded) = self.predecoded_clips.remove(&key.canonical_path)
+                    && predecoded.key == *key
+                {
+                    stats.reused_predecoded_clips += 1;
+                    Ok(predecoded.clip)
+                } else {
+                    self.track_file_cache.remove(&track_key);
+                    self.loaded_track_slots.remove(&track_key);
+                    stats.decoded_tracks += 1;
+                    decoder.decode_stereo_48khz(path)
+                };
+                if let (Ok(clip), Some(key)) = (&decoded, &key_opt) {
+                    self.track_file_cache.insert(
+                        track_key.clone(),
+                        CachedFileSource {
+                            key: key.clone(),
+                            clip: clip.clone(),
+                        },
+                    );
                 }
+                decoded
             };
 
-            match clip_res {
-                Ok(clip) => {
-                    let bgm_track_idx = if input.is_bgm_loop_audio() {
-                        self.bgm_track_index(&input.id)
-                    } else {
-                        None
-                    };
-                    let needs_send = force_reload
-                        || !matches!(
-                            (&key_opt, self.loaded_input_slots.get(&input.id)),
-                            (Some(key), Some(prev))
-                                if prev.graph_generation == self.graph_generation
-                                    && prev.input_id == input_id
-                                    && prev.mode == mode
-                                    && prev.auto_play == file_cfg.auto_play
-                                    && prev.bgm_track_idx == bgm_track_idx
-                                    && prev.key == *key
+            let sent = clip_res.and_then(|clip| {
+                let already_loaded = !force_reload
+                    && matches!(
+                        (&key_opt, self.loaded_track_slots.get(&track_key)),
+                        (Some(key), Some(prev))
+                            if prev.graph_generation == self.graph_generation
+                                && prev.track_idx == track_idx
+                                && prev.key == *key
+                    );
+                if already_loaded {
+                    return Ok(());
+                }
+                self.send_command(match deck {
+                    TrackDeck::Bgm => EngineCommand::BgmLoadClip { track_idx, clip },
+                    TrackDeck::Foley => EngineCommand::FoleyLoadClip { track_idx, clip },
+                })
+            });
+            match sent {
+                Ok(()) => {
+                    if let Some(key) = key_opt {
+                        self.loaded_track_slots.insert(
+                            track_key,
+                            LoadedTrackSlotState {
+                                graph_generation: self.graph_generation,
+                                track_idx,
+                                key,
+                            },
                         );
-                    if !needs_send {
-                        continue;
-                    }
-                    if let Some(track_idx) = bgm_track_idx {
-                        let _ = self.send_command(EngineCommand::BgmLoadClip {
-                            track_idx,
-                            clip: clip.clone(),
-                        });
-                    }
-                    match self.send_command(EngineCommand::LoadFileClip {
-                        id: input_id,
-                        mode,
-                        clip,
-                        auto_play: file_cfg.auto_play,
-                    }) {
-                        Ok(()) => {
-                            if let Some(key) = key_opt {
-                                self.loaded_input_slots.insert(
-                                    input.id,
-                                    LoadedInputSlotState {
-                                        graph_generation: self.graph_generation,
-                                        input_id,
-                                        mode,
-                                        auto_play: file_cfg.auto_play,
-                                        bgm_track_idx,
-                                        key,
-                                    },
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            self.loaded_input_slots.remove(&input.id);
-                            self.file_source_faults.push(super::FaultedDeviceEntry {
-                                device_id: input.id.clone(),
-                                display_name: input.name.clone(),
-                                source_kind: super::FaultedSourceKind::Input,
-                                direction: Some(super::FaultedDeviceDirection::Input),
-                                driver_device: Some(file_cfg.path.clone()),
-                                reason_kind: super::FaultReasonKind::FileMissing,
-                                raw_error: err.to_string(),
-                            });
-                            failures.push((input.id, err));
-                        }
                     }
                 }
                 Err(err) => {
+                    self.loaded_track_slots.remove(&track_key);
                     self.file_source_faults.push(super::FaultedDeviceEntry {
-                        device_id: input.id.clone(),
-                        display_name: input.name.clone(),
-                        source_kind: super::FaultedSourceKind::Input,
-                        direction: Some(super::FaultedDeviceDirection::Input),
-                        driver_device: Some(file_cfg.path.clone()),
+                        device_id: track.id.clone(),
+                        display_name: track.name,
+                        source_kind: track_fault_kind(deck),
+                        direction: None,
+                        driver_device: Some(track.path),
                         reason_kind: super::FaultReasonKind::FileMissing,
                         raw_error: err.to_string(),
                     });
-                    failures.push((input.id, err));
+                    failures.push((track.id, err));
                 }
             }
         }
@@ -1116,6 +1095,7 @@ impl AudioEngineRuntime {
         self.bus_id_map = bus_id_map;
         self.group_id_map = group_id_map;
         self.bgm_track_index_map = bgm_track_index_map;
+        self.foley_track_index_map = build_track_index_map(&norm.foley_loops.tracks);
         self.se_queue_index_map = se_queue_index_map;
         self.se_button_clip_map = se_button_clip_map;
         self.graph_node_index_map = next_node_map;
@@ -1518,6 +1498,14 @@ fn build_se_button_clip_map(
     se_button_clip_map
 }
 
+fn build_track_index_map(tracks: &[AudioTrackConfig]) -> BTreeMap<String, usize> {
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| (t.id.clone(), idx))
+        .collect()
+}
+
 fn build_bgm_se_maps(
     config: &VoxidConfig,
     se_slot_assignments: &[Option<String>],
@@ -1526,13 +1514,7 @@ fn build_bgm_se_maps(
     BTreeMap<String, usize>,
     BTreeMap<String, usize>,
 ) {
-    let bgm_track_index_map = config
-        .inputs
-        .iter()
-        .filter(|d| d.is_bgm_loop_audio())
-        .enumerate()
-        .map(|(idx, d)| (d.id.clone(), idx))
-        .collect();
+    let bgm_track_index_map = build_track_index_map(&config.bgm_deck.tracks);
     let se_queue_index_map = config
         .se_queues
         .iter()
@@ -1544,7 +1526,7 @@ fn build_bgm_se_maps(
 }
 
 impl AudioEngineRuntime {
-    /// Looks up the BGM deck track index for a `LoopAudio` input id.
+    /// Looks up the playback slot of a `bgm_deck.tracks` id.
     #[must_use]
     pub fn bgm_track_index(&self, track_id: &str) -> Option<usize> {
         self.bgm_track_index_map.get(track_id).copied()
@@ -1563,21 +1545,49 @@ impl AudioEngineRuntime {
     }
 
     fn ensure_bgm_deck_enabled(&self) -> Result<(), EngineError> {
-        if !self.config.has_enabled_loop_audio_input() {
+        if !self.config.has_enabled_bgm_deck_input() {
             return Err(EngineError::InvalidConfig(
-                "no enabled LoopAudio input configured for BGM deck".to_string(),
+                "no enabled BGM Deck input configured".to_string(),
             ));
         }
         Ok(())
     }
 
-    fn ensure_loop_audio_track_enabled(&self, track_id: &str) -> Result<(), EngineError> {
-        if !self.config.is_loop_audio_input_enabled(track_id) {
-            return Err(EngineError::InvalidConfig(format!(
-                "BGM track `{track_id}` is disabled or not a LoopAudio input"
-            )));
+    /// Enqueues a raw command from an IPC client, applying the same deck checks as the dedicated
+    /// BGM and foley requests (ADR 0223).
+    pub fn send_client_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
+        match cmd {
+            EngineCommand::BgmPlay { .. } | EngineCommand::BgmSwitch { .. } => {
+                self.ensure_bgm_deck_enabled()?;
+            }
+            EngineCommand::FoleyLoopPlay { playing: true, .. } => {
+                self.ensure_foley_loops_enabled()?;
+            }
+            _ => {}
+        }
+        self.send_command(cmd)
+    }
+
+    fn ensure_foley_loops_enabled(&self) -> Result<(), EngineError> {
+        if !self.config.has_enabled_foley_loops_input() {
+            return Err(EngineError::InvalidConfig(
+                "no enabled Foley Loops input configured".to_string(),
+            ));
         }
         Ok(())
+    }
+
+    /// Starts or stops one foley loop track (ADR 0223).
+    pub fn foley_play(&mut self, track_id: &str, playing: bool) -> Result<(), EngineError> {
+        self.ensure_foley_loops_enabled()?;
+        let track_idx = self
+            .foley_track_index_map
+            .get(track_id)
+            .copied()
+            .ok_or_else(|| {
+                EngineError::InvalidConfig(format!("unknown foley loop `{track_id}`"))
+            })?;
+        self.send_command(EngineCommand::FoleyLoopPlay { track_idx, playing })
     }
 
     fn ensure_se_queue_enabled(&self, queue_id: &str) -> Result<(), EngineError> {
@@ -1602,7 +1612,6 @@ impl AudioEngineRuntime {
                 let idx = self.bgm_track_index(id).ok_or_else(|| {
                     EngineError::InvalidConfig(format!("unknown BGM track `{id}`"))
                 })?;
-                self.ensure_loop_audio_track_enabled(id)?;
                 Some(idx)
             }
             None => self
@@ -1610,7 +1619,6 @@ impl AudioEngineRuntime {
                 .bgm_deck
                 .active_track_id
                 .as_deref()
-                .filter(|id| self.config.is_loop_audio_input_enabled(id))
                 .and_then(|id| self.bgm_track_index(id)),
         };
         let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
@@ -1657,7 +1665,6 @@ impl AudioEngineRuntime {
         let track_idx = self
             .bgm_track_index(track_id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown BGM track `{track_id}`")))?;
-        self.ensure_loop_audio_track_enabled(track_id)?;
         let mode = mode.unwrap_or(self.config.bgm_deck.transition_mode);
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
@@ -1788,6 +1795,9 @@ impl AudioEngineRuntime {
             IpcRequest::BgmSetFade { fade_seconds } => {
                 Some(to_resp(self.bgm_set_fade(*fade_seconds)))
             }
+            IpcRequest::FoleyPlay { track_id, playing } => {
+                Some(to_resp(self.foley_play(track_id, *playing)))
+            }
             IpcRequest::SeEnqueue {
                 queue_id,
                 button_or_asset_id,
@@ -1859,13 +1869,10 @@ pub fn commit_config_on_runtime_with_crossfade(
             let mut needs_file_reload = false;
             for &(idx, enabled) in input_driver_toggles {
                 if let Some(inp) = norm.inputs.get(idx) {
-                    if !enabled {
-                        runtime.clear_file_source_fault(&inp.id, super::FaultedSourceKind::Input);
-                    } else if matches!(
-                        inp.source_kind,
-                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-                    ) {
-                        needs_file_reload = true;
+                    match track_deck_of(inp.source_kind) {
+                        Some(deck) if !enabled => runtime.stop_disabled_deck(deck)?,
+                        Some(_) => needs_file_reload = true,
+                        None => {}
                     }
                 }
             }
@@ -2019,13 +2026,10 @@ pub fn apply_live_commit_on_runtime(
     let mut needs_file_reload = false;
     for &(idx, enabled) in &payload.input_driver_toggles {
         if let Some(inp) = next_config.inputs.get(idx as usize) {
-            if !enabled {
-                runtime.clear_file_source_fault(&inp.id, super::FaultedSourceKind::Input);
-            } else if matches!(
-                inp.source_kind,
-                InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-            ) {
-                needs_file_reload = true;
+            match track_deck_of(inp.source_kind) {
+                Some(deck) if !enabled => runtime.stop_disabled_deck(deck)?,
+                Some(_) => needs_file_reload = true,
+                None => {}
             }
         }
     }

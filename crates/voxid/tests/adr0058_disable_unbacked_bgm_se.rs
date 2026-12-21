@@ -1,8 +1,8 @@
 //! Integration tests for ADR 0058: rejecting BGM/SE commands when no matching enabled
-//! `LoopAudio` or `SeQueue` input is configured (docs/adr/0058-disable-bgm-se-when-no-matching-input.md).
+//! `BgmDeck` or `SeQueue` input is configured (docs/adr/0058-disable-bgm-se-when-no-matching-input.md).
 
 use voxid::config::{
-    AudioFileSourceConfig, BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice,
+    AudioTrackConfig, BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice,
     SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, EngineError, IpcRequest, IpcResponse, RuntimeMode};
@@ -14,17 +14,21 @@ fn make_empty_config() -> VoxidConfig {
     }
 }
 
+fn bgm_track() -> AudioTrackConfig {
+    AudioTrackConfig {
+        id: "bgm-1".to_string(),
+        name: "BGM 1".to_string(),
+        path: "bgm1.wav".to_string(),
+    }
+}
+
 fn make_disabled_inputs_config() -> VoxidConfig {
     let mut cfg = make_empty_config();
 
-    let mut bgm = InputDevice::new("bgm-1", "BGM 1");
-    bgm.source_kind = InputSourceKind::LoopAudio;
+    let mut bgm = InputDevice::new("bgm-deck", "BGM Deck");
+    bgm.source_kind = InputSourceKind::BgmDeck;
     bgm.enabled = false;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
+    cfg.bgm_deck.tracks.push(bgm_track());
 
     let mut se_in = InputDevice::new("se-1", "SE 1");
     se_in.source_kind = InputSourceKind::SeQueue;
@@ -49,14 +53,10 @@ fn make_disabled_inputs_config() -> VoxidConfig {
 fn make_partial_se_config() -> VoxidConfig {
     let mut cfg = make_empty_config();
 
-    let mut bgm = InputDevice::new("bgm-1", "BGM 1");
-    bgm.source_kind = InputSourceKind::LoopAudio;
+    let mut bgm = InputDevice::new("bgm-deck", "BGM Deck");
+    bgm.source_kind = InputSourceKind::BgmDeck;
     bgm.enabled = true;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
+    cfg.bgm_deck.tracks.push(bgm_track());
 
     let mut se1_in = InputDevice::new("se-1", "SE 1");
     se1_in.source_kind = InputSourceKind::SeQueue;
@@ -181,7 +181,7 @@ fn adr0058_i1_i2_a3_ipc_and_bridge_reject_bgm_se_without_matching_input() {
         Some(IpcResponse::SeQueueStatus(entries)) if entries.is_empty()
     ));
 
-    // 2. Disabled LoopAudio & SeQueue inputs: still rejected.
+    // 2. Disabled BgmDeck & SeQueue inputs: still rejected.
     let mut rt_disabled = AudioEngineRuntime::new_in_process(
         make_disabled_inputs_config(),
         RuntimeMode::HeadlessDaemon,
@@ -207,7 +207,7 @@ fn adr0058_i1_i2_a3_ipc_and_bridge_reject_bgm_se_without_matching_input() {
         "disabled se_clear_queue",
     );
 
-    // 3. Partial SE config: se-1 is enabled, se-2 is disabled; bgm-1 is enabled.
+    // 3. Partial SE config: se-1 is enabled, se-2 is disabled; the BGM deck is enabled.
     let mut rt_partial =
         AudioEngineRuntime::new_in_process(make_partial_se_config(), RuntimeMode::HeadlessDaemon)
             .unwrap();

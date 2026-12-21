@@ -36,9 +36,9 @@ fn adr0111_i2_capture_open_failure_surfaces_warning() {
         "Application without app_selector must return Err: {app_res:?}"
     );
 
-    // 3. Non-capture input (LoopAudio) -> Ok(false) (Ok(None))
+    // 3. Non-capture input (BgmDeck) -> Ok(false) (Ok(None))
     let mut loop_inp = InputDevice::new("in-loop", "Loop");
-    loop_inp.source_kind = InputSourceKind::LoopAudio;
+    loop_inp.source_kind = InputSourceKind::BgmDeck;
     let loop_res = open_macos_capture_stream_for_test(&loop_inp, 256);
     assert_eq!(loop_res, Ok(false));
 

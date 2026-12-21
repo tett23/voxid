@@ -701,7 +701,9 @@ pub fn evaluate_input_states_with_permissions(
                 InputSourceKind::Virtual => mic_blocked && input.driver_device.is_some(),
                 InputSourceKind::LoopAudio
                 | InputSourceKind::OneShotAudio
-                | InputSourceKind::SeQueue => false,
+                | InputSourceKind::SeQueue
+                | InputSourceKind::BgmDeck
+                | InputSourceKind::FoleyLoops => false,
             };
             let state = if blocked {
                 DeviceLifecycleState::Faulted
