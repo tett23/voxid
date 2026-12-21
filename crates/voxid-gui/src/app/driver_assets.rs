@@ -1,5 +1,7 @@
 //! `driver_assets` submodule of `VoxidApp` (root ADR 0178).
 
+use voxid::telemetry::RECORDING_CHANNEL_ID;
+
 use super::*;
 
 /// Picker label for a virtual input device, clarifying its OS-side playback direction (root ADR 0221).
@@ -1029,8 +1031,24 @@ impl VoxidApp {
             .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
     }
 
+    /// Clears the history of the recording row when the recording started, stopped, or changed
+    /// its file since the last tick, and returns whether a history was removed (root ADR 0237).
+    fn sync_recording_waveform_source(&mut self) -> bool {
+        let status = &self.state.audio_status;
+        let current = status
+            .recording_active
+            .then_some(&status.recording_output_path);
+        if self.recording_waveform_source.as_ref() == current {
+            return false;
+        }
+        self.recording_waveform_source = current.cloned();
+        self.state.histories.remove(&RECORDING_CHANNEL_ID).is_some()
+    }
+
     pub fn tick_waveform(&mut self) -> bool {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
+        let mut updated = self.sync_recording_waveform_source();
+        let recording = self.recording_waveform_source.is_some();
         let waveforms_visible = self.state.center_pane_mode.is_waveform_visible();
         let mut got_real = false;
         if let Some(bridge) = &mut self.bridge {
@@ -1044,7 +1062,9 @@ impl VoxidApp {
         let frozen = self.state.frozen;
         while let Some(bucket) = self.consumer.pop() {
             drained_any = true;
-            if !frozen {
+            let shown = recording || bucket.channel_id != RECORDING_CHANNEL_ID;
+            if shown && !frozen {
+                updated = true;
                 self.state
                     .histories
                     .entry(bucket.channel_id)
@@ -1052,8 +1072,8 @@ impl VoxidApp {
                     .push_bucket(bucket);
             }
         }
-        if drained_any {
-            return !frozen && waveforms_visible;
+        if drained_any || updated {
+            return updated && waveforms_visible;
         }
 
         if self.trial_banner.target != RuntimeTarget::BrowserDemo {

@@ -393,9 +393,11 @@ pub fn sync_config_into_shell_state(
         });
     }
 
-    state
-        .histories
-        .retain(|cid, _| state.channels.iter().any(|ch| ch.id == *cid));
+    // The recording row has no channel, so a reload must keep its history (root ADR 0237).
+    state.histories.retain(|cid, _| {
+        *cid == voxid::telemetry::RECORDING_CHANNEL_ID
+            || state.channels.iter().any(|ch| ch.id == *cid)
+    });
 
     state.selected_target = match prev_selected {
         Some(voxid::ui_state::SelectionTarget::Channel(cid)) if state.channel(cid).is_some() => {

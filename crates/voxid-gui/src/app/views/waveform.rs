@@ -1,5 +1,7 @@
 //! `views/waveform` submodule of `VoxidApp` (root ADR 0178).
 
+use voxid::telemetry::RECORDING_CHANNEL_ID;
+
 use crate::app::*;
 
 /// Formats the waveform card header `dBTP | LUFS` readout with fixed 6-char width fields (ADR 0143).
@@ -301,6 +303,17 @@ pub(crate) fn clamp_waveform_rms_height(rms_h: f32, peak_h: f32, lane_h: f32) ->
         0.0
     };
     safe_rms.min(safe_peak)
+}
+
+/// Heading of the recording row: the file name of the running recording (root ADR 0237).
+#[must_use]
+pub fn recording_row_title(output_path: Option<&str>) -> String {
+    output_path
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .map_or_else(
+            || "Recording".to_string(),
+            |name| format!("Recording: {}", name.to_string_lossy()),
+        )
 }
 
 /// Aggregated waveform column bin produced by [`decimate_waveform_buckets`].
@@ -811,16 +824,21 @@ pub fn waveform_meter_row_height_px(text_scale: f32) -> f32 {
         + line(METER_IO_LABEL_FONT_PX)
 }
 
-pub(in crate::app) fn render_vertical_stereo_meters(
-    cid: ChannelId,
-    levels: TrackMeterLevels,
-) -> impl IntoElement {
+/// Fixed-width column to the right of every waveform canvas; it aligns the time axes of the rows.
+fn meter_column() -> gpui::Div {
     div()
-        .debug_selector(move || format!("meter-box-{}", cid.0))
         .w(gpui::rems(6.75))
         .min_w(px(108.0))
         .h_full()
         .flex_shrink_0()
+}
+
+pub(in crate::app) fn render_vertical_stereo_meters(
+    cid: ChannelId,
+    levels: TrackMeterLevels,
+) -> impl IntoElement {
+    meter_column()
+        .debug_selector(move || format!("meter-box-{}", cid.0))
         .bg(rgb(BG_WINDOW))
         .border_1()
         .border_color(rgb(BORDER_SUBTLE))
@@ -1551,6 +1569,14 @@ impl VoxidApp {
         }
     }
 
+    /// Number of waveform rows sharing [`WAVEFORM_FRAME_QUAD_BUDGET`], including the recording
+    /// row (root ADR 0237).
+    #[must_use]
+    pub fn waveform_row_count(&self) -> usize {
+        self.state.visible_waveform_channels().len()
+            + usize::from(self.state.audio_status.recording_active)
+    }
+
     /// Builds the waveform scroll container (`waveform-scroll` or `waveform-scroll-split`) and its
     /// tracks; this is the content of the `WaveformTracks` region (root ADR 0222).
     pub(in crate::app) fn render_waveform_scroll(
@@ -1564,6 +1590,7 @@ impl VoxidApp {
         }
         let timebase = self.state.timebase;
         let visible_channels = self.state.visible_waveform_channels();
+        let row_count = self.waveform_row_count();
         self.waveform_scratch_buckets.borrow_mut().clear();
 
         let mut tracks = div()
@@ -1598,17 +1625,32 @@ impl VoxidApp {
                     }
                 }
             }));
+        let audio_status = &self.state.audio_status;
+        if audio_status.recording_active {
+            // The recording row follows no scope and has no mixer meter (root ADR 0237).
+            let title = recording_row_title(audio_status.recording_output_path.as_deref());
+            let history = self.state.histories.get(&RECORDING_CHANNEL_ID);
+            tracks = tracks.child(self.render_waveform_track(
+                RECORDING_CHANNEL_ID,
+                title,
+                history,
+                None,
+                timebase,
+                row_count,
+                cx,
+            ));
+        }
         match self.state.waveform_empty_state() {
             WaveformEmptyState::None => {
-                let visible_track_count = visible_channels.len();
                 for ch in visible_channels {
-                    let cid = ch.id;
-                    let history = self.state.histories.get(&cid);
+                    let history = self.state.histories.get(&ch.id);
                     tracks = tracks.child(self.render_waveform_track(
-                        ch,
+                        ch.id,
+                        ch.name.clone(),
                         history,
+                        Some(TrackMeterLevels::from_channel_and_history(ch, history)),
                         timebase,
-                        visible_track_count,
+                        row_count,
                         cx,
                     ));
                 }
@@ -1619,6 +1661,7 @@ impl VoxidApp {
                         "No audio devices configured",
                         "Add an input source or output target to monitor live 2D waveforms.",
                     )
+                    .debug_selector(|| "waveform-empty-card".to_string())
                     .child(self.render_io_picker_buttons("wf-empty", cx)),
                 );
             }
@@ -1628,6 +1671,7 @@ impl VoxidApp {
                         "No enabled channels",
                         "Enable a channel in the sidebar or switch the waveform scope to All.",
                     )
+                    .debug_selector(|| "waveform-empty-card".to_string())
                     .child(
                         pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -1645,6 +1689,7 @@ impl VoxidApp {
                         "No channel selected",
                         "Select a channel in the sidebar or switch the waveform scope to All.",
                     )
+                    .debug_selector(|| "waveform-empty-card".to_string())
                     .child(
                         pill_button("wf-selected-show-all", "Show All Channels", false).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -1682,10 +1727,15 @@ impl VoxidApp {
         }
     }
 
+    /// Renders one waveform row; `meter_levels` is `None` for the recording row, which leaves
+    /// the meter column empty (root ADR 0237).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn render_waveform_track(
         &self,
-        ch: &ChannelMixerState,
+        cid: ChannelId,
+        title: String,
         history: Option<&TrackWaveformHistory>,
+        meter_levels: Option<TrackMeterLevels>,
         timebase: Timebase,
         visible_tracks: usize,
         cx: &mut Context<Self>,
@@ -1697,10 +1747,8 @@ impl VoxidApp {
                 .saturating_add(1),
         );
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
-        let cid = ch.id;
         let waveform_zoom = self.waveform_zoom;
         let waveform_time_zoom = self.waveform_time_zoom;
-        let meter_levels = TrackMeterLevels::from_channel_and_history(ch, history);
         let (true_peak, lufs, clip_latched, bucket_range) = match history {
             Some(h) => {
                 let count = effective_waveform_bucket_count(timebase, waveform_time_zoom);
@@ -1727,12 +1775,7 @@ impl VoxidApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(ch.name.clone()),
-                    )
+                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(title))
                     .child(
                         div()
                             .flex()
@@ -1818,7 +1861,12 @@ impl VoxidApp {
                                 .size_full(),
                             ),
                     )
-                    .child(render_vertical_stereo_meters(cid, meter_levels)),
+                    .child(match meter_levels {
+                        Some(levels) => {
+                            render_vertical_stereo_meters(cid, levels).into_any_element()
+                        }
+                        None => meter_column().into_any_element(),
+                    }),
             )
     }
 
