@@ -1,6 +1,6 @@
 # ADR 0233: 録音中の WAV ヘッダーの定期更新と、長さが壊れた録音の修復コマンド
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
