@@ -1,6 +1,6 @@
 # ADR 0215: BGM トラックの右クリックメニューおよびキーボード操作による削除
 
-Status: accepted
+Status: superseded [{"part":"BGM トラックの削除を入力の削除（StateAction::RemoveInput）として行うこと（実装すること / 1.、2.、I1 の active_track_id の部分、I2、A1、A2）","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"}]
 
 ## 文脈
 

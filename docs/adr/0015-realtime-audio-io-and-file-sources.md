@@ -1,6 +1,6 @@
 # ADR 0015: リアルタイム音声入出力ランタイムとファイル音源入力（ループおよびワンショット）
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 2.（LoopAudio と OneShotAudio の入力の種別）、3. と 4. のファイルスロットと TriggerOneShot / SetLoopPlaying、CLI の devices add --kind loop_audio / one_shot_audio と devices trigger / stop / play、I4〜I6、A2","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"}]
 
 ## 文脈
 

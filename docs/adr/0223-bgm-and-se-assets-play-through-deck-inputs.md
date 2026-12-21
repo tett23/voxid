@@ -1,6 +1,6 @@
 # ADR 0223: BGM と SE のアセットを入力にせず、デッキに対応する入力から流す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
