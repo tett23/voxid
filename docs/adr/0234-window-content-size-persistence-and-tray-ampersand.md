@@ -1,6 +1,6 @@
 # ADR 0234: ウィンドウの大きさを中身の大きさで保存し、トレイメニューの `&` を表示する
 
-Status: accepted-pending {"depends":["docs/adr/0031-desktop-window-bounds-persistence-and-multidisplay-restore.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
+Status: accepted {"depends":["docs/adr/0031-desktop-window-bounds-persistence-and-multidisplay-restore.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
 
 ## 文脈
 
