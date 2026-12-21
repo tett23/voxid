@@ -47,8 +47,9 @@ fn adr0233_repair_help_matches_the_adr() {
         .output()
         .unwrap();
     assert!(out.status.success());
+    // clap prints the file name of the executable, which is `voxid.exe` on Windows.
     assert_eq!(
-        stdout(&out),
+        stdout(&out).replace("voxid.exe", "voxid"),
         "Recover the length of recordings left unfinished by a crash
 
 Usage: voxid record repair [OPTIONS] <FILE>...
