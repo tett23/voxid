@@ -273,3 +273,101 @@ pub fn build_quit_confirmation_plan(
         stop_and_quit_label: "Stop All & Quit",
     })
 }
+
+/// Pure display plan for the restart-GUI-while-recording confirmation (root ADR 0227).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuiRestartConfirmationPlan {
+    pub reasons: Vec<QuitGuardReason>,
+    pub title: String,
+    pub message: String,
+    pub cancel_label: &'static str,
+    pub proceed_label: &'static str,
+}
+
+/// Builds a [`GuiRestartConfirmationPlan`] when one or more guards are active (root ADR 0227).
+///
+/// Returns `None` when `reasons` is empty.
+#[must_use]
+pub fn build_gui_restart_confirmation_plan(
+    reasons: Vec<QuitGuardReason>,
+) -> Option<GuiRestartConfirmationPlan> {
+    if reasons.is_empty() {
+        return None;
+    }
+    let (title, message) = match reasons.as_slice() {
+        [QuitGuardReason::RecordingActive { elapsed_ms }] => (
+            "Restart GUI While Recording?".to_string(),
+            format!(
+                "Recording is currently active ({}). The daemon keeps recording while the GUI restarts.",
+                format_elapsed_mm_ss(*elapsed_ms)
+            ),
+        ),
+        _ => (
+            "Restart GUI?".to_string(),
+            "An active background task is still running. The daemon keeps running while the GUI restarts."
+                .to_string(),
+        ),
+    };
+    Some(GuiRestartConfirmationPlan {
+        reasons,
+        title,
+        message,
+        cancel_label: "Cancel",
+        proceed_label: "Restart GUI",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_adr0227_i15_empty_reasons_yield_no_plan() {
+        assert_eq!(build_gui_restart_confirmation_plan(Vec::new()), None);
+    }
+
+    #[test]
+    fn root_adr0227_i15_recording_plan_has_title_elapsed_and_two_buttons() {
+        let plan = build_gui_restart_confirmation_plan(vec![QuitGuardReason::RecordingActive {
+            elapsed_ms: 83_400,
+        }])
+        .expect("plan");
+        assert_eq!(plan.title, "Restart GUI While Recording?");
+        assert_eq!(
+            plan.message,
+            "Recording is currently active (01:23). The daemon keeps recording while the GUI restarts."
+        );
+        assert_eq!(plan.cancel_label, "Cancel");
+        assert_eq!(plan.proceed_label, "Restart GUI");
+        assert_eq!(
+            plan.reasons,
+            vec![QuitGuardReason::RecordingActive { elapsed_ms: 83_400 }]
+        );
+    }
+
+    #[test]
+    fn root_adr0227_i15_zero_elapsed_formats_as_00_00() {
+        let plan = build_gui_restart_confirmation_plan(vec![QuitGuardReason::RecordingActive {
+            elapsed_ms: 0,
+        }])
+        .expect("plan");
+        assert!(plan.message.contains("(00:00)"), "{}", plan.message);
+    }
+
+    #[test]
+    fn root_adr0227_i15_multiple_reasons_use_generic_text() {
+        let reasons = vec![
+            QuitGuardReason::RecordingActive { elapsed_ms: 1_000 },
+            QuitGuardReason::RecordingActive { elapsed_ms: 2_000 },
+        ];
+        let plan = build_gui_restart_confirmation_plan(reasons.clone()).expect("plan");
+        assert_eq!(plan.title, "Restart GUI?");
+        assert_eq!(
+            plan.message,
+            "An active background task is still running. The daemon keeps running while the GUI restarts."
+        );
+        assert_eq!(plan.cancel_label, "Cancel");
+        assert_eq!(plan.proceed_label, "Restart GUI");
+        assert_eq!(plan.reasons, reasons);
+    }
+}

@@ -134,6 +134,7 @@ impl VoxidApp {
 
     /// Shared daemon restart path used by both `TrayAction::RestartDaemon` and the diagnosis modal (ADR 0174, ADR 0192, root ADR 0220).
     pub(crate) fn request_daemon_restart(&mut self) -> crate::tray::TrayDispatchOutcome {
+        let _ = self.cancel_gui_restart();
         let (recording_active, recording_elapsed_ms) = match &self.bridge {
             Some(bridge) => {
                 if !bridge.daemon_lifecycle_state().can_restart(bridge.mode()) {

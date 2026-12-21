@@ -595,6 +595,66 @@ impl VoxidApp {
         )
     }
 
+    pub(in crate::app) fn render_gui_restart_confirmation_modal(
+        &self,
+        plan: crate::quit_guard::GuiRestartConfirmationPlan,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (vp_w, vp_h) = self.last_viewport_size.get();
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "gui-restart-confirm-backdrop",
+                card_id: "gui-restart-confirm-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            plan.title,
+        )
+        .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.gui_restart_confirmation)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.gui_restart_confirmation.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
+        .body(plan.message)
+        .action(
+            pill_button("gui-restart-confirm-cancel-btn", plan.cancel_label, false).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let _ = this.cancel_gui_restart();
+                    cx.notify();
+                }),
+            ),
+        )
+        .action(
+            pill_button("gui-restart-confirm-proceed-btn", plan.proceed_label, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let mut launcher = crate::gui_restart::OsGuiRestartLauncher;
+                        if this.confirm_gui_restart(&mut launcher) {
+                            cx.quit();
+                            return;
+                        }
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        let _ = this.cancel_gui_restart();
+                    }
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+
     pub(in crate::app) fn render_quit_confirmation_modal(
         &self,
         confirm: QuitConfirmationState,

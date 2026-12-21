@@ -13,6 +13,9 @@ impl VoxidApp {
         if self.restart_confirmation.is_some() {
             return OverlayKind::RestartConfirmation;
         }
+        if self.gui_restart_confirmation.is_some() {
+            return OverlayKind::GuiRestartConfirmation;
+        }
         if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
             && self.state.consent_prompt.is_some()
         {
@@ -86,6 +89,10 @@ impl VoxidApp {
                 .quit_confirmation
                 .clone()
                 .map_or(OverlayState::None, OverlayState::QuitConfirmation),
+            OverlayKind::GuiRestartConfirmation => self
+                .gui_restart_confirmation
+                .clone()
+                .map_or(OverlayState::None, OverlayState::GuiRestartConfirmation),
         }
     }
 
@@ -361,6 +368,9 @@ impl VoxidApp {
             if keep != OverlayKind::QuitConfirmation {
                 self.quit_confirmation = None;
             }
+            if keep != OverlayKind::GuiRestartConfirmation {
+                self.gui_restart_confirmation = None;
+            }
         }
         if keep != OverlayKind::None {
             self.close_all_context_menus();
@@ -390,6 +400,9 @@ impl VoxidApp {
             }
             OverlayState::QuitConfirmation(state) => {
                 self.quit_confirmation = Some(state.clone());
+            }
+            OverlayState::GuiRestartConfirmation(plan) => {
+                self.gui_restart_confirmation = Some(plan.clone());
             }
             OverlayState::Consent(prompt) => {
                 self.state.consent_prompt = Some(prompt.clone());
@@ -458,6 +471,9 @@ impl VoxidApp {
         }
         if self.restart_confirmation.take().is_some() {
             self.ui.close_overlay();
+            return EscapeOutcome::ClosedConfirmation;
+        }
+        if self.cancel_gui_restart() {
             return EscapeOutcome::ClosedConfirmation;
         }
         // 2. Context menus (all 5 including ConfigProfileMenu) and device pickers.
@@ -530,7 +546,8 @@ impl VoxidApp {
             }
             OverlayKind::None
             | OverlayKind::RestartConfirmation
-            | OverlayKind::QuitConfirmation => EscapeOutcome::None,
+            | OverlayKind::QuitConfirmation
+            | OverlayKind::GuiRestartConfirmation => EscapeOutcome::None,
         }
     }
 

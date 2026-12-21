@@ -6,7 +6,7 @@ use voxid::ui_state::{ChannelId, ConsentPromptState};
 
 use super::{AssetTextField, PickerKind, SettingsTab};
 use crate::chain_ui::{ChainExportDialogState, ChainImportDialogState, ChainImportPreviewState};
-use crate::quit_guard::QuitConfirmationState;
+use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
 use crate::tray::RestartConfirmationState;
 
 /// Centralized focus handles, explicit ring, and nested restore stack for all modals (root ADR 0200).
@@ -24,6 +24,7 @@ pub struct ModalFocusHandles {
     pub onboarding_wizard: gpui::FocusHandle,
     pub restart_confirmation: gpui::FocusHandle,
     pub quit_confirmation: gpui::FocusHandle,
+    pub gui_restart_confirmation: gpui::FocusHandle,
     pub active_focus_ring: Vec<gpui::FocusHandle>,
     pub last_active_overlay: OverlayKind,
     pub focus_restore_stack: Vec<gpui::FocusHandle>,
@@ -47,6 +48,7 @@ impl ModalFocusHandles {
             onboarding_wizard: cx.focus_handle(),
             restart_confirmation: cx.focus_handle(),
             quit_confirmation: cx.focus_handle(),
+            gui_restart_confirmation: cx.focus_handle(),
             active_focus_ring: Vec::new(),
             last_active_overlay: OverlayKind::None,
             focus_restore_stack: Vec::new(),
@@ -71,6 +73,7 @@ impl ModalFocusHandles {
             OverlayKind::OnboardingWizard => Some(&self.onboarding_wizard),
             OverlayKind::RestartConfirmation => Some(&self.restart_confirmation),
             OverlayKind::QuitConfirmation => Some(&self.quit_confirmation),
+            OverlayKind::GuiRestartConfirmation => Some(&self.gui_restart_confirmation),
         }
     }
 }
@@ -142,14 +145,20 @@ pub enum OverlayKind {
     OnboardingWizard,
     RestartConfirmation,
     QuitConfirmation,
+    /// Restart-GUI-while-recording confirmation (root ADR 0227).
+    GuiRestartConfirmation,
 }
 
 impl OverlayKind {
     /// Returns `true` when this overlay is a high-priority confirmation modal that blocks
-    /// opening other menus or non-confirmation overlays (root ADR 0178, ADR 0174, ADR 0175).
+    /// opening other menus or non-confirmation overlays (root ADR 0178, ADR 0174, ADR 0175,
+    /// root ADR 0227).
     #[must_use]
     pub const fn is_high_priority_confirmation(self) -> bool {
-        matches!(self, Self::RestartConfirmation | Self::QuitConfirmation)
+        matches!(
+            self,
+            Self::RestartConfirmation | Self::QuitConfirmation | Self::GuiRestartConfirmation
+        )
     }
 
     /// Returns `true` when this overlay represents any confirmation dialog.
@@ -157,7 +166,10 @@ impl OverlayKind {
     pub const fn is_confirmation(self) -> bool {
         matches!(
             self,
-            Self::Consent | Self::RestartConfirmation | Self::QuitConfirmation
+            Self::Consent
+                | Self::RestartConfirmation
+                | Self::QuitConfirmation
+                | Self::GuiRestartConfirmation
         )
     }
 }
@@ -213,6 +225,7 @@ pub enum OverlayState {
     OnboardingWizard(OnboardingWizardState),
     RestartConfirmation(RestartConfirmationState),
     QuitConfirmation(QuitConfirmationState),
+    GuiRestartConfirmation(GuiRestartConfirmationPlan),
 }
 
 impl OverlayState {
@@ -233,6 +246,7 @@ impl OverlayState {
             Self::OnboardingWizard(_) => OverlayKind::OnboardingWizard,
             Self::RestartConfirmation(_) => OverlayKind::RestartConfirmation,
             Self::QuitConfirmation(_) => OverlayKind::QuitConfirmation,
+            Self::GuiRestartConfirmation(_) => OverlayKind::GuiRestartConfirmation,
         }
     }
 

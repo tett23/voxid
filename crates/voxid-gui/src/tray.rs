@@ -12,6 +12,7 @@ pub const TRAY_MENU_ID_TOGGLE_WINDOW: &str = "toggle_window";
 pub const TRAY_MENU_ID_TOGGLE_OS_MUTE: &str = "toggle_os_mute";
 pub const TRAY_MENU_ID_RESTART_DAEMON: &str = "restart_daemon";
 pub const TRAY_MENU_ID_OPEN_LOGS: &str = "open_logs";
+pub const TRAY_MENU_ID_RESTART_GUI: &str = "restart_gui";
 pub const TRAY_MENU_ID_QUIT_GUI: &str = "quit_gui";
 pub const TRAY_MENU_ID_STOP_ENGINE_AND_QUIT: &str = "stop_engine_and_quit";
 
@@ -22,6 +23,7 @@ pub const TRAY_LABEL_OS_MUTE: &str = "OS Mute";
 pub const TRAY_LABEL_RESTART_DAEMON: &str = "Restart Daemon";
 pub const TRAY_LABEL_RESTARTING_DAEMON: &str = "Restarting Daemon...";
 pub const TRAY_LABEL_OPEN_LOGS: &str = "Open Logs";
+pub const TRAY_LABEL_RESTART_GUI: &str = "Restart GUI";
 pub const TRAY_LABEL_QUIT_GUI: &str = "Quit GUI";
 pub const TRAY_LABEL_STOP_ENGINE_AND_QUIT: &str = "Stop Engine & Quit";
 
@@ -228,6 +230,8 @@ pub enum TrayAction {
     ToggleOsMute,
     RestartDaemon,
     OpenLogs,
+    /// Replaces the GUI process while keeping the resident daemon (root ADR 0227).
+    RestartGui,
     QuitGuiKeepDaemon,
     StopEngineAndQuit,
 }
@@ -243,6 +247,10 @@ pub enum TrayDispatchOutcome {
     ShowQuitConfirmation,
     QuitGuiKeepDaemon,
     StopEngineAndQuit,
+    /// Launch the replacement GUI process and quit this one (root ADR 0227).
+    RestartGui,
+    /// Show the window holding the restart-GUI-while-recording confirmation (root ADR 0227).
+    ShowGuiRestartConfirmation,
 }
 
 /// Restart-specific confirmation prompt state, decoupled from ADR 0175's quit dialog.
@@ -263,6 +271,8 @@ pub struct TrayMenuSnapshot {
     pub restart_daemon_enabled: bool,
     pub open_logs_enabled: bool,
     pub quit_gui_enabled: bool,
+    /// Whether `Restart GUI` is selectable (root ADR 0227, `I1`).
+    pub restart_gui_enabled: bool,
 }
 
 /// Abstract OS tray backend so bidirectional sync can be tested without an OS tray (ADR 0164).
@@ -294,6 +304,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
         && inputs.runtime_mode == RuntimeMode::AttachedClient
         && !is_restarting
         && !inputs.tray_resident;
+    let restart_gui_enabled = inputs.runtime_mode == RuntimeMode::AttachedClient && !is_restarting;
 
     TrayMenuSnapshot {
         icon_state,
@@ -306,6 +317,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
         restart_daemon_enabled,
         open_logs_enabled,
         quit_gui_enabled,
+        restart_gui_enabled,
     }
 }
 
@@ -429,6 +441,7 @@ pub fn map_menu_id_to_action(id: &str) -> Option<TrayAction> {
         TRAY_MENU_ID_TOGGLE_OS_MUTE => Some(TrayAction::ToggleOsMute),
         TRAY_MENU_ID_RESTART_DAEMON => Some(TrayAction::RestartDaemon),
         TRAY_MENU_ID_OPEN_LOGS => Some(TrayAction::OpenLogs),
+        TRAY_MENU_ID_RESTART_GUI => Some(TrayAction::RestartGui),
         TRAY_MENU_ID_QUIT_GUI => Some(TrayAction::QuitGuiKeepDaemon),
         TRAY_MENU_ID_STOP_ENGINE_AND_QUIT => Some(TrayAction::StopEngineAndQuit),
         _ => None,
@@ -750,5 +763,139 @@ fn blit_rgba(
             let d_idx = ((oy + y) as usize * canvas_w as usize + (ox + x) as usize) * 4;
             canvas[d_idx..d_idx + 4].copy_from_slice(&src[s_idx..s_idx + 4]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(
+        runtime_mode: RuntimeMode,
+        daemon_lifecycle: &DaemonLifecycleState,
+        daemon_connected: bool,
+        tray_resident: bool,
+    ) -> TrayStatusInputs<'_> {
+        TrayStatusInputs {
+            daemon_connected,
+            daemon_lifecycle,
+            degraded: false,
+            master_bypass: false,
+            os_muted: false,
+            window_visible: !tray_resident,
+            tray_resident,
+            runtime_mode,
+            status: None,
+            cpu_usage_pct: None,
+        }
+    }
+
+    fn restart_gui_enabled(
+        runtime_mode: RuntimeMode,
+        lifecycle: &DaemonLifecycleState,
+        connected: bool,
+        tray_resident: bool,
+    ) -> bool {
+        build_tray_menu_snapshot(inputs(runtime_mode, lifecycle, connected, tray_resident))
+            .restart_gui_enabled
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_enabled_when_attached_and_running() {
+        let running = DaemonLifecycleState::Running { pid: Some(42) };
+        assert!(restart_gui_enabled(
+            RuntimeMode::AttachedClient,
+            &running,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_enabled_when_disconnected() {
+        let disconnected = DaemonLifecycleState::Disconnected;
+        assert!(restart_gui_enabled(
+            RuntimeMode::AttachedClient,
+            &disconnected,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_disabled_while_restarting() {
+        let restarting = DaemonLifecycleState::Restarting;
+        assert!(!restart_gui_enabled(
+            RuntimeMode::AttachedClient,
+            &restarting,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_enabled_when_tray_resident() {
+        let running = DaemonLifecycleState::Running { pid: None };
+        assert!(restart_gui_enabled(
+            RuntimeMode::AttachedClient,
+            &running,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_disabled_in_wasm_in_process() {
+        let embedded = DaemonLifecycleState::Embedded;
+        assert!(!restart_gui_enabled(
+            RuntimeMode::WasmInProcess,
+            &embedded,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn root_adr0227_i1_restart_gui_enabled_matches_formula_for_all_inputs() {
+        let lifecycles = [
+            DaemonLifecycleState::Running { pid: Some(1) },
+            DaemonLifecycleState::Stopped,
+            DaemonLifecycleState::Restarting,
+            DaemonLifecycleState::Embedded,
+            DaemonLifecycleState::Disconnected,
+            DaemonLifecycleState::Error {
+                message: "boom".to_string(),
+            },
+        ];
+        let modes = [
+            RuntimeMode::HeadlessDaemon,
+            RuntimeMode::AttachedClient,
+            RuntimeMode::WasmInProcess,
+        ];
+        for lifecycle in &lifecycles {
+            for mode in modes {
+                for connected in [false, true] {
+                    for resident in [false, true] {
+                        let expected = mode == RuntimeMode::AttachedClient
+                            && !matches!(lifecycle, DaemonLifecycleState::Restarting);
+                        assert_eq!(
+                            restart_gui_enabled(mode, lifecycle, connected, resident),
+                            expected,
+                            "{mode:?} {lifecycle:?} connected={connected} resident={resident}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn root_adr0227_i2_restart_gui_menu_id_maps_to_action() {
+        assert_eq!(
+            map_menu_id_to_action(TRAY_MENU_ID_RESTART_GUI),
+            Some(TrayAction::RestartGui)
+        );
+        assert_eq!(TRAY_MENU_ID_RESTART_GUI, "restart_gui");
+        assert_eq!(TRAY_LABEL_RESTART_GUI, "Restart GUI");
     }
 }

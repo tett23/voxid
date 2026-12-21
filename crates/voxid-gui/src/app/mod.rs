@@ -529,6 +529,8 @@ pub struct VoxidApp {
     last_hidden_status_poll_ms: Option<u64>,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
+    /// Open restart-GUI-while-recording confirmation (root ADR 0227).
+    pub gui_restart_confirmation: Option<crate::quit_guard::GuiRestartConfirmationPlan>,
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
@@ -1035,6 +1037,11 @@ impl Render for VoxidApp {
             OverlayKind::QuitConfirmation => {
                 if let Some(confirm) = self.quit_confirmation.clone() {
                     root = root.child(self.render_quit_confirmation_modal(confirm, cx));
+                }
+            }
+            OverlayKind::GuiRestartConfirmation => {
+                if let Some(plan) = self.gui_restart_confirmation.clone() {
+                    root = root.child(self.render_gui_restart_confirmation_modal(plan, cx));
                 }
             }
         }
@@ -1666,6 +1673,7 @@ impl VoxidApp {
             last_hidden_status_poll_ms: None,
             restart_confirmation: None,
             quit_confirmation: None,
+            gui_restart_confirmation: None,
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             group_sync_conflict_modal: None,

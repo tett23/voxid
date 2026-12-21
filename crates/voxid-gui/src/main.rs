@@ -126,6 +126,24 @@ where
     }))
 }
 
+/// Waits for the GUI this process replaces to exit before reading the config,
+/// connecting to the daemon, or showing the tray icon (root ADR 0227 section 6).
+#[cfg(not(target_family = "wasm"))]
+fn wait_for_replaced_gui() {
+    use voxid_gui::gui_restart::{
+        GUI_RESTART_WAIT_PID_ENV, GUI_RESTART_WAIT_TIMEOUT_MS, parse_wait_pid, wait_for_pid_exit,
+    };
+    let Some(pid) = parse_wait_pid(std::env::var_os(GUI_RESTART_WAIT_PID_ENV).as_deref()) else {
+        return;
+    };
+    let timeout = std::time::Duration::from_millis(GUI_RESTART_WAIT_TIMEOUT_MS);
+    if !wait_for_pid_exit(pid, timeout) {
+        eprintln!(
+            "warning: previous GUI (PID {pid}) did not exit within {GUI_RESTART_WAIT_TIMEOUT_MS} ms; starting anyway"
+        );
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn parse_cli_args() -> CliOutcome {
     let env_val = std::env::var("VOXID_CONFIG").ok();
@@ -466,6 +484,7 @@ fn main() {
     use gpui_platform::application;
     use voxid_gui::app::VoxidApp;
 
+    wait_for_replaced_gui();
     let cli_args = match parse_cli_args() {
         CliOutcome::Help(text) => {
             print!("{text}");
@@ -649,8 +668,15 @@ fn start_system_tray_loop(
                     }
                     voxid_gui::tray::TrayDispatchOutcome::ShowWindowFromTray
                     | voxid_gui::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording
-                    | voxid_gui::tray::TrayDispatchOutcome::ShowQuitConfirmation => {
+                    | voxid_gui::tray::TrayDispatchOutcome::ShowQuitConfirmation
+                    | voxid_gui::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation => {
                         cx.update(voxid_gui::app::apply_tray_resident_show);
+                    }
+                    voxid_gui::tray::TrayDispatchOutcome::RestartGui => {
+                        let mut launcher = voxid_gui::gui_restart::OsGuiRestartLauncher;
+                        if app_entity.update(cx, |app, _| app.execute_gui_restart(&mut launcher)) {
+                            should_quit = true;
+                        }
                     }
                     voxid_gui::tray::TrayDispatchOutcome::QuitGuiKeepDaemon
                     | voxid_gui::tray::TrayDispatchOutcome::StopEngineAndQuit => {
@@ -670,6 +696,7 @@ fn start_system_tray_loop(
 #[cfg(all(not(target_family = "wasm"), not(feature = "native-window")))]
 fn main() {
     let _ = std::any::type_name::<voxid_gui::app::VoxidApp>();
+    wait_for_replaced_gui();
     let cli_args = match parse_cli_args() {
         CliOutcome::Help(text) => {
             print!("{text}");
