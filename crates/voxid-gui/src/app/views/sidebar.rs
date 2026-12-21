@@ -99,6 +99,9 @@ pub enum PickerKind {
     MonitorDevice,
 }
 
+/// Fixed width of the left sidebar in the three-pane layout (root ADR 0222 cached region style).
+pub(in crate::app) const SIDEBAR_WIDTH_PX: f32 = 330.0;
+
 impl VoxidApp {
     pub(in crate::app) fn render_sidebar_group_box(
         &self,
@@ -804,7 +807,7 @@ impl VoxidApp {
             );
         } else {
             shell = shell
-                .w(px(330.0))
+                .w(px(SIDEBAR_WIDTH_PX))
                 .border_r_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .child(header)

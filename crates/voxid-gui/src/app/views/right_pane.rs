@@ -48,6 +48,9 @@ pub fn resolve_active_voice_conversion_node<'a>(
         .find(|n| n.kind == GraphNodeKind::VoiceConversion)
 }
 
+/// Fixed width of the expanded right pane in the three-pane layout (root ADR 0222 cached region style).
+pub(in crate::app) const RIGHT_PANE_WIDTH_PX: f32 = 280.0;
+
 impl VoxidApp {
     pub(in crate::app) fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = plan_shell_reflow_layout(
@@ -390,7 +393,7 @@ impl VoxidApp {
             pane = pane.w_full().min_w(px(0.0));
         } else {
             pane = pane
-                .w(px(280.0))
+                .w(px(RIGHT_PANE_WIDTH_PX))
                 .flex_shrink_0()
                 .border_l_1()
                 .border_color(rgb(BORDER_SUBTLE));

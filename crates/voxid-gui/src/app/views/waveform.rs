@@ -1129,99 +1129,6 @@ impl VoxidApp {
             let waveform_time_zoom =
                 UiLayoutConfig::clamp_waveform_time_zoom(self.waveform_time_zoom);
             let frozen = self.state.frozen;
-            let visible_channels = self.state.visible_waveform_channels();
-            self.waveform_scratch_buckets.borrow_mut().clear();
-
-            let mut tracks = div()
-                .id("waveform-tracks")
-                .min_h_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                    match classify_waveform_scroll(ev.delta.pixel_delta(px(16.0)), ev.modifiers) {
-                        WaveformScrollIntent::VerticalScrollPassThrough => {}
-                        WaveformScrollIntent::HorizontalTimeZoom { delta_y } => {
-                            if let Some(new_time_zoom) =
-                                scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
-                            {
-                                this.waveform_time_zoom = new_time_zoom;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }
-                        WaveformScrollIntent::VerticalAmplitudeZoom { delta } => {
-                            if let Some(new_zoom) =
-                                scroll_waveform_zoom(this.waveform_zoom, delta, true)
-                            {
-                                this.waveform_zoom = new_zoom;
-                                this.persist_ui_layout();
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }
-                    }
-                }));
-            match self.state.waveform_empty_state() {
-                WaveformEmptyState::None => {
-                    let visible_track_count = visible_channels.len();
-                    for ch in visible_channels {
-                        let cid = ch.id;
-                        let history = self.state.histories.get(&cid);
-                        tracks = tracks.child(self.render_waveform_track(
-                            ch,
-                            history,
-                            timebase,
-                            visible_track_count,
-                            cx,
-                        ));
-                    }
-                }
-                WaveformEmptyState::NoDevicesConfigured => {
-                    tracks = tracks.child(
-                        empty_state_card(
-                            "No audio devices configured",
-                            "Add an input source or output target to monitor live 2D waveforms.",
-                        )
-                        .child(self.render_io_picker_buttons("wf-empty", cx)),
-                    );
-                }
-                WaveformEmptyState::NoEnabledChannels => {
-                    tracks = tracks.child(
-                        empty_state_card(
-                            "No enabled channels",
-                            "Enable a channel in the sidebar or switch the waveform scope to All.",
-                        )
-                        .child(
-                            pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.waveform_scope = WaveformScope::All;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                    );
-                }
-                WaveformEmptyState::NoSelectedChannel => {
-                    tracks = tracks.child(
-                        empty_state_card(
-                            "No channel selected",
-                            "Select a channel in the sidebar or switch the waveform scope to All.",
-                        )
-                        .child(
-                            pill_button("wf-selected-show-all", "Show All Channels", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.waveform_scope = WaveformScope::All;
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
-                        ),
-                    );
-                }
-            }
 
             let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
             let current_frames = self.active_buffer_preset_frames();
@@ -1342,6 +1249,11 @@ impl VoxidApp {
                         cx.notify();
                     })),
                 );
+            let tracks = if narrow || self.regions.is_none() {
+                self.render_waveform_scroll(narrow, cx)
+            } else {
+                self.cached_region(AppRegionKind::WaveformTracks)
+            };
             (Some(tracks), Some(waveform_toolbar))
         } else {
             (None, None)
@@ -1349,17 +1261,11 @@ impl VoxidApp {
 
         let body = match mode {
             CenterPaneMode::Waveform2D => {
-                let mut wf_col = div().flex().flex_col().children(waveform_toolbar).child(
-                    div()
-                        .id("waveform-scroll")
-                        .debug_selector(|| "waveform-scroll".to_string())
-                        .flex_1()
-                        .when(narrow, |el| el.min_h(px(160.0)))
-                        .when(!narrow, |el| el.min_h(px(0.0)))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.waveform_scroll_handle)
-                        .children(tracks),
-                );
+                let mut wf_col = div()
+                    .flex()
+                    .flex_col()
+                    .children(waveform_toolbar)
+                    .children(tracks);
                 if narrow {
                     wf_col = wf_col.w_full().min_h(px(160.0)).flex_shrink_0();
                 } else {
@@ -1368,7 +1274,10 @@ impl VoxidApp {
                 wf_col.into_any_element()
             }
             CenterPaneMode::NodeEditor => {
-                let mut ne_col = div().flex().flex_col().child(self.render_node_editor(cx));
+                let mut ne_col = div()
+                    .flex()
+                    .flex_col()
+                    .child(self.center_node_editor_element(narrow, cx));
                 if narrow {
                     ne_col = ne_col.w_full().min_h(px(220.0)).flex_shrink_0();
                 } else {
@@ -1390,7 +1299,7 @@ impl VoxidApp {
                     .flex_col()
                     .border_b_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .child(self.render_node_editor(cx));
+                    .child(self.center_node_editor_element(narrow, cx));
                 let top_pane = match avail_h {
                     Some(h) => top_pane.h(px(h * ratio)).flex_shrink_0(),
                     None => top_pane.flex_1(),
@@ -1417,16 +1326,7 @@ impl VoxidApp {
                             .flex()
                             .flex_col()
                             .children(waveform_toolbar)
-                            .child(
-                                div()
-                                    .id("waveform-scroll-split")
-                                    .debug_selector(|| "waveform-scroll-split".to_string())
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.waveform_scroll_handle)
-                                    .children(tracks),
-                            ),
+                            .children(tracks),
                     )
                     .into_any_element()
             }
@@ -1640,6 +1540,146 @@ impl VoxidApp {
                 ),
             ))
             .child(self.render_pane_split_menu_section(cx))
+    }
+
+    /// Node Editor body: the cached `NodeEditor` region in `ThreePane`, built inline otherwise (root ADR 0222).
+    fn center_node_editor_element(&self, narrow: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if narrow || self.regions.is_none() {
+            self.render_node_editor(cx).into_any_element()
+        } else {
+            self.cached_region(AppRegionKind::NodeEditor)
+        }
+    }
+
+    /// Builds the waveform scroll container (`waveform-scroll` or `waveform-scroll-split`) and its
+    /// tracks; this is the content of the `WaveformTracks` region (root ADR 0222).
+    pub(in crate::app) fn render_waveform_scroll(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mode = self.state.center_pane_mode;
+        if !mode.is_waveform_visible() {
+            return div().into_any_element();
+        }
+        let timebase = self.state.timebase;
+        let visible_channels = self.state.visible_waveform_channels();
+        self.waveform_scratch_buckets.borrow_mut().clear();
+
+        let mut tracks = div()
+            .id("waveform-tracks")
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                match classify_waveform_scroll(ev.delta.pixel_delta(px(16.0)), ev.modifiers) {
+                    WaveformScrollIntent::VerticalScrollPassThrough => {}
+                    WaveformScrollIntent::HorizontalTimeZoom { delta_y } => {
+                        if let Some(new_time_zoom) =
+                            scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
+                        {
+                            this.waveform_time_zoom = new_time_zoom;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
+                    WaveformScrollIntent::VerticalAmplitudeZoom { delta } => {
+                        if let Some(new_zoom) =
+                            scroll_waveform_zoom(this.waveform_zoom, delta, true)
+                        {
+                            this.waveform_zoom = new_zoom;
+                            this.persist_ui_layout();
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
+                }
+            }));
+        match self.state.waveform_empty_state() {
+            WaveformEmptyState::None => {
+                let visible_track_count = visible_channels.len();
+                for ch in visible_channels {
+                    let cid = ch.id;
+                    let history = self.state.histories.get(&cid);
+                    tracks = tracks.child(self.render_waveform_track(
+                        ch,
+                        history,
+                        timebase,
+                        visible_track_count,
+                        cx,
+                    ));
+                }
+            }
+            WaveformEmptyState::NoDevicesConfigured => {
+                tracks = tracks.child(
+                    empty_state_card(
+                        "No audio devices configured",
+                        "Add an input source or output target to monitor live 2D waveforms.",
+                    )
+                    .child(self.render_io_picker_buttons("wf-empty", cx)),
+                );
+            }
+            WaveformEmptyState::NoEnabledChannels => {
+                tracks = tracks.child(
+                    empty_state_card(
+                        "No enabled channels",
+                        "Enable a channel in the sidebar or switch the waveform scope to All.",
+                    )
+                    .child(
+                        pill_button("wf-scope-show-all", "Show All Channels", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+                );
+            }
+            WaveformEmptyState::NoSelectedChannel => {
+                tracks = tracks.child(
+                    empty_state_card(
+                        "No channel selected",
+                        "Select a channel in the sidebar or switch the waveform scope to All.",
+                    )
+                    .child(
+                        pill_button("wf-selected-show-all", "Show All Channels", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.state.waveform_scope = WaveformScope::All;
+                                this.persist_ui_layout();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+                );
+            }
+        }
+
+        if mode == CenterPaneMode::Split {
+            div()
+                .id("waveform-scroll-split")
+                .debug_selector(|| "waveform-scroll-split".to_string())
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .track_scroll(&self.waveform_scroll_handle)
+                .child(tracks)
+                .into_any_element()
+        } else {
+            div()
+                .id("waveform-scroll")
+                .debug_selector(|| "waveform-scroll".to_string())
+                .flex_1()
+                .when(narrow, |el| el.min_h(px(160.0)))
+                .when(!narrow, |el| el.min_h(px(0.0)))
+                .overflow_y_scroll()
+                .track_scroll(&self.waveform_scroll_handle)
+                .child(tracks)
+                .into_any_element()
+        }
     }
 
     pub(in crate::app) fn render_waveform_track(

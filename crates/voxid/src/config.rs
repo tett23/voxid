@@ -1091,6 +1091,40 @@ pub struct UiLayoutConfig {
         deserialize_with = "deserialize_ui_text_scale_or_default"
     )]
     pub ui_text_scale: f32,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub waveform_refresh_rate: WaveformRefreshRate,
+}
+
+/// Waveform redraw rate selectable for low-overhead use alongside OBS (root ADR 0222).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveformRefreshRate {
+    #[default]
+    Fps30,
+    Fps15,
+    Fps10,
+}
+
+impl WaveformRefreshRate {
+    /// Number of 33 ms UI ticks between waveform frames: 1, 2, or 3.
+    #[must_use]
+    pub const fn ticks_per_frame(self) -> u32 {
+        match self {
+            Self::Fps30 => 1,
+            Self::Fps15 => 2,
+            Self::Fps10 => 3,
+        }
+    }
+
+    /// Nominal frames per second shown in Settings: 30, 15, or 10.
+    #[must_use]
+    pub const fn nominal_fps(self) -> u32 {
+        match self {
+            Self::Fps30 => 30,
+            Self::Fps15 => 15,
+            Self::Fps10 => 10,
+        }
+    }
 }
 
 impl Default for UiLayoutConfig {
@@ -1114,6 +1148,7 @@ impl Default for UiLayoutConfig {
             waveform_zoom: WAVEFORM_ZOOM_DEFAULT,
             waveform_time_zoom: WAVEFORM_TIME_ZOOM_DEFAULT,
             ui_text_scale: UI_TEXT_SCALE_DEFAULT,
+            waveform_refresh_rate: WaveformRefreshRate::default(),
         }
     }
 }
@@ -1229,6 +1264,7 @@ impl UiLayoutConfig {
             waveform_zoom: Self::clamp_waveform_zoom(self.waveform_zoom),
             waveform_time_zoom: Self::clamp_waveform_time_zoom(self.waveform_time_zoom),
             ui_text_scale: Self::clamp_ui_text_scale(self.ui_text_scale),
+            waveform_refresh_rate: self.waveform_refresh_rate,
         }
     }
 }

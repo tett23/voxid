@@ -1613,7 +1613,8 @@ fn adr0181_i6_a5_cpu_tenths_change_detection() {
     assert_eq!(cpu_pct_tenths(Some(250.0)), Some(1000));
 
     let app_rs = include_str!("mod.rs");
-    let tick_ui_body = adr0181_extract_fn_body(app_rs, "pub fn tick_ui(");
+    // root ADR 0222 moved the tick body into `tick_ui_outcome`; `tick_ui` only wraps it.
+    let tick_ui_body = adr0181_extract_fn_body(app_rs, "pub fn tick_ui_outcome(");
     assert!(
         !tick_ui_body.contains("format!"),
         "tick_ui must not allocate via format! for CPU dirty checking"
@@ -1738,5 +1739,540 @@ fn adr0186_i5_a4_folder_picker_uses_trusted_absolute_paths() {
         "app.rs must not invoke bare zenity"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// root ADR 0222: waveform redraw isolation and adjustable waveform refresh rate
+// ---------------------------------------------------------------------------
+
+fn adr0222_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0222-{label}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn adr0222_bucket(
+    channel_id: voxid::ui_state::ChannelId,
+    seq: u64,
+) -> voxid::ui_state::WaveformBucket {
+    voxid::ui_state::WaveformBucket {
+        channel_id,
+        seq,
+        peak_l_linear: 0.4,
+        peak_r_linear: 0.35,
+        rms_l_linear: 0.25,
+        rms_r_linear: 0.2,
+        true_peak_dbtp: -8.0,
+        lufs_momentary: -12.0,
+        clipped: false,
+    }
+}
+
+/// Per-region `AppRegion::render` counts in `[Sidebar, NodeEditor, RightPane, BottomDeck, WaveformTracks]` order.
+fn adr0222_region_render_counts(app: &super::VoxidApp, cx: &gpui::App) -> [usize; 5] {
+    let regions = app
+        .regions
+        .as_ref()
+        .expect("regions must be created by the first render");
+    [
+        &regions.sidebar,
+        &regions.node_editor,
+        &regions.right_pane,
+        &regions.bottom_deck,
+        &regions.waveform_tracks,
+    ]
+    .map(|region| region.read(cx).render_count_for_test.get())
+}
+
+fn adr0222_reset_counts(app: &super::VoxidApp, cx: &gpui::App) {
+    let regions = app
+        .regions
+        .as_ref()
+        .expect("regions must be created by the first render");
+    for region in [
+        &regions.sidebar,
+        &regions.node_editor,
+        &regions.right_pane,
+        &regions.bottom_deck,
+        &regions.waveform_tracks,
+    ] {
+        region.read(cx).render_count_for_test.set(0);
+    }
+    app.channel_row_build_count_for_test.set(0);
+    app.node_editor_build_count_for_test.set(0);
+    app.waveform_track_build_count_for_test.set(0);
+}
+
+/// Opens a 1360x860 (`ThreePane`) window in `mode` and returns `(other_region_renders, waveform_region_renders)`
+/// after applying a waveform-only tick outcome (root ADR 0222 I1).
+fn adr0222_waveform_only_frame(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    mode: voxid::ui_state::CenterPaneMode,
+    with_channel: bool,
+) -> (usize, usize) {
+    use gpui::{VisualTestContext, px, size};
+    use voxid::config::{InputDevice, VoxidConfig};
+    use voxid::fs::save_config;
+
+    let dir = adr0222_temp_dir(label);
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    let mut cfg = VoxidConfig::default();
+    if with_channel {
+        cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    }
+    cfg.ui_layout.center_pane_mode = mode;
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    // Settle layout fed back from bounds trackers (e.g. the Split body height) with one full redraw.
+    window
+        .update(&mut vcx, |_app, _window, cx| cx.notify())
+        .unwrap();
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.state.center_pane_mode, mode);
+            adr0222_reset_counts(app, cx);
+            app.apply_tick_outcome(
+                super::UiTickOutcome {
+                    app_dirty: false,
+                    waveform_dirty: true,
+                },
+                cx,
+            );
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let counts = window
+        .update(&mut vcx, |app, _window, cx| {
+            let regions = adr0222_region_render_counts(app, cx);
+            let others = regions[..4].iter().sum::<usize>()
+                + app.channel_row_build_count_for_test.get()
+                + app.node_editor_build_count_for_test.get();
+            (others, regions[4])
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            if let Some(bridge) = app.bridge_mut() {
+                bridge.shutdown().expect("bridge shutdown");
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    counts
+}
+
+#[gpui::test]
+fn adr0222_i1_a1_waveform_tick_skips_other_regions(cx: &mut gpui::TestAppContext) {
+    use voxid::ui_state::CenterPaneMode;
+
+    let (split_others, split_waveform) =
+        adr0222_waveform_only_frame(cx, "i1-split", CenterPaneMode::Split, true);
+    let (wf_others, wf_waveform) =
+        adr0222_waveform_only_frame(cx, "i1-waveform", CenterPaneMode::Waveform2D, false);
+    let total_others = split_others + wf_others;
+    println!("ADR0222_OTHER_REGION_RENDERS={total_others}");
+    assert_eq!(split_others, 0, "Split: other regions must not rebuild");
+    assert_eq!(split_waveform, 1, "Split: WaveformTracks must rebuild once");
+    assert_eq!(wf_others, 0, "Waveform2D: other regions must not rebuild");
+    assert_eq!(
+        wf_waveform, 1,
+        "Waveform2D: WaveformTracks must rebuild once"
+    );
+}
+
+#[gpui::test]
+fn adr0222_i2_a1_app_notify_redraws_all_regions(cx: &mut gpui::TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use voxid::config::{InputDevice, VoxidConfig};
+    use voxid::fs::save_config;
+    use voxid::ui_state::CenterPaneMode;
+
+    let dir = adr0222_temp_dir("i2");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    cfg.ui_layout.center_pane_mode = CenterPaneMode::Split;
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, window, cx| {
+            assert_eq!(
+                super::plan_shell_reflow_layout(
+                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().height)
+                )
+                .mode,
+                super::ReflowMode::ThreePane
+            );
+            assert_eq!(app.state.center_pane_mode, CenterPaneMode::Split);
+            adr0222_reset_counts(app, cx);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(adr0222_region_render_counts(app, cx), [1, 1, 1, 1, 1]);
+            if let Some(bridge) = app.bridge_mut() {
+                bridge.shutdown().expect("bridge shutdown");
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0222_i3_tick_ui_matches_outcome(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::config::{InputDevice, VoxidConfig};
+    use voxid::fs::save_config;
+    use voxid::ui_state::{CenterPaneMode, ChannelId};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Scenario {
+        Idle,
+        Fresh,
+        Frozen,
+    }
+
+    let prepare = |this: &mut super::VoxidApp, scenario: Scenario| {
+        this.detach_bridge_for_test();
+        this.state.center_pane_mode = CenterPaneMode::Waveform2D;
+        this.set_now_ms_override_for_test(Some(0));
+        // Baseline tick drains startup state; the CPU sampler records its baseline at t=0.
+        let _ = this.tick_ui();
+        match scenario {
+            Scenario::Idle => {}
+            Scenario::Fresh => {
+                assert!(this.push_waveform_bucket_for_test(adr0222_bucket(ChannelId(0), 1)));
+            }
+            Scenario::Frozen => {
+                this.state.set_frozen(true);
+                assert!(this.push_waveform_bucket_for_test(adr0222_bucket(ChannelId(0), 1)));
+            }
+        }
+    };
+
+    for scenario in [Scenario::Idle, Scenario::Fresh, Scenario::Frozen] {
+        let dir = adr0222_temp_dir("i3");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+        let path_a = dir.join("a").join("config.toml");
+        let path_b = dir.join("b").join("config.toml");
+        std::fs::create_dir_all(path_a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(path_b.parent().unwrap()).unwrap();
+        save_config(&path_a, &cfg).unwrap();
+        save_config(&path_b, &cfg).unwrap();
+        let rt_a = dir.join("run-a");
+        let rt_b = dir.join("run-b");
+
+        let app_a = cx
+            .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, path_a, rt_a));
+        let app_b = cx
+            .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, path_b, rt_b));
+        let legacy = app_a.update(cx, |this, _cx| {
+            prepare(this, scenario);
+            this.tick_ui()
+        });
+        let outcome = app_b.update(cx, |this, _cx| {
+            prepare(this, scenario);
+            this.tick_ui_outcome()
+        });
+        assert_eq!(
+            legacy,
+            outcome.app_dirty || outcome.waveform_dirty,
+            "{scenario:?}: tick_ui() must equal app_dirty || waveform_dirty ({outcome:?})"
+        );
+        if matches!(scenario, Scenario::Fresh) {
+            assert!(
+                outcome.waveform_dirty,
+                "{scenario:?}: new bucket must mark waveform dirty"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn adr0222_i4_i5_a2_waveform_frame_gate_table() {
+    use super::WaveformFrameGate;
+    use voxid::config::WaveformRefreshRate;
+
+    fn run(rate: WaveformRefreshRate, ticks: &[(bool, bool)]) -> Vec<bool> {
+        let mut gate = WaveformFrameGate::new();
+        ticks
+            .iter()
+            .map(|&(updated, app_dirty)| gate.on_tick(updated, app_dirty, rate))
+            .collect()
+    }
+
+    assert_eq!(WaveformRefreshRate::Fps30.ticks_per_frame(), 1);
+    assert_eq!(WaveformRefreshRate::Fps15.ticks_per_frame(), 2);
+    assert_eq!(WaveformRefreshRate::Fps10.ticks_per_frame(), 3);
+    assert_eq!(WaveformRefreshRate::Fps30.nominal_fps(), 30);
+    assert_eq!(WaveformRefreshRate::Fps15.nominal_fps(), 15);
+    assert_eq!(WaveformRefreshRate::Fps10.nominal_fps(), 10);
+
+    let every = [(true, false); 4];
+    assert_eq!(
+        run(WaveformRefreshRate::Fps30, &every[..3]),
+        [true, true, true]
+    );
+    assert_eq!(
+        run(WaveformRefreshRate::Fps15, &every),
+        [true, false, true, false]
+    );
+    assert_eq!(
+        run(WaveformRefreshRate::Fps10, &every),
+        [true, false, false, true]
+    );
+    assert_eq!(
+        run(WaveformRefreshRate::Fps10, &[(true, true), (false, false)]),
+        [false, false]
+    );
+    assert_eq!(
+        run(
+            WaveformRefreshRate::Fps15,
+            &[(true, false), (false, false), (false, false)]
+        ),
+        [true, false, false]
+    );
+    assert_eq!(run(WaveformRefreshRate::Fps10, &[(true, false)]), [true]);
+
+    // Randomized sequences (fixed seed): spacing between frames >= ticks_per_frame (I4),
+    // no frame on app_dirty ticks (I4), and pending never survives ticks_per_frame clean ticks (I5).
+    let mut seed: u64 = 0x0222_5EED_CAFE_F00D;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for rate in [
+        WaveformRefreshRate::Fps30,
+        WaveformRefreshRate::Fps15,
+        WaveformRefreshRate::Fps10,
+    ] {
+        let tpf = rate.ticks_per_frame() as usize;
+        let ticks: Vec<(bool, bool)> = (0..300)
+            .map(|_| {
+                let r = next();
+                (r & 1 == 1, r % 7 == 0)
+            })
+            .collect();
+        let out = run(rate, &ticks);
+        let mut last_frame: Option<usize> = None;
+        let mut pending_since: Option<usize> = None;
+        let mut clean_pending_ticks = 0usize;
+        for (i, (&(updated, app_dirty), &frame)) in ticks.iter().zip(out.iter()).enumerate() {
+            if app_dirty {
+                assert!(
+                    !frame,
+                    "{rate:?}: tick {i} with app_dirty must not draw waveform"
+                );
+            }
+            if frame {
+                if let Some(prev) = last_frame {
+                    assert!(
+                        i - prev >= tpf,
+                        "{rate:?}: frames {prev} and {i} closer than {tpf}"
+                    );
+                }
+                last_frame = Some(i);
+            }
+            if updated && pending_since.is_none() {
+                pending_since = Some(i);
+            }
+            if app_dirty || frame {
+                pending_since = None;
+                clean_pending_ticks = 0;
+            } else if pending_since.is_some() {
+                clean_pending_ticks += 1;
+                assert!(
+                    clean_pending_ticks < tpf,
+                    "{rate:?}: pending survived {clean_pending_ticks} clean ticks at tick {i}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn adr0222_i6_frozen_or_hidden_waveform_not_dirty(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::config::{InputDevice, VoxidConfig};
+    use voxid::fs::save_config;
+    use voxid::ui_state::{CenterPaneMode, ChannelId};
+
+    for (label, frozen, mode) in [
+        ("frozen", true, CenterPaneMode::Waveform2D),
+        ("node-editor", false, CenterPaneMode::NodeEditor),
+    ] {
+        let dir = adr0222_temp_dir(label);
+        let cfg_path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+        save_config(&cfg_path, &cfg).unwrap();
+        let app = cx.new(|cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.join("run"))
+        });
+        app.update(cx, |this, _cx| {
+            this.detach_bridge_for_test();
+            this.state.center_pane_mode = mode;
+            this.set_now_ms_override_for_test(Some(0));
+            let _ = this.tick_ui_outcome();
+            this.state.set_frozen(frozen);
+            assert!(this.push_waveform_bucket_for_test(adr0222_bucket(ChannelId(0), 1)));
+            let outcome = this.tick_ui_outcome();
+            assert!(
+                !outcome.waveform_dirty,
+                "{label}: waveform_dirty must be false"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn adr0222_i7_a3_refresh_rate_config_roundtrip() {
+    use voxid::config::{UiLayoutConfig, VoxidConfig, WaveformRefreshRate};
+
+    assert_eq!(WaveformRefreshRate::default(), WaveformRefreshRate::Fps30);
+    assert_eq!(
+        UiLayoutConfig::default().waveform_refresh_rate,
+        WaveformRefreshRate::Fps30
+    );
+
+    let parse = |body: &str| -> WaveformRefreshRate {
+        let toml_src = format!("[ui_layout]\nsplit_ratio = 0.5\n{body}\n");
+        let doc: toml::Table = toml::from_str(&toml_src).expect("TOML must parse");
+        let layout: UiLayoutConfig = doc["ui_layout"]
+            .clone()
+            .try_into()
+            .expect("ui_layout must deserialize");
+        layout.waveform_refresh_rate
+    };
+    assert_eq!(parse(""), WaveformRefreshRate::Fps30);
+    assert_eq!(
+        parse("waveform_refresh_rate = \"fps15\""),
+        WaveformRefreshRate::Fps15
+    );
+    assert_eq!(
+        parse("waveform_refresh_rate = \"fps10\""),
+        WaveformRefreshRate::Fps10
+    );
+    assert_eq!(
+        parse("waveform_refresh_rate = \"fps60\""),
+        WaveformRefreshRate::Fps30
+    );
+    assert_eq!(
+        parse("waveform_refresh_rate = 15"),
+        WaveformRefreshRate::Fps30
+    );
+
+    for rate in [
+        WaveformRefreshRate::Fps30,
+        WaveformRefreshRate::Fps15,
+        WaveformRefreshRate::Fps10,
+    ] {
+        let mut cfg = VoxidConfig::default();
+        cfg.ui_layout.waveform_refresh_rate = rate;
+        let text = toml::to_string(&cfg).expect("config must serialize");
+        let back: VoxidConfig = toml::from_str(&text).expect("config must parse");
+        assert_eq!(back.ui_layout.waveform_refresh_rate, rate);
+        assert_eq!(back.ui_layout.clamped().waveform_refresh_rate, rate);
+    }
+}
+
+#[gpui::test]
+fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, px, size};
+    use voxid::config::{InputDevice, VoxidConfig, WaveformRefreshRate};
+    use voxid::fs::{load_config, save_config};
+
+    let dir = adr0222_temp_dir("a3-settings");
+    let cfg_path = dir.join("config.toml");
+    let rt_dir = dir.join("run");
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    save_config(&cfg_path, &cfg).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            rt_dir.clone(),
+        )
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps30);
+            app.set_settings_tab(super::SettingsTab::Appearance);
+            app.open_settings_panel();
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    for id in [
+        "waveform-refresh-fps30",
+        "waveform-refresh-fps15",
+        "waveform-refresh-fps10",
+    ] {
+        assert!(
+            vcx.debug_bounds(id).is_some(),
+            "missing `{id}` in Settings -> Appearance tab"
+        );
+    }
+
+    let fps15 = vcx.debug_bounds("waveform-refresh-fps15").unwrap().center();
+    vcx.simulate_click(fps15, Modifiers::default());
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps15);
+            let bridge = app.bridge_mut().expect("bridge must exist");
+            assert_eq!(
+                bridge.config().ui_layout.waveform_refresh_rate,
+                WaveformRefreshRate::Fps15
+            );
+            bridge.shutdown().unwrap();
+        })
+        .unwrap();
+    let saved = load_config(&cfg_path)
+        .expect("config must load")
+        .expect("config must exist");
+    assert_eq!(
+        saved.ui_layout.waveform_refresh_rate,
+        WaveformRefreshRate::Fps15
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
