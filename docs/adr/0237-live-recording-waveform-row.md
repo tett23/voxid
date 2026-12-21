@@ -1,6 +1,6 @@
 # ADR 0237: 録音中の音の波形を、波形ビューの先頭の行に出す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0233-crash-safe-recording-wav-header.md"]}
 
 ## 文脈
 
