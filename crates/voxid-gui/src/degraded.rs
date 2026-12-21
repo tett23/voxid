@@ -1,8 +1,6 @@
 //! Pure, GPUI-independent diagnosis model and recovery action planner for
 //! `DEGRADED`, `STOPPED`, and `ACTIVE` audio status inspection (ADR 0192, ADR 0197).
 
-use std::collections::VecDeque;
-
 use voxid::driver::{
     Compatibility, MicrophonePermission, PreflightReport, PreflightWarning, SystemAudioPermission,
 };
@@ -17,8 +15,8 @@ use crate::tray::DaemonLifecycleState;
 /// Safe fallback buffer size offered as a one-click recovery action (ADR 0192, ADR 0197).
 pub const SAFE_BUFFER_FRAMES: u32 = 512;
 
-/// Maximum number of recent I/O warnings retained in memory (ADR 0192).
-pub const MAX_RECENT_IO_WARNINGS: usize = 32;
+/// Recent I/O warning ring shared with the headless engine host (ADR 0192).
+pub use voxid::diagnostics::{MAX_RECENT_IO_WARNINGS, push_recent_io_warning};
 
 /// High-level severity classification for the top-bar status diagnosis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,14 +162,6 @@ pub struct DegradedDiagnosisInput<'a> {
     pub buffer_switch_in_progress: bool,
     pub driver_operation_in_progress: bool,
     pub os_settings_supported: bool,
-}
-
-/// Appends an I/O warning to `buf`, evicting the oldest entry past [`MAX_RECENT_IO_WARNINGS`].
-pub fn push_recent_io_warning(buf: &mut VecDeque<String>, warning: String) {
-    if buf.len() >= MAX_RECENT_IO_WARNINGS {
-        buf.pop_front();
-    }
-    buf.push_back(warning);
 }
 
 /// Redacts registered secrets and structured auth/password/token values from diagnostic text,

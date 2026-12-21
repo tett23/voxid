@@ -3081,6 +3081,22 @@ impl Drop for PlatformAudioIoDriver {
     }
 }
 
+/// Returns the `coreaudiod` service restart generation that [`IoStallMonitor`]
+/// compares against; always `0` on platforms without `coreaudiod` (ADR 0124).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn coreaudio_restart_generation() -> u64 {
+    crate::io_macos::coreaudio_service_restart_generation()
+}
+
+/// Returns the `coreaudiod` service restart generation that [`IoStallMonitor`]
+/// compares against; always `0` on platforms without `coreaudiod` (ADR 0124).
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub const fn coreaudio_restart_generation() -> u64 {
+    0
+}
+
 /// Default callback stall threshold before triggering async I/O recovery (ADR 0124).
 pub const DEFAULT_IO_STALL_THRESHOLD: Duration = Duration::from_millis(500);
 

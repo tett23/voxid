@@ -42,15 +42,8 @@ pub enum BufferSwitchPoll {
     Disconnected(String),
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn current_coreaudio_restart_generation() -> u64 {
-    voxid::io_macos::coreaudio_service_restart_generation()
-}
-
-#[cfg(all(unix, not(target_family = "wasm"), not(target_os = "macos")))]
-pub(super) fn current_coreaudio_restart_generation() -> u64 {
-    0
-}
+#[cfg(all(unix, not(target_family = "wasm")))]
+pub(super) use voxid::io::coreaudio_restart_generation as current_coreaudio_restart_generation;
 
 #[cfg(all(unix, not(target_family = "wasm")))]
 pub(super) struct MonitorSwitchOutcome {
