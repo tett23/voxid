@@ -552,9 +552,13 @@ pub fn run_headless_daemon_with(
             && Instant::now() >= deadline
         {
             pending_reload_at = None;
-            if let Err(err) =
-                reload_from_disk(path, &mut runtime, io_driver_opt.as_mut(), &mut logger)
-            {
+            if let Err(err) = reload_from_disk(
+                path,
+                &mut runtime,
+                io_driver_opt.as_mut(),
+                &mut recent_io_warnings,
+                &mut logger,
+            ) {
                 logger.warn("hot_reload", &format!("ignored: {err}"));
             } else if runtime.config().obs_websocket != last_obs_config {
                 last_obs_config = runtime.config().obs_websocket.clone();
@@ -630,6 +634,7 @@ fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
     let text = fs::read_to_string(path)?;
@@ -637,8 +642,11 @@ fn reload_from_disk(
         .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
     crate::engine::commit_config_on_runtime(runtime, next, io_driver)?;
     logger.sync_from_config(runtime.config());
+    // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too
+    // (ADR 0111, root ADR 0226).
     for warning in runtime.take_backend_warnings() {
         logger.warn("backend", &warning);
+        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
     }
     Ok(())
 }
@@ -656,6 +664,44 @@ fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0226_reload_from_disk_records_rebuild_warnings_for_io_diagnostics() {
+        use crate::config::{AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice};
+
+        let dir = std::env::temp_dir().join(format!("vx226-reload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("out", "Out"));
+        let cfg = cfg.normalized();
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
+
+        // Adding an input rebuilds the I/O; the missing file yields a backend warning.
+        let mut next = cfg.clone();
+        let mut bgm = InputDevice::new("bgm", "BGM");
+        bgm.source_kind = InputSourceKind::LoopAudio;
+        bgm.audio_file = Some(AudioFileSourceConfig::new(
+            dir.join("missing.wav").display().to_string(),
+            false,
+        ));
+        next.inputs.push(bgm);
+        crate::fs::save_config(&path, &next).unwrap();
+
+        let mut recent = VecDeque::new();
+        reload_from_disk(&path, &mut runtime, None, &mut recent, &mut logger).unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|w| crate::diagnostics::is_file_source_warning(w)),
+            "rebuild warnings must reach recent_io_warnings: {recent:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn adr0176_a5_compute_daemon_wait_timeout_caps_and_shrinks_for_reload_debounce() {
