@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Shortest interval between two `PreviewStatus` requests (root ADR 0230).
+#[cfg(not(target_family = "wasm"))]
+pub const PREVIEW_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Appends isolated endpoint nodes `in-{in_id}` and `out-{out_id}` to `graph` without edges
 /// (root ADR 0221).
 pub fn ensure_virtual_io_pair_graph_nodes(
@@ -1055,42 +1059,6 @@ impl GuiEngineBridge {
         format_hint: Option<AudioFormat>,
     ) -> Result<DecodedAudioClip, EngineError> {
         SymphoniaAudioDecoder.decode_bytes(bytes, format_hint)
-    }
-
-    /// Loads a temporary edited clip into the audio graph's non-persistent preview slot (ADR 0063).
-    pub fn load_foley_preview_clip(
-        &mut self,
-        clip: DecodedAudioClip,
-        auto_play: bool,
-    ) -> Result<(), EngineError> {
-        if let Some(rt) = &mut self.runtime {
-            return rt.send_command(EngineCommand::LoadPreviewClip { clip, auto_play });
-        }
-        Ok(())
-    }
-
-    /// Stops playback on the audio graph's non-persistent preview slot (ADR 0063).
-    pub fn stop_foley_preview(&mut self) -> Result<(), EngineError> {
-        if let Some(rt) = &mut self.runtime {
-            return rt.send_command(EngineCommand::StopPreview);
-        }
-        Ok(())
-    }
-
-    /// Returns the lock-free foley preview cursor in frames (ADR 0063).
-    #[must_use]
-    pub fn foley_preview_cursor_frames(&self) -> u64 {
-        self.runtime
-            .as_ref()
-            .map_or(0, AudioEngineRuntime::preview_cursor_frames)
-    }
-
-    /// Returns `true` while the foley preview slot is actively playing (ADR 0063).
-    #[must_use]
-    pub fn is_foley_preview_playing(&self) -> bool {
-        self.runtime
-            .as_ref()
-            .is_some_and(AudioEngineRuntime::is_preview_playing)
     }
 
     /// Persists edited audio bytes in `export_format` (`SaveAsNew` or `OverwriteWithBackup`)

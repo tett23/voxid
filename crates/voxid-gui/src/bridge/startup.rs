@@ -554,6 +554,7 @@ impl GuiEngineBridge {
             observed_recording: None,
             last_recording_poll: None,
             structural_graph_swap_count: 0,
+            preview: super::preview::PreviewClient::default(),
             test_daemon,
         };
         if let Ok(IpcResponse::Status(status)) = bridge.send_attached_request(&IpcRequest::Status) {
@@ -693,6 +694,8 @@ impl GuiEngineBridge {
             #[cfg(not(target_family = "wasm"))]
             last_recording_poll: None,
             structural_graph_swap_count: 0,
+            #[cfg(not(target_family = "wasm"))]
+            preview: super::preview::PreviewClient::default(),
             #[cfg(not(target_family = "wasm"))]
             test_daemon: None,
         })

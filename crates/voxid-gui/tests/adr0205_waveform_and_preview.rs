@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::VisualTestContext;
 use voxid::asset_catalog::AudioAssetEntry;
@@ -15,10 +15,7 @@ use voxid::config::{
     RecordingTarget, VoxidConfig,
 };
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
-use voxid::engine::{
-    AudioEngineRuntime, AudioGraph, EngineCommand, EngineCommandQueue, IpcRequest, IpcResponse,
-    IpcServer, RuntimeLock, RuntimeMode, engine_endpoint,
-};
+use voxid::engine::{AudioGraph, EngineCommand, EngineCommandQueue};
 use voxid::file_source::{DEFAULT_FILE_RETURN_CAPACITY, DecodedAudioClip, FileClipReturnQueue};
 use voxid::fs::save_config;
 use voxid::mixer::StereoFrame;
@@ -28,7 +25,7 @@ use voxid::ui_state::{
     SnapshotId, VoxidShellState, WaveformRing, WaveformScope,
 };
 use voxid_gui::app::{VoxidApp, WaveformEditorSession};
-use voxid_gui::bridge::{GuiEngineBridge, sync_config_into_shell_state};
+use voxid_gui::bridge::sync_config_into_shell_state;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -330,14 +327,23 @@ async fn adr0205_i1_i2_a1_node_delete_excludes_from_waveform_and_undo_restores(
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Without a monitor device `last_error` may hold only the notice of root ADR 0230.
+fn assert_no_preview_failure(app: &VoxidApp) {
+    if let Some(message) = &app.last_error {
+        assert!(message.contains("モニターの出力先"), "{message}");
+    }
+}
+
 #[gpui::test]
-async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_input(
+async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_adding_input(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = temp_dir("asset-preview");
     let cfg_path = dir.join("config.toml");
     let wav_a = dir.join("sfx-a.wav");
-    write_test_wav(&wav_a, 0.3, 4_800);
+    let wav_b = dir.join("sfx-b.wav");
+    write_test_wav(&wav_a, 0.3, 480_000);
+    write_test_wav(&wav_b, 0.5, 480_000);
 
     let mut cfg = VoxidConfig::default();
     cfg.inputs.push(InputDevice::new("in-1", "Mic 1"));
@@ -348,6 +354,13 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
         id: "asset-a".to_string(),
         name: "sfx-a.wav".to_string(),
         path: wav_a.to_string_lossy().to_string(),
+        category: AudioAssetCategory::Sfx,
+        is_manual: false,
+    };
+    let entry_b = AudioAssetEntry {
+        id: "asset-b".to_string(),
+        name: "sfx-b.wav".to_string(),
+        path: wav_b.to_string_lossy().to_string(),
         category: AudioAssetCategory::Sfx,
         is_manual: false,
     };
@@ -373,13 +386,47 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
             let graph_before = this.desired_config.graph.clone();
             let channels_before = this.state.channels.len();
 
-            // Assets preview is refused while attached to the daemon (driver_assets.rs
-            // `toggle_asset_preview`); since root ADR 0226 the GUI is always attached, so the
-            // preview start, switch, and FoleyEditor hand-over cases no longer run here.
+            // Start preview A -> switch to B -> stop B.
             this.toggle_asset_preview(&entry_a);
+            assert_no_preview_failure(this);
+            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
+
+            this.toggle_asset_preview(&entry_b);
+            assert_no_preview_failure(this);
+            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
+
+            this.toggle_asset_preview(&entry_b);
+            assert_no_preview_failure(this);
             assert_eq!(this.previewing_asset_input, None);
-            assert!(this.last_error.is_some());
-            this.last_error = None;
+
+            // Mutual exclusion with FoleyEditor preview start/stop and force close.
+            let clip = DecodedAudioClip {
+                sample_rate_hz: 48_000,
+                frames: Arc::from(vec![[0.2_f32, -0.2_f32]; 1_024]),
+            };
+            this.foley_editor = Some(WaveformEditorSession::from_clip(
+                wav_a.clone(),
+                "sfx-a.wav".to_string(),
+                clip,
+            ));
+            this.toggle_asset_preview(&entry_a);
+            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
+            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
+
+            // FoleyEditor start clears asset preview.
+            this.toggle_foley_editor_preview();
+            assert!(this.foley_editor.as_ref().unwrap().preview_playing);
+            assert_eq!(this.previewing_asset_input, None);
+
+            // Asset preview clears FoleyEditor preview_playing flag.
+            this.toggle_asset_preview(&entry_b);
+            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
+            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
+
+            // close_foley_editor_force clears asset preview.
+            this.close_foley_editor_force();
+            assert!(this.foley_editor.is_none());
+            assert_eq!(this.previewing_asset_input, None);
 
             // FoleyEditor stop branch also clears asset preview if set.
             let clip2 = DecodedAudioClip {
@@ -398,8 +445,13 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
 
             // Missing WAV fails cleanly without adding input.
             this.toggle_asset_preview(&entry_missing);
-            assert_eq!(this.previewing_asset_input, None);
-            assert!(this.last_error.is_some());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while this.previewing_asset_input.is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                this.pump_engine_io();
+            }
+            assert!(this.last_error.as_ref().unwrap().contains("missing.wav"));
 
             // Verify config & sidebar invariants across all operations.
             assert_eq!(this.desired_config.inputs, inputs_before);
@@ -464,58 +516,5 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
     assert!(!playing.load(Ordering::Acquire));
     let _ = file_ret_rx.drain_drop();
 
-    // Verify AttachedClient mode returns unsupported error and leaves previewing_asset_input None and config unchanged.
-    let rt_dir_att = dir.join("r");
-    fs::create_dir_all(&rt_dir_att).unwrap();
-    let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = engine_endpoint(&rt_dir_att);
-    let server = IpcServer::bind(&sock_path).unwrap();
-    let runtime =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
-    let status = runtime.status();
-    let recorded_reqs = Arc::new(Mutex::new(Vec::<IpcRequest>::new()));
-    let recorded_srv = Arc::clone(&recorded_reqs);
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let stop_srv = Arc::clone(&stop_flag);
-    let cfg_srv = cfg.clone();
-
-    let handle = std::thread::spawn(move || {
-        while !stop_srv.load(Ordering::Relaxed) {
-            let _ = server.poll(|req| {
-                recorded_srv.lock().unwrap().push(req.clone());
-                match req {
-                    IpcRequest::Status => IpcResponse::Status(status.clone()),
-                    IpcRequest::GetConfig => IpcResponse::Config(cfg_srv.clone()),
-                    _ => IpcResponse::Ok,
-                }
-            });
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    });
-
-    let attached = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir_att).unwrap();
-    assert_eq!(attached.mode(), RuntimeMode::AttachedClient);
-
-    window
-        .update(&mut vcx, |this, _window, _cx| {
-            this.set_bridge_for_test(attached);
-            this.last_error = None;
-            this.previewing_asset_input = None;
-            let inputs_before = this.desired_config.inputs.clone();
-            let channels_before = this.state.channels.len();
-
-            this.toggle_asset_preview(&entry_a);
-            assert_eq!(this.previewing_asset_input, None);
-            assert!(this.last_error.is_some());
-            assert_eq!(this.desired_config.inputs, inputs_before);
-            assert_eq!(this.state.channels.len(), channels_before);
-            assert_eq!(fs::read_to_string(&cfg_path).unwrap(), toml_before);
-
-            this.detach_bridge_for_test();
-        })
-        .unwrap();
-
-    stop_flag.store(true, Ordering::Relaxed);
-    handle.join().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

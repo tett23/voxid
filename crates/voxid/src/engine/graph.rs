@@ -329,6 +329,8 @@ pub struct AudioGraph {
     preview_slot: FilePlaybackSlot,
     preview_cursor_frames: Arc<AtomicU64>,
     preview_playing: Arc<AtomicBool>,
+    /// `LoadPreviewClip` commands consumed by the audio thread (root ADR 0230).
+    preview_load_seq: Arc<AtomicU64>,
     bgm_deck: BgmDeckProcessor,
     bgm_track_input_indices: Vec<usize>,
     bgm_scratch: Vec<StereoFrame>,
@@ -592,6 +594,7 @@ impl AudioGraph {
             preview_slot: FilePlaybackSlot::default(),
             preview_cursor_frames: Arc::new(AtomicU64::new(0)),
             preview_playing: Arc::new(AtomicBool::new(false)),
+            preview_load_seq: Arc::new(AtomicU64::new(0)),
             bgm_deck,
             bgm_track_input_indices,
             bgm_scratch: vec![[0.0, 0.0]; alloc_frames],
@@ -644,6 +647,7 @@ impl AudioGraph {
             &mut rebuilt.preview_cursor_frames,
         );
         std::mem::swap(&mut self.preview_playing, &mut rebuilt.preview_playing);
+        std::mem::swap(&mut self.preview_load_seq, &mut rebuilt.preview_load_seq);
         std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
         rebuilt.recording_active = self.recording_active;
         rebuilt.recording_tap = self.recording_tap;
@@ -735,6 +739,13 @@ impl AudioGraph {
     #[must_use]
     pub fn preview_playing(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.preview_playing)
+    }
+
+    /// Returns a shared handle to the count of `LoadPreviewClip` commands the audio thread has
+    /// consumed. It advances after `preview_playing` is written (root ADR 0230).
+    #[must_use]
+    pub fn preview_load_seq(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.preview_load_seq)
     }
 
     /// Returns execution counters for processed blocks and xruns.
@@ -1779,6 +1790,8 @@ impl AudioGraph {
                         .store(self.preview_slot.cursor as u64, Ordering::Release);
                     self.preview_playing
                         .store(self.preview_slot.playing, Ordering::Release);
+                    // Last, so a reader that sees the new count also sees the flag (root ADR 0230).
+                    self.preview_load_seq.fetch_add(1, Ordering::Release);
                 }
                 EngineCommand::StopPreview => {
                     self.preview_slot.stop();
