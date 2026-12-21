@@ -29,7 +29,7 @@ use crate::recording::{
 };
 #[cfg(feature = "fs")]
 use crate::recording::{RecordingSummary, RecordingWriter};
-use crate::ui_state::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
+use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
@@ -305,7 +305,7 @@ impl AudioEngineRuntime {
         let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
         let (file_return_tx, file_return_rx) =
             FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
-        let (wf_tx, wf_rx) = WaveformRing::new(crate::ui_state::WAVEFORM_RING_CAPACITY);
+        let (wf_tx, wf_rx) = WaveformRing::new(crate::telemetry::WAVEFORM_RING_CAPACITY);
         let (rec_tx, rec_rx, recording_telemetry) =
             RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
@@ -427,7 +427,7 @@ impl AudioEngineRuntime {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
         let graph_latency_frames = self.graph.as_ref().map_or(0, AudioGraph::latency_frames);
-        let latency_metrics = crate::ui_state::DeviceLatencyMetrics {
+        let latency_metrics = crate::telemetry::DeviceLatencyMetrics {
             actual_buffer_frames: frames,
             graph_latency_frames,
             ..Default::default()
@@ -448,7 +448,7 @@ impl AudioEngineRuntime {
             block_size_frames: frames,
             estimated_latency_ms: latency_metrics.total_latency_ms(sr),
             latency_metrics,
-            clock_mode: crate::ui_state::IoClockMode::default(),
+            clock_mode: crate::telemetry::IoClockMode::default(),
             howling_mode: self.howling_telemetry.mode(),
             howling_tripped: self.howling_telemetry.tripped(),
             current_attenuation_db: self.howling_telemetry.current_attenuation_db(),

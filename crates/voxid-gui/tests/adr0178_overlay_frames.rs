@@ -703,8 +703,18 @@ fn adr0178_i2_a1_static_overlay_contract_and_no_legacy_backdrops() {
     let mut app_combined = String::new();
     read_rs_tree(&app_dir, &mut app_combined);
     let app_rs = app_combined.as_str();
-    let chain_rs = include_str!("../src/chain_ui.rs");
-    let foley_rs = include_str!("../src/foley_editor.rs");
+    let chain_owned = [
+        include_str!("../src/features/chain_ui.rs"),
+        include_str!("../src/app/views/chain_ui.rs"),
+    ]
+    .join("\n");
+    let chain_rs = chain_owned.as_str();
+    let foley_owned = [
+        include_str!("../src/features/foley_editor.rs"),
+        include_str!("../src/app/views/foley_editor.rs"),
+    ]
+    .join("\n");
+    let foley_rs = foley_owned.as_str();
 
     // 1. ui/overlay.rs centralizes .occlude(), BACKDROP_MODAL, and all 8 event blockers.
     assert!(overlay_rs.contains(".occlude()"));

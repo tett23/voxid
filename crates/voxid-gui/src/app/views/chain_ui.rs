@@ -1,5 +1,5 @@
-//! Portable DSP chain TOML export/import UI dialogs, Preview & Slot Mapping,
-//! and single-step Undo toast for `VoxidApp` (ADR 0170).
+//! `impl VoxidApp` adapter for the portable DSP chain export/import dialogs,
+//! Preview & Slot Mapping, and Undo toast (ADR 0170, root ADR 0178).
 
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
@@ -9,10 +9,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, rgb,
 };
 use voxid::chain::{
-    ChainApplyMode, ChainApplyOptions, ChainExportOptions, ChainSlotMapping, ChainSummary,
-    EmbeddedProfileConflict, PortableChainPreset, apply_portable_chain, auto_map_slots,
-    check_embedded_voice_profile_conflicts, export_portable_chain, parse_portable_chain,
-    summarize_preset,
+    ChainApplyMode, ChainApplyOptions, ChainExportOptions, PortableChainPreset,
+    apply_portable_chain, auto_map_slots, check_embedded_voice_profile_conflicts,
+    export_portable_chain, parse_portable_chain, summarize_preset,
 };
 
 use crate::ui::controls::{pill_button, pill_button_disabled};
@@ -21,85 +20,10 @@ use crate::ui::tokens::{
     ACCENT_BLUE, ACCENT_RED, BG_CARD, BORDER_SUBTLE, TEXT_DANGER, TEXT_MUTED, TEXT_PRIMARY,
 };
 
-/// State for the Export Shareable TOML dialog (ADR 0170).
-#[derive(Debug, Clone)]
-pub struct ChainExportDialogState {
-    pub open: bool,
-    pub name: String,
-    pub author: String,
-    pub description: String,
-    pub tags: String,
-    pub include_howling_guard: bool,
-    pub include_voice_profiles: bool,
-    pub last_exported_toml: Option<String>,
-    pub error: Option<String>,
-}
+use crate::app::VoxidApp;
+use crate::features::chain_ui::*;
 
-impl Default for ChainExportDialogState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            name: "My DSP Chain".to_string(),
-            author: String::new(),
-            description: String::new(),
-            tags: String::new(),
-            include_howling_guard: false,
-            include_voice_profiles: false,
-            last_exported_toml: None,
-            error: None,
-        }
-    }
-}
-
-/// Preview & Slot Mapping state after a portable chain TOML passes validation (ADR 0170).
-#[derive(Debug, Clone)]
-pub struct ChainImportPreviewState {
-    pub preset: PortableChainPreset,
-    pub summary: ChainSummary,
-    pub slot_mapping: ChainSlotMapping,
-    pub apply_mode: ChainApplyMode,
-    pub save_as_config_profile: bool,
-    pub new_profile_id: String,
-    pub new_profile_name: String,
-    pub profile_conflicts: Vec<EmbeddedProfileConflict>,
-    pub apply_error: Option<String>,
-}
-
-impl ChainImportPreviewState {
-    /// Returns `true` when every input and output slot is mapped to an existing device.
-    #[must_use]
-    pub fn all_slots_mapped(&self) -> bool {
-        self.preset
-            .slots
-            .inputs
-            .iter()
-            .all(|s| self.slot_mapping.inputs.contains_key(&s.id))
-            && self
-                .preset
-                .slots
-                .outputs
-                .iter()
-                .all(|s| self.slot_mapping.outputs.contains_key(&s.id))
-    }
-}
-
-/// State for the Import Shareable TOML dialog and Preview transition (ADR 0170).
-#[derive(Debug, Clone, Default)]
-pub struct ChainImportDialogState {
-    pub open: bool,
-    pub raw_input: String,
-    pub error: Option<String>,
-    pub preview: Option<ChainImportPreviewState>,
-}
-
-/// Toast banner displayed after applying or exporting a portable chain (ADR 0170).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChainToastState {
-    pub message: String,
-    pub can_undo: bool,
-}
-
-impl crate::app::VoxidApp {
+impl VoxidApp {
     pub fn open_chain_export_modal(&mut self) {
         let next = crate::app::state::OverlayState::ChainExport(self.chain_export.clone());
         if !self.prepare_overlay_transition(next) {
@@ -1064,25 +988,5 @@ impl crate::app::VoxidApp {
                 },
             )),
         ))
-    }
-}
-
-fn sanitize_suggested_profile_id(name: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = false;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash && !out.is_empty() {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "imported-chain".to_string()
-    } else {
-        trimmed.to_string()
     }
 }

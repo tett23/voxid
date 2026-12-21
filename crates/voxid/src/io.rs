@@ -16,7 +16,7 @@ use crate::engine::smoothing::{
 };
 use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
-pub use crate::ui_state::{DeviceLatencyMetrics, IoClockMode};
+pub use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
 
 /// CoreAudio `kAudioDevicePropertyMute` (`'mute'`) のスコープ解決と読み書きを抽象化するトレイト。
 pub trait OsOutputMuteBackend {
@@ -3081,6 +3081,22 @@ impl Drop for PlatformAudioIoDriver {
     }
 }
 
+/// Returns the `coreaudiod` service restart generation that [`IoStallMonitor`]
+/// compares against; always `0` on platforms without `coreaudiod` (ADR 0124).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn coreaudio_restart_generation() -> u64 {
+    crate::io_macos::coreaudio_service_restart_generation()
+}
+
+/// Returns the `coreaudiod` service restart generation that [`IoStallMonitor`]
+/// compares against; always `0` on platforms without `coreaudiod` (ADR 0124).
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub const fn coreaudio_restart_generation() -> u64 {
+    0
+}
+
 /// Default callback stall threshold before triggering async I/O recovery (ADR 0124).
 pub const DEFAULT_IO_STALL_THRESHOLD: Duration = Duration::from_millis(500);
 
@@ -3508,7 +3524,7 @@ mod tests {
 
         let (mut cmd_tx, cmd_rx) =
             crate::engine::EngineCommandQueue::new(crate::engine::DEFAULT_COMMAND_QUEUE_CAPACITY);
-        let (wf_tx, _wf_rx) = crate::ui_state::WaveformRing::new(64);
+        let (wf_tx, _wf_rx) = crate::telemetry::WaveformRing::new(64);
         let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
         let mut proc = DirectCallbackProcessor::from_plan_with_fade(
             graph,

@@ -1,23 +1,23 @@
 //! Platform-independent UI shell state, OBS-style group/channel filtering,
-//! mixer inspector state updates, and 2D waveform history ring buffer
+//! mixer inspector state updates, and per-track 2D waveform history
 //! (docs/adr/0004-gpui-shell-and-2d-waveform-view.md).
 
 pub mod loading;
-pub mod ring;
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::config::{AudioGraphConfig, GraphPortRef, HowlingProtectionMode, InputChannelMode};
+pub use crate::telemetry::{
+    AudioEngineStatus, ChannelId, DeviceLatencyMetrics, IoClockMode, WAVEFORM_RING_CAPACITY,
+    WaveformBucket, WaveformConsumer, WaveformProducer, WaveformRing,
+};
+pub use crate::ui_layout::{
+    CenterPaneMode, MAX_HISTORY_BUCKETS, SidebarTab, Timebase, WaveformScope,
+};
 pub use loading::{
     ConsentAction, ConsentPromptState, LOADING_THRESHOLD_MS, LoadingTracker, OperationId,
     PendingOperation, UiBlockingReason,
 };
-pub use ring::{WaveformConsumer, WaveformProducer, WaveformRing};
-
-/// Maximum number of 2 ms waveform sub-buckets retained per track (10 s, ADR 0165).
-pub const MAX_HISTORY_BUCKETS: usize = 5_000;
-/// Shared SPSC ring buffer capacity for high-resolution waveform sub-buckets (ADR 0165).
-pub const WAVEFORM_RING_CAPACITY: usize = 8_192;
 
 /// Minimum allowed gain in dB.
 pub const MIN_GAIN_DB: f32 = -60.0;
@@ -31,9 +31,6 @@ pub const MAX_PAN: f32 = 1.0;
 pub const MIN_DELAY_MS: f32 = 0.0;
 /// Maximum allowed delay compensation in ms.
 pub const MAX_DELAY_MS: f32 = 500.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ChannelId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GroupId(pub u32);
@@ -106,59 +103,6 @@ pub struct IoGroup {
 pub enum SelectionTarget {
     Channel(ChannelId),
     Group(GroupId),
-}
-
-/// Center pane display mode (ADR 0011, ADR 0094).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CenterPaneMode {
-    #[default]
-    Waveform2D,
-    NodeEditor,
-    Split,
-}
-
-impl CenterPaneMode {
-    /// Returns whether the waveform pane is visible in this mode (ADR 0102).
-    #[must_use]
-    pub const fn is_waveform_visible(self) -> bool {
-        matches!(self, Self::Waveform2D | Self::Split)
-    }
-
-    /// Returns whether the node editor pane is visible in this mode (ADR 0102).
-    #[must_use]
-    pub const fn is_node_editor_visible(self) -> bool {
-        matches!(self, Self::NodeEditor | Self::Split)
-    }
-
-    /// Toggles the waveform pane while keeping at least one pane visible (ADR 0102).
-    #[must_use]
-    pub const fn toggle_waveform(self) -> Self {
-        match self {
-            Self::Waveform2D => Self::Waveform2D,
-            Self::NodeEditor => Self::Split,
-            Self::Split => Self::NodeEditor,
-        }
-    }
-
-    /// Toggles the node editor pane while keeping at least one pane visible (ADR 0102).
-    #[must_use]
-    pub const fn toggle_node_editor(self) -> Self {
-        match self {
-            Self::Waveform2D => Self::Split,
-            Self::NodeEditor => Self::NodeEditor,
-            Self::Split => Self::Waveform2D,
-        }
-    }
-}
-
-/// Left sidebar tab selection (ADR 0019, ADR 0094).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SidebarTab {
-    #[default]
-    Devices,
-    Assets,
 }
 
 /// Extended inspector selection target supporting graph nodes and edges (ADR 0011).
@@ -254,142 +198,6 @@ pub fn picker_category_state(supported: bool, item_count: usize) -> PickerCatego
     } else {
         PickerCategoryState::Available(item_count)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaveformScope {
-    EnabledOnly,
-    #[default]
-    All,
-    SelectedOnly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Timebase {
-    Ms100,
-    Ms250,
-    Ms500,
-    #[default]
-    Sec2,
-    Sec10,
-}
-
-impl Timebase {
-    /// Returns the visible time window duration in milliseconds (ADR 0165).
-    #[must_use]
-    pub const fn duration_ms(self) -> u32 {
-        match self {
-            Self::Ms100 => 100,
-            Self::Ms250 => 250,
-            Self::Ms500 => 500,
-            Self::Sec2 => 2_000,
-            Self::Sec10 => 10_000,
-        }
-    }
-
-    /// Returns the number of visible 2 ms waveform sub-buckets for this timebase (ADR 0165).
-    #[must_use]
-    pub const fn visible_bucket_count(self) -> usize {
-        match self {
-            Self::Ms100 => 50,
-            Self::Ms250 => 125,
-            Self::Ms500 => 250,
-            Self::Sec2 => 1_000,
-            Self::Sec10 => MAX_HISTORY_BUCKETS,
-        }
-    }
-}
-
-/// オーディオ I/O ドライバのクロック駆動モード (ADR 0022)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IoClockMode {
-    /// 入力と出力が同一物理デバイス UID のときに使用する全二重コールバック直接駆動。
-    FullDuplexCallback,
-    /// マスター出力デバイスのハードウェアコールバックから直接グラフを駆動するモード。
-    OutputCallbackDirect,
-    /// 物理出力が存在しない仮想出力専用またはヘッドレス環境向けのタイマー駆動フォールバック。
-    #[default]
-    TimerFallback,
-}
-
-/// ハードウェアおよびグラフから収集した遅延内訳（フレーム単位、ADR 0023、ADR 0108）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct DeviceLatencyMetrics {
-    pub actual_buffer_frames: u32,
-    pub device_latency_frames: u32,
-    pub safety_offset_frames: u32,
-    pub graph_latency_frames: u32,
-    #[serde(default)]
-    pub input_device_latency_frames: u32,
-    #[serde(default)]
-    pub asrc_buffer_frames: u32,
-}
-
-impl DeviceLatencyMetrics {
-    /// 指定されたサンプルレート（Hz）から総推定遅延（ms）を算出する。
-    #[must_use]
-    pub fn total_latency_ms(self, sample_rate_hz: u32) -> f32 {
-        let sr = f64::from(sample_rate_hz.max(1));
-        let total_frames = u64::from(self.actual_buffer_frames)
-            + u64::from(self.device_latency_frames)
-            + u64::from(self.safety_offset_frames)
-            + u64::from(self.graph_latency_frames)
-            + u64::from(self.input_device_latency_frames)
-            + u64::from(self.asrc_buffer_frames);
-        ((total_frames as f64) * 1000.0 / sr) as f32
-    }
-
-    /// 出力デバイスのハードウェア遅延が 10.0 ms（`sample_rate_hz / 100` フレーム）を超えるか判定する（ADR 0108）。
-    #[must_use]
-    pub fn is_high_output_device_latency(self, sample_rate_hz: u32) -> bool {
-        let threshold_frames = sample_rate_hz.max(1) / 100; // 10.0 ms
-        self.device_latency_frames > threshold_frames
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct AudioEngineStatus {
-    pub running: bool,
-    pub sample_rate_hz: u32,
-    pub block_size_frames: u32,
-    pub estimated_latency_ms: f32,
-    #[serde(default)]
-    pub latency_metrics: DeviceLatencyMetrics,
-    #[serde(default)]
-    pub clock_mode: IoClockMode,
-    #[serde(default)]
-    pub howling_mode: HowlingProtectionMode,
-    #[serde(default)]
-    pub howling_tripped: bool,
-    #[serde(default)]
-    pub current_attenuation_db: f32,
-    #[serde(default)]
-    pub recording_active: bool,
-    #[serde(default)]
-    pub recording_elapsed_ms: u64,
-    #[serde(default)]
-    pub recording_dropped_frames: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recording_output_path: Option<String>,
-    #[serde(default)]
-    pub config_revision: u64,
-}
-
-/// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WaveformBucket {
-    pub channel_id: ChannelId,
-    pub seq: u64,
-    pub peak_l_linear: f32,
-    pub peak_r_linear: f32,
-    pub rms_l_linear: f32,
-    pub rms_r_linear: f32,
-    pub true_peak_dbtp: f32,
-    pub lufs_momentary: f32,
-    pub clipped: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn screen_to_world_point(
+pub(crate) fn screen_to_world_point(
     screen_pos: (f32, f32),
     canvas_origin: (f32, f32),
     pan: (f32, f32),
@@ -24,7 +24,7 @@ pub(crate) fn is_canvas_empty_click(start: (f32, f32), end: (f32, f32)) -> bool 
     dx.hypot(dy) <= CANVAS_CLICK_DRAG_THRESHOLD_PX
 }
 
-pub(super) const EDGE_AVOID_MARGIN_PX: f32 = 16.0;
+pub(crate) const EDGE_AVOID_MARGIN_PX: f32 = 16.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeObstacleRect {
@@ -34,7 +34,7 @@ pub struct EdgeObstacleRect {
 
 pub(crate) type BezierQuad = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 
-pub(super) type RectF32 = (f32, f32, f32, f32);
+pub(crate) type RectF32 = (f32, f32, f32, f32);
 
 pub(crate) type EdgeExclusionMap = BTreeMap<(String, String), Vec<String>>;
 
@@ -184,11 +184,11 @@ pub fn edge_bezier_geometry_with_width(
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
+pub(crate) fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
     edge_bezier_geometry_with_width(from, NODE_WIDTH * zoom, to, zoom)
 }
 
-pub(super) fn eval_cubic_bezier(
+pub(crate) fn eval_cubic_bezier(
     p0: (f32, f32),
     p1: (f32, f32),
     p2: (f32, f32),
@@ -205,7 +205,7 @@ pub(super) fn eval_cubic_bezier(
     (x, y)
 }
 
-pub(super) fn segment_intersects_rect(
+pub(crate) fn segment_intersects_rect(
     a: (f32, f32),
     b: (f32, f32),
     rect: (f32, f32, f32, f32),
@@ -240,7 +240,7 @@ pub(super) fn segment_intersects_rect(
     true
 }
 
-pub(super) fn quad_intersects_rect(quad: BezierQuad, rect: (f32, f32, f32, f32)) -> bool {
+pub(crate) fn quad_intersects_rect(quad: BezierQuad, rect: (f32, f32, f32, f32)) -> bool {
     let mut prev = eval_cubic_bezier(quad.0, quad.1, quad.2, quad.3, 0.0);
     for step in 1..=24 {
         let curr = eval_cubic_bezier(quad.0, quad.1, quad.2, quad.3, step as f32 / 24.0);
@@ -252,7 +252,7 @@ pub(super) fn quad_intersects_rect(quad: BezierQuad, rect: (f32, f32, f32, f32))
     false
 }
 
-pub(super) fn horizontal_tangent_quad(
+pub(crate) fn horizontal_tangent_quad(
     p0: (f32, f32),
     p3: (f32, f32),
     exit_right: bool,
@@ -507,7 +507,7 @@ pub fn hit_test_edge_with_widths(
     hit_test_edge_with_obstacles(cursor, edges, endpoint_rects, &[], &BTreeMap::new(), zoom)
 }
 
-pub(super) fn build_edge_obstacles_and_exclusions(
+pub(crate) fn build_edge_obstacles_and_exclusions(
     graph: &AudioGraphConfig,
     pan: (f32, f32),
     zoom: f32,

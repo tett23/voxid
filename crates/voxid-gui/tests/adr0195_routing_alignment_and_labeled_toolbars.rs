@@ -356,16 +356,16 @@ fn adr0195_i2_a2_waveform_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppC
 
 #[gpui::test]
 fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestAppContext) {
-    let node_render_rs = include_str!("../src/node_editor/render.rs");
+    let node_render_rs = include_str!("../src/app/views/node_editor/render.rs");
     for label in ["\"Selection:\"", "\"History:\"", "\"Zoom:\""] {
         assert!(
             node_render_rs.contains(label),
-            "node_editor/render.rs must include toolbar label {label}"
+            "app/views/node_editor/render.rs must include toolbar label {label}"
         );
     }
     assert!(
         !node_render_rs.contains("crate::app::render_zoom_controls"),
-        "node_editor/render.rs must call crate::ui::controls::render_zoom_controls directly"
+        "app/views/node_editor/render.rs must call crate::ui::controls::render_zoom_controls directly"
     );
 
     let add_node_ids = [

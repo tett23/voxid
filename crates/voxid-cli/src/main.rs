@@ -27,7 +27,7 @@ use voxid::config::{
 use voxid::edit::{self, DeviceKind};
 use voxid::engine::{IpcRequest, IpcResponse};
 use voxid::fs as vfs;
-use voxid::ui_state::AudioEngineStatus;
+use voxid::telemetry::AudioEngineStatus;
 
 /// Deprecated fallback constant; actual default resolution uses `vfs::resolve_default_config_path` (root ADR 0202).
 #[allow(dead_code)]

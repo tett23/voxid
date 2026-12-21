@@ -260,7 +260,7 @@ fn read_dir_rs_sources(
 fn adr0088_i1_a1_no_sync_blocking_in_gui_sources() {
     let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    for subdir in ["app", "node_editor", "bridge"] {
+    for subdir in ["app", "features", "bridge"] {
         read_dir_rs_sources(&src_dir.join(subdir), &src_dir, &mut files);
     }
 

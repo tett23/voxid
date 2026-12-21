@@ -22,6 +22,19 @@ pub const DAEMON_LOG_FILENAME: &str = "daemon.log";
 /// Default filename for pre-logger stdout/stderr bootstrap capture.
 pub const DAEMON_BOOTSTRAP_LOG_FILENAME: &str = "daemon-bootstrap.log";
 
+/// Maximum number of recent I/O warnings a host keeps for
+/// `IoDiagnosticsSnapshot::recent_warnings` (ADR 0192).
+pub const MAX_RECENT_IO_WARNINGS: usize = 32;
+
+/// Appends an I/O warning to `buf`, evicting the oldest entry past
+/// [`MAX_RECENT_IO_WARNINGS`] (ADR 0192).
+pub fn push_recent_io_warning(buf: &mut std::collections::VecDeque<String>, warning: String) {
+    if buf.len() >= MAX_RECENT_IO_WARNINGS {
+        buf.pop_front();
+    }
+    buf.push_back(warning);
+}
+
 /// Minimum raw secret length eligible for exact substring redaction.
 pub const MIN_SECRET_REDACTION_LEN: usize = 4;
 

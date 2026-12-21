@@ -202,12 +202,25 @@ fn adr0179_i4_a2_helpers_and_interactive_sites_apply_single_feedback() {
     let mut app_combined = String::new();
     let mut node_combined = String::new();
     read_tree(&src_dir.join("app"), &mut app_combined);
-    read_tree(&src_dir.join("node_editor"), &mut node_combined);
+    read_tree(&src_dir.join("features/node_editor"), &mut node_combined);
+    read_tree(&src_dir.join("app/views/node_editor"), &mut node_combined);
     let app_rs = app_combined.as_str();
     let node_rs = node_combined.as_str();
-    let node_render_rs = include_str!("../src/node_editor/render.rs");
-    let chain_rs = include_str!("../src/chain_ui.rs");
-    let foley_rs = include_str!("../src/foley_editor.rs");
+    let node_render_rs = include_str!("../src/app/views/node_editor/render.rs");
+    // Feature state and logic live in `features/`; their `impl VoxidApp` adapters live in
+    // `app/views/`. Each feature source below covers both halves.
+    let chain_owned = [
+        include_str!("../src/features/chain_ui.rs"),
+        include_str!("../src/app/views/chain_ui.rs"),
+    ]
+    .join("\n");
+    let chain_rs = chain_owned.as_str();
+    let foley_owned = [
+        include_str!("../src/features/foley_editor.rs"),
+        include_str!("../src/app/views/foley_editor.rs"),
+    ]
+    .join("\n");
+    let foley_rs = foley_owned.as_str();
 
     // 1. apply_button_feedback registers cursor_pointer, hover, active exactly once each.
     let apply_body = fn_body(controls_rs, "pub fn apply_button_feedback(");

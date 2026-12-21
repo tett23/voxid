@@ -25,6 +25,8 @@ pub mod file_source;
 pub mod fs;
 pub mod graph;
 pub mod group_sync;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod host;
 pub mod install;
 pub mod io;
 #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
@@ -34,6 +36,8 @@ pub mod mixer;
 pub mod profiler;
 pub mod recording;
 pub mod rt_workgroup;
+pub mod telemetry;
+pub mod ui_layout;
 pub mod ui_state;
 pub mod web_trial;
 

@@ -1,0 +1,424 @@
+//! I/O driver preparation, stall recovery, recent I/O warning bookkeeping,
+//! and status/diagnostics merging for the engine host (ADR 0124, ADR 0180,
+//! ADR 0192).
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::config::VoxidConfig;
+use crate::engine::{AudioEngineRuntime, IoDiagnosticsSnapshot};
+use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
+use crate::telemetry::AudioEngineStatus;
+
+use super::DaemonLogger;
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn prepare_daemon_io_driver(
+    block_frames: usize,
+    virtual_shm_arena: Option<&Arc<crate::backend::ShmArena>>,
+    #[cfg(target_os = "linux")] virtual_ring_arena: Option<&Arc<crate::backend::VirtualRingArena>>,
+    #[cfg(target_os = "linux")] virtual_device_ids: &std::collections::BTreeMap<
+        (crate::backend::DeviceDirection, String),
+        crate::backend::DeviceId,
+    >,
+) -> PlatformAudioIoDriver {
+    let mut driver = PlatformAudioIoDriver::new(block_frames);
+    if let Some(arena) = virtual_shm_arena {
+        driver.set_virtual_shm_arena(Arc::clone(arena));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(arena) = virtual_ring_arena {
+            driver.set_virtual_ring_arena(Arc::clone(arena));
+        }
+        driver.set_virtual_device_ids(virtual_device_ids.clone());
+    }
+    driver
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) struct IoRestartOutcome {
+    pub(super) driver: PlatformAudioIoDriver,
+    pub(super) restored_graph: Option<crate::engine::AudioGraph>,
+    pub(super) warnings: Vec<String>,
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn spawn_io_restart(
+    mut driver: PlatformAudioIoDriver,
+    config: VoxidConfig,
+) -> std::sync::mpsc::Receiver<IoRestartOutcome> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut warnings = Vec::new();
+        let mut restored_graph = None;
+        if let Ok(Some(graph)) = driver.stop() {
+            #[cfg(target_os = "macos")]
+            let device_ready = crate::io_macos::wait_for_default_output_device().is_some();
+            #[cfg(not(target_os = "macos"))]
+            let device_ready = true;
+
+            if device_ready {
+                let outcome =
+                    driver.start_with_config_and_fallback(graph, &config, "audio driver recovery");
+                warnings.extend(outcome.warnings);
+                restored_graph = outcome.unrecovered_graph;
+            } else {
+                warnings.push(
+                    "coreaudiod restart wait timed out; falling back to timer mode".to_string(),
+                );
+                if let Err((unrecovered, fb_err)) = driver.start_timer_fallback(graph, &config) {
+                    warnings.push(format!("audio timer fallback failed ({fb_err})"));
+                    restored_graph = Some(unrecovered);
+                }
+                warnings.extend(driver.take_warnings());
+            }
+        }
+        let _ = tx.send(IoRestartOutcome {
+            driver,
+            restored_graph,
+            warnings,
+        });
+    });
+    rx
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn merge_io_driver_stats(
+    mut status: AudioEngineStatus,
+    io_driver_state: Option<(crate::io::IoDriverStats, bool)>,
+) -> AudioEngineStatus {
+    if let Some((stats, is_running)) = io_driver_state {
+        status.clock_mode = stats.clock_mode;
+        if !is_running {
+            status.running = false;
+        }
+        if stats.latency_metrics.actual_buffer_frames > 0 {
+            status.latency_metrics = stats.latency_metrics;
+            status.block_size_frames = stats.latency_metrics.actual_buffer_frames;
+            status.estimated_latency_ms = stats
+                .latency_metrics
+                .total_latency_ms(status.sample_rate_hz);
+        }
+    }
+    status
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn is_unexpected_timer_fallback(
+    stats: crate::io::IoDriverStats,
+    config: &VoxidConfig,
+) -> bool {
+    if stats.clock_mode != crate::telemetry::IoClockMode::TimerFallback {
+        return false;
+    }
+    crate::io::select_clock_plan_with_resolver(config, |_| None).mode
+        != crate::telemetry::IoClockMode::TimerFallback
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn drain_io_driver_warnings(
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) -> usize {
+    let Some(driver) = io_driver else {
+        return 0;
+    };
+    let warnings = driver.take_warnings();
+    let count = warnings.len();
+    for warning in warnings {
+        logger.warn("io", &warning);
+        crate::diagnostics::push_recent_io_warning(recent_warnings, warning);
+    }
+    count
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn should_clear_recent_io_warnings(
+    had_new_warnings: bool,
+    stats: Option<crate::io::IoDriverStats>,
+    config: &VoxidConfig,
+) -> bool {
+    if had_new_warnings {
+        return false;
+    }
+    let Some(stats) = stats else {
+        return false;
+    };
+    stats.faulted_slots == 0 && !is_unexpected_timer_fallback(stats, config)
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn maybe_clear_recent_io_warnings_after_restart(
+    driver: &mut PlatformAudioIoDriver,
+    config: &VoxidConfig,
+    outcome_warnings: &[String],
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
+    let post_count = drain_io_driver_warnings(Some(driver), recent_warnings, logger);
+    let had_new_warnings = !outcome_warnings.is_empty() || post_count > 0;
+    let stats = driver.stats();
+    if should_clear_recent_io_warnings(had_new_warnings, Some(stats), config) {
+        recent_warnings.clear();
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn maybe_clear_recent_io_warnings_after_commit(
+    runtime: &mut AudioEngineRuntime,
+    mut io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
+    let backend_warnings = runtime.take_backend_warnings();
+    let backend_count = backend_warnings.len();
+    for warning in backend_warnings {
+        logger.warn("backend", &warning);
+        crate::diagnostics::push_recent_io_warning(recent_warnings, warning);
+    }
+    let io_count = drain_io_driver_warnings(io_driver.as_deref_mut(), recent_warnings, logger);
+    let stats = io_driver.as_deref().map(AudioIoDriver::stats);
+    if should_clear_recent_io_warnings(
+        backend_count > 0 || io_count > 0 || !runtime.file_source_faults().is_empty(),
+        stats,
+        runtime.config(),
+    ) {
+        recent_warnings.clear();
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(super) fn build_io_diagnostics_snapshot(
+    runtime: &AudioEngineRuntime,
+    io_driver: Option<&PlatformAudioIoDriver>,
+    recent_warnings: &VecDeque<String>,
+) -> IoDiagnosticsSnapshot {
+    let (clock_mode, faulted_slots, capture_stream_metrics, mut faulted_devices) = io_driver
+        .map_or_else(
+            || {
+                (
+                    crate::telemetry::IoClockMode::default(),
+                    0,
+                    Vec::new(),
+                    Vec::new(),
+                )
+            },
+            |driver| {
+                let stats = driver.stats();
+                (
+                    stats.clock_mode,
+                    stats.faulted_slots,
+                    driver.capture_stream_metrics().to_vec(),
+                    driver.faulted_devices().to_vec(),
+                )
+            },
+        );
+    for entry in runtime.file_source_faults() {
+        faulted_devices
+            .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
+        faulted_devices.push(entry.clone());
+    }
+    IoDiagnosticsSnapshot {
+        clock_mode,
+        faulted_slots,
+        recent_warnings: recent_warnings.iter().cloned().collect(),
+        capture_stream_metrics,
+        faulted_devices,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::MacOsShmAudioBackend;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn adr0173_i2_a1_prepare_daemon_io_driver_attaches_shared_arena() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos();
+        let dir = PathBuf::from("/tmp").join(format!("vx173-cli-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let shm_path = dir.join("voxid-shm-cli-0173");
+        let _ = fs::remove_file(&shm_path);
+
+        let backend = MacOsShmAudioBackend::open_file(&shm_path).expect("open_file");
+        let arena = backend.shared_arena();
+
+        let driver_with_arena = prepare_daemon_io_driver(
+            128,
+            Some(&arena),
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(target_os = "linux")]
+            &std::collections::BTreeMap::new(),
+        );
+        assert!(
+            driver_with_arena
+                .virtual_shm_arena()
+                .is_some_and(|a| Arc::ptr_eq(a, &arena)),
+            "prepare_daemon_io_driver must retain the provided shared ShmArena"
+        );
+
+        let driver_without_arena = prepare_daemon_io_driver(
+            128,
+            None,
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(target_os = "linux")]
+            &std::collections::BTreeMap::new(),
+        );
+        assert!(
+            driver_without_arena.virtual_shm_arena().is_none(),
+            "prepare_daemon_io_driver(None) must leave virtual_shm_arena empty"
+        );
+
+        drop(arena);
+        drop(backend);
+        let _ = fs::remove_file(&shm_path);
+        let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn adr0180_i6_a4_merge_io_driver_stats_propagates_latency_and_clock_mode() {
+        use crate::io::IoDriverStats;
+        use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
+
+        let base_metrics = DeviceLatencyMetrics {
+            actual_buffer_frames: 512,
+            ..Default::default()
+        };
+        let base = AudioEngineStatus {
+            running: true,
+            sample_rate_hz: 48_000,
+            block_size_frames: 512,
+            estimated_latency_ms: base_metrics.total_latency_ms(48_000),
+            latency_metrics: base_metrics,
+            clock_mode: IoClockMode::TimerFallback,
+            howling_mode: crate::config::HowlingProtectionMode::default(),
+            howling_tripped: false,
+            current_attenuation_db: 0.0,
+            recording_active: false,
+            recording_elapsed_ms: 0,
+            recording_dropped_frames: 0,
+            recording_output_path: None,
+            config_revision: 3,
+        };
+
+        let measured = DeviceLatencyMetrics {
+            actual_buffer_frames: 256,
+            device_latency_frames: 48,
+            safety_offset_frames: 16,
+            graph_latency_frames: 128,
+            input_device_latency_frames: 32,
+            asrc_buffer_frames: 128,
+        };
+        let stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            latency_metrics: measured,
+            ..IoDriverStats::default()
+        };
+
+        // Running driver with all 6 non-zero latency fields.
+        let merged = merge_io_driver_stats(base.clone(), Some((stats, true)));
+        assert!(merged.running);
+        assert_eq!(merged.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(merged.block_size_frames, 256);
+        assert_eq!(merged.latency_metrics, measured);
+        let expected_ms = measured.total_latency_ms(48_000);
+        assert!((merged.estimated_latency_ms - expected_ms).abs() < 1e-4);
+        assert!((merged.estimated_latency_ms - (608.0 * 1000.0 / 48_000.0)).abs() < 1e-3);
+
+        // Stopped driver sets `running = false`.
+        let stopped = merge_io_driver_stats(base.clone(), Some((stats, false)));
+        assert!(!stopped.running);
+        assert_eq!(stopped.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(stopped.block_size_frames, 256);
+        assert_eq!(stopped.latency_metrics, measured);
+
+        // `actual_buffer_frames == 0` updates `clock_mode` only, preserving base metrics.
+        let zero_buf_stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            latency_metrics: DeviceLatencyMetrics::default(),
+            ..IoDriverStats::default()
+        };
+        let zero_buf = merge_io_driver_stats(base.clone(), Some((zero_buf_stats, true)));
+        assert!(zero_buf.running);
+        assert_eq!(zero_buf.clock_mode, IoClockMode::OutputCallbackDirect);
+        assert_eq!(zero_buf.block_size_frames, 512);
+        assert_eq!(zero_buf.latency_metrics, base_metrics);
+        assert!((zero_buf.estimated_latency_ms - base.estimated_latency_ms).abs() < 1e-4);
+
+        // `None` leaves status untouched.
+        let none_merged = merge_io_driver_stats(base.clone(), None);
+        assert_eq!(none_merged, base);
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn adr0192_i6_a2_recent_io_warnings_ring_cap_and_clear_rules() {
+        use crate::config::{OutputDevice, VoxidConfig};
+        use crate::io::IoDriverStats;
+        use crate::telemetry::IoClockMode;
+
+        let mut buf = VecDeque::new();
+        for i in 0..40 {
+            crate::diagnostics::push_recent_io_warning(&mut buf, format!("warn-{i}"));
+        }
+        assert_eq!(buf.len(), crate::diagnostics::MAX_RECENT_IO_WARNINGS);
+        assert_eq!(buf.front().map(String::as_str), Some("warn-8"));
+        assert_eq!(buf.back().map(String::as_str), Some("warn-39"));
+
+        let mut cfg = VoxidConfig {
+            monitor_device: Some("System Default".to_string()),
+            ..Default::default()
+        };
+        let mut out = OutputDevice::new("out-1", "Main");
+        out.target_kind = crate::config::OutputTargetKind::PhysicalDevice;
+        out.monitor = true;
+        cfg.outputs.push(out);
+
+        let healthy_stats = IoDriverStats {
+            clock_mode: IoClockMode::OutputCallbackDirect,
+            faulted_slots: 0,
+            ..IoDriverStats::default()
+        };
+        assert!(should_clear_recent_io_warnings(
+            false,
+            Some(healthy_stats),
+            &cfg
+        ));
+        assert!(!should_clear_recent_io_warnings(
+            true,
+            Some(healthy_stats),
+            &cfg
+        ));
+        assert!(!should_clear_recent_io_warnings(false, None, &cfg));
+
+        let faulted_stats = IoDriverStats {
+            faulted_slots: 1,
+            ..healthy_stats
+        };
+        assert!(!should_clear_recent_io_warnings(
+            false,
+            Some(faulted_stats),
+            &cfg
+        ));
+
+        let fallback_stats = IoDriverStats {
+            clock_mode: IoClockMode::TimerFallback,
+            ..healthy_stats
+        };
+        assert!(!should_clear_recent_io_warnings(
+            false,
+            Some(fallback_stats),
+            &cfg
+        ));
+    }
+}

@@ -10,7 +10,7 @@ pub(crate) fn node_param_f64(node: &GraphNodeConfig, key: &str, default: f64) ->
         .unwrap_or(default)
 }
 
-pub(super) fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
+pub(crate) fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
     match node.params.get("voice_tuning_mode") {
         Some(toml::Value::String(s)) => {
             VoiceTuningMode::parse(s).unwrap_or(VoiceTuningMode::Manual)
@@ -21,7 +21,7 @@ pub(super) fn node_voice_mode(node: &GraphNodeConfig) -> VoiceTuningMode {
     }
 }
 
-pub(super) fn node_voice_latency_mode(node: &GraphNodeConfig) -> VoiceConversionLatencyMode {
+pub(crate) fn node_voice_latency_mode(node: &GraphNodeConfig) -> VoiceConversionLatencyMode {
     match node.params.get("latency_mode") {
         Some(toml::Value::String(s)) => {
             VoiceConversionLatencyMode::parse(s).unwrap_or(VoiceConversionLatencyMode::Standard)
@@ -32,7 +32,7 @@ pub(super) fn node_voice_latency_mode(node: &GraphNodeConfig) -> VoiceConversion
     }
 }
 
-pub(super) fn node_binaural_mode(node: &GraphNodeConfig) -> BinauralMode {
+pub(crate) fn node_binaural_mode(node: &GraphNodeConfig) -> BinauralMode {
     match node.params.get("binaural_mode") {
         Some(toml::Value::String(s)) => BinauralMode::parse(s).unwrap_or(BinauralMode::ItdIld),
         Some(toml::Value::Float(f)) => BinauralMode::from_param_f32(*f as f32),
@@ -81,7 +81,7 @@ pub fn binaural_polar_to_pad_norm(azimuth_deg: f32, distance_m: f32) -> (f32, f3
     (nx, ny)
 }
 
-pub(super) fn paint_binaural_pad(
+pub(crate) fn paint_binaural_pad(
     bounds: Bounds<Pixels>,
     az_deg: f32,
     dist_m: f32,
@@ -173,7 +173,7 @@ pub(super) fn paint_binaural_pad(
     ));
 }
 
-pub(super) fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, window: &mut Window) {
+pub(crate) fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, window: &mut Window) {
     let x0: f32 = bounds.origin.x.into();
     let y0: f32 = bounds.origin.y.into();
     let w: f32 = bounds.size.width.into();
@@ -204,7 +204,7 @@ pub(super) fn paint_binaural_elev_bar(bounds: Bounds<Pixels>, elev_deg: f32, win
     ));
 }
 
-pub(super) fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)> {
+pub(crate) fn dsp_node_param_range_opt(kind: GraphNodeKind, key: &str) -> Option<(f64, f64)> {
     match (kind, key) {
         (GraphNodeKind::GainPan, "gain_db") => Some((-120.0, 24.0)),
         (GraphNodeKind::GainPan, "pan") => Some((-1.0, 1.0)),
@@ -455,7 +455,7 @@ pub fn dsp_node_param_summary_for_graph(
     dsp_node_param_summary(node)
 }
 
-pub(super) fn node_voice_isolation_preset(node: &GraphNodeConfig) -> VoiceIsolationPreset {
+pub(crate) fn node_voice_isolation_preset(node: &GraphNodeConfig) -> VoiceIsolationPreset {
     match node.params.get("preset") {
         Some(toml::Value::String(s)) => {
             VoiceIsolationPreset::parse(s).unwrap_or(VoiceIsolationPreset::Standard)
@@ -472,7 +472,7 @@ pub(super) fn node_voice_isolation_preset(node: &GraphNodeConfig) -> VoiceIsolat
     }
 }
 
-pub(super) fn node_param_bool(node: &GraphNodeConfig, key: &str, default: bool) -> bool {
+pub(crate) fn node_param_bool(node: &GraphNodeConfig, key: &str, default: bool) -> bool {
     match node.params.get(key) {
         Some(toml::Value::Boolean(b)) => *b,
         Some(toml::Value::Integer(0)) => false,
@@ -481,7 +481,7 @@ pub(super) fn node_param_bool(node: &GraphNodeConfig, key: &str, default: bool) 
     }
 }
 
-pub(super) fn format_voice_isolation_summary(
+pub(crate) fn format_voice_isolation_summary(
     node: &GraphNodeConfig,
     ref_connected: bool,
 ) -> String {
@@ -504,7 +504,7 @@ pub(super) fn format_voice_isolation_summary(
     parts.join(" ")
 }
 
-pub(super) fn kind_slug(kind: GraphNodeKind) -> &'static str {
+pub(crate) fn kind_slug(kind: GraphNodeKind) -> &'static str {
     match kind {
         GraphNodeKind::Input => "input",
         GraphNodeKind::Output => "output",

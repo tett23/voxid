@@ -15,7 +15,7 @@ use crate::engine::{AudioGraph, EngineError};
 use crate::io::DirectCallbackProcessor;
 pub use crate::io::{OsOutputMuteBackend, OsOutputMuteGuard};
 use crate::mixer::StereoFrame;
-use crate::ui_state::DeviceLatencyMetrics;
+use crate::telemetry::DeviceLatencyMetrics;
 
 type AudioObjectID = u32;
 type AudioDeviceIOProcID = *mut c_void;

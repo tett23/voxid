@@ -1033,12 +1033,8 @@ impl VoxidApp {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
         let waveforms_visible = self.state.center_pane_mode.is_waveform_visible();
         let mut got_real = false;
+        self.pump_engine_io();
         if let Some(bridge) = &mut self.bridge {
-            #[cfg(all(unix, not(target_family = "wasm")))]
-            bridge.poll_ipc();
-            if let Err(err) = bridge.flush_debounced_save() {
-                self.last_error = Some(err.to_string());
-            }
             bridge.drain_waveform_buckets(|bucket| {
                 got_real = true;
                 let _ = self.producer.push(bucket);
