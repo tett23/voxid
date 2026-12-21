@@ -18,7 +18,7 @@ Status: accepted
 独自のタイマーを選んだので、本 ADR はタイマーの周期の値を決める。
 
 本 ADR は、二つの関連する決定との前後を問わずに実装できるように書く。
-一つは、波形の更新間隔を変える root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）である。
+一つは、波形の更新間隔を変える [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）である。
 もう一つは、GUI が常に常駐デーモンへ接続し、`EmbeddedInGui` の IPC の処理を GUI から消す [root ADR 0226](0226-gui-always-attaches-to-daemon.md)（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）である。
 
 ## 調査した事項
@@ -52,7 +52,7 @@ Status: accepted
    ポンプだけの CPU 使用率は計測していない。
 7. 既存の決定が、ポンプを tick の中で呼ぶことを決めている。
    [root ADR 0033](0033-gui-conditional-redraw-and-30fps-throttle.md) の 3 節と `I3` は、`tick_waveform()` の冒頭の `bridge.poll_ipc()` と `bridge.flush_debounced_save()` を毎ティック実行すると決める。
-   root ADR 0222 の 3 節（同ブランチの ADR の 175 行目）は、波形の更新間隔を下げても「IPC のポーリング、デバウンス保存、波形の履歴への蓄積は毎ティック続け」ると書く。
+   [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md) の 3 節（同ブランチの ADR の 175 行目）は、波形の更新間隔を下げても「IPC のポーリング、デバウンス保存、波形の履歴への蓄積は毎ティック続け」ると書く。
    [root ADR 0225](0225-module-responsibilities-and-layering.md) の 4 節は、ポンプの「呼ぶ順序と周期は `main` と同じで、`tick_waveform` が波形のバケットを取り出す前に呼ぶ」と書く。
 8. tick がポンプを呼ぶことに頼るテストがある。
    `crates/voxid-gui/tests/adr0033_conditional_redraw.rs:134` の `adr0033_i1_i3_a3_ipc_save_and_loading_or_recording_dirty_flag` は、`tick_waveform()` を呼んで遅延保存が書かれたことを確かめる（同 152-154 行目）。
@@ -122,7 +122,7 @@ UI の tick のタイマーを起こす `new_with_config_and_runtime_dir_inner`�
 | --- | --- | --- |
 | [root ADR 0033](0033-gui-conditional-redraw-and-30fps-throttle.md) | 3 節と `I3`（ポンプを `tick_waveform()` の中で毎ティック呼ぶ） | `accepted-pending` から `superseded-pending [...]`。変更の配列に、`part` が `実装すること / 3.` と `不変条件 / I3` の 2 つの要素を並べる |
 | [root ADR 0225](0225-module-responsibilities-and-layering.md) | 4 節の「呼ぶ順序と周期」の文と、「指示者が決める点」の 2 | `accepted-pending` から `superseded-pending {"changes":[...],"depends":[...]}`。`depends` は今の値を保ち、`changes` に `part` が `実装すること / 4.` と `指示者が決める点 / 2` の 2 つの要素を並べる。[root ADR 0229](0229-allow-features-to-depend-on-bridge-facade.md) も 0225 を一部置き換えるときは、その要素も同じ配列に並べる |
-| root ADR 0222 | 3 節の「IPC のポーリング、デバウンス保存」を毎ティック続けるという文。波形の履歴への蓄積を毎ティック続けることは置き換えない | 0222 が `main` に入った後に、そのときの状態から `superseded` か `superseded-pending`（今の `accepted-pending` なら両方を選べ、`accepted` なら `superseded` だけ）。0225 と同じく `{"changes":[...],"depends":[...]}` の形で `depends` の今の値を保ち、`part` は `実装すること / 3.` |
+| [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md) | 3 節の「IPC のポーリング、デバウンス保存」を毎ティック続けるという文。波形の履歴への蓄積を毎ティック続けることは置き換えない | 0222 が `main` に入った後に、そのときの状態から `superseded` か `superseded-pending`（今の `accepted-pending` なら両方を選べ、`accepted` なら `superseded` だけ）。0225 と同じく `{"changes":[...],"depends":[...]}` の形で `depends` の今の値を保ち、`part` は `実装すること / 3.` |
 
 0033 の残りの決定（33 ms の UI の tick、条件付きの `cx.notify()`、`tick_waveform()` の戻り値）は変えない。
 
@@ -208,7 +208,7 @@ rg -n --type rust 'pump_engine_io\(' crates/voxid-gui/src -g '!*tests*' | rg -v 
 
 - [root ADR 0225](0225-module-responsibilities-and-layering.md): 4 節、「指示者が決める点」の 2、`I9`。
 - [root ADR 0226](0226-gui-always-attaches-to-daemon.md)（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）: 8 節。
-- root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 3 節。
+- [root ADR 0222](0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 3 節。
 - 波形の再描画を分けた後の GUI CPU 使用率の計測記録（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/benchmarks/2026-12-22-waveform-redraw-isolation-cpu.md`）。
 - [root ADR 0033](0033-gui-conditional-redraw-and-30fps-throttle.md): GUI の条件付き再描画と 30 fps スロットリング（3 節、`I3`）。
 - [root ADR 0185](0185-keep-tray-visible-on-gui-close-while-daemon-running.md): GUI を閉じたときのトレイ常駐（`I4`）。
