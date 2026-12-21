@@ -4,6 +4,7 @@
 
 #[path = "support/control_height_scan.rs"]
 mod control_height_scan;
+mod deck_support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,13 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use control_height_scan::{Finding, Violation, id_sources, scan};
 use gpui::{
-    Context, IntoElement, ParentElement, Render, Styled, VisualTestContext, Window, WindowHandle,
-    div, px, size,
+    Context, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled, VisualTestContext,
+    Window, WindowHandle, div, px, size,
 };
+use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioFileSourceConfig, AudioGraphConfig, ChannelGroup, GraphNodeConfig, GraphNodeKind,
-    GroupKind, InputDevice, InputSourceKind, LoopAudioRole, NodeGroupConfig, NodePosition,
-    OutputDevice, SeButtonConfig, SeQueueConfig, VoiceTuningMode, VoxidConfig,
+    AudioAssetCategory, AudioGraphConfig, ChannelGroup, GraphNodeConfig, GraphNodeKind, GroupKind,
+    InputDevice, InputSourceKind, NodeGroupConfig, NodePosition, OutputDevice, SeButtonConfig,
+    SeQueueConfig, VoiceTuningMode, VoxidConfig,
 };
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
 use voxid::fs::{save_config, save_profile};
@@ -264,17 +266,10 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-/// Two inputs (one disabled BGM), an output group that conflicts with its node group, and an SE
-/// queue without a linked input, so that the deck shows disabled controls.
+/// A microphone, a disabled BGM deck and an enabled foley deck with one track each, an output group
+/// that conflicts with its node group, and an SE queue without a linked input. The deck therefore
+/// shows both usable and disabled controls.
 fn screens_config() -> VoxidConfig {
-    let mut bgm = InputDevice::new("bgm-1", "BGM 1");
-    bgm.source_kind = InputSourceKind::LoopAudio;
-    bgm.enabled = false;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: LoopAudioRole::Bgm,
-    });
     let mut group = ChannelGroup::new("grp-out", "Out Group", GroupKind::Output);
     group.member_ids = vec!["out-1".to_string()];
     group.enabled = false;
@@ -290,8 +285,8 @@ fn screens_config() -> VoxidConfig {
     };
     let mut mic = InputDevice::new("in-1", "Mic 1");
     mic.enabled = true;
-    VoxidConfig {
-        inputs: vec![mic, bgm],
+    let mut cfg = VoxidConfig {
+        inputs: vec![mic],
         outputs: vec![OutputDevice::new("out-1", "Main")],
         groups: vec![group],
         se_queues: vec![SeQueueConfig {
@@ -322,7 +317,11 @@ fn screens_config() -> VoxidConfig {
             }],
         }),
         ..VoxidConfig::default()
-    }
+    };
+    deck_support::add_bgm_track(&mut cfg, "b1", "BGM 1", "bgm1.wav");
+    deck_support::add_foley_track(&mut cfg, "f1", "Foley 1", "foley1.wav");
+    deck_support::set_input_enabled(&mut cfg, InputSourceKind::BgmDeck, false);
+    cfg
 }
 
 /// Applies `setup`, then checks the height of every id at text scales 1.0 and 2.0.
@@ -429,9 +428,25 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             "bgm-mode-fade",
             "bgm-fade-dec",
             "bgm-fade-inc",
+            "bgm-track-b1",
+            "foley-select-f1",
+            "foley-play-f1",
         ],
         |_, _, _| {},
     );
+
+    let foley_track = bounds(&mut vcx, "foley-select-f1").center();
+    vcx.simulate_mouse_down(foley_track, MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(foley_track, MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+    check_screen(
+        &window,
+        &mut vcx,
+        "deck track context menu",
+        &["ctx-foley-track-move", "ctx-foley-track-remove"],
+        |_, _, _| {},
+    );
+    vcx.simulate_keystrokes("escape");
 
     check_screen(
         &window,
@@ -525,8 +540,19 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             "asset-import-status-dismiss",
             "manual-asset-name",
             "manual-asset-path",
+            "asset-prev-a1",
+            "asset-edit-a1",
+            "asset-add-a1",
         ],
         |this, _, _| {
+            this.asset_catalog.entries = vec![AudioAssetEntry {
+                id: "a1".to_string(),
+                name: "Asset 1".to_string(),
+                path: "a1.wav".to_string(),
+                category: AudioAssetCategory::Bgm,
+                is_manual: true,
+            }];
+            this.previewing_asset_input = Some("a1".to_string());
             this.sidebar_tab = SidebarTab::Assets;
             this.show_manual_asset_form = true;
             // Placeholders wrap in this narrow pane; the check is about one line of text.
@@ -571,7 +597,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         &window,
         &mut vcx,
         "picker",
-        &["picker-search-bar"],
+        &["picker-search-bar", "pick-bgm-deck"],
         |this, _, _| {
             this.close_settings_panel();
             this.sidebar_tab = SidebarTab::Devices;

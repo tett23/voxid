@@ -1257,7 +1257,8 @@ impl VoxidApp {
         let menu_w = 188.0_f32;
         let item_count =
             5usize + usize::from(is_output) + usize::from(has_group) + same_dir_groups.len();
-        let menu_h = (item_count as f32 * 34.0 + 16.0).min((vh - 8.0).max(64.0));
+        let menu_h = crate::features::node_editor::context_menu_height_for_items(item_count)
+            .min((vh - 8.0).max(64.0));
         let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
         let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
 
