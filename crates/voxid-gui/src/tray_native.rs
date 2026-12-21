@@ -11,8 +11,8 @@ use crate::tray::{
     TRAY_MENU_ID_OPEN_LOGS, TRAY_MENU_ID_QUIT_GUI, TRAY_MENU_ID_RESTART_DAEMON,
     TRAY_MENU_ID_RESTART_GUI, TRAY_MENU_ID_STATUS_HEADER, TRAY_MENU_ID_STOP_ENGINE_AND_QUIT,
     TRAY_MENU_ID_TOGGLE_MASTER_BYPASS, TRAY_MENU_ID_TOGGLE_OS_MUTE, TRAY_MENU_ID_TOGGLE_WINDOW,
-    TrayAction, TrayBackend, TrayIconState, TrayMenuSnapshot, map_menu_id_to_action,
-    rasterize_tray_icon_rgba,
+    TrayAction, TrayBackend, TrayIconState, TrayMenuSnapshot, escape_menu_text,
+    map_menu_id_to_action, rasterize_tray_icon_rgba,
 };
 
 const TRAY_ICON_SIZE_PX: u32 = 32;
@@ -42,63 +42,63 @@ impl NativeTrayBackend {
         let template_alpha_only = cfg!(target_os = "macos");
         let status_header = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_STATUS_HEADER),
-            &initial.header_label,
+            escape_menu_text(&initial.header_label),
             false,
             None,
         );
         let daemon_status_row = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_DAEMON_STATUS_ROW),
-            &initial.daemon_status_label,
+            escape_menu_text(&initial.daemon_status_label),
             false,
             None,
         );
         let toggle_master_bypass = CheckMenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_TOGGLE_MASTER_BYPASS),
-            TRAY_LABEL_MASTER_BYPASS,
+            escape_menu_text(TRAY_LABEL_MASTER_BYPASS),
             true,
             initial.master_bypass_checked,
             None,
         );
         let toggle_window = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_TOGGLE_WINDOW),
-            initial.window_toggle_label,
+            escape_menu_text(initial.window_toggle_label),
             true,
             None,
         );
         let toggle_os_mute = CheckMenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_TOGGLE_OS_MUTE),
-            TRAY_LABEL_OS_MUTE,
+            escape_menu_text(TRAY_LABEL_OS_MUTE),
             true,
             initial.os_mute_checked,
             None,
         );
         let restart_daemon = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_RESTART_DAEMON),
-            initial.restart_daemon_label,
+            escape_menu_text(initial.restart_daemon_label),
             initial.restart_daemon_enabled,
             None,
         );
         let open_logs = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_OPEN_LOGS),
-            TRAY_LABEL_OPEN_LOGS,
+            escape_menu_text(TRAY_LABEL_OPEN_LOGS),
             initial.open_logs_enabled,
             None,
         );
         let restart_gui = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_RESTART_GUI),
-            TRAY_LABEL_RESTART_GUI,
+            escape_menu_text(TRAY_LABEL_RESTART_GUI),
             initial.restart_gui_enabled,
             None,
         );
         let quit_gui = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_QUIT_GUI),
-            TRAY_LABEL_QUIT_GUI,
+            escape_menu_text(TRAY_LABEL_QUIT_GUI),
             initial.quit_gui_enabled,
             None,
         );
         let stop_engine_and_quit = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_STOP_ENGINE_AND_QUIT),
-            TRAY_LABEL_STOP_ENGINE_AND_QUIT,
+            escape_menu_text(TRAY_LABEL_STOP_ENGINE_AND_QUIT),
             true,
             None,
         );
@@ -187,25 +187,28 @@ impl TrayBackend for NativeTrayBackend {
             let _ = self.tray_icon.set_icon(Some(icon));
         }
         if prev.is_none_or(|p| p.header_label != snapshot.header_label) {
-            self.status_header.set_text(&snapshot.header_label);
+            self.status_header
+                .set_text(escape_menu_text(&snapshot.header_label));
             let _ = self.tray_icon.set_tooltip(Some(&snapshot.header_label));
         }
         if prev.is_none_or(|p| p.daemon_status_label != snapshot.daemon_status_label) {
             self.daemon_status_row
-                .set_text(&snapshot.daemon_status_label);
+                .set_text(escape_menu_text(&snapshot.daemon_status_label));
         }
         if prev.is_none_or(|p| p.master_bypass_checked != snapshot.master_bypass_checked) {
             self.toggle_master_bypass
                 .set_checked(snapshot.master_bypass_checked);
         }
         if prev.is_none_or(|p| p.window_toggle_label != snapshot.window_toggle_label) {
-            self.toggle_window.set_text(snapshot.window_toggle_label);
+            self.toggle_window
+                .set_text(escape_menu_text(snapshot.window_toggle_label));
         }
         if prev.is_none_or(|p| p.os_mute_checked != snapshot.os_mute_checked) {
             self.toggle_os_mute.set_checked(snapshot.os_mute_checked);
         }
         if prev.is_none_or(|p| p.restart_daemon_label != snapshot.restart_daemon_label) {
-            self.restart_daemon.set_text(snapshot.restart_daemon_label);
+            self.restart_daemon
+                .set_text(escape_menu_text(snapshot.restart_daemon_label));
         }
         if prev.is_none_or(|p| p.restart_daemon_enabled != snapshot.restart_daemon_enabled) {
             self.restart_daemon

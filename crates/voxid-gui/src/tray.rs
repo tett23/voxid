@@ -27,6 +27,13 @@ pub const TRAY_LABEL_RESTART_GUI: &str = "Restart GUI";
 pub const TRAY_LABEL_QUIT_GUI: &str = "Quit GUI";
 pub const TRAY_LABEL_STOP_ENGINE_AND_QUIT: &str = "Stop Engine & Quit";
 
+/// Escapes text for a muda menu item, which reads a single `&` as a mnemonic marker and `&&` as
+/// a literal `&` (root ADR 0234). Use it only where text is handed to muda.
+#[must_use]
+pub fn escape_menu_text(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 const DAEMON_ERROR_SUFFIX_MAX_CHARS: usize = 64;
 
 /// Lifecycle status of the resident audio daemon, displayed separately from
