@@ -281,7 +281,7 @@ fn adr0099_i1_i2_i3_a1_a2_a3_gui_output_reorder_to_top_group_drop_and_restart(
     // 9. Debounce expiration flushes `output_order` to config.toml.
     app.update(&mut vcx, |this, _| {
         this.backdate_dirty_for_test(Duration::from_secs(6));
-        let _ = this.tick_waveform();
+        this.pump_engine_io();
         assert!(!this.bridge_mut().unwrap().pending_save());
         assert_eq!(this.config_save_count(), saves_before + 1);
     });

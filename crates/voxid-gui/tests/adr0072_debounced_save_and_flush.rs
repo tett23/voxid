@@ -505,22 +505,22 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
                 "gain_db",
                 toml::Value::Float(step as f64 * 0.3),
             );
-            let _ = this.tick_waveform();
+            this.pump_engine_io();
             assert_eq!(
                 this.config_save_count(),
                 0,
-                "mid-drag tick_waveform must not write to disk"
+                "mid-drag engine IO pump must not write to disk"
             );
         }
 
         // 4 seconds after last drag update: still debounced.
         this.backdate_dirty_for_test(Duration::from_secs(4));
-        let _ = this.tick_waveform();
+        this.pump_engine_io();
         assert_eq!(this.config_save_count(), 0);
 
         // 5 seconds after last drag update: coalesced into 1 save.
         this.backdate_dirty_for_test(SAVE_DEBOUNCE);
-        let _ = this.tick_waveform();
+        this.pump_engine_io();
         assert_eq!(this.config_save_count(), 1);
         assert!(!this.has_pending_save());
 

@@ -197,7 +197,7 @@ fn adr0089_i1_i2_a1_a2_a3_gui_sidebar_output_groups_drag_persist_and_restart(
         assert_eq!(this.config_save_count(), saves_before);
 
         this.backdate_dirty_for_test(Duration::from_secs(6));
-        let _ = this.tick_waveform();
+        this.pump_engine_io();
         assert!(!this.bridge_mut().unwrap().pending_save());
         assert_eq!(this.config_save_count(), saves_before + 1);
         cx.notify();

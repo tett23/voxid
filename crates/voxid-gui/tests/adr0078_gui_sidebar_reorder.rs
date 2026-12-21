@@ -295,7 +295,7 @@ fn adr0078_i1_i2_i3_a1_a3_gui_sidebar_drag_to_top_mark_dirty_and_restart(
     // 3. Debounce expiration flushes `input_order` to config.toml.
     app.update(&mut vcx, |this, _| {
         this.backdate_dirty_for_test(Duration::from_secs(6));
-        let _ = this.tick_waveform();
+        this.pump_engine_io();
         assert!(!this.bridge_mut().unwrap().pending_save());
         assert_eq!(this.config_save_count(), saves_before + 1);
     });
