@@ -74,6 +74,10 @@ pub struct DaemonRunOptions {
     /// macOS only: file backing the virtual-device SHM arena instead of the
     /// shared `/voxid-shm-v1` segment (isolated tests).
     pub virtual_shm_file: Option<PathBuf>,
+    /// Directory of `daemon.log` instead of the default one. When set, the
+    /// daemon runs inside another process (tests), so it leaves the
+    /// service manager's `daemon-bootstrap.log` and the process stdio alone.
+    pub log_dir: Option<PathBuf>,
 }
 
 impl DaemonRunOptions {
@@ -90,6 +94,7 @@ impl DaemonRunOptions {
             virtual_shm_file: std::env::var_os("VOXID_TEST_SHM_FILE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            log_dir: None,
         }
     }
 }
@@ -150,12 +155,15 @@ pub fn run_headless_daemon_with(
         stop_flag,
         telemetry_shm_spec,
         virtual_shm_file,
+        log_dir,
     } = options;
     let config = load_daemon_config(path, allow_missing_config)?;
 
-    let mut logger = DaemonLogger::open(&config);
+    let mut logger = DaemonLogger::open(&config, log_dir.as_deref());
     #[cfg(unix)]
-    logger.rotate_bootstrap_if_needed();
+    if log_dir.is_none() {
+        logger.rotate_bootstrap_if_needed();
+    }
 
     let driver_status = collect_preflight_status();
     let preflight = crate::driver::evaluate_preflight(&driver_status, &config);

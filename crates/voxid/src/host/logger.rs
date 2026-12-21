@@ -12,12 +12,19 @@ pub struct DaemonLogger {
 }
 
 impl DaemonLogger {
-    pub fn open(config: &VoxidConfig) -> Self {
+    /// Opens the log in `log_dir` when given, otherwise in the directory that
+    /// `VOXID_LOG_DIR`, `[logging] dir`, or the platform default names.
+    pub fn open(config: &VoxidConfig, log_dir: Option<&std::path::Path>) -> Self {
         let mirror_stderr = std::io::stderr().is_terminal();
         let secrets = crate::diagnostics::collect_config_secrets(config, None);
         let policy = crate::diagnostics::LogRotationPolicy::from(&config.logging);
-        let Some(paths) = crate::diagnostics::default_daemon_log_paths(Some(&config.logging))
-        else {
+        let paths = match log_dir {
+            Some(dir) => Some(crate::diagnostics::DaemonLogPaths::from_dir(
+                dir.to_path_buf(),
+            )),
+            None => crate::diagnostics::default_daemon_log_paths(Some(&config.logging)),
+        };
+        let Some(paths) = paths else {
             eprintln!("voxid: warning: diagnostic log disabled (could not resolve log directory)");
             return Self {
                 writer: None,
