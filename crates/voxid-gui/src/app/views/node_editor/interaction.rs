@@ -831,7 +831,7 @@ impl crate::app::VoxidApp {
                 bypass: false,
                 position,
             });
-            super::layout::rewire_group_edges(graph, &id)?;
+            rewire_group_edges(graph, &id)?;
             if let Some(group) = graph.node_groups.iter().find(|g| g.id == id).cloned() {
                 layout_group_members(&group, &mut graph.nodes);
             }
@@ -979,7 +979,7 @@ impl crate::app::VoxidApp {
                 if let Some(old_grp) = graph.node_groups.iter_mut().find(|g| g.id == old_gid) {
                     old_grp.node_ids.retain(|id| id != &nid);
                 }
-                super::layout::rewire_group_edges(graph, &old_gid)?;
+                rewire_group_edges(graph, &old_gid)?;
                 if let Some(old_grp) = graph.node_groups.iter().find(|g| g.id == old_gid).cloned() {
                     layout_group_members(&old_grp, &mut graph.nodes);
                 }

@@ -514,15 +514,16 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 ### GUI モジュール構成、排他オーバーレイ状態、および UI パーツカタログ
 
 `crates/voxid-gui/src/` は依存方向を一方向に保つ構造へ分割している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)）。
-`ui/`、`tray.rs`、`foley_editor.rs`、`chain_ui.rs`、および `node_editor/` は `use crate::app::` の逆 import を持たない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
-なお、`foley_editor.rs`、`chain_ui.rs`、および `node_editor/` の描画および操作アダプタは `impl crate::app::VoxidApp` を保持し、`icons.rs` の SVG アイコン定義は `ui/icons.rs` からも再エクスポートしている。
+`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
+`features/` は各機能の状態と純粋ロジック（グラフの幾何とレイアウト、パラメータ、`WaveformEditorSession`、チェーンのダイアログ状態）を持ち、`VoxidApp` に結びつく描画と操作のアダプタ（`impl VoxidApp`）は `app/views/node_editor/`、`app/views/foley_editor.rs`、および `app/views/chain_ui.rs` に置く。移行中の互換のため、`voxid_gui::node_editor`、`voxid_gui::foley_editor`、および `voxid_gui::chain_ui` は `features/` の再エクスポートとして残す。`icons.rs` の SVG アイコン定義は `ui/icons.rs` からも再エクスポートしている。
 
 | パス | 役割 |
 | --- | --- |
 | `crates/voxid-gui/src/ui/` | 共通 UI 基盤（`tokens.rs`、`accessibility.rs`、`ia.rs`、`icons.rs`、`primitives.rs`、`controls.rs`、`overlay.rs`、`catalog.rs`） |
 | `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、`views/`） |
 | `crates/voxid-gui/src/bridge/` | エンジン統合ファサード（`mod.rs`、`startup.rs`、`config_store.rs`、`ipc.rs`、`obs.rs`、`audio_io.rs`、`mixer.rs`、`graph.rs`、`profiles.rs`、`assets.rs`、`platform/`） |
-| `crates/voxid-gui/src/node_editor/` | ノードエディタ（`mod.rs`、`layout.rs`、`geometry.rs`、`interaction.rs`、`inspector.rs`、`params.rs`、`render.rs`） |
+| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`） |
+| `crates/voxid-gui/src/app/views/node_editor/` | ノードエディタの `impl VoxidApp` アダプタ（`render.rs`、`interaction.rs`、`inspector.rs`） |
 | `crates/voxid-gui/src/platform/macos_dock.rs` | macOS Dock アイコン設定 FFI |
 
 さらに、`bridge/platform/` は共通フィールドを `BridgeCore::new` で一括初期化する構造を採用しており、Unix、Windows、および WASM の各プラットフォーム実装は `BridgePlatformAdapter` トレイトで分離している。

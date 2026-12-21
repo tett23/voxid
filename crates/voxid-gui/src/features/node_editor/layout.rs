@@ -26,29 +26,29 @@ pub fn compute_canvas_grid_step(bw: f32, bh: f32, zoom: f32) -> f32 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct EndpointZoomLayout {
-    pub(super) scale: f32,
-    pub(super) header_pad_x: f32,
-    pub(super) header_pad_y: f32,
-    pub(super) header_gap: f32,
-    pub(super) title_font_size: f32,
-    pub(super) badge_pad_x: f32,
-    pub(super) badge_pad_bottom: f32,
-    pub(super) badge_font_size: f32,
-    pub(super) ports_row_pad: f32,
-    pub(super) ports_row_gap: f32,
-    pub(super) port_chip_min_w: f32,
-    pub(super) port_chip_min_h: f32,
-    pub(super) port_chip_pad_x: f32,
-    pub(super) port_chip_pad_y: f32,
-    pub(super) port_chip_gap: f32,
-    pub(super) port_chip_font_size: f32,
-    pub(super) port_chip_icon_size: f32,
-    pub(super) group_port_offset_x: f32,
+pub(crate) struct EndpointZoomLayout {
+    pub(crate) scale: f32,
+    pub(crate) header_pad_x: f32,
+    pub(crate) header_pad_y: f32,
+    pub(crate) header_gap: f32,
+    pub(crate) title_font_size: f32,
+    pub(crate) badge_pad_x: f32,
+    pub(crate) badge_pad_bottom: f32,
+    pub(crate) badge_font_size: f32,
+    pub(crate) ports_row_pad: f32,
+    pub(crate) ports_row_gap: f32,
+    pub(crate) port_chip_min_w: f32,
+    pub(crate) port_chip_min_h: f32,
+    pub(crate) port_chip_pad_x: f32,
+    pub(crate) port_chip_pad_y: f32,
+    pub(crate) port_chip_gap: f32,
+    pub(crate) port_chip_font_size: f32,
+    pub(crate) port_chip_icon_size: f32,
+    pub(crate) group_port_offset_x: f32,
 }
 
 impl EndpointZoomLayout {
-    pub(super) fn from_zoom(zoom: f32) -> Self {
+    pub(crate) fn from_zoom(zoom: f32) -> Self {
         let scale = normalize_layout_scale(zoom);
         Self {
             scale,
@@ -197,7 +197,7 @@ pub(crate) fn layout_group_members(group: &NodeGroupConfig, nodes: &mut [GraphNo
     }
 }
 
-pub(super) fn rewire_group_edges(
+pub(crate) fn rewire_group_edges(
     graph: &mut AudioGraphConfig,
     group_id: &str,
 ) -> Result<(), String> {
@@ -327,7 +327,7 @@ pub(super) fn rewire_group_edges(
     Ok(())
 }
 
-pub(super) fn insert_node_into_group(
+pub(crate) fn insert_node_into_group(
     graph: &mut AudioGraphConfig,
     group_id: &str,
     node_id: &str,
@@ -372,12 +372,12 @@ pub(super) fn insert_node_into_group(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DropTargetEvaluation {
+pub(crate) enum DropTargetEvaluation {
     Compatible(String),
     Incompatible { group_id: String, reason: String },
 }
 
-pub(super) fn node_group_category(kind: GraphNodeKind) -> Option<NodeGroupKind> {
+pub(crate) fn node_group_category(kind: GraphNodeKind) -> Option<NodeGroupKind> {
     match kind {
         GraphNodeKind::Input => Some(NodeGroupKind::InputEndpoint),
         GraphNodeKind::Output => Some(NodeGroupKind::OutputEndpoint),
@@ -389,7 +389,7 @@ pub(super) fn node_group_category(kind: GraphNodeKind) -> Option<NodeGroupKind> 
     }
 }
 
-pub(super) fn derive_group_kind(
+pub(crate) fn derive_group_kind(
     group: &NodeGroupConfig,
     nodes: &[GraphNodeConfig],
 ) -> NodeGroupKind {
@@ -398,7 +398,7 @@ pub(super) fn derive_group_kind(
     classify_node_group(group, &node_map).unwrap_or(NodeGroupKind::Empty)
 }
 
-pub(super) fn evaluate_group_drop_compatibility_with_groups(
+pub(crate) fn evaluate_group_drop_compatibility_with_groups(
     graph: &AudioGraphConfig,
     group: &NodeGroupConfig,
     node: &GraphNodeConfig,
@@ -497,15 +497,15 @@ pub(super) fn evaluate_group_drop_compatibility_with_groups(
     }
 }
 
-pub(super) fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+pub(crate) fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 + a.2 >= b.0 && a.0 <= b.0 + b.2 && a.1 + a.3 >= b.1 && a.1 <= b.1 + b.3
 }
 
-pub(super) fn point_in_rect(px: f32, py: f32, rect: (f32, f32, f32, f32)) -> bool {
+pub(crate) fn point_in_rect(px: f32, py: f32, rect: (f32, f32, f32, f32)) -> bool {
     px >= rect.0 && px <= rect.0 + rect.2 && py >= rect.1 && py <= rect.1 + rect.3
 }
 
-pub(super) fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f32, f32, f32) {
+pub(crate) fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f32, f32, f32) {
     (
         node.position.x,
         node.position.y,
@@ -514,7 +514,7 @@ pub(super) fn node_world_rect(node: &GraphNodeConfig, in_group: bool) -> (f32, f
     )
 }
 
-pub(super) fn evaluate_drop_target_group_at_with_groups(
+pub(crate) fn evaluate_drop_target_group_at_with_groups(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
@@ -619,7 +619,7 @@ pub(super) fn evaluate_drop_target_group_at_with_groups(
 }
 
 #[cfg(test)]
-pub(super) fn evaluate_drop_target_group_at(
+pub(crate) fn evaluate_drop_target_group_at(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
@@ -630,7 +630,7 @@ pub(super) fn evaluate_drop_target_group_at(
 }
 
 #[cfg(test)]
-pub(super) fn find_drop_target_group_id_at(
+pub(crate) fn find_drop_target_group_id_at(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
@@ -644,7 +644,7 @@ pub(super) fn find_drop_target_group_id_at(
 }
 
 #[cfg(test)]
-pub(super) fn find_drop_target_group_id(
+pub(crate) fn find_drop_target_group_id(
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
@@ -652,7 +652,7 @@ pub(super) fn find_drop_target_group_id(
     find_drop_target_group_id_at(graph, prev_graph, node_id, None, 1.0)
 }
 
-pub(super) fn rendered_group_bounds(
+pub(crate) fn rendered_group_bounds(
     group: &NodeGroupConfig,
     graph: &AudioGraphConfig,
     prev_graph: Option<&AudioGraphConfig>,
@@ -718,7 +718,7 @@ pub(crate) fn group_frame_state_badge(
     }
 }
 
-pub(super) fn group_frame_border_color(
+pub(crate) fn group_frame_border_color(
     drop_eval: Option<&DropTargetEvaluation>,
     is_group_selected: bool,
     group: &NodeGroupConfig,
@@ -743,7 +743,7 @@ pub(super) fn group_frame_border_color(
     }
 }
 
-pub(super) fn reorder_group_members_by_y(
+pub(crate) fn reorder_group_members_by_y(
     graph: &mut AudioGraphConfig,
     group_id: &str,
 ) -> Result<(), String> {
@@ -769,7 +769,7 @@ pub(super) fn reorder_group_members_by_y(
 }
 
 /// Estimates the rendered height (px) of a vertical context menu with `item_count` button rows.
-pub(super) const fn context_menu_height_for_items(item_count: usize) -> f32 {
+pub(crate) const fn context_menu_height_for_items(item_count: usize) -> f32 {
     let gaps = if item_count > 1 {
         (item_count - 1) as f32 * CONTEXT_MENU_ITEM_GAP_PX
     } else {
@@ -779,7 +779,7 @@ pub(super) const fn context_menu_height_for_items(item_count: usize) -> f32 {
 }
 
 /// Counts the menu rows rendered inside `node-context-menu` for a given node state.
-pub(super) fn node_context_menu_item_count(
+pub(crate) fn node_context_menu_item_count(
     in_group: bool,
     has_selection: bool,
     compatible_group_count: usize,
@@ -793,7 +793,7 @@ pub(super) fn node_context_menu_item_count(
 }
 
 /// Estimates the rendered height (px) of `node-context-menu` for the given node state.
-pub(super) fn node_context_menu_height(
+pub(crate) fn node_context_menu_height(
     in_group: bool,
     has_selection: bool,
     compatible_group_count: usize,
@@ -806,7 +806,7 @@ pub(super) fn node_context_menu_height(
 }
 
 /// Returns `(group_id, group_name)` pairs for groups compatible with adding/moving `node_id`.
-pub(super) fn compatible_groups_for_node_menu(
+pub(crate) fn compatible_groups_for_node_menu(
     graph: &AudioGraphConfig,
     channel_groups: &[voxid::config::ChannelGroup],
     node_id: &str,
@@ -909,7 +909,7 @@ pub struct EdgeInsertPlan {
     pub new_node_id: String,
 }
 
-pub(super) fn default_intermediate_node_params(
+pub(crate) fn default_intermediate_node_params(
     kind: GraphNodeKind,
 ) -> BTreeMap<String, toml::Value> {
     let mut params = BTreeMap::new();
@@ -968,7 +968,7 @@ pub(super) fn default_intermediate_node_params(
     params
 }
 
-pub(super) fn make_intermediate_node(
+pub(crate) fn make_intermediate_node(
     kind: GraphNodeKind,
     seq: u32,
     position: NodePosition,
@@ -1074,7 +1074,7 @@ pub fn endpoint_bounds_world(
         .and_then(|group| compute_group_bounds(group, &graph.nodes))
 }
 
-pub(super) fn endpoint_position(
+pub(crate) fn endpoint_position(
     graph: &AudioGraphConfig,
     target: &EndpointDragTarget,
 ) -> Option<NodePosition> {
@@ -1152,7 +1152,7 @@ pub fn node_card_height(node: &GraphNodeConfig) -> f32 {
     node_card_height_for_group_state(node, false)
 }
 
-pub(super) fn ceil_to_grid(value: f32, grid: f32) -> f32 {
+pub(crate) fn ceil_to_grid(value: f32, grid: f32) -> f32 {
     (value / grid).ceil() * grid
 }
 

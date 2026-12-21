@@ -59,7 +59,7 @@ fn adr0151_i1_i4_a1_a2_zoom_button_dimensions_match_across_modes(cx: &mut gpui::
     // Structural check (A1): both waveform_toolbar and render_node_editor must call render_zoom_controls.
     let controls_rs = include_str!("../src/ui/controls.rs");
     let app_rs = include_str!("../src/app/views/waveform.rs");
-    let node_editor_rs = include_str!("../src/node_editor/render.rs");
+    let node_editor_rs = include_str!("../src/app/views/node_editor/render.rs");
     assert!(
         controls_rs.contains("pub fn render_zoom_controls<V: 'static>("),
         "ui/controls.rs must define render_zoom_controls (A1)"

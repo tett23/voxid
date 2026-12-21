@@ -45,14 +45,8 @@ fn adr0075_i1_a1_no_text_fallback_icons_in_gui_sources() {
     }
 
     let mut sources: Vec<(String, String)> = Vec::new();
-    for subdir in ["app", "node_editor", "ui"] {
+    for subdir in ["app", "features", "ui"] {
         collect_rs_recursive(&src_dir, &src_dir.join(subdir), &mut sources);
-    }
-    for single in ["chain_ui.rs", "foley_editor.rs"] {
-        sources.push((
-            single.to_string(),
-            fs::read_to_string(src_dir.join(single)).expect("read single source"),
-        ));
     }
 
     let forbidden_literals = [
@@ -161,7 +155,7 @@ fn adr0075_i2_a2_all_svg_icon_assets_exist_and_valid() {
 
     // Verify render_svg_icon calls in app/views/top_bar.rs and node_editor/render.rs use size tokens.
     let app_src = non_test_source(include_str!("../src/app/views/top_bar.rs"));
-    let node_src = non_test_source(include_str!("../src/node_editor/render.rs"));
+    let node_src = non_test_source(include_str!("../src/app/views/node_editor/render.rs"));
     assert!(app_src.contains("render_svg_icon("));
     assert!(node_src.contains("render_svg_icon("));
     const { assert!(ICON_SIZE_XS_PX < ICON_SIZE_SM_PX && ICON_SIZE_SM_PX < ICON_SIZE_MD_PX) };

@@ -268,18 +268,25 @@ fn adr0178_i5_a5_no_reverse_app_imports_and_node_context_menus_use_frame() {
         "tray.rs must not reference crate::app (I5)"
     );
 
-    // Feature modules must have zero `use crate::app` imports.
-    let mut feature_files = vec![
-        src_dir.join("foley_editor.rs"),
-        src_dir.join("chain_ui.rs"),
-        src_dir.join("tray.rs"),
-    ];
-    for entry in fs::read_dir(src_dir.join("node_editor")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            feature_files.push(path);
+    // Feature modules must have zero `use crate::app` imports, and their non-test sources under
+    // `features/` must not reference `crate::app` at all; `impl VoxidApp` adapters live in
+    // `app/views/` (I5, A5).
+    fn collect_rs(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_rs(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
         }
     }
+    let mut feature_files = vec![src_dir.join("tray.rs")];
+    collect_rs(&src_dir.join("features"), &mut feature_files);
+    assert!(
+        feature_files.len() >= 7,
+        "features/ must hold node_editor/, foley_editor.rs, and chain_ui.rs"
+    );
     for path in feature_files {
         let rel = path
             .strip_prefix(&src_dir)
@@ -295,10 +302,16 @@ fn adr0178_i5_a5_no_reverse_app_imports_and_node_context_menus_use_frame() {
                 idx + 1
             );
         }
+        if rel.starts_with("features/") && !rel.ends_with("/tests.rs") {
+            assert!(
+                !content.contains("crate::app"),
+                "{rel} must not reference crate::app (I5)"
+            );
+        }
     }
 
-    // All 3 context menus in node_editor/render.rs must build through ContextMenuFrame.
-    let node_src = fs::read_to_string(src_dir.join("node_editor/render.rs")).unwrap();
+    // All 3 context menus in app/views/node_editor/render.rs must build through ContextMenuFrame.
+    let node_src = fs::read_to_string(src_dir.join("app/views/node_editor/render.rs")).unwrap();
     let render_body = extract_fn_body(&node_src, "pub(crate) fn render_node_editor(");
     for menu_id in [
         "edge-context-menu",
