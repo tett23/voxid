@@ -13,7 +13,7 @@ use voxid::edit::{self, DeviceKind};
 use voxid::engine::IpcRequest;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::engine::{
-    EngineError, IpcResponse, default_runtime_dir, send_ipc_request, socket_file_path,
+    EngineError, IpcResponse, default_runtime_dir, engine_endpoint, send_ipc_request,
 };
 use voxid::telemetry::AudioEngineStatus;
 
@@ -78,7 +78,7 @@ impl ToggleState {
 /// the core engine host ([`voxid::host::run_headless_daemon`]), wiring the
 /// Ctrl-C handler and, on Linux, the PipeWire virtual backend.
 #[cfg(any(all(unix, not(target_arch = "wasm32")), target_os = "windows"))]
-pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
+pub fn run_daemon(path: &Path, _foreground: bool, allow_missing_config: bool) -> CliResult<()> {
     let hooks = voxid::host::HeadlessDaemonHooks {
         install_stop_handler: Box::new(|stop_flag: Arc<AtomicBool>| {
             ctrlc::set_handler(move || {
@@ -97,14 +97,18 @@ pub fn run_daemon(path: &Path, _foreground: bool) -> CliResult<()> {
             }
         }),
     };
-    voxid::host::run_headless_daemon(path, hooks)
+    let options = voxid::host::DaemonRunOptions {
+        allow_missing_config,
+        ..voxid::host::DaemonRunOptions::from_env()
+    };
+    voxid::host::run_headless_daemon_with(path, options, hooks)
 }
 
 /// Queries the running engine over IPC if available.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 #[must_use]
 pub fn query_live_status() -> Option<AudioEngineStatus> {
-    let sock = socket_file_path(&default_runtime_dir());
+    let sock = engine_endpoint(&default_runtime_dir());
     match send_ipc_request(&sock, &IpcRequest::Status) {
         Ok(IpcResponse::Status(status)) => Some(status),
         _ => None,
@@ -121,7 +125,7 @@ pub fn query_live_status() -> Option<AudioEngineStatus> {
 /// Notifies a running engine (if any) after a config mutation.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
-    let sock = socket_file_path(&default_runtime_dir());
+    let sock = engine_endpoint(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Hello { .. })
@@ -152,7 +156,7 @@ pub fn notify_live_engine(_request: IpcRequest) -> CliResult<()> {
 /// Sends a live-only IPC command to the running engine, failing if not running.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
-    let sock = socket_file_path(&default_runtime_dir());
+    let sock = engine_endpoint(&default_runtime_dir());
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Hello { .. })
@@ -181,7 +185,7 @@ pub fn send_live_command(_request: IpcRequest) -> CliResult<()> {
 
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`).
 #[cfg(not(any(all(unix, not(target_arch = "wasm32")), target_os = "windows")))]
-pub fn run_daemon(_path: &Path, _foreground: bool) -> CliResult<()> {
+pub fn run_daemon(_path: &Path, _foreground: bool, _allow_missing_config: bool) -> CliResult<()> {
     Err("headless daemon (`voxid run`) is not supported on this target".into())
 }
 

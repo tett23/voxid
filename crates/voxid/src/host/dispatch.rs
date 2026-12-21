@@ -16,13 +16,13 @@ use super::io_health::{
 };
 use super::{DaemonLogger, reload_from_disk};
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct DaemonTelemetryContext<'a> {
     pub(super) shm_name: Option<&'a str>,
     pub(super) history: &'a crate::engine::TelemetryHistoryBuffer,
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_ipc_request(
     config_path: &Path,
@@ -521,7 +521,7 @@ pub(super) fn handle_ipc_request(
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
     IpcResponse::Error {
         code: "engine_error".to_string(),
@@ -529,7 +529,7 @@ pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn handle_daemon_obs_event(
     path: &Path,
     runtime: &mut AudioEngineRuntime,

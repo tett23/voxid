@@ -115,6 +115,11 @@ enum Command {
             help = "Keep the audio engine attached to the foreground terminal"
         )]
         foreground: bool,
+        #[arg(
+            long,
+            help = "Start with the default configuration in memory when config.toml is missing (the file is not created)"
+        )]
+        allow_missing_config: bool,
     },
     #[command(about = "Install, update, and remove the native virtual audio driver")]
     Driver {
@@ -493,10 +498,17 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Chain { command } => chain_cmd::run_chain(path, command),
         Command::Monitor { command } => engine_cmd::run_monitor(path, command),
         Command::Bus { command } => engine_cmd::run_bus(path, command),
-        Command::Run { foreground } => engine_cmd::run_daemon(path, foreground),
+        Command::Run {
+            foreground,
+            allow_missing_config,
+        } => engine_cmd::run_daemon(path, foreground, allow_missing_config),
         Command::Engine {
-            command: daemon_cmd::EngineCommand::Serve { foreground },
-        } => engine_cmd::run_daemon(path, foreground),
+            command:
+                daemon_cmd::EngineCommand::Serve {
+                    foreground,
+                    allow_missing_config,
+                },
+        } => engine_cmd::run_daemon(path, foreground, allow_missing_config),
         Command::Daemon { .. } => unreachable!("daemon command is handled with ExitCode"),
         Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Record { command } => run_record(path, command),
@@ -630,7 +642,7 @@ fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
         SeCommand::Status { queue } => {
             #[cfg(all(unix, not(target_arch = "wasm32")))]
             {
-                let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
+                let sock = voxid::engine::engine_endpoint(&voxid::engine::default_runtime_dir());
                 match voxid::engine::send_ipc_request(
                     &sock,
                     &IpcRequest::SeQueueStatus {
@@ -689,7 +701,7 @@ fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn send_live_ipc_or_ok(req: IpcRequest) -> CliResult<()> {
-    let sock = voxid::engine::socket_file_path(&voxid::engine::default_runtime_dir());
+    let sock = voxid::engine::engine_endpoint(&voxid::engine::default_runtime_dir());
     match voxid::engine::send_ipc_request(&sock, &req) {
         Ok(IpcResponse::Ok) => Ok(()),
         Ok(IpcResponse::Error { code, message }) => Err(format!("{code}: {message}").into()),

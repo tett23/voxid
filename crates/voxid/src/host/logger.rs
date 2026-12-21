@@ -68,13 +68,11 @@ impl DaemonLogger {
         }
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub fn set_generated_bridge_token(&mut self, token: String, config: &VoxidConfig) {
         self.generated_bridge_token = Some(token);
         self.sync_from_config(config);
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub fn sync_from_config(&mut self, config: &VoxidConfig) {
         let secrets = crate::diagnostics::collect_config_secrets(
             config,

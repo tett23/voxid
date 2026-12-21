@@ -3,6 +3,7 @@
 //! ADR 0192).
 
 use std::collections::VecDeque;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 use crate::config::VoxidConfig;
@@ -12,10 +13,10 @@ use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
     block_frames: usize,
-    virtual_shm_arena: Option<&Arc<crate::backend::ShmArena>>,
+    virtual_shm_arena: Option<&crate::backend::SharedShmArena>,
     #[cfg(target_os = "linux")] virtual_ring_arena: Option<&Arc<crate::backend::VirtualRingArena>>,
     #[cfg(target_os = "linux")] virtual_device_ids: &std::collections::BTreeMap<
         (crate::backend::DeviceDirection, String),
@@ -24,7 +25,7 @@ pub(super) fn prepare_daemon_io_driver(
 ) -> PlatformAudioIoDriver {
     let mut driver = PlatformAudioIoDriver::new(block_frames);
     if let Some(arena) = virtual_shm_arena {
-        driver.set_virtual_shm_arena(Arc::clone(arena));
+        driver.set_shared_shm_arena(arena.clone());
     }
     #[cfg(target_os = "linux")]
     {
@@ -36,14 +37,14 @@ pub(super) fn prepare_daemon_io_driver(
     driver
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct IoRestartOutcome {
     pub(super) driver: PlatformAudioIoDriver,
     pub(super) restored_graph: Option<crate::engine::AudioGraph>,
     pub(super) warnings: Vec<String>,
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn spawn_io_restart(
     mut driver: PlatformAudioIoDriver,
     config: VoxidConfig,
@@ -83,7 +84,7 @@ pub(super) fn spawn_io_restart(
     rx
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn merge_io_driver_stats(
     mut status: AudioEngineStatus,
     io_driver_state: Option<(crate::io::IoDriverStats, bool)>,
@@ -104,7 +105,7 @@ pub(super) fn merge_io_driver_stats(
     status
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn is_unexpected_timer_fallback(
     stats: crate::io::IoDriverStats,
     config: &VoxidConfig,
@@ -116,7 +117,7 @@ pub(super) fn is_unexpected_timer_fallback(
         != crate::telemetry::IoClockMode::TimerFallback
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn drain_io_driver_warnings(
     io_driver: Option<&mut PlatformAudioIoDriver>,
     recent_warnings: &mut VecDeque<String>,
@@ -134,7 +135,7 @@ pub(super) fn drain_io_driver_warnings(
     count
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn should_clear_recent_io_warnings(
     had_new_warnings: bool,
     stats: Option<crate::io::IoDriverStats>,
@@ -149,7 +150,7 @@ pub(super) fn should_clear_recent_io_warnings(
     stats.faulted_slots == 0 && !is_unexpected_timer_fallback(stats, config)
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn maybe_clear_recent_io_warnings_after_restart(
     driver: &mut PlatformAudioIoDriver,
     config: &VoxidConfig,
@@ -165,7 +166,7 @@ pub(super) fn maybe_clear_recent_io_warnings_after_restart(
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn maybe_clear_recent_io_warnings_after_commit(
     runtime: &mut AudioEngineRuntime,
     mut io_driver: Option<&mut PlatformAudioIoDriver>,
@@ -189,7 +190,7 @@ pub(super) fn maybe_clear_recent_io_warnings_after_commit(
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn build_io_diagnostics_snapshot(
     runtime: &AudioEngineRuntime,
     io_driver: Option<&PlatformAudioIoDriver>,
@@ -232,11 +233,18 @@ pub(super) fn build_io_diagnostics_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::backend::MacOsShmAudioBackend;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(unix)]
+    use std::sync::Arc;
+    #[cfg(unix)]
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
     #[test]
     fn adr0173_i2_a1_prepare_daemon_io_driver_attaches_shared_arena() {
         let nanos = SystemTime::now()
@@ -253,7 +261,7 @@ mod tests {
 
         let driver_with_arena = prepare_daemon_io_driver(
             128,
-            Some(&arena),
+            Some(&crate::backend::SharedShmArena::Unix(Arc::clone(&arena))),
             #[cfg(target_os = "linux")]
             None,
             #[cfg(target_os = "linux")]
@@ -360,7 +368,7 @@ mod tests {
         assert_eq!(none_merged, base);
     }
 
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn adr0192_i6_a2_recent_io_warnings_ring_cap_and_clear_rules() {
         use crate::config::{OutputDevice, VoxidConfig};

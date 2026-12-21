@@ -1,8 +1,10 @@
 //! Single-instance runtime directory, advisory file lock (`engine.lock`),
-//! and Unix domain socket path (`engine.sock`).
+//! and Unix domain socket path (`engine.sock`). The lock and the runtime
+//! directory are shared by Unix and Windows (root ADR 0226 section 5).
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -12,15 +14,20 @@ const LOCK_FILENAME: &str = "engine.lock";
 const SOCKET_FILENAME: &str = "engine.sock";
 
 /// Returns the effective UID of the current process (`geteuid(2)`).
+#[cfg(unix)]
 #[must_use]
 pub fn current_euid() -> u32 {
     // SAFETY: `geteuid` is thread-safe and has no preconditions.
     unsafe { libc::geteuid() }
 }
 
-/// Creates `dir` (and parents) if missing and enforces mode `0o700`.
+/// Creates `dir` (and parents) if missing and, on Unix, enforces mode `0o700`.
+///
+/// On Windows the default directory sits under the per-user `%LOCALAPPDATA%`,
+/// whose ACL already restricts access to the user.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), EngineError> {
     fs::create_dir_all(dir).map_err(|e| EngineError::Ipc(format!("create runtime dir: {e}")))?;
+    #[cfg(unix)]
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| EngineError::Ipc(format!("chmod 0700 {}: {e}", dir.display())))?;
     Ok(())
@@ -28,8 +35,9 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), EngineError> {
 
 /// Resolves the per-user runtime directory for `engine.lock` and `engine.sock`.
 ///
-/// Order: `VOXID_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/voxid` on Linux or
-/// `$TMPDIR/voxid-<euid>` on macOS/other Unix.
+/// Order: `VOXID_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/voxid` on Linux,
+/// `$TMPDIR/voxid-<euid>` on macOS/other Unix, or `%LOCALAPPDATA%\voxid\run`
+/// on Windows (root ADR 0226 section 5).
 #[must_use]
 pub fn default_runtime_dir() -> PathBuf {
     if let Ok(explicit) = std::env::var("VOXID_RUNTIME_DIR")
@@ -38,6 +46,24 @@ pub fn default_runtime_dir() -> PathBuf {
         return PathBuf::from(explicit);
     }
 
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map_or_else(
+                || std::env::temp_dir().join("voxid").join("run"),
+                |local| PathBuf::from(local).join("voxid").join("run"),
+            )
+    }
+
+    #[cfg(not(windows))]
+    {
+        default_unix_runtime_dir()
+    }
+}
+
+#[cfg(not(windows))]
+fn default_unix_runtime_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
         && !xdg.is_empty()
@@ -94,6 +120,7 @@ impl RuntimeLock {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| EngineError::Ipc(format!("open lock file: {e}")))?;
+        #[cfg(unix)]
         let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
 
         match file.try_lock() {
