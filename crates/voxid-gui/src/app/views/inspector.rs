@@ -1865,7 +1865,7 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_pane_height_divider(
         &self,
-        divider_id: &'static str,
+        id: &'static str,
         target: PaneHeightDragTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1875,14 +1875,16 @@ impl VoxidApp {
             PaneHeightDragTarget::BottomDeckHeight => "Resize Bottom Deck",
             PaneHeightDragTarget::InspectorHeight => "Resize Inspector Panel",
         };
+        // `CONTROL_HEIGHT_EXCEPTIONS` finds the divider by this name.
+        let divider_id = id;
         let mut container = div()
             .id(divider_id)
-            .debug_selector(move || divider_id.to_string())
+            .debug_selector(move || id.to_string())
             .role(gpui::Role::Splitter)
-            .accessibility_id(divider_id)
+            .accessibility_id(id)
             .aria_label(label)
             .aria_orientation(gpui::Orientation::Horizontal)
-            .group(divider_id)
+            .group(id)
             .w_full()
             .h(px(PANE_DIVIDER_HEIGHT_PX))
             .min_h(px(WCAG_TARGET_MIN_PX))
@@ -1934,7 +1936,7 @@ impl VoxidApp {
             div()
                 .w_full()
                 .h(px(crate::ui::tokens::PANE_DIVIDER_VISUAL_HEIGHT_PX))
-                .group_hover(divider_id, |s| s.bg(rgb(BG_CONTROL_HOVER)))
+                .group_hover(id, |s| s.bg(rgb(BG_CONTROL_HOVER)))
                 .flex()
                 .items_center()
                 .justify_center()

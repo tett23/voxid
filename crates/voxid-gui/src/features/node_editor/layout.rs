@@ -90,8 +90,8 @@ pub(crate) struct GroupChromeMetrics {
 pub(crate) fn group_chrome_metrics(zoom: f32, text_scale: f32) -> GroupChromeMetrics {
     const BORDER_MAX_PX: f32 = 2.0;
     const BORDER_MID_PX: f32 = 1.5;
-    /// Default GPUI line height ratio.
-    const LINE_HEIGHT_RATIO: f32 = 1.618_034;
+    // GPUI's default line height.
+    const LINE_HEIGHT_RATIO: f32 = std::f32::consts::GOLDEN_RATIO;
     let layout = EndpointZoomLayout::from_zoom(zoom);
     let header_h = (control_height_px(layout.scale, text_scale) + 2.0 * layout.header_pad_y).ceil();
     let line =
