@@ -19,7 +19,7 @@ Status: accepted-pending
 
 本 ADR は、二つの関連する決定との前後を問わずに実装できるように書く。
 一つは、波形の更新間隔を変える root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）である。
-もう一つは、GUI が常に常駐デーモンへ接続し、`EmbeddedInGui` の IPC の処理を GUI から消す root ADR 0226（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）である。
+もう一つは、GUI が常に常駐デーモンへ接続し、`EmbeddedInGui` の IPC の処理を GUI から消す [root ADR 0226](0226-gui-always-attaches-to-daemon.md)（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）である。
 
 ## 調査した事項
 
@@ -44,7 +44,7 @@ Status: accepted-pending
    そのため、GUI の埋め込みの IPC サーバーの要求は、今は最大で UI の tick の 1 周期（33 ms）待ってから処理される（コードから導いたことで、計測はしていない）。
 5. デーモンに接続したとき（`AttachedClient`）、GUI のブリッジは IO ドライバと OBS のクライアントを持たない。
    接続のときの `GuiEngineBridge` の組み立て（`crates/voxid-gui/src/bridge/startup.rs:492-530`）は、`ipc_server: None`、`local_bridge: None`、`obs_ws_client: None`、`io_driver: None`、`monitor_switch_rx: None` とする。
-   root ADR 0226 の 8 節は、`poll_ipc` から `ipc_server` と `local_bridge` を処理する部分を消し、`poll_monitor_device_switch`、`poll_io_stall_recovery`、`poll_obs_events` と、`pump_engine_io` からの呼び出しを残すと決めている（0226 の 150 行目）。
+   [root ADR 0226](0226-gui-always-attaches-to-daemon.md) の 8 節は、`poll_ipc` から `ipc_server` と `local_bridge` を処理する部分を消し、`poll_monitor_device_switch`、`poll_io_stall_recovery`、`poll_obs_events` と、`pump_engine_io` からの呼び出しを残すと決めている（0226 の 150 行目）。
    したがって 0226 の後は、接続したときのポンプの仕事は実質的に遅延保存だけになる（上の組み立てから導いたことで、0226 の実装後のコードでは確かめていない）。
 6. 33 ms ごとの tick とポンプを合わせた CPU 使用率は、0222 の計測で平均 0.6% である。
    計測の記録（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/benchmarks/2026-12-22-waveform-redraw-isolation-cpu.md`、0222 を実装したブランチのリリースビルド、Apple M1 Max、`AttachedClient`）は、`Waveform2D` で `Freeze` を有効にした状態の平均を `0.6%`（最小 `0.2%`、最大 `0.7%`）、`NodeEditor` の平均を `1.3%` とする。
@@ -90,7 +90,7 @@ UI の tick のタイマーを起こす `new_with_config_and_runtime_dir_inner`�
 `ENGINE_IO_PUMP_INTERVAL_MS` の既定値は 33 ms とし、`UI_TICK_INTERVAL_MS` とは別の定数にする。
 値を今の UI の tick と同じにするのは、次の理由による。
 
-- IPC の応答の遅延: root ADR 0226 を実装するまで、ポンプは埋め込みの IPC サーバーの要求を処理する。33 ms にすれば、要求の待ち時間の上限は今と変わらない（「調査した事項」の 4）。これより長くすると、0226 の前の CLI の応答が遅くなる。
+- IPC の応答の遅延: [root ADR 0226](0226-gui-always-attaches-to-daemon.md) を実装するまで、ポンプは埋め込みの IPC サーバーの要求を処理する。33 ms にすれば、要求の待ち時間の上限は今と変わらない（「調査した事項」の 4）。これより長くすると、0226 の前の CLI の応答が遅くなる。
 - CPU の負荷: タイマーを分けると、ウィンドウが見えるときの起床は 33 ms ごとに 2 回になる。0222 の計測では、33 ms ごとの tick とポンプを合わせた CPU 使用率が平均 `0.6%` であり（「調査した事項」の 6）、起床が 1 回増える分はこの値の範囲で収まる見込みである（推測、計測していない）。
 - ほかの処理の時間: 遅延保存の 5 秒と IO の停止の閾値 500 ms は、33 ms より十分長い（「調査した事項」の 3）。
 
@@ -128,7 +128,7 @@ UI の tick のタイマーを起こす `new_with_config_and_runtime_dir_inner`�
 
 ## 実装しないこと
 
-- root ADR 0226 の IPC の処理の削除。本 ADR は、0226 の前でも後でも同じ形で動く。
+- [root ADR 0226](0226-gui-always-attaches-to-daemon.md) の IPC の処理の削除。本 ADR は、0226 の前でも後でも同じ形で動く。
 - ポンプの周期を設定で変えられるようにすること。
 - ポンプをイベント駆動（IPC のソケットの読み取りの準備で起きる形など）にすること。
 - `tick_ui` の見えないときの分岐から `FlushDebouncedSave` を消すこと。[root ADR 0185](0185-keep-tray-visible-on-gui-close-while-daemon-running.md) `I4` を変えることになるためである。
@@ -137,7 +137,7 @@ UI の tick のタイマーを起こす `new_with_config_and_runtime_dir_inner`�
 
 ## 指示者が決める点
 
-1. root ADR 0226 の後のポンプの周期。
+1. [root ADR 0226](0226-gui-always-attaches-to-daemon.md) の後のポンプの周期。
    - 案 A: 33 ms のままにする。決める ADR が要らない。0226 の後は、ほとんど仕事の無い起床が 33 ms ごとに続く。
    - 案 B: 0226 の実装と同じ変更で 100 ms にする（トレイのループと同じ）。0226 の後は IPC の要求を処理しないので、応答の遅延は増えない。遅延保存の書き込みが最大 100 ms 遅れる。0226 の ADR に書き足すことはできないので、そのときに値を変える ADR を書く。
    - 本 ADR は案 A を既定として書いた。
@@ -169,7 +169,7 @@ UI の tick のタイマーを起こす `new_with_config_and_runtime_dir_inner`�
 
 - `A1`: `I1`〜`I4` を確かめる「テスト設計」のテストとコマンドが通る。
 - `A2`: `cargo test --workspace` と、CI の既存のビルドとテストが通る。
-- `A3`: macOS で、埋め込みの IPC サーバーで動く GUI（root ADR 0226 の実装の前）か、デーモンに接続した GUI（0226 の実装の後）のウィンドウをトレイに隠した状態で、GUI の設定を変える操作（トレイからのバイパスの切り替えなど）を行い、5 秒より後に `config.toml` に書かれることを確かめる。0226 の前は、あわせて別の端末の `voxid status` が 1 秒以内に応答することを確かめる。手で確かめる。
+- `A3`: macOS で、埋め込みの IPC サーバーで動く GUI（[root ADR 0226](0226-gui-always-attaches-to-daemon.md) の実装の前）か、デーモンに接続した GUI（0226 の実装の後）のウィンドウをトレイに隠した状態で、GUI の設定を変える操作（トレイからのバイパスの切り替えなど）を行い、5 秒より後に `config.toml` に書かれることを確かめる。0226 の前は、あわせて別の端末の `voxid status` が 1 秒以内に応答することを確かめる。手で確かめる。
 
 ## テスト設計
 
@@ -207,7 +207,7 @@ rg -n --type rust 'pump_engine_io\(' crates/voxid-gui/src -g '!*tests*' | rg -v 
 ## 参考文献
 
 - [root ADR 0225](0225-module-responsibilities-and-layering.md): 4 節、「指示者が決める点」の 2、`I9`。
-- root ADR 0226（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）: 8 節。
+- [root ADR 0226](0226-gui-always-attaches-to-daemon.md)（ブランチ `docs/adr-0226-gui-always-attach` の `docs/adr/0226-gui-always-attaches-to-daemon.md`）: 8 節。
 - root ADR 0222（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md`）: 3 節。
 - 波形の再描画を分けた後の GUI CPU 使用率の計測記録（ブランチ `feat/adr-0222-waveform-redraw-isolation` の `docs/benchmarks/2026-12-22-waveform-redraw-isolation-cpu.md`）。
 - [root ADR 0033](0033-gui-conditional-redraw-and-30fps-throttle.md): GUI の条件付き再描画と 30 fps スロットリング（3 節、`I3`）。
