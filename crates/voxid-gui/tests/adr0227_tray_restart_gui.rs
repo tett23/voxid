@@ -60,7 +60,8 @@ fn root_adr0227_a4_wait_times_out_while_process_lives() {
         std::process::id(),
         Duration::from_millis(200)
     ));
-    assert!(started.elapsed() >= Duration::from_millis(200));
+    // Windows waits in timer ticks of about 16 ms and can return up to one tick early.
+    assert!(started.elapsed() >= Duration::from_millis(180));
 }
 
 #[cfg(unix)]
