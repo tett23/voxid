@@ -70,6 +70,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -88,6 +90,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
@@ -140,6 +144,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
           sudo apt-get update
@@ -179,6 +185,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install trunk and wasm-bindgen-cli
         uses: taiki-e/install-action@v2
         with:
@@ -207,6 +215,8 @@ jobs:
         with:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install wasmtime
         uses: taiki-e/install-action@wasmtime
       - name: Run voxid tests on wasm32-wasip2
@@ -229,6 +239,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-test
+          save-if: false
       - name: Check workspace build on Windows
         run: cargo check -p voxid -p voxid-cli
       - name: Run voxid and voxid-cli tests on Windows
@@ -247,6 +260,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check voxid-gui system-tray build on Windows
         run: cargo check -p voxid-gui --features system-tray
       - name: Run voxid-gui ADR 0191 terminal-free tests on Windows
