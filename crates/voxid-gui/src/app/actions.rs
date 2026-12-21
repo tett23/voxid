@@ -229,9 +229,9 @@ impl VoxidApp {
             }
             BridgeEffect::StopFoleyPreview => {
                 if let Some(bridge) = &mut self.bridge
-                    && let Err(err) = bridge.stop_foley_preview()
+                    && let Err(message) = bridge.stop_foley_preview()
                 {
-                    self.last_error = Some(err.to_string());
+                    self.last_error = Some(message);
                     return false;
                 }
                 true

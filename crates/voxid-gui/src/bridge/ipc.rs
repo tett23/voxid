@@ -499,7 +499,7 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Polls the device-switch, I/O stall, and OBS event sources on the bridge.
+    /// Polls the device-switch, I/O stall, OBS event, and preview sources on the bridge.
     ///
     /// IPC requests are handled only by `voxid::host` in the daemon (root ADR 0226).
     #[cfg(not(target_family = "wasm"))]
@@ -507,6 +507,7 @@ impl GuiEngineBridge {
         self.poll_monitor_device_switch();
         self.poll_io_stall_recovery();
         self.poll_obs_events();
+        self.poll_preview(Instant::now());
     }
 
     /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).

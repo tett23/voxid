@@ -506,6 +506,8 @@ pub struct VoxidApp {
     window_activation_observed: bool,
     /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
     engine_io_pump_count: u64,
+    /// Set when the pump changes preview state; the next `tick_ui` redraws (root ADR 0230).
+    pub(crate) preview_ui_dirty: bool,
     last_recording_elapsed_sec: Option<u64>,
     pub split_ratio: f32,
     pub eq_panel_height_px: f32,
@@ -1668,6 +1670,7 @@ impl VoxidApp {
             group_rename_input: None,
             window_activation_observed: false,
             engine_io_pump_count: 0,
+            preview_ui_dirty: false,
             last_recording_elapsed_sec,
             split_ratio: ui_layout.split_ratio,
             eq_panel_height_px: ui_layout.eq_panel_height_px,
@@ -1973,6 +1976,8 @@ impl VoxidApp {
     pub(crate) fn apply_reinitialized_bridge(&mut self, new_bridge: GuiEngineBridge) {
         new_bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
         self.bridge = Some(new_bridge);
+        // The preview belonged to the replaced bridge (root ADR 0230).
+        self.clear_preview_state();
         self.sync_desired_from_bridge();
         self.last_error = None;
         let _ = self.drain_bridge_warnings();
@@ -2263,6 +2268,12 @@ impl VoxidApp {
         let waveform_updated = self.tick_waveform();
         let mut dirty = self.tick_loading();
         dirty |= self.poll_daemon_restart();
+        dirty |= std::mem::take(&mut self.preview_ui_dirty);
+        // Moves the playhead of the waveform editor.
+        dirty |= self
+            .foley_editor
+            .as_ref()
+            .is_some_and(|session| session.preview_playing);
         if let Some(bridge) = &mut self.bridge {
             if let Some(status) = bridge.take_ipc_recording_update() {
                 if status.recording_active {

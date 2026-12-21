@@ -121,13 +121,13 @@ impl VoxidApp {
             let stop_err = bridge.stop_foley_preview().err();
             session.preview_playing = false;
             self.previewing_asset_input = None;
-            if let Some(err) = stop_err {
-                self.last_error = Some(err.to_string());
+            if stop_err.is_some() {
+                self.last_error = stop_err;
             }
             return;
         }
         if let Some((clip, offset)) = session.build_preview_clip() {
-            match bridge.load_foley_preview_clip(clip, true) {
+            match bridge.load_foley_preview_clip(clip) {
                 Ok(()) => {
                     self.previewing_asset_input = None;
                     session.preview_range_offset = offset;
@@ -198,7 +198,8 @@ impl VoxidApp {
         }
     }
 
-    /// Synchronizes `preview_playing` from lock-free audio thread state.
+    /// Clears `preview_playing` when the bridge no longer has a preview. Writing the temporary
+    /// file and `Loading` count as playing (root ADR 0230).
     pub fn sync_foley_preview_state(&mut self) {
         let (playing, _cursor) = if let Some(bridge) = &self.bridge {
             (
