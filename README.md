@@ -40,6 +40,9 @@ In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, or `STO
 For accessibility (`root ADR 0199`, `root ADR 0200`), UI text scaling (`100%`–`200%`, persisted as `[ui_layout].ui_text_scale`) is available in `Settings -> Appearance` and via `Cmd/Ctrl + =/+`, `Cmd/Ctrl + -`, and `Cmd/Ctrl + 0`. Viewports narrower than `640 px` automatically reflow into a single-pane tabbed shell (`Channels`, `Workspace`, `Voice`, `BGM / SE`), and modals/toasts clamp and scroll inside the viewport. The GUI exposes window titles (`"Voxid"` / `"Voxid UI Catalog"`) and AccessKit roles/labels, supports `Tab`/`Shift+Tab` focus traversal with modal focus trapping and nested restoration, renders chain toasts inline so focused controls are never obscured, and provides single-pointer/keyboard alternatives for Foley selection ranges, pane splitters (`View` menu + arrow keys), channel ordering/grouping, and node editor panning/moving/grouping (context menus, `View` menu, and the single inline inspector).
 To reduce CPU load when running alongside OBS or other capture software (`root ADR 0222`), waveform-only updates redraw just the waveform tracks, and `Settings -> Appearance -> Waveform refresh rate` lowers the waveform redraw rate from the default `30 fps` to `15 fps` or `10 fps` (persisted as `[ui_layout].waveform_refresh_rate`).
 
+While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
+To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
+
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 
 ## Development Setup
