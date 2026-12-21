@@ -89,11 +89,15 @@ fn record(
 /// Peaks of the complete 96-frame blocks of a WAV file, as `[left, right]`.
 fn wav_peaks(path: &Path) -> Vec<[f32; 2]> {
     let samples: Vec<f32> = std::fs::read(path).unwrap()[WAV_HEADER_SIZE..]
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
         .collect();
     samples
-        .chunks_exact(96 * 2)
+        .as_chunks::<{ 96 * 2 }>()
+        .0
+        .iter()
         .map(|block| {
             [0, 1].map(|channel| {
                 block

@@ -1079,11 +1079,13 @@ mod fs_writer {
         /// Asserts that `buckets` describe the complete 96-frame blocks of the WAV `file`.
         fn assert_buckets_match_wav(buckets: &[WaveformBucket], file: &[u8]) {
             let samples: Vec<f32> = file[WAV_HEADER_SIZE..]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .map(|x| if x.is_finite() { x } else { 0.0 })
                 .collect();
-            let blocks = samples.chunks_exact(96 * 2);
+            let blocks = samples.as_chunks::<{ 96 * 2 }>().0;
             assert_eq!(buckets.len(), blocks.len());
             for (k, (bucket, block)) in buckets.iter().zip(blocks).enumerate() {
                 assert_eq!(bucket.channel_id, RECORDING_CHANNEL_ID);
