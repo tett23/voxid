@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::recording::write_wav_header_bytes;
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+mod common;
 
 fn temp_dir(label: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -20,16 +20,8 @@ fn temp_dir(label: &str) -> PathBuf {
 
 /// Builds a command that reaches only a daemon started in `dir`.
 fn voxid(dir: &Path) -> Command {
-    let home = dir.join("home");
-    fs::create_dir_all(&home).unwrap();
-    let mut cmd = Command::new(BIN);
+    let mut cmd = common::isolated_voxid(dir);
     cmd.current_dir(dir)
-        .env_remove("VOXID_CONFIG")
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("LOCALAPPDATA", home.join("AppData").join("Local"))
-        .env("VOXID_LOG_DIR", dir.join("logs"))
-        .env("VOXID_RUNTIME_DIR", dir.join("rt"))
         .env(
             "VOXID_TELEMETRY_SHM_NAME",
             format!("file:{}", dir.join("telemetry.shm").display()),
