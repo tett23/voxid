@@ -40,6 +40,8 @@ pub mod telemetry;
 pub mod ui_layout;
 pub mod ui_state;
 pub mod web_trial;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 /// Version of the `voxid` crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

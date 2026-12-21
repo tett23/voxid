@@ -2081,7 +2081,10 @@ fn apply_live_commit_to_config(
     sorted_graph_node_ids: Option<&[String]>,
 ) -> Result<(), EngineError> {
     use super::compiled_graph::GraphNodeParamKey;
-    use crate::config::{BinauralMode, GraphNodeKind, VoiceConversionLatencyMode, VoiceTuningMode};
+    use crate::config::{
+        BinauralMode, GraphNodeKind, VoiceConversionLatencyMode, VoiceIsolationPreset,
+        VoiceTuningMode,
+    };
 
     let mut toggled_outputs: BTreeMap<usize, bool> = BTreeMap::new();
     for &(idx, enabled) in &payload.input_driver_toggles {
@@ -2462,6 +2465,17 @@ fn apply_live_commit_to_config(
                         let s = BinauralMode::from_param_f32(v).as_str();
                         node.params
                             .insert(key.as_str().to_string(), toml::Value::String(s.to_string()));
+                    }
+                    // `graph.rs` validates these as a preset string and as booleans; the
+                    // attached GUI sends them through `LiveCommit` (root ADR 0226).
+                    GraphNodeParamKey::VoiceIsolationPreset => {
+                        let s = VoiceIsolationPreset::from_param_f32(v).as_str();
+                        node.params
+                            .insert(key.as_str().to_string(), toml::Value::String(s.to_string()));
+                    }
+                    GraphNodeParamKey::NsEnabled | GraphNodeParamKey::AecEnabled => {
+                        node.params
+                            .insert(key.as_str().to_string(), toml::Value::Boolean(v >= 0.5));
                     }
                     _ => {
                         set_graph_param_toml(&mut node.params, key.as_str(), v);

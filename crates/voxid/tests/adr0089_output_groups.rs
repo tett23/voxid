@@ -243,7 +243,7 @@ fn adr0089_i2_a3_audio_graph_output_group_gain_enable_and_monitor_sync() {
 
     // --- Legacy mixer path ---
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let out_gid: GroupId = rt.group_id("out-grp").expect("out-grp id");
 
     // Baseline: both buses at 0 dB (unity center pan = 1.0), monitor off.
@@ -351,7 +351,8 @@ fn adr0089_i2_a3_audio_graph_output_group_gain_enable_and_monitor_sync() {
         ],
         node_groups: Vec::new(),
     });
-    let mut cg_rt = AudioEngineRuntime::new_in_process(cg_cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut cg_rt =
+        AudioEngineRuntime::new_in_process(cg_cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let cg_gid = cg_rt.group_id("out-grp").expect("out-grp id");
 
     cg_rt
@@ -430,7 +431,7 @@ fn adr0089_i3_legacy_config_roundtrip_and_existing_input_group_preservation() {
     out_grp.member_ids.push("bus-1".to_string());
     mixed.groups.push(out_grp);
 
-    let mut rt = AudioEngineRuntime::new_in_process(mixed, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(mixed, RuntimeMode::HeadlessDaemon).unwrap();
     let dca_gid = rt.group_id("dca-1").unwrap();
     let expected_dca = 0.5 * 0.5;
     let (b1, _, mon) = run_blocks_and_measure(&mut rt, 30, 128, [0.5, 0.5]);

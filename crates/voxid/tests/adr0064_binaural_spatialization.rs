@@ -279,7 +279,7 @@ fn adr0064_i2_i3_a4_zero_alloc_and_nan_sanitization() {
 
     // Also verify AudioEngineRuntime SetGraphNodeParam path
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let compiled = CompiledAudioGraph::compile(&cfg, 128).unwrap();
     let rt_bin_idx = compiled.node_index("n-bin").unwrap();
     rt.send_command(EngineCommand::SwapCompiledGraph(compiled))

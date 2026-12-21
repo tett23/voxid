@@ -192,7 +192,7 @@ fn adr0203_degraded_diagnosis_excludes_short_cycle_policy_hint_from_main_mismatc
     };
     let secrets = Vec::new();
     let diagnosis = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 512,

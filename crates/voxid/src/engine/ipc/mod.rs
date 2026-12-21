@@ -1,13 +1,12 @@
-//! Binary-framed persistent IPC over Unix domain sockets (`engine.sock`)
-//! with `0o700` directory / `0o600` socket permissions, peer credential
-//! verification (ADR 0162), and 12-byte `VXIP` framing (ADR 0166).
+//! Binary-framed persistent engine IPC (ADR 0162) with 12-byte `VXIP` framing
+//! (ADR 0166). The OS transport (Unix domain socket `engine.sock` or the
+//! Windows named pipe) lives in [`transport`] (root ADR 0226 section 4).
 
-use std::fs;
+pub mod transport;
+
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -20,8 +19,13 @@ use super::ipc_wire::{
     encode_hello_req, encode_hello_resp, encode_live_commit_payload,
     encode_revision_mismatch_payload, encode_status_resp, read_frame, write_frame,
 };
-use super::lock::{current_euid, ensure_private_dir};
-use super::{EngineError, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, PeerCredentials};
+use super::{
+    EngineError, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, PeerCredentials, PeerUserId,
+};
+#[cfg(unix)]
+pub use transport::read_peer_credentials;
+use transport::{AcceptedStream, ClientStream, ConnWaitKey, Listener};
+pub use transport::{IpcEndpoint, WakeupFd, WakeupPipe, engine_endpoint};
 
 /// Maximum concurrent persistent client connections accepted by [`IpcServer`].
 pub const MAX_IPC_CONNECTIONS: usize = 16;
@@ -37,167 +41,16 @@ const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_CHUNK_BYTES: usize = 8192;
 /// Default upper bound for `run_daemon` event-driven wait timeout (ADR 0176).
 pub const DEFAULT_DAEMON_WAIT_TIMEOUT: Duration = Duration::from_millis(10);
-/// Maximum `pollfd` entries on the stack: listener + clients + optional wakeup fd.
-const MAX_WAIT_POLL_FDS: usize = 1 + MAX_IPC_CONNECTIONS + 1;
 
 /// Outcome of a single [`IpcServer::wait_for_readiness`] call (ADR 0176).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcWaitOutcome {
-    /// Listener, at least one client socket, or `wakeup_fd` became ready.
+    /// The listener, at least one client connection, or the wakeup became ready.
     Ready { wakeup_ready: bool },
     /// The timeout elapsed with no readable fd events.
     TimedOut,
     /// Interrupted by a POSIX signal (`EINTR`); caller should re-check stop flags.
     Interrupted,
-}
-
-/// Converts a [`Duration`] into a `poll(2)` millisecond timeout.
-///
-/// Zero maps to `0`, positive sub-millisecond durations round up to `1` to avoid
-/// busy-spinning, and values exceeding `i32::MAX` saturate at `i32::MAX`.
-#[must_use]
-fn duration_to_poll_timeout_ms(timeout: Duration) -> libc::c_int {
-    if timeout.is_zero() {
-        0
-    } else if timeout.as_millis() == 0 {
-        1
-    } else {
-        i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX)
-    }
-}
-
-/// Non-blocking self-pipe used to wake [`IpcServer::wait_for_readiness`] from
-/// background threads (e.g. `LocalBridgeServer` or shutdown notifications).
-pub struct WakeupPipe {
-    read_fd: RawFd,
-    write_fd: RawFd,
-}
-
-impl WakeupPipe {
-    /// Creates a new non-blocking, close-on-exec self-pipe.
-    pub fn new() -> Result<Self, EngineError> {
-        let mut fds = [0 as RawFd; 2];
-
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            // SAFETY: Valid two-element `RawFd` array.
-            let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
-            if rc != 0 {
-                return Err(EngineError::Ipc(format!(
-                    "pipe2 failed: {}",
-                    io::Error::last_os_error()
-                )));
-            }
-        }
-
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            // SAFETY: Valid two-element `RawFd` array.
-            let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
-            if rc != 0 {
-                return Err(EngineError::Ipc(format!(
-                    "pipe failed: {}",
-                    io::Error::last_os_error()
-                )));
-            }
-            for &fd in &fds {
-                if let Err(err) = configure_pipe_fd(fd) {
-                    // SAFETY: Both fds were returned by `pipe(2)` above and are not closed yet.
-                    unsafe {
-                        libc::close(fds[0]);
-                        libc::close(fds[1]);
-                    }
-                    return Err(err);
-                }
-            }
-        }
-
-        Ok(Self {
-            read_fd: fds[0],
-            write_fd: fds[1],
-        })
-    }
-
-    /// Returns the read-end file descriptor suitable for passing to
-    /// [`IpcServer::wait_for_readiness`].
-    #[must_use]
-    pub const fn read_fd(&self) -> RawFd {
-        self.read_fd
-    }
-
-    /// Sends a coalescing, non-blocking 1-byte wakeup signal (`EAGAIN` is ignored).
-    pub fn notify(&self) {
-        let byte: u8 = 1;
-        loop {
-            // SAFETY: `self.write_fd` is valid for the lifetime of `self`, and `byte` is 1 readable byte.
-            let rc = unsafe { libc::write(self.write_fd, (&byte as *const u8).cast(), 1) };
-            if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-    }
-
-    /// Drains all pending wakeup bytes non-blockingly.
-    pub fn drain(&self) {
-        let mut buf = [0u8; 64];
-        loop {
-            // SAFETY: `self.read_fd` is valid for the lifetime of `self`, and `buf` is writable for `buf.len()` bytes.
-            let rc = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if rc > 0 {
-                continue;
-            }
-            if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-    }
-}
-
-impl Drop for WakeupPipe {
-    fn drop(&mut self) {
-        // SAFETY: Both fds are uniquely owned by `self` and closed exactly once here.
-        unsafe {
-            libc::close(self.read_fd);
-            libc::close(self.write_fd);
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn configure_pipe_fd(fd: RawFd) -> Result<(), EngineError> {
-    // SAFETY: Valid open fd returned by `pipe(2)`.
-    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if fd_flags < 0 {
-        return Err(EngineError::Ipc(format!(
-            "fcntl(F_GETFD) failed: {}",
-            io::Error::last_os_error()
-        )));
-    }
-    // SAFETY: Valid open fd and flag bitmask.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0 {
-        return Err(EngineError::Ipc(format!(
-            "fcntl(F_SETFD) failed: {}",
-            io::Error::last_os_error()
-        )));
-    }
-    // SAFETY: Valid open fd returned by `pipe(2)`.
-    let fl_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if fl_flags < 0 {
-        return Err(EngineError::Ipc(format!(
-            "fcntl(F_GETFL) failed: {}",
-            io::Error::last_os_error()
-        )));
-    }
-    // SAFETY: Valid open fd and flag bitmask.
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK) } < 0 {
-        return Err(EngineError::Ipc(format!(
-            "fcntl(F_SETFL) failed: {}",
-            io::Error::last_os_error()
-        )));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -206,109 +59,8 @@ struct ErrorFramePayload {
     message: String,
 }
 
-/// Reads the OS-verified effective UID (and PID where supported) of the connected
-/// Unix domain socket peer.
-///
-/// - On Linux/Android: `getsockopt(SOL_SOCKET, SO_PEERCRED)`.
-/// - On macOS/BSD: `getpeereid(2)` (plus `LOCAL_PEERPID` on macOS).
-/// - On Windows (future named-pipe transport): compare client token SID via
-///   `ImpersonateNamedPipeClient` + `OpenThreadToken` + `GetTokenInformation(TokenUser)`.
-pub fn read_peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, EngineError> {
-    let fd = stream.as_raw_fd();
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = core::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: Valid fd and correctly sized `ucred` buffer.
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            return Err(EngineError::Ipc(format!(
-                "SO_PEERCRED failed: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        Ok(PeerCredentials {
-            uid: cred.uid,
-            pid: (cred.pid > 0).then_some(cred.pid as u32),
-        })
-    }
-
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        let mut uid: libc::uid_t = 0;
-        let mut gid: libc::gid_t = 0;
-        // SAFETY: Valid fd and writable `uid`/`gid` out-pointers.
-        let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
-        if rc != 0 {
-            return Err(EngineError::Ipc(format!(
-                "getpeereid failed: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        #[cfg(target_os = "macos")]
-        let pid = {
-            // SOL_LOCAL = 0, LOCAL_PEERPID = 0x002 on macOS.
-            let mut peer_pid: libc::pid_t = 0;
-            let mut len = core::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-            // SAFETY: Valid fd and correctly sized `pid_t` buffer.
-            let pid_rc = unsafe {
-                libc::getsockopt(
-                    fd,
-                    libc::SOL_LOCAL,
-                    libc::LOCAL_PEERPID,
-                    (&mut peer_pid as *mut libc::pid_t).cast::<libc::c_void>(),
-                    &mut len,
-                )
-            };
-            if pid_rc == 0 && peer_pid > 0 {
-                Some(peer_pid as u32)
-            } else {
-                None
-            }
-        };
-        #[cfg(not(target_os = "macos"))]
-        let pid = None;
-        Ok(PeerCredentials { uid, pid })
-    }
-
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )))]
-    {
-        let _ = fd;
-        Err(EngineError::UnsupportedTarget(
-            "peer credential inspection is not implemented on this platform".to_string(),
-        ))
-    }
-}
-
 struct ClientConnection {
-    stream: UnixStream,
+    stream: AcceptedStream,
     read_buf: Vec<u8>,
     expected_frame_len: Option<usize>,
     expected_kind: Option<IpcFrameKind>,
@@ -316,7 +68,7 @@ struct ClientConnection {
 }
 
 impl ClientConnection {
-    fn new(stream: UnixStream) -> Self {
+    fn new(stream: AcceptedStream) -> Self {
         Self {
             stream,
             read_buf: Vec::with_capacity(256),
@@ -335,52 +87,57 @@ struct ServerState {
     full_commit_count: u64,
 }
 
-/// Non-blocking Unix domain socket server speaking 12-byte `VXIP` binary framing
-/// over persistent client connections (ADR 0162, ADR 0166).
+/// Non-blocking engine IPC server speaking 12-byte `VXIP` binary framing over
+/// persistent client connections (ADR 0162, ADR 0166, root ADR 0226).
 pub struct IpcServer {
-    listener: UnixListener,
-    socket_path: PathBuf,
-    expected_uid: u32,
+    listener: Listener,
+    expected_uid: PeerUserId,
     state: Mutex<ServerState>,
 }
 
 impl IpcServer {
-    /// Binds a non-blocking [`UnixListener`] at `socket_path`, enforcing `0o700`
-    /// on the parent directory and `0o600` on the socket file.
-    pub fn bind(socket_path: &Path) -> Result<Self, EngineError> {
-        if let Some(parent) = socket_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            ensure_private_dir(parent)?;
-        }
-        if socket_path.exists() {
-            let _ = fs::remove_file(socket_path);
-        }
-        let listener = UnixListener::bind(socket_path)
-            .map_err(|e| EngineError::Ipc(format!("bind {}: {e}", socket_path.display())))?;
-        fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| EngineError::Ipc(format!("chmod 0600 {}: {e}", socket_path.display())))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| EngineError::Ipc(format!("set_nonblocking: {e}")))?;
+    /// Binds the engine endpoint (Unix: `engine.sock` with `0o700` parent and
+    /// `0o600` socket; Windows: the named pipe with a current-user-only DACL).
+    pub fn bind(endpoint: impl Into<IpcEndpoint>) -> Result<Self, EngineError> {
+        let endpoint = endpoint.into();
+        let listener = Listener::bind(&endpoint)?;
         Ok(Self {
             listener,
-            socket_path: socket_path.to_path_buf(),
-            expected_uid: current_euid(),
+            expected_uid: transport::current_user_id(),
             state: Mutex::new(ServerState::default()),
         })
     }
 
-    /// Returns the expected peer UID enforced for incoming connections.
+    /// Returns the peer identity enforced for incoming connections (Unix: UID,
+    /// Windows: SID).
     #[must_use]
-    pub const fn expected_uid(&self) -> u32 {
-        self.expected_uid
+    pub fn expected_uid(&self) -> &PeerUserId {
+        &self.expected_uid
+    }
+
+    /// Returns the bound endpoint.
+    #[must_use]
+    pub fn endpoint(&self) -> &IpcEndpoint {
+        self.listener.endpoint()
     }
 
     /// Returns the bound socket path.
+    #[cfg(unix)]
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.socket_path
+        self.listener.endpoint().path()
+    }
+
+    /// Creates a [`WakeupPipe`] that wakes [`Self::wait_for_readiness`].
+    pub fn wakeup_pipe(&self) -> Result<WakeupPipe, EngineError> {
+        #[cfg(unix)]
+        {
+            WakeupPipe::new()
+        }
+        #[cfg(windows)]
+        {
+            Ok(self.listener.wakeup_pipe())
+        }
     }
 
     /// Total number of peer-verified connections accepted since bind.
@@ -415,83 +172,32 @@ impl IpcServer {
         }
     }
 
-    /// Waits up to `timeout` using `libc::poll` until the listener, any active
-    /// client socket, or the optional `wakeup_fd` is readable (or hangs up/errors).
+    /// Waits up to `timeout` until the listener, any active client connection,
+    /// or the optional wakeup becomes ready (Unix: `poll(2)` on the fds;
+    /// Windows: `recv_timeout` on the server channel).
     ///
-    /// Releases the internal connection mutex before calling `poll(2)`.
+    /// Releases the internal connection mutex before waiting.
     /// Precondition: must be called from the single thread owning `IpcServer`
-    /// polling so snapshotted client fds are not closed concurrently, and any
-    /// `Some(fd)` passed as `wakeup_fd` must be a valid open fd with `fd >= 0`.
-    /// Passing a negative `wakeup_fd` returns `Err(EngineError::Ipc(...))`.
+    /// polling so snapshotted client fds are not closed concurrently. On Unix,
+    /// passing a negative `wakeup_fd` returns `Err(EngineError::Ipc(...))`.
     pub fn wait_for_readiness(
         &self,
         timeout: Duration,
-        wakeup_fd: Option<RawFd>,
+        wakeup_fd: Option<WakeupFd>,
     ) -> Result<IpcWaitOutcome, EngineError> {
-        let mut fds = [libc::pollfd {
-            fd: -1,
-            events: 0,
-            revents: 0,
-        }; MAX_WAIT_POLL_FDS];
-        let mut nfds: usize = 0;
-
-        fds[nfds] = libc::pollfd {
-            fd: self.listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        nfds += 1;
-
+        let mut keys: [ConnWaitKey; MAX_IPC_CONNECTIONS] = Default::default();
+        let mut n = 0usize;
         {
             let state = self
                 .state
                 .lock()
                 .map_err(|_| EngineError::Ipc("IPC server state lock poisoned".to_string()))?;
             for conn in state.connections.iter().take(MAX_IPC_CONNECTIONS) {
-                fds[nfds] = libc::pollfd {
-                    fd: conn.stream.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                nfds += 1;
+                keys[n] = transport::wait_key(&conn.stream);
+                n += 1;
             }
         }
-
-        let wakeup_idx = match wakeup_fd {
-            Some(fd) if fd < 0 => {
-                return Err(EngineError::Ipc(format!(
-                    "invalid negative wakeup_fd: {fd}"
-                )));
-            }
-            Some(fd) => {
-                let idx = nfds;
-                fds[nfds] = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                nfds += 1;
-                Some(idx)
-            }
-            None => None,
-        };
-
-        let timeout_ms = duration_to_poll_timeout_ms(timeout);
-        // SAFETY: `fds` is initialized on the stack with `1 <= nfds <= MAX_WAIT_POLL_FDS`.
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
-        if rc == 0 {
-            Ok(IpcWaitOutcome::TimedOut)
-        } else if rc < 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                Ok(IpcWaitOutcome::Interrupted)
-            } else {
-                Err(EngineError::Ipc(format!("poll failed: {err}")))
-            }
-        } else {
-            let wakeup_ready = wakeup_idx.is_some_and(|idx| fds[idx].revents != 0);
-            Ok(IpcWaitOutcome::Ready { wakeup_ready })
-        }
+        self.listener.wait(&keys[..n], timeout, wakeup_fd)
     }
 
     /// Polls for pending connections and ready binary frames, verifying peer UID
@@ -500,14 +206,14 @@ impl IpcServer {
         &self,
         mut handler: impl FnMut(IpcRequest) -> IpcResponse,
     ) -> Result<usize, EngineError> {
-        self.poll_with_peer_reader(read_peer_credentials, &mut handler)
+        self.poll_with_peer_reader(transport::read_peer_credentials, &mut handler)
     }
 
     /// Polls using a custom peer-credential reader hook (for unit testing
     /// mismatched-UID rejection without root privileges).
     pub fn poll_with_peer_reader(
         &self,
-        mut read_creds: impl FnMut(&UnixStream) -> Result<PeerCredentials, EngineError>,
+        mut read_creds: impl FnMut(&AcceptedStream) -> Result<PeerCredentials, EngineError>,
         handler: &mut impl FnMut(IpcRequest) -> IpcResponse,
     ) -> Result<usize, EngineError> {
         let mut state = self
@@ -518,13 +224,13 @@ impl IpcServer {
         // 1. Accept new connections and verify peer credentials once per connection.
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => match read_creds(&stream) {
+                Ok(Some(mut stream)) => match read_creds(&stream) {
                     Ok(creds) if creds.uid == self.expected_uid => {
                         if state.connections.len() >= MAX_IPC_CONNECTIONS {
                             drop(stream);
                             continue;
                         }
-                        if stream.set_nonblocking(true).is_err() {
+                        if transport::activate(&mut stream).is_err() {
                             drop(stream);
                             continue;
                         }
@@ -535,7 +241,7 @@ impl IpcServer {
                         drop(stream);
                     }
                 },
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Ok(None) => break,
                 Err(e) => return Err(EngineError::Ipc(format!("accept: {e}"))),
             }
         }
@@ -560,12 +266,6 @@ impl IpcServer {
         }
 
         Ok(handled)
-    }
-}
-
-impl Drop for IpcServer {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.socket_path);
     }
 }
 
@@ -714,7 +414,7 @@ fn drain_buffered_frames(
 }
 
 fn write_all_with_timeout(
-    stream: &mut UnixStream,
+    stream: &mut impl Write,
     bytes: &[u8],
     timeout: Duration,
 ) -> io::Result<()> {
@@ -746,7 +446,7 @@ fn write_all_with_timeout(
 }
 
 fn write_frame_nonblocking(
-    stream: &mut UnixStream,
+    stream: &mut impl Write,
     kind: IpcFrameKind,
     payload: &[u8],
 ) -> Result<(), EngineError> {
@@ -956,26 +656,8 @@ fn is_reconnectable_io_error(err: &FrameIoError) -> bool {
     }
 }
 
-fn connect_unix_stream(socket_path: &Path) -> Result<UnixStream, EngineError> {
-    let stream = match UnixStream::connect(socket_path) {
-        Ok(s) => s,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Err(EngineError::NotRunning);
-        }
-        Err(e) => return Err(EngineError::Ipc(format!("connect: {e}"))),
-    };
-    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
-    Ok(stream)
-}
-
 fn exchange_frame_on_stream(
-    stream: &mut UnixStream,
+    stream: &mut ClientStream,
     kind: IpcFrameKind,
     payload: &[u8],
 ) -> Result<(IpcFrameKind, Vec<u8>), FrameIoError> {
@@ -983,11 +665,11 @@ fn exchange_frame_on_stream(
     read_frame(stream)
 }
 
-/// Persistent client holding a reusable Unix domain socket connection with
-/// automatic single reconnect + `Hello` renegotiation on disconnect (ADR 0166).
+/// Persistent client holding a reusable engine connection with automatic
+/// single reconnect + `Hello` renegotiation on disconnect (ADR 0166).
 pub struct PersistentIpcClient {
-    socket_path: PathBuf,
-    stream: Option<UnixStream>,
+    endpoint: IpcEndpoint,
+    stream: Option<ClientStream>,
     negotiated_revision: Option<u64>,
     negotiated_telemetry_shm_name: Option<String>,
     hello_on_connect: bool,
@@ -998,11 +680,11 @@ pub struct PersistentIpcClient {
 }
 
 impl PersistentIpcClient {
-    /// Creates a new disconnected persistent client targeting `socket_path`.
+    /// Creates a new disconnected persistent client targeting `endpoint`.
     #[must_use]
-    pub fn new(socket_path: PathBuf) -> Self {
+    pub fn new(endpoint: impl Into<IpcEndpoint>) -> Self {
         Self {
-            socket_path,
+            endpoint: endpoint.into(),
             stream: None,
             negotiated_revision: None,
             negotiated_telemetry_shm_name: None,
@@ -1030,10 +712,17 @@ impl PersistentIpcClient {
         self
     }
 
+    /// Returns the endpoint targeted by this client.
+    #[must_use]
+    pub const fn endpoint(&self) -> &IpcEndpoint {
+        &self.endpoint
+    }
+
     /// Returns the socket path targeted by this client.
+    #[cfg(unix)]
     #[must_use]
     pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+        self.endpoint.path()
     }
 
     /// Returns `true` if a live socket handle is currently cached.
@@ -1068,7 +757,7 @@ impl PersistentIpcClient {
     /// Opens a fresh connection and performs the `Hello` handshake once.
     pub fn connect_and_hello(&mut self) -> Result<IpcResponse, EngineError> {
         self.stream = None;
-        let mut stream = connect_unix_stream(&self.socket_path)?;
+        let mut stream = transport::connect(&self.endpoint, CLIENT_IO_TIMEOUT)?;
         let _ = stream.set_read_timeout(Some(self.read_timeout));
         let _ = stream.set_write_timeout(Some(self.write_timeout));
 
@@ -1133,7 +822,8 @@ impl PersistentIpcClient {
             let _ = self.connect_and_hello()?;
             Ok(())
         } else {
-            let stream = connect_unix_stream(&self.socket_path)?;
+            #[cfg_attr(unix, allow(unused_mut))]
+            let mut stream = transport::connect(&self.endpoint, CLIENT_IO_TIMEOUT)?;
             let _ = stream.set_read_timeout(Some(self.read_timeout));
             let _ = stream.set_write_timeout(Some(self.write_timeout));
             self.stream = Some(stream);
@@ -1202,30 +892,34 @@ impl PersistentIpcClient {
 pub struct IpcClient;
 
 impl IpcClient {
-    /// Connects to `socket_path` and sends one binary-framed request.
-    pub fn send(socket_path: &Path, request: &IpcRequest) -> Result<IpcResponse, EngineError> {
-        send_ipc_request(socket_path, request)
+    /// Connects to `endpoint` and sends one binary-framed request.
+    pub fn send(
+        endpoint: impl Into<IpcEndpoint>,
+        request: &IpcRequest,
+    ) -> Result<IpcResponse, EngineError> {
+        send_ipc_request(endpoint, request)
     }
 }
 
-/// Sends one binary-framed [`IpcRequest`] over `socket_path` and returns the
+/// Sends one binary-framed [`IpcRequest`] to `endpoint` and returns the
 /// [`IpcResponse`].
 ///
-/// Returns [`EngineError::NotRunning`] when the socket does not exist or refuses
-/// connection.
+/// Returns [`EngineError::NotRunning`] when the endpoint does not exist or
+/// refuses connection.
 pub fn send_ipc_request(
-    socket_path: &Path,
+    endpoint: impl Into<IpcEndpoint>,
     request: &IpcRequest,
 ) -> Result<IpcResponse, EngineError> {
     let (req_kind, req_payload) = encode_request_to_frame(request)?;
-    let mut stream = connect_unix_stream(socket_path)?;
+    let mut stream = transport::connect(&endpoint.into(), CLIENT_IO_TIMEOUT)?;
     let (rk, rp) =
         exchange_frame_on_stream(&mut stream, req_kind, &req_payload).map_err(EngineError::from)?;
     decode_frame_to_response(rk, &rp)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::transport::duration_to_poll_timeout_ms;
     use super::*;
 
     #[test]

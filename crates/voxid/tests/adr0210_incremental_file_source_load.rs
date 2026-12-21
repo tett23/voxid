@@ -214,7 +214,7 @@ fn adr0210_i1_a1_incremental_load_skips_unchanged_inputs_and_se_buttons() {
 
     let decoder = CountingAudioDecoder::new();
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let failures = rt.load_file_sources(&decoder);
     assert!(failures.is_empty(), "unexpected failures: {failures:?}");
     assert_eq!(decoder.total_calls(), 12);
@@ -277,7 +277,7 @@ fn adr0210_i2_a2_stage_predecoded_clip_avoids_duplicate_decode_and_invalidation_
     let decoder = CountingAudioDecoder::new();
     let predecoded = SymphoniaAudioDecoder.decode_stereo_48khz(&se_path).unwrap();
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     // Non-existent path must be safely ignored without panicking.
     rt.stage_predecoded_clip(&dir.join("missing.wav"), predecoded.clone());
     rt.stage_predecoded_clip(&se_path, predecoded);
@@ -316,7 +316,7 @@ fn adr0210_i3_a2_zero_frame_se_button_fault_and_recovery_on_update() {
         .push(make_se_button("se-pad", "q-main", &target));
 
     let decoder = CountingAudioDecoder::new();
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let failures = rt.load_file_sources(&decoder);
     assert_eq!(failures.len(), 1);
     assert_eq!(decoder.count_for(&target), 1);
@@ -376,7 +376,7 @@ fn adr0210_i4_a3_se_buttons_only_reload_preserves_graph_up_to_256_and_falls_back
 
     let decoder = CountingAudioDecoder::new();
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     assert!(rt.load_file_sources(&decoder).is_empty());
 
     let gen_initial = rt.graph_generation();

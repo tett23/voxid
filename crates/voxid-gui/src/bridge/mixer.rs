@@ -245,7 +245,7 @@ impl GuiEngineBridge {
             enabled,
         );
         self.mark_dirty();
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(driver) = &mut self.io_driver {
             let _ = driver.set_input_enabled(idx, enabled);
         }
@@ -526,7 +526,7 @@ impl GuiEngineBridge {
             dev.enabled = enabled;
             (dev.id.clone(), !enabled || dev.mute)
         };
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(driver) = &mut self.io_driver {
             let _ = driver.set_output_enabled(bus_idx as usize, enabled);
         }
@@ -807,6 +807,12 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::set_ducking_rule(&self.config, id, update)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        // `EngineCommand::SetDuckingRule` has no IPC encoding, so the attached daemon
+        // receives the rule through the reconciling commit path (root ADR 0226).
+        #[cfg(not(target_family = "wasm"))]
+        if self.runtime.is_none() && self.mode == RuntimeMode::AttachedClient {
+            return self.commit(next);
+        }
         let index = self.resolve_ducking_rule_index(id).or_else(|| {
             next.ducking
                 .iter()

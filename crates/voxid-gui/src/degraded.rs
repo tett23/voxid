@@ -36,7 +36,6 @@ pub enum DegradedReason {
         faulted_slots: u32,
         details: Vec<String>,
     },
-    NoActiveIoDriver,
     DaemonDisconnected,
     ProtocolMismatch {
         details: String,
@@ -602,22 +601,7 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         });
     }
 
-    // 9. NoActiveIoDriver
-    if input.runtime_mode == Some(RuntimeMode::EmbeddedInGui)
-        && !input.audio_status.running
-        && !input.has_io_driver
-        && !input.io_driver_restarting
-        && !input.buffer_switch_in_progress
-    {
-        reasons.push(DegradedReasonEntry {
-            reason: DegradedReason::NoActiveIoDriver,
-            title: "Audio playback is paused".to_string(),
-            explanation: "Audio is not running right now. Press Retry to start it again."
-                .to_string(),
-        });
-    }
-
-    // 10. UnknownDegraded fallback (only when neither device_cards nor reasons exist)
+    // 9. UnknownDegraded fallback (only when neither device_cards nor reasons exist)
     let has_daemon_error = matches!(input.daemon_lifecycle, DaemonLifecycleState::Error { .. });
     let has_any_issue_signal = input.is_degraded
         || !input.audio_status.running

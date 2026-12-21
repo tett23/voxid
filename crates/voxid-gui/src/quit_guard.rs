@@ -15,7 +15,7 @@ pub enum QuitRequestSource {
 pub enum QuitTargetMode {
     /// Keep the resident daemon running and exit only the GUI process (`AttachedClient`).
     DetachKeepDaemon,
-    /// Stop the engine/daemon, restore OS output mute, and exit (`EmbeddedInGui` or explicit stop).
+    /// Stop the engine/daemon, restore OS output mute, and exit (explicit stop or no connected daemon).
     StopEngine,
 }
 

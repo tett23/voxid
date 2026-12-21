@@ -105,7 +105,7 @@ fn adr0077_i3_bridge_set_input_channel_mode_and_runtime_effect() {
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
-    assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
     assert_eq!(
         bridge.config().inputs[0].channel_mode,
         InputChannelMode::Stereo

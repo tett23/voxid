@@ -1,16 +1,16 @@
-#![cfg(all(unix, not(target_arch = "wasm32")))]
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use voxid::config::WindowBoundsConfig;
 use voxid::engine::RuntimeMode;
 use voxid::fs as vfs;
 use voxid_gui::app::{BridgeEffect, DegradedRecoveryFeedback, VoxidApp};
-use voxid_gui::bridge::{DaemonAttachPolicy, GuiEngineBridge};
+use voxid_gui::bridge::{GuiEngineBridge, TestDaemon};
 use voxid_gui::degraded::DegradedAction;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -29,38 +29,43 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn adr0218_i1_i3_a3_gui_bridge_clean_startup_uses_embedded_without_writing_config() {
+fn adr0218_i1_i3_a3_gui_bridge_clean_startup_autostarts_daemon_without_writing_config() {
     let root = temp_dir("bridge-clean");
     let cfg_path = root.join("missing-parent").join("config.toml");
     let rt_dir = root.join("rt");
     fs::create_dir_all(&rt_dir).unwrap();
 
-    let spawn_calls = Arc::new(AtomicUsize::new(0));
-    let spawn_calls_cb = Arc::clone(&spawn_calls);
-    let mut bridge = GuiEngineBridge::startup_with_policy_and_spawner(
+    // The GUI auto-starts the daemon with `--allow-missing-config` instead of embedding the
+    // engine (root ADR 0226 section 1); the in-process test daemon stands in for the child.
+    let spawned: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let daemon: Arc<Mutex<Option<TestDaemon>>> = Arc::new(Mutex::new(None));
+    let spawned_cb = Arc::clone(&spawned);
+    let daemon_cb = Arc::clone(&daemon);
+    let mut bridge = GuiEngineBridge::startup_with_spawner(
         cfg_path.clone(),
         rt_dir,
-        DaemonAttachPolicy::AttachOrAutoStart,
-        Duration::from_millis(500),
-        move |_cfg, _rt| {
-            spawn_calls_cb.fetch_add(1, Ordering::SeqCst);
+        Duration::from_secs(10),
+        move |cfg, rt, config_exists| {
+            spawned_cb.lock().unwrap().push(config_exists);
+            *daemon_cb.lock().unwrap() = Some(TestDaemon::start(cfg, rt)?);
             Ok(())
         },
     )
-    .expect("clean startup should initialize EmbeddedInGui");
+    .expect("clean startup should attach to the auto-started daemon");
 
     assert_eq!(
-        spawn_calls.load(Ordering::SeqCst),
-        0,
-        "must not spawn daemon when config.toml is missing"
+        *spawned.lock().unwrap(),
+        vec![false],
+        "must auto-start once and report the missing config.toml"
     );
-    assert_eq!(bridge.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
     assert!(
         !cfg_path.exists() && !cfg_path.parent().unwrap().exists(),
         "clean startup must never create config.toml or its parent dir"
     );
 
     let _ = bridge.shutdown();
+    drop(daemon.lock().unwrap().take());
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -182,7 +187,8 @@ fn adr0218_i5_a3_gui_app_retry_audio_io_recovers_from_none_bridge(cx: &mut gpui:
         }
     });
 
-    // 2. Recovery path: remove invalid TOML so reinit succeeds in EmbeddedInGui without creating config.toml.
+    // 2. Recovery path: remove invalid TOML so reinit attaches to a daemon started with the
+    //    defaults in memory, without creating config.toml (root ADR 0226).
     fs::remove_file(&cfg_path).unwrap();
     view.update(cx, |app, _cx| {
         assert!(app.trigger_degraded_action(DegradedAction::RetryAudioIo));

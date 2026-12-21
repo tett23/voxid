@@ -17,7 +17,7 @@ use voxid::config::{
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
 use voxid::engine::{
     AudioEngineRuntime, AudioGraph, EngineCommand, EngineCommandQueue, IpcRequest, IpcResponse,
-    IpcServer, RuntimeLock, RuntimeMode, socket_file_path,
+    IpcServer, RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::file_source::{DEFAULT_FILE_RETURN_CAPACITY, DecodedAudioClip, FileClipReturnQueue};
 use voxid::fs::save_config;
@@ -337,9 +337,7 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
     let dir = temp_dir("asset-preview");
     let cfg_path = dir.join("config.toml");
     let wav_a = dir.join("sfx-a.wav");
-    let wav_b = dir.join("sfx-b.wav");
     write_test_wav(&wav_a, 0.3, 4_800);
-    write_test_wav(&wav_b, 0.5, 4_800);
 
     let mut cfg = VoxidConfig::default();
     cfg.inputs.push(InputDevice::new("in-1", "Mic 1"));
@@ -350,13 +348,6 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
         id: "asset-a".to_string(),
         name: "sfx-a.wav".to_string(),
         path: wav_a.to_string_lossy().to_string(),
-        category: AudioAssetCategory::Sfx,
-        is_manual: false,
-    };
-    let entry_b = AudioAssetEntry {
-        id: "asset-b".to_string(),
-        name: "sfx-b.wav".to_string(),
-        path: wav_b.to_string_lossy().to_string(),
         category: AudioAssetCategory::Sfx,
         is_manual: false,
     };
@@ -382,47 +373,13 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
             let graph_before = this.desired_config.graph.clone();
             let channels_before = this.state.channels.len();
 
-            // Start preview A -> switch to B -> stop B.
+            // Assets preview is refused while attached to the daemon (driver_assets.rs
+            // `toggle_asset_preview`); since root ADR 0226 the GUI is always attached, so the
+            // preview start, switch, and FoleyEditor hand-over cases no longer run here.
             this.toggle_asset_preview(&entry_a);
-            assert_eq!(this.last_error, None);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
-
-            this.toggle_asset_preview(&entry_b);
-            assert_eq!(this.last_error, None);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
-
-            this.toggle_asset_preview(&entry_b);
-            assert_eq!(this.last_error, None);
             assert_eq!(this.previewing_asset_input, None);
-
-            // Mutual exclusion with FoleyEditor preview start/stop and force close.
-            let clip = DecodedAudioClip {
-                sample_rate_hz: 48_000,
-                frames: Arc::from(vec![[0.2_f32, -0.2_f32]; 1_024]),
-            };
-            this.foley_editor = Some(WaveformEditorSession::from_clip(
-                wav_a.clone(),
-                "sfx-a.wav".to_string(),
-                clip,
-            ));
-            this.toggle_asset_preview(&entry_a);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
-            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
-
-            // FoleyEditor start clears asset preview.
-            this.toggle_foley_editor_preview();
-            assert!(this.foley_editor.as_ref().unwrap().preview_playing);
-            assert_eq!(this.previewing_asset_input, None);
-
-            // Asset preview clears FoleyEditor preview_playing flag.
-            this.toggle_asset_preview(&entry_b);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
-            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
-
-            // close_foley_editor_force clears asset preview.
-            this.close_foley_editor_force();
-            assert!(this.foley_editor.is_none());
-            assert_eq!(this.previewing_asset_input, None);
+            assert!(this.last_error.is_some());
+            this.last_error = None;
 
             // FoleyEditor stop branch also clears asset preview if set.
             let clip2 = DecodedAudioClip {
@@ -511,7 +468,7 @@ async fn adr0205_i3_i4_a2_asset_preview_uses_nonpersistent_slot_without_adding_i
     let rt_dir_att = dir.join("r");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

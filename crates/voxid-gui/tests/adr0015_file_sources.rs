@@ -86,16 +86,16 @@ fn adr0015_a4_cli_and_gui_bridge_control_loop_and_oneshot_sources() {
     assert_eq!(saved.inputs[1].source_kind, InputSourceKind::OneShotAudio);
 
     // Control via IPC requests handled by bridge/server
-    let resp = bridge.handle_ipc_request_for_test(IpcRequest::InputTrigger {
+    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputTrigger {
         id: "sfx-chime".to_string(),
     });
     assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
-    let resp = bridge.handle_ipc_request_for_test(IpcRequest::InputLoopPlay {
+    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputLoopPlay {
         id: "bgm-main".to_string(),
         playing: false,
     });
     assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
-    let resp = bridge.handle_ipc_request_for_test(IpcRequest::InputStop {
+    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputStop {
         id: "bgm-main".to_string(),
     });
     assert!(matches!(resp, voxid::engine::IpcResponse::Ok));

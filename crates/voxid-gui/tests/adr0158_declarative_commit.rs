@@ -11,7 +11,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    commit_config_on_runtime, socket_file_path,
+    commit_config_on_runtime, engine_endpoint,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::ChannelId;
@@ -112,7 +112,8 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
     bridge.commit(d1.clone()).unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d1.normalized());
-    assert_eq!(bridge.last_output_enabled_call_for_test(), Some((0, true)));
+    // The output driver toggle runs in the daemon (root ADR 0226); the daemon config shows it.
+    assert!(bridge.runtime_config_for_test().unwrap().outputs[0].enabled);
 
     let mut d2 = bridge.committed_config().clone();
     d2.outputs[0].enabled = false;
@@ -121,7 +122,7 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
     bridge.commit(d2.clone()).unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d2.normalized());
-    assert_eq!(bridge.last_output_enabled_call_for_test(), Some((0, false)));
+    assert!(!bridge.runtime_config_for_test().unwrap().outputs[0].enabled);
 
     let _ = bridge.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -144,7 +145,7 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
     vfs::save_config(&cfg_path_embedded, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_attached).unwrap();
-    let sock_path = socket_file_path(&rt_dir_attached);
+    let sock_path = engine_endpoint(&rt_dir_attached);
     let server = IpcServer::bind(&sock_path).unwrap();
     let daemon_rt = Arc::new(Mutex::new(
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap(),
@@ -192,7 +193,7 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
 
     let mut embedded =
         GuiEngineBridge::startup_for_test(cfg_path_embedded, rt_dir_embedded).unwrap();
-    assert_eq!(embedded.mode(), RuntimeMode::EmbeddedInGui);
+    assert_eq!(embedded.mode(), RuntimeMode::AttachedClient);
 
     // 1. Live parameter + group toggle + output enable diff
     let mut step1 = cfg.clone();
@@ -238,7 +239,7 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
 fn assert_app_bridge_runtime_converged(app: &VoxidApp) {
     let bridge = app.bridge_for_test().expect("bridge must be initialized");
     assert_eq!(&app.desired_config, bridge.committed_config());
-    if let Some(rt_cfg) = bridge.runtime_config_for_test() {
+    if let Some(rt_cfg) = bridge.runtime_config() {
         assert_eq!(&app.desired_config, rt_cfg);
     }
     let ch_in = app
@@ -377,11 +378,14 @@ fn adr0158_i5_a4_state_action_undo_redo_reconciles_engine(cx: &mut gpui::TestApp
                 .unwrap()
                 .enabled
         );
-        assert_eq!(
-            this.bridge_for_test()
+        assert!(
+            !this
+                .bridge_for_test()
                 .unwrap()
-                .last_output_enabled_call_for_test(),
-            Some((0, false))
+                .runtime_config_for_test()
+                .unwrap()
+                .outputs[0]
+                .enabled
         );
         assert_app_bridge_runtime_converged(this);
         let step5_cfg = this.desired_config.clone();
@@ -477,7 +481,7 @@ fn adr0158_bridge_commit_failure_rollback_and_mixed_graph_mixer_undo(
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
-    let sock_path = socket_file_path(&rt_dir);
+    let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

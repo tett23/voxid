@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use gpui::AppContext;
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
@@ -95,9 +94,7 @@ impl GuiDriverInstaller for ChannelMockInstaller {
 }
 
 #[gpui::test]
-fn adr0113_i1_a1_driver_install_restarts_io_driver_async_and_recovers(
-    cx: &mut gpui::TestAppContext,
-) {
+fn adr0113_i1_a1_driver_install_reloads_attached_daemon(cx: &mut gpui::TestAppContext) {
     let (tx_ok, rx_ok) = mpsc::channel();
     let dir = temp_dir("reload");
     let cfg_path = dir.join("config.toml");
@@ -121,12 +118,9 @@ fn adr0113_i1_a1_driver_install_restarts_io_driver_async_and_recovers(
         );
         this.refresh_preflight();
 
+        // The GUI attaches to the daemon and never holds an I/O driver (root ADR 0226).
         let bridge = this.bridge_mut().unwrap();
-        assert!(
-            bridge.has_io_driver(),
-            "EmbeddedInGui must start with io_driver"
-        );
-        assert!(!bridge.is_io_driver_restarting());
+        assert!(!bridge.has_io_driver());
 
         this.handle_install_or_update_driver();
         assert!(this.is_driver_install_in_progress());
@@ -140,42 +134,11 @@ fn adr0113_i1_a1_driver_install_restarts_io_driver_async_and_recovers(
         assert!(this.tick_ui());
         assert!(!this.is_driver_install_in_progress());
 
+        // The attached GUI asks the daemon to reload instead of restarting a local driver.
         let bridge = this.bridge_mut().unwrap();
-        assert!(
-            !bridge.has_io_driver(),
-            "io_driver must be moved to background worker on Installed"
-        );
-        assert!(
-            bridge.is_io_driver_restarting(),
-            "background driver restart must be active"
-        );
-
-        // Triggering another restart while one is in flight sets pending_restart flag.
-        bridge.restart_io_driver_async();
-        assert!(
-            bridge.is_monitor_switch_pending_restart(),
-            "concurrent restart must queue monitor_switch_pending_restart"
-        );
+        assert!(!bridge.has_io_driver());
+        assert!(!bridge.is_io_driver_restarting());
     });
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let done = app.update(cx, |this, _cx| {
-            let _ = this.tick_ui();
-            let bridge = this.bridge_mut().unwrap();
-            bridge.has_io_driver()
-                && !bridge.is_io_driver_restarting()
-                && !bridge.is_monitor_switch_pending_restart()
-        });
-        if done {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for async io_driver restart to restore io_driver"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 
     let _ = fs::remove_dir_all(&dir);
 }

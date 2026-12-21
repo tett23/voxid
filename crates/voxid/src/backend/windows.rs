@@ -228,205 +228,23 @@ pub fn build_user_system_sddl(user_sid: &str) -> Result<String, AudioBackendErro
     Ok(format!("D:P(A;;GA;;;SY)(A;;GA;;;{user_sid})"))
 }
 
-fn is_valid_windows_sid(sid: &str) -> bool {
-    let Some(rest) = sid.strip_prefix("S-1-") else {
-        return false;
-    };
-    let mut parts = rest.split('-');
-    let Some(authority) = parts.next() else {
-        return false;
-    };
-    if authority.is_empty() || !authority.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let mut sub_count = 0usize;
-    for part in parts {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        sub_count += 1;
-    }
-    sub_count >= 1
-}
-
-const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
-const PAGE_READWRITE: u32 = 0x04;
-const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
-const ERROR_ALREADY_EXISTS: u32 = 183;
-const TOKEN_QUERY: u32 = 0x0008;
-const TOKEN_USER_INFO_CLASS: u32 = 1;
-const SDDL_REVISION_1: u32 = 1;
-
-#[repr(C)]
-struct SecurityAttributes {
-    n_length: u32,
-    lp_security_descriptor: *mut c_void,
-    b_inherit_handle: i32,
-}
-
-#[repr(C)]
-struct SidAndAttributes {
-    sid: *mut c_void,
-    attributes: u32,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn CreateFileMappingW(
-        hFile: *mut c_void,
-        lpFileMappingAttributes: *const SecurityAttributes,
-        flProtect: u32,
-        dwMaximumSizeHigh: u32,
-        dwMaximumSizeLow: u32,
-        lpName: *const u16,
-    ) -> *mut c_void;
-
-    fn MapViewOfFile(
-        hFileMappingObject: *mut c_void,
-        dwDesiredAccess: u32,
-        dwFileOffsetHigh: u32,
-        dwFileOffsetLow: u32,
-        dwNumberOfBytesToMap: usize,
-    ) -> *mut c_void;
-
-    fn UnmapViewOfFile(lpBaseAddress: *const c_void) -> i32;
-    fn CloseHandle(hObject: *mut c_void) -> i32;
-    fn GetLastError() -> u32;
-    fn GetCurrentProcess() -> *mut c_void;
-    fn LocalFree(hMem: *mut c_void) -> *mut c_void;
-}
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn OpenProcessToken(
-        process_handle: *mut c_void,
-        desired_access: u32,
-        token_handle: *mut *mut c_void,
-    ) -> i32;
-
-    fn GetTokenInformation(
-        token_handle: *mut c_void,
-        token_information_class: u32,
-        token_information: *mut c_void,
-        token_information_length: u32,
-        return_length: *mut u32,
-    ) -> i32;
-
-    fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
-
-    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        string_security_descriptor: *const u16,
-        string_sd_revision: u32,
-        security_descriptor: *mut *mut c_void,
-        security_descriptor_size: *mut u32,
-    ) -> i32;
-}
-
-struct LocalAllocGuard(*mut c_void);
-
-impl Drop for LocalAllocGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was allocated by a Win32 API documented to release via `LocalFree`.
-            unsafe {
-                let _ = LocalFree(self.0);
-            }
-        }
-    }
-}
-
-struct HandleGuard(*mut c_void);
-
-impl Drop for HandleGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` is an owned Win32 kernel handle.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
+use crate::win32::{
+    CloseHandle, CreateFileMappingW, ERROR_ALREADY_EXISTS, FILE_MAP_ALL_ACCESS, GetLastError,
+    INVALID_HANDLE_VALUE, LocalAllocGuard, MapViewOfFile, PAGE_READWRITE, SecurityAttributes,
+    UnmapViewOfFile, is_valid_windows_sid,
+};
 
 fn current_process_user_sid() -> Result<String, AudioBackendError> {
-    unsafe {
-        let mut token: *mut c_void = core::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return Err(AudioBackendError::PermissionDenied(format!(
-                "OpenProcessToken failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let _token_guard = HandleGuard(token);
-
-        let mut required: u32 = 0;
-        let _ = GetTokenInformation(
-            token,
-            TOKEN_USER_INFO_CLASS,
-            core::ptr::null_mut(),
-            0,
-            &mut required,
-        );
-        if required == 0 {
-            return Err(AudioBackendError::PermissionDenied(format!(
-                "GetTokenInformation size probe failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-
-        let mut buf = vec![0u64; (required as usize).div_ceil(core::mem::size_of::<u64>())];
-        if GetTokenInformation(
-            token,
-            TOKEN_USER_INFO_CLASS,
-            buf.as_mut_ptr().cast::<c_void>(),
-            required,
-            &mut required,
-        ) == 0
-        {
-            return Err(AudioBackendError::PermissionDenied(format!(
-                "GetTokenInformation(TokenUser) failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-
-        let token_user = &*(buf.as_ptr().cast::<SidAndAttributes>());
-        let mut sid_str_ptr: *mut u16 = core::ptr::null_mut();
-        if ConvertSidToStringSidW(token_user.sid, &mut sid_str_ptr) == 0 || sid_str_ptr.is_null() {
-            return Err(AudioBackendError::PermissionDenied(format!(
-                "ConvertSidToStringSidW failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let _sid_guard = LocalAllocGuard(sid_str_ptr.cast::<c_void>());
-
-        let mut len = 0usize;
-        while *sid_str_ptr.add(len) != 0 {
-            len += 1;
-        }
-        let slice = core::slice::from_raw_parts(sid_str_ptr, len);
-        Ok(String::from_utf16_lossy(slice))
-    }
+    crate::win32::current_process_user_sid()
+        .map_err(|e| AudioBackendError::PermissionDenied(format!("current user SID: {e}")))
 }
 
 fn security_descriptor_from_sddl(sddl: &str) -> Result<LocalAllocGuard, AudioBackendError> {
-    let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(core::iter::once(0)).collect();
-    let mut sd: *mut c_void = core::ptr::null_mut();
-    // SAFETY: `wide_sddl` is NUL-terminated UTF-16 and `sd` is populated by Advapi32.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            core::ptr::null_mut(),
-        )
-    };
-    if ok == 0 || sd.is_null() {
-        return Err(AudioBackendError::PermissionDenied(format!(
-            "ConvertStringSecurityDescriptorToSecurityDescriptorW({sddl}) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    Ok(LocalAllocGuard(sd))
+    crate::win32::security_descriptor_from_sddl(sddl).map_err(|e| {
+        AudioBackendError::PermissionDenied(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW({sddl}) failed: {e}"
+        ))
+    })
 }
 
 struct Win32ShmMapping {

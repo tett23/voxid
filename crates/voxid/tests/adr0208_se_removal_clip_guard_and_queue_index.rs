@@ -100,7 +100,7 @@ fn adr0208_i1_i2_a1_symphonia_rejects_empty_resampled_clip_and_faults_se_load() 
         shortcut: None,
     });
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let failures = rt.load_file_sources(&decoder);
     assert!(
         failures.iter().any(|(id, _)| id == "se-empty"),

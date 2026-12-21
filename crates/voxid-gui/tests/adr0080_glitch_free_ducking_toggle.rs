@@ -10,7 +10,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, IpcServer,
-    RuntimeLock, RuntimeMode, socket_file_path,
+    RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::fs::{load_config, save_config};
 use voxid::ui_state::{ChannelId, WaveformBucket};
@@ -66,7 +66,7 @@ fn adr0080_i1_i3_a1_a3_set_ducking_rule_enabled_live_and_debounced_save() {
     let initial = sample_config();
     save_config(&cfg_path, &initial).unwrap();
 
-    // 1. EmbeddedInGui: 10 consecutive toggles without save, debounced save timing, missing ID error.
+    // 1. In-process test daemon: 10 consecutive toggles without save, debounced save timing, missing ID error.
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
     let saves_before = bridge.config_save_count();
 
@@ -119,7 +119,7 @@ fn adr0080_i1_i3_a1_a3_set_ducking_rule_enabled_live_and_debounced_save() {
     let rt_dir_att = dir.join("rt-att");
     fs::create_dir_all(&rt_dir_att).unwrap();
     let _daemon_lock = RuntimeLock::acquire(&rt_dir_att).unwrap();
-    let sock_path = socket_file_path(&rt_dir_att);
+    let sock_path = engine_endpoint(&rt_dir_att);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime = AudioEngineRuntime::new_in_process(initial.clone(), RuntimeMode::HeadlessDaemon)
         .expect("runtime");

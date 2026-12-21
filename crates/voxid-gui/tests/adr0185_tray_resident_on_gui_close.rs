@@ -317,7 +317,9 @@ mod unix_integration {
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
         let (mock_mute, mute_state) = MockOsMuteBackend::new(false);
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             this.tray_active = true;
@@ -406,7 +408,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i3", false, 0);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
         let mut tray = MockTrayBackend::default();
 
         app.update(cx, |this, _| {
@@ -458,7 +462,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i4", false, 0);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             this.tray_active = true;
@@ -558,7 +564,9 @@ mod unix_integration {
         let mut daemon = MockDaemon::start("i5", false, 0);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
         let mut tray = MockTrayBackend::default();
 
         app.update(cx, |this, _| {
@@ -606,7 +614,8 @@ mod unix_integration {
         let daemon = MockDaemon::start("i6a", false, 0);
         let cfg_a = daemon.cfg_path.clone();
         let rt_a = daemon.rt_dir.clone();
-        let app_a = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_a, rt_a));
+        let app_a =
+            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_a, rt_a));
         app_a.update(cx, |this, _| {
             assert!(!this.tray_active);
             let outcome = this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon);
@@ -620,7 +629,8 @@ mod unix_integration {
         let cfg_b = daemon.cfg_path.clone();
         let rt_b = daemon.rt_dir.clone();
         let (mock_mute, mute_state) = MockOsMuteBackend::new(false);
-        let app_b = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_b, rt_b));
+        let app_b =
+            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_b, rt_b));
         app_b.update(cx, |this, _| {
             this.tray_active = true;
             this.set_os_output_mute_backend_for_test(Box::new(mock_mute));
@@ -635,41 +645,6 @@ mod unix_integration {
             assert!(!this.bridge_for_test().unwrap().is_connected());
         });
         assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 1);
-
-        // Case C: EmbeddedInGui + tray_active == true -> StopEngine & exit.
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        let emb_dir =
-            PathBuf::from("/tmp").join(format!("vx185-i6c-{}-{nanos}", std::process::id()));
-        let emb_rt = emb_dir.join("rt");
-        let emb_cfg = emb_dir.join("config.toml");
-        let _ = fs::remove_dir_all(&emb_dir);
-        fs::create_dir_all(&emb_rt).unwrap();
-        let mut cfg = VoxidConfig::default();
-        cfg.inputs.push(InputDevice::new("mic", "Mic"));
-        cfg.outputs.push(OutputDevice::new("out", "Stream"));
-        vfs::save_config(&emb_cfg, &cfg).unwrap();
-
-        let app_c =
-            cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, emb_cfg, emb_rt));
-        app_c.update(cx, |this, _| {
-            this.tray_active = true;
-            assert_eq!(
-                this.bridge_for_test().unwrap().mode(),
-                RuntimeMode::EmbeddedInGui
-            );
-            let outcome = this.request_quit(QuitRequestSource::CmdQ);
-            assert_eq!(
-                outcome,
-                QuitRequestOutcome::ProceedQuit(QuitTargetMode::StopEngine)
-            );
-            assert!(!this.tray_resident);
-            assert!(this.stop_engine_on_exit);
-            assert!(!this.bridge_for_test().unwrap().is_connected());
-        });
-        let _ = fs::remove_dir_all(&emb_dir);
     }
 
     #[gpui::test]
@@ -677,7 +652,9 @@ mod unix_integration {
         let daemon = MockDaemon::start("i7", true, 5_000);
         let cfg_path = daemon.cfg_path.clone();
         let rt_dir = daemon.rt_dir.clone();
-        let app = cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path, rt_dir));
+        let app = cx.new(move |cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+        });
 
         app.update(cx, |this, _| {
             this.tray_active = true;

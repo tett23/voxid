@@ -506,7 +506,11 @@ fn adr0119_i4_waveform_toolbar_active_preset_uses_target_or_config(cx: &mut gpui
     let runtime_dir = dir.join("runtime");
     voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
     let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
-        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -547,7 +551,11 @@ fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_mat
     let runtime_dir = dir.join("runtime");
     voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
     let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
-        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -568,10 +576,18 @@ fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_mat
             assert_eq!(this.last_error, None);
             assert_eq!(this.state.audio_status.block_size_frames, 256);
 
-            // Config is 256, target is 128 -> starts async worker switch
+            // Config is 256, target is 128 -> the attached daemon applies the switch
+            // synchronously; the async worker existed only for the in-process engine
+            // (root ADR 0226).
             this.apply_buffer_frames(128);
-            assert!(this.is_buffer_switch_in_progress());
-            assert_eq!(this.buffer_switch_target_frames, Some(128));
+            assert!(!this.is_buffer_switch_in_progress());
+            assert_eq!(this.buffer_switch_target_frames, None);
+            assert_eq!(
+                this.bridge_for_test().unwrap().config().audio.buffer_frames,
+                128,
+                "last_error: {:?}",
+                this.last_error
+            );
         })
         .unwrap();
 
@@ -666,7 +682,11 @@ fn adr0143_i3_a1_a2_waveform_header_meter_readout_monospace_width_stable(
     let runtime_dir = dir.join("runtime");
     voxid::fs::save_config(&cfg_path, &adr0119_sample_config(256)).unwrap();
     let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_, cx| {
-        super::VoxidApp::new_with_config_and_runtime_dir(cx, cfg_path.clone(), runtime_dir.clone())
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            runtime_dir.clone(),
+        )
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -1080,7 +1100,7 @@ fn adr0181_extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> &'a str {
     panic!("unclosed function body for `{fn_sig}`");
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 #[gpui::test]
 fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContext) {
     use gpui::{VisualTestContext, px, size};
@@ -1091,7 +1111,7 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
     use voxid::config::{InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig};
     use voxid::engine::{
         AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-        SeQueueStatusEntry, socket_file_path,
+        SeQueueStatusEntry, engine_endpoint,
     };
     use voxid::fs::save_config;
     use voxid::ui_state::{ChannelId, SelectionTarget};
@@ -1143,7 +1163,7 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
     save_config(&cfg_path, &cfg).unwrap();
 
     let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
-    let sock_path = socket_file_path(&rt_dir);
+    let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();

@@ -113,7 +113,7 @@ fn adr0026_gui_a2_settings_persistence_validation_and_reset() {
     assert_eq!(disk_reset.recording.output_dir, None);
 
     // IPC handling smoke test
-    let resp = bridge.handle_ipc_request_for_test(IpcRequest::SetRecordingOutputDir {
+    let resp = bridge.send_ipc_request_for_test(IpcRequest::SetRecordingOutputDir {
         output_dir: Some(custom_dir.display().to_string()),
     });
     assert!(matches!(resp, IpcResponse::Ok));

@@ -91,7 +91,7 @@ fn adr0011_i6_audio_thread_graph_swap_zero_alloc() {
     let cfg_a = make_config(0.0);
     let cfg_b = make_config(-6.0);
     let mut runtime =
-        AudioEngineRuntime::new_in_process(cfg_a, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_a, RuntimeMode::HeadlessDaemon).unwrap();
     let new_graph = CompiledAudioGraph::compile(&cfg_b, 256).unwrap();
 
     // Control thread queues the swap command before audio-thread counting starts.

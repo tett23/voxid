@@ -35,6 +35,17 @@ pub fn push_recent_io_warning(buf: &mut std::collections::VecDeque<String>, warn
     buf.push_back(warning);
 }
 
+/// Prefix of the warning for an audio file source that failed to load. Such warnings stay
+/// in `IoDiagnosticsSnapshot::recent_warnings`; the GUI does not show them as errors, as it
+/// did not before root ADR 0226.
+pub const FILE_SOURCE_WARNING_PREFIX: &str = "failed to load audio file for ";
+
+/// Returns `true` when `warning` reports an audio file source that failed to load.
+#[must_use]
+pub fn is_file_source_warning(warning: &str) -> bool {
+    warning.starts_with(FILE_SOURCE_WARNING_PREFIX)
+}
+
 /// Minimum raw secret length eligible for exact substring redaction.
 pub const MIN_SECRET_REDACTION_LEN: usize = 4;
 

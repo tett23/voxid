@@ -92,6 +92,11 @@ pub enum EngineCommand {
             help = "Keep the audio engine attached to the foreground terminal"
         )]
         foreground: bool,
+        #[arg(
+            long,
+            help = "Start with the default configuration in memory when config.toml is missing (the file is not created)"
+        )]
+        allow_missing_config: bool,
     },
 }
 

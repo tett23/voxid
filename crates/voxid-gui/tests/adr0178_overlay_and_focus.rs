@@ -692,7 +692,7 @@ fn adr0178_i7_unified_quit_controller_and_no_duplicate_branches(cx: &mut gpui::T
             assert!(muted.load(Ordering::SeqCst));
             let calls_after_mute = set_calls.load(Ordering::SeqCst);
 
-            // Without a connected EmbeddedInGui bridge and with stop_engine_on_exit == false,
+            // Without a connected bridge and with stop_engine_on_exit == false,
             // finalize_app_exit preserves OS output mute (AttachedClient detach contract, I7).
             app.detach_bridge_for_test();
             app.stop_engine_on_exit = false;

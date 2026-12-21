@@ -66,7 +66,7 @@ fn adr0182_i9_a8_tray_open_logs_menu_and_enablement() {
     let st = base_status(false);
     let modes = [
         RuntimeMode::AttachedClient,
-        RuntimeMode::EmbeddedInGui,
+        RuntimeMode::AttachedClient,
         RuntimeMode::WasmInProcess,
     ];
     let states = [

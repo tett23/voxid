@@ -110,7 +110,7 @@ fn adr0080_i2_i3_a2_zero_alloc_live_ducking_toggle_in_graph_and_compiled() {
     let graph_cfg = with_node_graph(legacy_cfg.clone());
 
     let runtime =
-        AudioEngineRuntime::new_in_process(legacy_cfg.clone(), RuntimeMode::EmbeddedInGui)
+        AudioEngineRuntime::new_in_process(legacy_cfg.clone(), RuntimeMode::HeadlessDaemon)
             .expect("runtime");
     assert_eq!(runtime.ducking_rule_index("rule-00"), Some(0));
     assert_eq!(

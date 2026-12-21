@@ -125,7 +125,7 @@ fn adr0041_i1_a1_bgm_deck_fade_zero_alloc_and_clamping() {
     assert!((BgmDeckConfig::clamp_fade_seconds(f32::NAN) - 2.0).abs() < 1e-6);
 
     let cfg = make_bgm_se_config();
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
 
     // Load pre-decoded clips (bgm-1 = 0.2, bgm-2 = 0.8 with one NaN frame to test sanitization)
     let mut bgm2_frames = vec![[0.8, 0.8]; 48_000];
@@ -213,7 +213,7 @@ fn adr0041_i2_a2_se_queue_fifo_parallel_and_overflow() {
     let roundtrip = VoxidConfig::from_toml_str(&toml_text).unwrap();
     assert_eq!(roundtrip, cfg.normalized());
 
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
 
     // Load 3 distinct-amplitude clips onto se-q1 (length 256 frames each = 1 block) and 1 clip onto se-q2
     rt.send_command(EngineCommand::SeLoadClip {

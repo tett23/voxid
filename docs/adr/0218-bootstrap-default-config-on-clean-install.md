@@ -1,6 +1,6 @@
 # ADR 0218: config.toml 非自動作成でのクリーン起動保証と LaunchAgent 無限ループ防止
 
-Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3. `voxid-gui` クリーン起動時の安全動作（`RuntimeMode::EmbeddedInGui` 初期化）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"},{"part":"実装すること / 1. `config.toml` の非自動作成と `voxid run` / `voxid daemon` の安全動作（`--allow-missing-config` の例外）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"supplement"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
 
 ## 文脈
 

@@ -292,7 +292,7 @@ fn adr0039_i2_a2_zero_alloc_ducking_dsp_with_counting_allocator() {
     let mut legacy_cfg = base_config();
     legacy_cfg.ducking = cfg.ducking.clone();
     let mut runtime =
-        AudioEngineRuntime::new_in_process(legacy_cfg.clone(), RuntimeMode::EmbeddedInGui)
+        AudioEngineRuntime::new_in_process(legacy_cfg.clone(), RuntimeMode::HeadlessDaemon)
             .expect("runtime");
     // Send ClearDuckingRules + SetDuckingRule before counting to test command drain zero-alloc.
     runtime

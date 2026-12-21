@@ -120,7 +120,7 @@ fn adr0090_i1_off_device_retains_config_id_maps_and_mutes_dsp_only() {
     );
 
     // Runtime retains input_id, bus_id, and DSP slots; outputs silence while OFF
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     let in_id = rt.input_id("in-1").expect("input_id must be retained");
     let bus_id = rt.bus_id("out-1").expect("bus_id must be retained");
 
@@ -217,7 +217,7 @@ fn adr0090_i2_i3_a1_a2_off_input_and_node_stay_selectable_and_recordable() {
         },
     };
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg_dev_off, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_dev_off, RuntimeMode::HeadlessDaemon).unwrap();
     let in_id = rt.input_id("in-1").unwrap();
     let wav_path = PathBuf::from(rt.start_recording(&cfg_path, None).unwrap());
 
@@ -277,7 +277,7 @@ fn adr0090_i2_i3_a1_a2_off_input_and_node_stay_selectable_and_recordable() {
         &cfg_bus_off.recording.target
     ));
     let mut rt_bus =
-        AudioEngineRuntime::new_in_process(cfg_bus_off, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_bus_off, RuntimeMode::HeadlessDaemon).unwrap();
     let bus_id = rt_bus.bus_id("out-1").unwrap();
     let bus_wav = PathBuf::from(rt_bus.start_recording(&cfg_path, None).unwrap());
     {
@@ -332,7 +332,7 @@ fn adr0090_i2_i3_a1_a2_off_input_and_node_stay_selectable_and_recordable() {
         (RecordingTarget::MonitorOutput, true)
     );
     let mut rt_edge_off =
-        AudioEngineRuntime::new_in_process(cfg_edge_off, RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg_edge_off, RuntimeMode::HeadlessDaemon).unwrap();
     assert!(matches!(
         rt_edge_off.start_recording(&cfg_path, None),
         Err(EngineError::InvalidConfig(_))

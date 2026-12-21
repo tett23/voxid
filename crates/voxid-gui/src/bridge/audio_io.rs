@@ -4,7 +4,7 @@ use super::*;
 
 /// Unified control, persistence, and metering bridge for `voxid-gui`.
 /// Outcome of an asynchronous hardware buffer size switch on a background worker thread (ADR 0087).
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub enum BufferSwitchOutcome {
     /// Restarting with the requested `buffer_frames` succeeded.
     Switched {
@@ -20,7 +20,7 @@ pub enum BufferSwitchOutcome {
 }
 
 /// Handle for collecting an in-flight asynchronous buffer size switch (ADR 0087).
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub struct PendingBufferSwitch {
     pub target_frames: u32,
     pub rx: std::sync::mpsc::Receiver<BufferSwitchOutcome>,
@@ -42,86 +42,17 @@ pub enum BufferSwitchPoll {
     Disconnected(String),
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) use voxid::io::coreaudio_restart_generation as current_coreaudio_restart_generation;
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) struct MonitorSwitchOutcome {
     driver: voxid::io::PlatformAudioIoDriver,
     restored_graph: Option<voxid::engine::AudioGraph>,
     warnings: Vec<String>,
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ShmOpenTarget {
-    Default,
-    IsolatedFile(PathBuf),
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn resolve_shm_open_target(
-    runtime_dir: &Path,
-    is_test_build: bool,
-    explicit_isolated_shm: bool,
-    env_shm_file: Option<&std::ffi::OsStr>,
-) -> ShmOpenTarget {
-    if let Some(raw) = env_shm_file
-        && !raw.is_empty()
-    {
-        let as_str = raw.to_string_lossy();
-        let trimmed = as_str.trim();
-        if !trimmed.is_empty() {
-            if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
-                return ShmOpenTarget::IsolatedFile(runtime_dir.join("voxid-shm-v1"));
-            }
-            return ShmOpenTarget::IsolatedFile(PathBuf::from(raw));
-        }
-    }
-    if is_test_build || explicit_isolated_shm {
-        return ShmOpenTarget::IsolatedFile(runtime_dir.join("voxid-shm-v1"));
-    }
-    ShmOpenTarget::Default
-}
-
-#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn new_io_driver_with_shared_shm(
-    buffer_frames: usize,
-    virtual_shm_arena: Option<&voxid::backend::SharedShmArena>,
-) -> voxid::io::PlatformAudioIoDriver {
-    let mut driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames);
-    if let Some(arena) = virtual_shm_arena {
-        driver.set_shared_shm_arena(arena.clone());
-    }
-    driver
-}
-
-#[cfg(all(unix, not(target_family = "wasm")))]
-pub(super) fn new_io_driver_with_shm(
-    buffer_frames: usize,
-    virtual_shm_arena: Option<&Arc<voxid::backend::ShmArena>>,
-    #[cfg(target_os = "linux")] virtual_ring_arena: Option<&Arc<voxid::backend::VirtualRingArena>>,
-    #[cfg(target_os = "linux")] virtual_device_ids: &std::collections::BTreeMap<
-        (voxid::backend::DeviceDirection, String),
-        voxid::backend::DeviceId,
-    >,
-) -> voxid::io::PlatformAudioIoDriver {
-    let mut driver = voxid::io::PlatformAudioIoDriver::new(buffer_frames);
-    if let Some(arena) = virtual_shm_arena {
-        driver.set_virtual_shm_arena(Arc::clone(arena));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(arena) = virtual_ring_arena {
-            driver.set_virtual_ring_arena(Arc::clone(arena));
-        }
-        driver.set_virtual_device_ids(virtual_device_ids.clone());
-    }
-    driver
-}
-
-#[cfg(any(all(unix, not(target_family = "wasm")), target_os = "windows"))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn start_driver_with_fallback(
     driver: &mut voxid::io::PlatformAudioIoDriver,
     graph: voxid::engine::AudioGraph,
@@ -269,7 +200,7 @@ impl GuiEngineBridge {
     }
 
     /// Returns the configured block size of the active `PlatformAudioIoDriver`, if any.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn io_block_frames(&self) -> Option<usize> {
         self.io_driver.as_ref().map(|d| d.block_frames())
@@ -291,60 +222,17 @@ impl GuiEngineBridge {
             return Ok(self.status());
         }
 
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             let norm = next.normalized();
             self.send_full_config_commit(norm)?;
             let _ = self.save_config_now();
-            let _ = self.refresh_io_diagnostics();
             return Ok(self.status());
         }
-
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let recovered_graph = if self.mode == RuntimeMode::EmbeddedInGui
-            && let Some(mut driver) = self.io_driver.take()
-        {
-            use voxid::io::AudioIoDriver;
-            driver.stop()?
-        } else {
-            None
-        };
 
         self.config.audio.buffer_frames = buffer_frames;
         if let Some(rt) = &mut self.runtime {
             rt.update_buffer_frames(buffer_frames)?;
-        }
-
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        if self.mode == RuntimeMode::EmbeddedInGui {
-            let mut graph_opt =
-                recovered_graph.or_else(|| self.runtime.as_mut().and_then(|rt| rt.take_graph()));
-            if let Some(ref mut graph) = graph_opt {
-                graph.set_max_block_frames(buffer_frames as usize);
-            }
-            #[cfg(target_os = "linux")]
-            let virtual_device_ids = self.current_virtual_device_ids();
-            let mut new_driver = new_io_driver_with_shm(
-                buffer_frames as usize,
-                self.virtual_shm_arena.as_ref(),
-                #[cfg(target_os = "linux")]
-                self.virtual_ring_arena.as_ref(),
-                #[cfg(target_os = "linux")]
-                &virtual_device_ids,
-            );
-            if let Some(graph) = graph_opt
-                && let Some(unrecovered) = start_driver_with_fallback(
-                    &mut new_driver,
-                    graph,
-                    &self.config,
-                    "audio driver buffer update",
-                    &mut self.backend_warnings,
-                )
-                && let Some(rt) = &mut self.runtime
-            {
-                rt.restore_graph(unrecovered);
-            }
-            self.io_driver = Some(new_driver);
         }
 
         let _ = self.save_config_now();
@@ -354,19 +242,18 @@ impl GuiEngineBridge {
     /// Returns `true` while an asynchronous buffer size switch is in progress (ADR 0087).
     #[must_use]
     pub fn has_pending_buffer_switch(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.pending_buffer_switch.is_some()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
     }
 
-    /// Starts an asynchronous `PlatformAudioIoDriver` stop/restart on a background worker thread
-    /// and returns `Ok(true)` in `EmbeddedInGui` on native Unix, or completes synchronously and
-    /// returns `Ok(false)` for `AttachedClient` or `wasm32` (ADR 0087).
+    /// Applies a buffer size switch synchronously through the attached daemon or the
+    /// `wasm32` runtime and returns `Ok(false)` (ADR 0087, root ADR 0226).
     pub fn begin_buffer_frames_switch(&mut self, buffer_frames: u32) -> Result<bool, EngineError> {
         let mut next_config = self.config.clone();
         next_config.audio.buffer_frames = buffer_frames;
@@ -381,120 +268,6 @@ impl GuiEngineBridge {
             return Ok(false);
         }
 
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        if self.mode == RuntimeMode::EmbeddedInGui {
-            let old_driver = self.io_driver.take();
-            let rt_graph = self.runtime.as_mut().and_then(|rt| rt.take_graph());
-            let prev_config = self.config.clone();
-            let prev_frames = prev_config.audio.buffer_frames;
-            let virtual_shm_arena = self.virtual_shm_arena.clone();
-            #[cfg(target_os = "linux")]
-            let virtual_ring_arena = self.virtual_ring_arena.clone();
-            #[cfg(target_os = "linux")]
-            let virtual_device_ids = self.current_virtual_device_ids();
-            let (tx, rx) = std::sync::mpsc::channel::<BufferSwitchOutcome>();
-
-            let handle = std::thread::Builder::new()
-                .name("voxid-buf-switch".to_string())
-                .spawn(move || {
-                    let stopped_graph = match old_driver {
-                        Some(mut driver) => match voxid::io::AudioIoDriver::stop(&mut driver) {
-                            Ok(g) => g,
-                            Err(err) => {
-                                let _ = tx.send(BufferSwitchOutcome::RolledBack {
-                                    restored_frames: prev_frames,
-                                    driver: None,
-                                    error: err.to_string(),
-                                });
-                                return;
-                            }
-                        },
-                        None => None,
-                    };
-
-                    let Some(mut graph) = stopped_graph.or(rt_graph) else {
-                        let new_driver = new_io_driver_with_shm(
-                            buffer_frames as usize,
-                            virtual_shm_arena.as_ref(),
-                            #[cfg(target_os = "linux")]
-                            virtual_ring_arena.as_ref(),
-                            #[cfg(target_os = "linux")]
-                            &virtual_device_ids,
-                        );
-                        let _ = tx.send(BufferSwitchOutcome::Switched {
-                            buffer_frames,
-                            driver: new_driver,
-                        });
-                        return;
-                    };
-
-                    graph.set_max_block_frames(buffer_frames as usize);
-                    let mut new_driver = new_io_driver_with_shm(
-                        buffer_frames as usize,
-                        virtual_shm_arena.as_ref(),
-                        #[cfg(target_os = "linux")]
-                        virtual_ring_arena.as_ref(),
-                        #[cfg(target_os = "linux")]
-                        &virtual_device_ids,
-                    );
-                    match new_driver.start_with_config_recoverable(graph, &next_config) {
-                        Ok(()) => {
-                            let _ = tx.send(BufferSwitchOutcome::Switched {
-                                buffer_frames,
-                                driver: new_driver,
-                            });
-                        }
-                        Err((mut recovered_graph, err)) => {
-                            recovered_graph.set_max_block_frames(prev_frames as usize);
-                            let mut prev_driver = new_io_driver_with_shm(
-                                prev_frames as usize,
-                                virtual_shm_arena.as_ref(),
-                                #[cfg(target_os = "linux")]
-                                virtual_ring_arena.as_ref(),
-                                #[cfg(target_os = "linux")]
-                                &virtual_device_ids,
-                            );
-                            let recovered_driver = match prev_driver
-                                .start_with_config_recoverable(recovered_graph, &prev_config)
-                            {
-                                Ok(()) => Some(prev_driver),
-                                Err((fallback_graph, _)) => {
-                                    let mut fb_driver = new_io_driver_with_shm(
-                                        prev_frames as usize,
-                                        virtual_shm_arena.as_ref(),
-                                        #[cfg(target_os = "linux")]
-                                        virtual_ring_arena.as_ref(),
-                                        #[cfg(target_os = "linux")]
-                                        &virtual_device_ids,
-                                    );
-                                    if fb_driver
-                                        .start_timer_fallback(fallback_graph, &prev_config)
-                                        .is_ok()
-                                    {
-                                        Some(fb_driver)
-                                    } else {
-                                        None
-                                    }
-                                }
-                            };
-                            let _ = tx.send(BufferSwitchOutcome::RolledBack {
-                                restored_frames: prev_frames,
-                                driver: recovered_driver,
-                                error: err.to_string(),
-                            });
-                        }
-                    }
-                })
-                .map_err(|e| EngineError::Ipc(format!("spawn buffer switch worker: {e}")))?;
-
-            self.pending_buffer_switch = Some(PendingBufferSwitch {
-                target_frames: buffer_frames,
-                rx,
-                join_handle: Some(handle),
-            });
-            return Ok(true);
-        }
-
         self.set_buffer_frames(buffer_frames)?;
         Ok(false)
     }
@@ -502,7 +275,7 @@ impl GuiEngineBridge {
     /// Non-blockingly polls an in-flight asynchronous buffer size switch, updating bridge
     /// state and persisting `config.toml` immediately on success (ADR 0087, ADR 0072).
     pub fn poll_buffer_frames_switch(&mut self) -> Option<BufferSwitchPoll> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let poll_res = {
                 let pending = self.pending_buffer_switch.as_ref()?;
@@ -576,14 +349,14 @@ impl GuiEngineBridge {
                 }
             }
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             None
         }
     }
 
     /// Injects a test receiver for an in-flight asynchronous buffer size switch (ADR 0087).
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn inject_buffer_switch_rx_for_test(
         &mut self,
         target_frames: u32,
@@ -603,7 +376,7 @@ impl GuiEngineBridge {
             rt.drain_waveform_buckets(&mut f);
             return;
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Some(rx) = &mut self.attached_wf_rx {
                 rx.drain_into(&mut f);
@@ -649,11 +422,11 @@ impl GuiEngineBridge {
     /// Returns whether an asynchronous monitor-device driver restart is in progress.
     #[must_use]
     pub fn is_monitor_device_switch_in_progress(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.monitor_switch_rx.is_some()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
@@ -661,7 +434,7 @@ impl GuiEngineBridge {
 
     /// Polls a background monitor-device driver restart and restores `io_driver` on completion.
     pub fn poll_monitor_device_switch(&mut self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let Some(rx) = &self.monitor_switch_rx else {
                 return false;
@@ -699,13 +472,13 @@ impl GuiEngineBridge {
                 }
             }
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn poll_io_stall_recovery(&mut self) {
         if self.runtime.is_none()
             || self.monitor_switch_rx.is_some()
@@ -742,21 +515,13 @@ impl GuiEngineBridge {
             .unwrap_or_default()
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn spawn_monitor_driver_restart(
         &mut self,
         mut driver: voxid::io::PlatformAudioIoDriver,
     ) {
-        if let Some(ref arena) = self.virtual_shm_arena {
-            driver.set_virtual_shm_arena(Arc::clone(arena));
-        }
         #[cfg(target_os = "linux")]
-        {
-            if let Some(ref arena) = self.virtual_ring_arena {
-                driver.set_virtual_ring_arena(Arc::clone(arena));
-            }
-            driver.set_virtual_device_ids(self.current_virtual_device_ids());
-        }
+        driver.set_virtual_device_ids(self.current_virtual_device_ids());
         let config_snapshot = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.monitor_switch_rx = Some(rx);
@@ -800,7 +565,7 @@ impl GuiEngineBridge {
         });
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn wait_for_monitor_device_switch(&mut self) {
         if let Some(rx) = self.monitor_switch_rx.take() {
             self.monitor_switch_pending_restart = false;
@@ -824,10 +589,20 @@ impl GuiEngineBridge {
     }
 
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
+        // The daemon restarts its I/O driver only on a committed config change, so the
+        // attached GUI commits the new monitor device; the full commit reads the driver
+        // warnings back (ADR 0111, root ADR 0226).
+        #[cfg(not(target_family = "wasm"))]
+        if self.runtime.is_none() && self.mode == RuntimeMode::AttachedClient {
+            let mut next = self.config.clone();
+            next.monitor_device = device;
+            self.commit(next)?;
+            return Ok(());
+        }
         self.config.monitor_device = device.clone();
         self.mark_dirty();
         let res = self.dispatch_command(EngineCommand::SetMonitorDevice(device));
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.runtime.is_some() {
             if let Some(driver) = self.io_driver.take() {
                 self.spawn_monitor_driver_restart(driver);
@@ -840,7 +615,7 @@ impl GuiEngineBridge {
 
     /// ドライバ導入または更新後に、メインスレッドをブロックせず `io_driver` を再起動する。
     pub fn restart_io_driver_async(&mut self) {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.runtime.is_some() {
             if let Some(driver) = self.io_driver.take() {
                 self.spawn_monitor_driver_restart(driver);
@@ -849,21 +624,18 @@ impl GuiEngineBridge {
             }
         } else if self.mode == RuntimeMode::AttachedClient {
             let _ = self.send_attached_request(&IpcRequest::ReloadConfig);
+            let _ = self.refresh_io_diagnostics();
         }
     }
 
     /// Returns `true` when an in-process `io_driver` is currently held by the bridge.
     #[must_use]
     pub const fn has_io_driver(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.io_driver.is_some()
         }
-        #[cfg(target_os = "windows")]
-        {
-            self.windows_io_driver.is_some()
-        }
-        #[cfg(not(any(all(unix, not(target_family = "wasm")), target_os = "windows")))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
@@ -872,13 +644,13 @@ impl GuiEngineBridge {
     /// Returns the active `IoClockMode` of the in-process `io_driver`, if held.
     #[must_use]
     pub fn io_clock_mode(&self) -> Option<voxid::io::IoClockMode> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.io_driver
                 .as_ref()
                 .map(|d| voxid::io::AudioIoDriver::stats(d).clock_mode)
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             None
         }
@@ -887,7 +659,7 @@ impl GuiEngineBridge {
     /// Test helper to backdate the I/O stall monitor progress timestamp (ADR 0124).
     #[doc(hidden)]
     pub fn backdate_io_stall_for_test(&mut self, elapsed: std::time::Duration) {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Some(driver) = self.io_driver.as_ref() {
                 self.io_stall_monitor.last_callbacks_processed =
@@ -895,7 +667,7 @@ impl GuiEngineBridge {
             }
             self.io_stall_monitor.last_progress_at = Instant::now() - elapsed;
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             let _ = elapsed;
         }
@@ -904,11 +676,11 @@ impl GuiEngineBridge {
     /// Returns `true` while a background `io_driver` restart is in flight.
     #[must_use]
     pub const fn is_io_driver_restarting(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.monitor_switch_rx.is_some()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
@@ -917,11 +689,11 @@ impl GuiEngineBridge {
     /// Returns `true` when another restart is queued behind an in-flight restart.
     #[must_use]
     pub const fn is_monitor_switch_pending_restart(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.monitor_switch_pending_restart
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
@@ -961,17 +733,28 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             self.backend_warnings.extend(rt.take_backend_warnings());
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(driver) = &mut self.io_driver {
             self.backend_warnings.extend(driver.take_warnings());
         }
-        #[cfg(target_os = "windows")]
-        if let Some(driver) = &mut self.windows_io_driver {
-            self.backend_warnings.extend(driver.take_warnings());
-        }
-        let warnings = core::mem::take(&mut self.backend_warnings);
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut warnings = core::mem::take(&mut self.backend_warnings);
         for w in &warnings {
             crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
+        }
+        // The attached daemon's driver warnings arrive in the cached `IoDiagnostics`; they
+        // are already in `recent_io_warnings`, so only the unseen ones are returned (ADR 0111,
+        // root ADR 0226). File-source load failures stay in diagnostics only.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(diag) = &self.last_attached_io_diagnostics
+            && !diag.recent_warnings.is_empty()
+        {
+            warnings.extend(
+                unseen_warnings(&self.seen_daemon_warnings, &diag.recent_warnings)
+                    .into_iter()
+                    .filter(|w| !voxid::diagnostics::is_file_source_warning(w)),
+            );
+            self.seen_daemon_warnings = diag.recent_warnings.clone();
         }
         warnings
     }
@@ -979,11 +762,11 @@ impl GuiEngineBridge {
     /// Returns the cached `IoDiagnosticsSnapshot` retrieved from an attached daemon, if any (ADR 0192).
     #[must_use]
     pub fn cached_io_diagnostics(&self) -> Option<&voxid::engine::IoDiagnosticsSnapshot> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.last_attached_io_diagnostics.as_ref()
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             None
         }
@@ -992,11 +775,11 @@ impl GuiEngineBridge {
     /// Returns `true` when the last `IpcRequest::IoDiagnostics` attempt failed over IPC (ADR 0192).
     #[must_use]
     pub const fn io_diagnostics_unavailable_over_ipc(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.io_diagnostics_unavailable_over_ipc
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
@@ -1019,7 +802,7 @@ impl GuiEngineBridge {
             .as_ref()
             .map(|rt| rt.file_source_faults().to_vec())
             .unwrap_or_default();
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if self.mode == RuntimeMode::AttachedClient {
                 return self.last_attached_io_diagnostics.clone();
@@ -1051,7 +834,7 @@ impl GuiEngineBridge {
             }
             None
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             if !self.recent_io_warnings.is_empty() || !file_faults.is_empty() {
                 Some(voxid::engine::IoDiagnosticsSnapshot {
@@ -1067,7 +850,7 @@ impl GuiEngineBridge {
 
     /// Refreshes the cached `IoDiagnosticsSnapshot` from the attached daemon (or local driver) (ADR 0192).
     pub fn refresh_io_diagnostics(&mut self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             return match self.send_attached_request(&IpcRequest::IoDiagnostics) {
                 Ok(IpcResponse::IoDiagnostics(snap)) => {
@@ -1095,7 +878,7 @@ impl GuiEngineBridge {
     /// Clears retained recent I/O warnings after a verified healthy recovery (ADR 0192).
     pub fn clear_recent_io_warnings(&mut self) {
         self.recent_io_warnings.clear();
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(diag) = &mut self.last_attached_io_diagnostics {
             diag.recent_warnings.clear();
         }
@@ -1110,14 +893,8 @@ impl GuiEngineBridge {
     /// Collects secrets used to redact diagnostic text and clipboard summaries (ADR 0182, ADR 0192).
     #[must_use]
     pub fn diagnostic_redaction_secrets(&self) -> Vec<String> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        let generated_token = self
-            .local_bridge
-            .as_ref()
-            .map(LocalBridgeServer::auth_token);
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        let generated_token: Option<&str> = None;
-        voxid::diagnostics::collect_config_secrets(&self.config, generated_token)
+        // The daemon owns the local bridge and its generated token (root ADR 0226).
+        voxid::diagnostics::collect_config_secrets(&self.config, None)
     }
 
     /// Returns `true` when the embedded audio driver (or local runtime file sources, or cached
@@ -1133,7 +910,7 @@ impl GuiEngineBridge {
         {
             return true;
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Some(driver) = &self.io_driver {
                 use voxid::io::AudioIoDriver;
@@ -1186,7 +963,7 @@ impl GuiEngineBridge {
     /// daemon state is currently running in `TimerFallback` mode (ADR 0192).
     #[must_use]
     pub fn is_timer_fallback_active(&self) -> bool {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Some(driver) = &self.io_driver {
                 return driver.uses_timer_thread();
@@ -1214,9 +991,21 @@ impl GuiEngineBridge {
             }
             false
         }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             false
         }
     }
+}
+
+/// Returns the entries of `current` that follow the longest suffix of `seen` that `current`
+/// starts with. Both are the daemon's recent-warning ring, oldest first (root ADR 0226).
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub(crate) fn unseen_warnings(seen: &[String], current: &[String]) -> Vec<String> {
+    let overlap = (0..=seen.len().min(current.len()))
+        .rev()
+        .find(|&k| seen[seen.len() - k..] == current[..k])
+        .unwrap_or(0);
+    current[overlap..].to_vec()
 }

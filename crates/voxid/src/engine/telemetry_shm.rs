@@ -4,7 +4,9 @@
 //!
 //! Layout is completely separate from `Voxid.driver`'s `/voxid-shm-v1` audio I/O
 //! arena (`SHM_PROTOCOL_VERSION = 3`). On Unix the segment is created at
-//! `/voxid-telemetry-<uid>-v1` with mode `0o600`.
+//! `/voxid-telemetry-<uid>-v1` with mode `0o600`; on Windows it is the named file
+//! mapping `Local\voxid-telemetry-<SID>-v1` with a current-user-only DACL
+//! (root ADR 0226 section 7).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -34,6 +36,25 @@ const SLOTS_OFFSET: usize = {
 #[must_use]
 pub const fn telemetry_shm_byte_len() -> usize {
     SLOTS_OFFSET + TELEMETRY_SHM_CAPACITY * core::mem::size_of::<TelemetryBucketSlot>()
+}
+
+/// Returns the default per-user telemetry mapping name of the current user:
+/// `/voxid-telemetry-<uid>-v1` on Unix and `Local\voxid-telemetry-<SID>-v1` on
+/// Windows (root ADR 0226 section 7).
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32"), feature = "ipc"))]
+#[must_use]
+pub fn current_user_telemetry_shm_name() -> String {
+    #[cfg(unix)]
+    {
+        default_telemetry_shm_name(crate::engine::ipc::transport::current_user_id())
+    }
+    #[cfg(windows)]
+    {
+        format!(
+            "Local\\voxid-telemetry-{}-v1",
+            crate::engine::ipc::transport::current_user_id()
+        )
+    }
 }
 
 /// Returns the default per-user POSIX shared-memory name (`/voxid-telemetry-<uid>-v1`).
@@ -150,6 +171,7 @@ impl TelemetryHistoryBuffer {
 /// # Safety
 /// `base` must point to a valid, exclusively-written mapping of at least
 /// [`telemetry_shm_byte_len`] bytes aligned to `align_of::<TelemetryShmHeader>()`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn init_header_and_slots(base: *mut u8, pid: u32) -> u64 {
     let hdr = unsafe { &mut *(base.cast::<TelemetryShmHeader>()) };
     let prev_valid = hdr.magic == TELEMETRY_SHM_MAGIC
@@ -188,6 +210,7 @@ unsafe fn init_header_and_slots(base: *mut u8, pid: u32) -> u64 {
 /// # Safety
 /// `base` must point to a valid mapping initialized by [`init_header_and_slots`],
 /// with at most one writer at any time.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn write_bucket_at(base: *mut u8, bucket: WaveformBucket) -> u64 {
     let hdr = unsafe { &*(base.cast::<TelemetryShmHeader>()) };
     let seq = hdr.write_seq.load(Ordering::Relaxed);
@@ -233,6 +256,7 @@ unsafe fn write_bucket_at(base: *mut u8, bucket: WaveformBucket) -> u64 {
 /// # Safety
 /// `base` must point to a valid read-accessible mapping of at least
 /// [`telemetry_shm_byte_len`] bytes.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 unsafe fn read_slot_seqlock(base: *const u8, expected_seq: u64) -> Option<WaveformBucket> {
     let idx = (expected_seq as usize) % TELEMETRY_SHM_CAPACITY;
     let slot = unsafe {
@@ -286,14 +310,12 @@ mod unix {
     use std::os::unix::io::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::ptr;
-    use std::sync::atomic::Ordering;
 
     use super::{
         TELEMETRY_SHM_CAPACITY, TELEMETRY_SHM_MAGIC, TELEMETRY_SHM_VERSION, TelemetryShmHeader,
-        init_header_and_slots, read_slot_seqlock, telemetry_shm_byte_len, write_bucket_at,
+        telemetry_shm_byte_len,
     };
     use crate::engine::EngineError;
-    use crate::telemetry::WaveformBucket;
 
     #[derive(Debug, Clone)]
     enum ShmBacking {
@@ -301,11 +323,11 @@ mod unix {
         File(PathBuf),
     }
 
-    struct MmapRegion {
-        ptr: *mut u8,
+    pub(super) struct MmapRegion {
+        pub(super) ptr: *mut u8,
         len: usize,
         backing: ShmBacking,
-        writable: bool,
+        pub(super) writable: bool,
     }
 
     // SAFETY: Writer has unique ownership (`&mut self`) and reader performs only
@@ -324,7 +346,7 @@ mod unix {
     }
 
     impl MmapRegion {
-        fn create_posix(name: &str) -> Result<Self, EngineError> {
+        pub(super) fn create_posix(name: &str) -> Result<Self, EngineError> {
             let c_name = CString::new(name)
                 .map_err(|_| EngineError::Ipc(format!("invalid telemetry shm name: {name}")))?;
             let len = telemetry_shm_byte_len();
@@ -373,7 +395,7 @@ mod unix {
             }
         }
 
-        fn open_posix_readonly(name: &str) -> Result<Self, EngineError> {
+        pub(super) fn open_posix_readonly(name: &str) -> Result<Self, EngineError> {
             let c_name = CString::new(name)
                 .map_err(|_| EngineError::Ipc(format!("invalid telemetry shm name: {name}")))?;
             let len = telemetry_shm_byte_len();
@@ -417,7 +439,7 @@ mod unix {
             }
         }
 
-        fn create_file(path: &Path) -> Result<Self, EngineError> {
+        pub(super) fn create_file(path: &Path) -> Result<Self, EngineError> {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|e| EngineError::Ipc(format!("create telemetry dir: {e}")))?;
@@ -465,7 +487,7 @@ mod unix {
             })
         }
 
-        fn open_file_readonly(path: &Path) -> Result<Self, EngineError> {
+        pub(super) fn open_file_readonly(path: &Path) -> Result<Self, EngineError> {
             let len = telemetry_shm_byte_len();
             let file = OpenOptions::new()
                 .read(true)
@@ -506,44 +528,324 @@ mod unix {
             })
         }
 
-        fn reopen_readonly(&self) -> Result<Self, EngineError> {
+        pub(super) fn reopen_readonly(&self) -> Result<Self, EngineError> {
             match &self.backing {
                 ShmBacking::Posix(name) => Self::open_posix_readonly(name),
                 ShmBacking::File(path) => Self::open_file_readonly(path),
             }
         }
 
-        fn header(&self) -> &TelemetryShmHeader {
+        pub(super) fn header(&self) -> &TelemetryShmHeader {
             // SAFETY: Mapping is always at least `telemetry_shm_byte_len()` bytes.
             unsafe { &*(self.ptr.cast::<TelemetryShmHeader>()) }
         }
 
-        fn is_header_valid(&self) -> bool {
+        pub(super) fn is_header_valid(&self) -> bool {
             let hdr = self.header();
             hdr.magic == TELEMETRY_SHM_MAGIC
                 && hdr.version == TELEMETRY_SHM_VERSION
                 && hdr.capacity == TELEMETRY_SHM_CAPACITY as u32
         }
 
-        fn name_string(&self) -> String {
+        pub(super) fn name_string(&self) -> String {
             match &self.backing {
                 ShmBacking::Posix(name) => name.clone(),
                 ShmBacking::File(path) => format!("file:{}", path.display()),
             }
         }
+
+        pub(super) fn create_named(name: &str) -> Result<Self, EngineError> {
+            Self::create_posix(name)
+        }
+
+        pub(super) fn open_named_readonly(name: &str) -> Result<Self, EngineError> {
+            Self::open_posix_readonly(name)
+        }
+
+        /// Removes the backing object (POSIX name or file).
+        pub(super) fn unlink_backing(&self) {
+            match &self.backing {
+                ShmBacking::Posix(name) => unlink_telemetry_shm(name),
+                ShmBacking::File(path) => {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
     }
+
+    /// Removes a POSIX shared-memory object by name (best-effort cleanup).
+    pub fn unlink_telemetry_shm(name: &str) {
+        if let Ok(c_name) = CString::new(name) {
+            // SAFETY: Valid NUL-terminated string.
+            unsafe {
+                let _ = libc::shm_unlink(c_name.as_ptr());
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub use unix::unlink_telemetry_shm;
+
+#[cfg(all(windows, not(target_arch = "wasm32")))]
+mod windows {
+    use std::fs::OpenOptions;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        TELEMETRY_SHM_CAPACITY, TELEMETRY_SHM_MAGIC, TELEMETRY_SHM_VERSION, TelemetryShmHeader,
+        telemetry_shm_byte_len,
+    };
+    use crate::engine::EngineError;
+    use crate::win32::{
+        CloseHandle, CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, HANDLE,
+        INVALID_HANDLE_VALUE, MapViewOfFile, OpenFileMappingW, OwnedSecurityAttributes,
+        PAGE_READONLY, PAGE_READWRITE, UnmapViewOfFile, to_wide,
+    };
+
+    #[derive(Debug, Clone)]
+    enum Backing {
+        Named(String),
+        File(PathBuf),
+    }
+
+    /// A mapped view of the telemetry ring: a named `Local\` mapping with a
+    /// current-user-only DACL, or a file-backed mapping (root ADR 0226 section 7).
+    pub(super) struct MappingRegion {
+        pub(super) ptr: *mut u8,
+        mapping: HANDLE,
+        backing: Backing,
+        pub(super) writable: bool,
+    }
+
+    // SAFETY: Writer has unique ownership (`&mut self`) and reader performs only
+    // atomic/volatile reads through a read-only view.
+    unsafe impl Send for MappingRegion {}
+
+    impl Drop for MappingRegion {
+        fn drop(&mut self) {
+            // SAFETY: `ptr` and `mapping` come from successful `MapViewOfFile` /
+            // `CreateFileMappingW` / `OpenFileMappingW` calls.
+            unsafe {
+                if !self.ptr.is_null() {
+                    let _ = UnmapViewOfFile(self.ptr.cast());
+                }
+                if !self.mapping.is_null() {
+                    let _ = CloseHandle(self.mapping);
+                }
+            }
+        }
+    }
+
+    fn map_view(mapping: HANDLE, access: u32, what: &str) -> Result<*mut u8, EngineError> {
+        // SAFETY: `mapping` is a valid section handle of at least the ring size.
+        let view = unsafe { MapViewOfFile(mapping, access, 0, 0, telemetry_shm_byte_len()) };
+        if view.is_null() {
+            let err = std::io::Error::last_os_error();
+            // SAFETY: `mapping` is owned here and not used after closing.
+            unsafe {
+                let _ = CloseHandle(mapping);
+            }
+            return Err(EngineError::Ipc(format!(
+                "MapViewOfFile({what}) failed: {err}"
+            )));
+        }
+        Ok(view.cast())
+    }
+
+    fn section_size() -> (u32, u32) {
+        let len = telemetry_shm_byte_len() as u64;
+        ((len >> 32) as u32, len as u32)
+    }
+
+    impl MappingRegion {
+        pub(super) fn create_named(name: &str) -> Result<Self, EngineError> {
+            if name.is_empty() || name.contains('\0') {
+                return Err(EngineError::Ipc(format!(
+                    "invalid telemetry mapping name: {name}"
+                )));
+            }
+            let sa = OwnedSecurityAttributes::current_user_only()
+                .map_err(|e| EngineError::Ipc(format!("telemetry mapping DACL: {e}")))?;
+            let wide = to_wide(name);
+            let (high, low) = section_size();
+            // SAFETY: `wide` is NUL-terminated UTF-16 and `sa` outlives the call.
+            let mapping = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    sa.as_ptr(),
+                    PAGE_READWRITE,
+                    high,
+                    low,
+                    wide.as_ptr(),
+                )
+            };
+            if mapping.is_null() {
+                return Err(EngineError::Ipc(format!(
+                    "CreateFileMappingW({name}) failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let ptr = map_view(mapping, FILE_MAP_ALL_ACCESS, name)?;
+            Ok(Self {
+                ptr,
+                mapping,
+                backing: Backing::Named(name.to_string()),
+                writable: true,
+            })
+        }
+
+        pub(super) fn open_named_readonly(name: &str) -> Result<Self, EngineError> {
+            let wide = to_wide(name);
+            // SAFETY: `wide` is NUL-terminated UTF-16.
+            let mapping = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
+            if mapping.is_null() {
+                return Err(EngineError::Ipc(format!(
+                    "OpenFileMappingW({name}) failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let ptr = map_view(mapping, FILE_MAP_READ, name)?;
+            Ok(Self {
+                ptr,
+                mapping,
+                backing: Backing::Named(name.to_string()),
+                writable: false,
+            })
+        }
+
+        fn map_file(path: &Path, writable: bool) -> Result<Self, EngineError> {
+            if writable && let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| EngineError::Ipc(format!("create telemetry dir: {e}")))?;
+            }
+            let len = telemetry_shm_byte_len() as u64;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(writable)
+                .create(writable)
+                .truncate(false)
+                .open(path)
+                .map_err(|e| EngineError::Ipc(format!("open telemetry file: {e}")))?;
+            let size = file
+                .metadata()
+                .map_err(|e| EngineError::Ipc(format!("stat telemetry file: {e}")))?
+                .len();
+            if size < len {
+                if !writable {
+                    return Err(EngineError::Ipc(format!(
+                        "telemetry file {} is smaller than expected ({len} bytes)",
+                        path.display()
+                    )));
+                }
+                file.set_len(len)
+                    .map_err(|e| EngineError::Ipc(format!("resize telemetry file: {e}")))?;
+            }
+            let (high, low) = section_size();
+            let (protect, access) = if writable {
+                (PAGE_READWRITE, FILE_MAP_ALL_ACCESS)
+            } else {
+                (PAGE_READONLY, FILE_MAP_READ)
+            };
+            // SAFETY: `file` stays open for the call; the section keeps its own reference.
+            let mapping = unsafe {
+                CreateFileMappingW(
+                    file.as_raw_handle().cast(),
+                    core::ptr::null(),
+                    protect,
+                    high,
+                    low,
+                    core::ptr::null(),
+                )
+            };
+            if mapping.is_null() {
+                return Err(EngineError::Ipc(format!(
+                    "CreateFileMappingW({}) failed: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let ptr = map_view(mapping, access, &path.display().to_string())?;
+            Ok(Self {
+                ptr,
+                mapping,
+                backing: Backing::File(path.to_path_buf()),
+                writable,
+            })
+        }
+
+        pub(super) fn create_file(path: &Path) -> Result<Self, EngineError> {
+            Self::map_file(path, true)
+        }
+
+        pub(super) fn open_file_readonly(path: &Path) -> Result<Self, EngineError> {
+            Self::map_file(path, false)
+        }
+
+        pub(super) fn reopen_readonly(&self) -> Result<Self, EngineError> {
+            match &self.backing {
+                Backing::Named(name) => Self::open_named_readonly(name),
+                Backing::File(path) => Self::open_file_readonly(path),
+            }
+        }
+
+        pub(super) fn header(&self) -> &TelemetryShmHeader {
+            // SAFETY: The view always spans `telemetry_shm_byte_len()` bytes.
+            unsafe { &*(self.ptr.cast::<TelemetryShmHeader>()) }
+        }
+
+        pub(super) fn is_header_valid(&self) -> bool {
+            let hdr = self.header();
+            hdr.magic == TELEMETRY_SHM_MAGIC
+                && hdr.version == TELEMETRY_SHM_VERSION
+                && hdr.capacity == TELEMETRY_SHM_CAPACITY as u32
+        }
+
+        pub(super) fn name_string(&self) -> String {
+            match &self.backing {
+                Backing::Named(name) => name.clone(),
+                Backing::File(path) => format!("file:{}", path.display()),
+            }
+        }
+
+        /// Named mappings vanish with their last handle; files are removed best-effort.
+        pub(super) fn unlink_backing(&self) {
+            if let Backing::File(path) = &self.backing {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+mod handles {
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    #[cfg(unix)]
+    use super::unix::MmapRegion as Region;
+    #[cfg(windows)]
+    use super::windows::MappingRegion as Region;
+    use super::{
+        TELEMETRY_SHM_CAPACITY, init_header_and_slots, read_slot_seqlock, write_bucket_at,
+    };
+    use crate::engine::EngineError;
+    use crate::telemetry::WaveformBucket;
 
     /// Single-writer handle to a `TelemetryShmRing` owned by the resident daemon.
     pub struct TelemetryShmWriter {
-        region: MmapRegion,
+        region: Region,
         epoch: u64,
         unlink_on_drop: bool,
     }
 
     impl TelemetryShmWriter {
-        /// Creates or opens a POSIX shared-memory segment (`0o600`) and starts a new epoch.
+        /// Creates or opens the named segment (Unix: POSIX SHM with `0o600`;
+        /// Windows: a `Local\` file mapping with a current-user-only DACL) and
+        /// starts a new epoch.
         pub fn create_or_open(name: &str) -> Result<Self, EngineError> {
-            let region = MmapRegion::create_posix(name)?;
+            let region = Region::create_named(name)?;
             // SAFETY: `region` is writable and exclusively initialized here.
             let epoch = unsafe { init_header_and_slots(region.ptr, std::process::id()) };
             Ok(Self {
@@ -553,9 +855,9 @@ mod unix {
             })
         }
 
-        /// Creates or opens a file-backed telemetry ring (`0o600`), primarily for isolated tests.
+        /// Creates or opens a file-backed telemetry ring (`0o600` on Unix), primarily for isolated tests.
         pub fn create_file(path: &Path) -> Result<Self, EngineError> {
-            let region = MmapRegion::create_file(path)?;
+            let region = Region::create_file(path)?;
             // SAFETY: `region` is writable and exclusively initialized here.
             let epoch = unsafe { init_header_and_slots(region.ptr, std::process::id()) };
             Ok(Self {
@@ -565,7 +867,7 @@ mod unix {
             })
         }
 
-        /// Creates or opens either a POSIX SHM segment or a `file:<path>` backing.
+        /// Creates or opens either a named segment or a `file:<path>` backing.
         pub fn create_from_spec(spec: &str) -> Result<Self, EngineError> {
             if let Some(path) = spec.strip_prefix("file:") {
                 Self::create_file(Path::new(path))
@@ -574,7 +876,7 @@ mod unix {
             }
         }
 
-        /// Enables unlinking the backing POSIX SHM object when dropped (tests).
+        /// Enables unlinking the backing object when dropped (tests).
         #[must_use]
         pub fn with_unlink_on_drop(mut self, unlink: bool) -> Self {
             self.unlink_on_drop = unlink;
@@ -626,45 +928,33 @@ mod unix {
     impl Drop for TelemetryShmWriter {
         fn drop(&mut self) {
             if self.unlink_on_drop {
-                match &self.region.backing {
-                    ShmBacking::Posix(name) => {
-                        if let Ok(c_name) = CString::new(name.as_str()) {
-                            // SAFETY: Valid NUL-terminated POSIX shm name.
-                            unsafe {
-                                let _ = libc::shm_unlink(c_name.as_ptr());
-                            }
-                        }
-                    }
-                    ShmBacking::File(path) => {
-                        let _ = fs::remove_file(path);
-                    }
-                }
+                self.region.unlink_backing();
             }
         }
     }
 
     /// Independent read-only consumer attached to a `TelemetryShmRing`.
     pub struct TelemetryShmReader {
-        region: MmapRegion,
+        region: Region,
         last_epoch: u64,
         last_pid: u32,
         last_seq: u64,
     }
 
     impl TelemetryShmReader {
-        /// Opens an existing POSIX shared-memory segment read-only.
+        /// Opens an existing named segment read-only.
         pub fn open(name: &str) -> Result<Self, EngineError> {
-            let region = MmapRegion::open_posix_readonly(name)?;
+            let region = Region::open_named_readonly(name)?;
             Self::from_region(region)
         }
 
         /// Opens an existing file-backed telemetry ring read-only.
         pub fn open_file(path: &Path) -> Result<Self, EngineError> {
-            let region = MmapRegion::open_file_readonly(path)?;
+            let region = Region::open_file_readonly(path)?;
             Self::from_region(region)
         }
 
-        /// Opens either a POSIX SHM segment or a `file:<path>` backing read-only.
+        /// Opens either a named segment or a `file:<path>` backing read-only.
         pub fn open_from_spec(spec: &str) -> Result<Self, EngineError> {
             if let Some(path) = spec.strip_prefix("file:") {
                 Self::open_file(Path::new(path))
@@ -673,7 +963,7 @@ mod unix {
             }
         }
 
-        fn from_region(region: MmapRegion) -> Result<Self, EngineError> {
+        fn from_region(region: Region) -> Result<Self, EngineError> {
             if !region.is_header_valid() {
                 return Err(EngineError::Ipc(
                     "telemetry shm header magic/version/capacity mismatch".to_string(),
@@ -769,17 +1059,7 @@ mod unix {
             count
         }
     }
-
-    /// Removes a POSIX shared-memory object by name (best-effort cleanup).
-    pub fn unlink_telemetry_shm(name: &str) {
-        if let Ok(c_name) = CString::new(name) {
-            // SAFETY: Valid NUL-terminated string.
-            unsafe {
-                let _ = libc::shm_unlink(c_name.as_ptr());
-            }
-        }
-    }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-pub use unix::{TelemetryShmReader, TelemetryShmWriter, unlink_telemetry_shm};
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+pub use handles::{TelemetryShmReader, TelemetryShmWriter};

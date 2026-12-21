@@ -1,46 +1,35 @@
 //! Engine host: the resident daemon body that owns the audio engine runtime,
-//! the platform I/O driver, `engine.lock`, the `engine.sock` IPC server, the
-//! local HTTP/WebSocket bridge, the OBS WebSocket client, telemetry SHM, and
-//! `config.toml` hot reload (docs/adr/0005-audio-engine-runtime-and-control-plane.md,
-//! docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md).
+//! the platform I/O driver, `engine.lock`, the engine IPC endpoint
+//! (`engine.sock` on Unix, a named pipe on Windows), the local HTTP/WebSocket
+//! bridge, the OBS WebSocket client, telemetry SHM, and `config.toml` hot
+//! reload (docs/adr/0005-audio-engine-runtime-and-control-plane.md,
+//! docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md,
+//! root ADR 0226 section 6).
 //!
-//! Front ends start the host through [`run_headless_daemon`] and inject only
-//! what the core crate cannot own: the process signal handler and, on Linux,
-//! the PipeWire virtual backend (the `voxid-pipewire` crate depends on this
-//! crate). Service registration files (launchd plist, systemd unit) stay in
-//! [`crate::daemon`].
+//! Front ends start the host through [`run_headless_daemon`] or
+//! [`run_headless_daemon_with`] and inject only what the core crate cannot
+//! own: the process signal handler and, on Linux, the PipeWire virtual backend
+//! (the `voxid-pipewire` crate depends on this crate). Service registration
+//! files (launchd plist, systemd unit) stay in [`crate::daemon`].
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 mod dispatch;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 mod io_health;
 mod logger;
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::collections::VecDeque;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::fs;
 use std::io::Write;
-use std::path::Path;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::VoxidConfig;
-use crate::engine::{AudioEngineRuntime, RuntimeMode};
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-use crate::engine::{RuntimeLock, default_runtime_dir, socket_file_path};
+use crate::engine::{AudioEngineRuntime, RuntimeLock, RuntimeMode, default_runtime_dir};
 use crate::file_source::SymphoniaAudioDecoder;
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 use io_health::{
     IoRestartOutcome, drain_io_driver_warnings, maybe_clear_recent_io_warnings_after_restart,
     prepare_daemon_io_driver, spawn_io_restart,
@@ -69,28 +58,114 @@ pub struct HeadlessDaemonHooks {
     pub open_virtual_backend: Box<dyn FnOnce() -> LinuxVirtualBackend>,
 }
 
-/// Runs the headless audio engine daemon until the stop flag passed to
-/// [`HeadlessDaemonHooks::install_stop_handler`] is set, holding `engine.lock`,
-/// serving `engine.sock`, and hot-reloading `config.toml`.
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+/// Inputs of [`run_headless_daemon_with`] that the process environment
+/// supplies for the default entry point (root ADR 0226 sections 2 and 11).
+pub struct DaemonRunOptions {
+    /// Directory holding `engine.lock` and naming the engine endpoint.
+    pub runtime_dir: PathBuf,
+    /// Starts with `VoxidConfig::default()` in memory when `config.toml` is
+    /// missing instead of failing; the file is never created.
+    pub allow_missing_config: bool,
+    /// Flag that stops the main loop; the stop handler hook receives it too.
+    pub stop_flag: Arc<AtomicBool>,
+    /// Telemetry SHM spec (`file:<path>` or a mapping name); `None` uses
+    /// `VOXID_TELEMETRY_SHM_NAME` or the per-user default.
+    pub telemetry_shm_spec: Option<String>,
+    /// macOS only: file backing the virtual-device SHM arena instead of the
+    /// shared `/voxid-shm-v1` segment (isolated tests).
+    pub virtual_shm_file: Option<PathBuf>,
+    /// Directory of `daemon.log` instead of the default one. When set, the
+    /// daemon runs inside another process (tests), so it leaves the
+    /// service manager's `daemon-bootstrap.log` and the process stdio alone.
+    pub log_dir: Option<PathBuf>,
+}
+
+impl DaemonRunOptions {
+    /// Options of `voxid run`: `VOXID_RUNTIME_DIR` / the default runtime
+    /// directory, a fresh stop flag, and `VOXID_TEST_SHM_FILE` as the isolated
+    /// virtual-device SHM file when set.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            runtime_dir: default_runtime_dir(),
+            allow_missing_config: false,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            telemetry_shm_spec: None,
+            virtual_shm_file: std::env::var_os("VOXID_TEST_SHM_FILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            log_dir: None,
+        }
+    }
+}
+
+/// Runs the headless audio engine daemon with [`DaemonRunOptions::from_env`].
 pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResult<()> {
-    let config = crate::fs::load_config(path)?
-        .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
+    run_headless_daemon_with(path, DaemonRunOptions::from_env(), hooks)
+}
 
-    let mut logger = DaemonLogger::open(&config);
-    logger.rotate_bootstrap_if_needed();
+/// Loads `config.toml`, or the in-memory default when it is missing and
+/// `allow_missing_config` is set (root ADR 0226 section 2).
+fn load_daemon_config(path: &Path, allow_missing_config: bool) -> HostResult<VoxidConfig> {
+    match crate::fs::load_config(path)? {
+        Some(config) => Ok(config),
+        None if allow_missing_config => Ok(VoxidConfig::default().normalized()),
+        None => Err(format!("config file {} does not exist", path.display()).into()),
+    }
+}
 
+#[cfg(not(target_os = "windows"))]
+fn collect_preflight_status() -> crate::driver::DriverStatus {
     let hal_dir = std::env::var_os("VOXID_HAL_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(crate::driver::HAL_PLUGIN_DIR));
-    let driver_status = crate::driver::inspect::collect_status(
+    crate::driver::inspect::collect_status(
         crate::driver::Platform::current(),
         &hal_dir,
         &crate::driver::inspect::SystemMicrophonePermissionProvider,
         &crate::driver::inspect::SystemAudioPermissionDetector,
         crate::driver::inspect::inspect_pipewire_status(),
-    );
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn collect_preflight_status() -> crate::driver::DriverStatus {
+    crate::driver::inspect::collect_status_with_windows_bridge(
+        crate::driver::Platform::current(),
+        Path::new(""),
+        &crate::driver::inspect::SystemMicrophonePermissionProvider,
+        &crate::driver::inspect::SystemAudioPermissionDetector,
+        None,
+        Some(&crate::driver::Win32WindowsDriverProbe),
+    )
+}
+
+/// Runs the headless audio engine daemon until `options.stop_flag` is set,
+/// holding `engine.lock`, serving the engine endpoint, and hot-reloading
+/// `config.toml`. One body serves every OS (root ADR 0226 section 6).
+pub fn run_headless_daemon_with(
+    path: &Path,
+    options: DaemonRunOptions,
+    hooks: HeadlessDaemonHooks,
+) -> HostResult<()> {
+    let DaemonRunOptions {
+        runtime_dir,
+        allow_missing_config,
+        stop_flag,
+        telemetry_shm_spec,
+        virtual_shm_file,
+        log_dir,
+    } = options;
+    let config = load_daemon_config(path, allow_missing_config)?;
+
+    let mut logger = DaemonLogger::open(&config, log_dir.as_deref());
+    #[cfg(unix)]
+    if log_dir.is_none() {
+        logger.rotate_bootstrap_if_needed();
+    }
+
+    let driver_status = collect_preflight_status();
     let preflight = crate::driver::evaluate_preflight(&driver_status, &config);
     for warning in &preflight.warnings {
         logger.warn(
@@ -99,17 +174,16 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
         );
     }
 
-    let runtime_dir = default_runtime_dir();
     let _lock = RuntimeLock::acquire(&runtime_dir)?;
-    let sock_path = socket_file_path(&runtime_dir);
-    let server = crate::engine::IpcServer::bind(&sock_path)?;
+    let server = crate::engine::IpcServer::bind(crate::engine::engine_endpoint(&runtime_dir))?;
 
-    let telemetry_spec = std::env::var("VOXID_TELEMETRY_SHM_NAME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(
-            || crate::engine::default_telemetry_shm_name(crate::engine::current_euid()),
-        );
+    let telemetry_spec = telemetry_shm_spec
+        .or_else(|| {
+            std::env::var("VOXID_TELEMETRY_SHM_NAME")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(crate::engine::current_user_telemetry_shm_name);
     let mut telemetry_writer = match crate::engine::TelemetryShmWriter::create_from_spec(
         &telemetry_spec,
     ) {
@@ -159,26 +233,32 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
     let mut last_obs_config = config.obs_websocket.clone();
 
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut virtual_shm_arena: Option<Arc<crate::backend::ShmArena>> = None;
+    #[cfg(not(target_os = "macos"))]
+    let _ = virtual_shm_file;
     #[cfg(target_os = "macos")]
-    {
-        match crate::backend::MacOsShmAudioBackend::open_default() {
+    let virtual_shm_arena: Option<crate::backend::SharedShmArena> = {
+        let opened = match virtual_shm_file {
+            Some(file) => crate::backend::MacOsShmAudioBackend::open_file(file),
+            None => crate::backend::MacOsShmAudioBackend::open_default(),
+        };
+        match opened {
             Ok(backend) => {
-                virtual_shm_arena = Some(backend.shared_arena());
+                let arena = crate::backend::SharedShmArena::Unix(backend.shared_arena());
                 runtime.attach_virtual_backend(Box::new(backend));
                 for warning in runtime.take_backend_warnings() {
                     logger.warn("backend", &warning);
                 }
+                Some(arena)
             }
             Err(err) => {
                 logger.warn(
                     "backend",
                     &format!("failed to attach macOS SHM virtual backend: {err}"),
                 );
+                None
             }
         }
-    }
+    };
     #[cfg(target_os = "linux")]
     let (virtual_ring_arena, virtual_device_ids) = {
         let LinuxVirtualBackend {
@@ -196,11 +276,32 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
         }
         (Some(arena), runtime.virtual_backend_device_ids().clone())
     };
-    let mut startup_file_warnings = Vec::new();
+    #[cfg(target_os = "windows")]
+    let virtual_shm_arena: Option<crate::backend::SharedShmArena> = {
+        let (backend, warning) = crate::backend::WindowsVirtualAudioBackend::open_default();
+        if let Some(w) = warning {
+            logger.warn("backend", &w);
+            runtime.push_backend_warning(w);
+        }
+        let arena = backend
+            .shared_arena()
+            .map(crate::backend::SharedShmArena::Windows);
+        runtime.attach_virtual_backend(Box::new(backend));
+        for w in runtime.take_backend_warnings() {
+            logger.warn("backend", &w);
+        }
+        arena
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let virtual_shm_arena: Option<crate::backend::SharedShmArena> = None;
+    let mut startup_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        let msg = format!("failed to load audio file for `{id}`: {err}");
+        let msg = format!(
+            "{}`{id}`: {err}",
+            crate::diagnostics::FILE_SOURCE_WARNING_PREFIX
+        );
         logger.warn("file_source", &msg);
-        startup_file_warnings.push(msg);
+        startup_warnings.push(msg);
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
     let mut io_driver = prepare_daemon_io_driver(
@@ -217,8 +318,11 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
             runtime.config(),
             "audio driver startup",
         );
+        // Driver start fallbacks also go to `IoDiagnostics.recent_warnings`, which the GUI
+        // shows (ADR 0111, root ADR 0226).
         for warning in outcome.warnings {
             logger.warn("io", &warning);
+            startup_warnings.push(warning);
         }
         if let Some(unrecovered) = outcome.unrecovered_graph {
             runtime.restore_graph(unrecovered);
@@ -240,11 +344,10 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
     );
     let mut last_metrics_eval_at = Instant::now();
     let mut recent_io_warnings: VecDeque<String> = VecDeque::new();
-    for warning in startup_file_warnings {
+    for warning in startup_warnings {
         crate::diagnostics::push_recent_io_warning(&mut recent_io_warnings, warning);
     }
 
-    let stop_flag = Arc::new(AtomicBool::new(false));
     (hooks.install_stop_handler)(Arc::clone(&stop_flag))?;
 
     {
@@ -449,9 +552,13 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
             && Instant::now() >= deadline
         {
             pending_reload_at = None;
-            if let Err(err) =
-                reload_from_disk(path, &mut runtime, io_driver_opt.as_mut(), &mut logger)
-            {
+            if let Err(err) = reload_from_disk(
+                path,
+                &mut runtime,
+                io_driver_opt.as_mut(),
+                &mut recent_io_warnings,
+                &mut logger,
+            ) {
                 logger.warn("hot_reload", &format!("ignored: {err}"));
             } else if runtime.config().obs_websocket != last_obs_config {
                 last_obs_config = runtime.config().obs_websocket.clone();
@@ -514,7 +621,6 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
     Ok(())
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn compute_daemon_wait_timeout(pending_reload_at: Option<Instant>, now: Instant) -> Duration {
     match pending_reload_at {
         Some(deadline) => deadline
@@ -524,11 +630,11 @@ fn compute_daemon_wait_timeout(pending_reload_at: Option<Instant>, now: Instant)
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
+    recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
     let text = fs::read_to_string(path)?;
@@ -536,88 +642,66 @@ fn reload_from_disk(
         .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
     crate::engine::commit_config_on_runtime(runtime, next, io_driver)?;
     logger.sync_from_config(runtime.config());
+    // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too
+    // (ADR 0111, root ADR 0226).
     for warning in runtime.take_backend_warnings() {
         logger.warn("backend", &warning);
+        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
     }
     Ok(())
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn file_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<PathBuf> {
     let id = config.active_snapshot.as_deref()?;
     let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
     Some(parent.join("snapshots").join(format!("{id}.toml")))
 }
 
-/// Runs the headless audio engine daemon on Windows using
-/// [`crate::backend::WindowsVirtualAudioBackend`].
-#[cfg(target_os = "windows")]
-pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResult<()> {
-    let config = crate::fs::load_config(path)?
-        .ok_or_else(|| format!("config file {} does not exist", path.display()))?;
-
-    let mut logger = DaemonLogger::open(&config);
-    let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
-    let (backend, warning) = crate::backend::WindowsVirtualAudioBackend::open_default();
-    if let Some(w) = warning {
-        logger.warn("backend", &w);
-        runtime.push_backend_warning(w);
-    }
-    runtime.attach_virtual_backend(Box::new(backend));
-    for w in runtime.take_backend_warnings() {
-        logger.warn("backend", &w);
-    }
-    let mut startup_file_warnings = Vec::new();
-    for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-        let msg = format!("failed to load audio file for `{id}`: {err}");
-        logger.warn("file_source", &msg);
-        startup_file_warnings.push(msg);
-    }
-
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    (hooks.install_stop_handler)(Arc::clone(&stop_flag))?;
-
-    logger.info(
-        "daemon",
-        &format!(
-            "running headless pid={} inputs={} outputs={} sample_rate={} log_path={}",
-            std::process::id(),
-            runtime.config().inputs.len(),
-            runtime.config().outputs.len(),
-            runtime.config().audio.sample_rate,
-            logger.log_path_display(),
-        ),
-    );
-    {
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(
-            out,
-            "voxid: running headless with {} inputs and {} outputs at {} Hz (press Ctrl-C to stop)",
-            runtime.config().inputs.len(),
-            runtime.config().outputs.len(),
-            runtime.config().audio.sample_rate
-        );
-        let _ = out.flush();
-    }
-
-    while !stop_flag.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    let _ = runtime.drain_returned_clips();
-    runtime.stop();
-    logger.info("daemon", "stopped reason=shutdown");
-    Ok(())
-}
-
-#[cfg(all(test, unix, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0226_reload_from_disk_records_rebuild_warnings_for_io_diagnostics() {
+        use crate::config::{AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice};
+
+        let dir = std::env::temp_dir().join(format!("vx226-reload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("out", "Out"));
+        let cfg = cfg.normalized();
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
+
+        // Adding an input rebuilds the I/O; the missing file yields a backend warning.
+        let mut next = cfg.clone();
+        let mut bgm = InputDevice::new("bgm", "BGM");
+        bgm.source_kind = InputSourceKind::LoopAudio;
+        bgm.audio_file = Some(AudioFileSourceConfig::new(
+            dir.join("missing.wav").display().to_string(),
+            false,
+        ));
+        next.inputs.push(bgm);
+        crate::fs::save_config(&path, &next).unwrap();
+
+        let mut recent = VecDeque::new();
+        reload_from_disk(&path, &mut runtime, None, &mut recent, &mut logger).unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|w| crate::diagnostics::is_file_source_warning(w)),
+            "rebuild warnings must reach recent_io_warnings: {recent:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn adr0176_a5_compute_daemon_wait_timeout_caps_and_shrinks_for_reload_debounce() {

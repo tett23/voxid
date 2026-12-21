@@ -164,7 +164,6 @@ impl VoxidApp {
     #[must_use]
     pub fn should_restore_os_mute_on_exit(&self) -> bool {
         self.stop_engine_on_exit
-            || self.bridge_mode() == Some(voxid::engine::RuntimeMode::EmbeddedInGui)
     }
 
     /// Captures the live guard context evaluated before quitting (ADR 0175).
@@ -260,7 +259,7 @@ impl VoxidApp {
         }
         let runtime_mode = self
             .bridge_mode()
-            .unwrap_or(voxid::engine::RuntimeMode::EmbeddedInGui);
+            .unwrap_or_else(|| self.disconnected_runtime_mode());
         let daemon_connected = self
             .bridge
             .as_ref()

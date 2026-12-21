@@ -17,7 +17,7 @@ use voxid::config::{
 };
 use voxid::engine::{CompiledAudioGraph, IpcRequest, IpcResponse};
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-use voxid::engine::{default_runtime_dir, send_ipc_request, socket_file_path};
+use voxid::engine::{default_runtime_dir, engine_endpoint, send_ipc_request};
 use voxid::profiler::{
     ProfilerAggregator, ProfilerReport, drain_global_samples, now_ns, reset_global_profiler,
     set_enabled,
@@ -148,7 +148,7 @@ pub fn run_perf(command: PerfCommand) -> CliResult<()> {
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn ipc_send(req: &IpcRequest) -> CliResult<IpcResponse> {
-    let sock = socket_file_path(&default_runtime_dir());
+    let sock = engine_endpoint(&default_runtime_dir());
     Ok(send_ipc_request(&sock, req)?)
 }
 

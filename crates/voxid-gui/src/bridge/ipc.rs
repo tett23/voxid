@@ -3,7 +3,7 @@
 use super::*;
 
 /// Ensures Windows child processes never spawn a console window (`CREATE_NO_WINDOW`).
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn apply_windows_no_window(cmd: &mut std::process::Command) {
     #[cfg(target_os = "windows")]
     {
@@ -46,24 +46,28 @@ pub trait DaemonRestartController: Send + 'static {
 }
 
 /// Default [`DaemonRestartController`] that invokes `voxid --config <path> daemon restart` (ADR 0174).
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Default)]
 pub struct CliDaemonRestartController;
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+/// File name of the `voxid` CLI next to `voxid-gui` (`voxid.exe` on Windows).
+#[cfg(not(target_family = "wasm"))]
+const VOXID_CLI_FILE_NAME: &str = if cfg!(windows) { "voxid.exe" } else { "voxid" };
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn voxid_cli_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
         if let Some(dir) = resolved.parent() {
-            candidates.push(dir.join("voxid"));
+            candidates.push(dir.join(VOXID_CLI_FILE_NAME));
         }
     }
-    candidates.push(PathBuf::from("voxid"));
+    candidates.push(PathBuf::from(VOXID_CLI_FILE_NAME));
     candidates
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 impl DaemonRestartController for CliDaemonRestartController {
     fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
         let candidates = voxid_cli_candidates();
@@ -100,7 +104,7 @@ impl DaemonRestartController for CliDaemonRestartController {
     }
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) struct DaemonRestartCompletion {
     outcome: DaemonRestartOutcome,
     client: Option<PersistentIpcClient>,
@@ -108,19 +112,19 @@ pub(super) struct DaemonRestartCompletion {
     status: Option<AudioEngineStatus>,
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn read_daemon_lock_pid(runtime_dir: &Path) -> Option<u32> {
     std::fs::read_to_string(voxid::engine::lock_file_path(runtime_dir))
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn run_daemon_restart_worker(
     controller: &std::sync::Mutex<dyn DaemonRestartController>,
     config_path: &Path,
     runtime_dir: &Path,
-    socket_path: &Path,
+    endpoint: &IpcEndpoint,
 ) -> DaemonRestartCompletion {
     let restart_res = match controller.lock() {
         Ok(guard) => guard.restart_and_wait(config_path, runtime_dir),
@@ -135,7 +139,7 @@ pub(super) fn run_daemon_restart_worker(
         };
     }
 
-    let mut client = PersistentIpcClient::new(socket_path.to_path_buf());
+    let mut client = PersistentIpcClient::new(endpoint);
     let (telemetry_shm_name, hello_revision) = match client.connect_and_hello() {
         Ok(IpcResponse::Hello {
             protocol_version,
@@ -223,19 +227,6 @@ pub(super) fn run_daemon_restart_worker(
     }
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
-pub(super) fn socket_file_path_from_self(socket_path: &Path) -> PathBuf {
-    socket_path.to_path_buf()
-}
-
-#[cfg(all(unix, not(target_family = "wasm")))]
-pub(super) fn fs_remove_if_exists(path: &Path) -> std::io::Result<()> {
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
 impl GuiEngineBridge {
     /// Resolves daemon log paths using `self.config.logging` and delegates to `self.log_opener` (ADR 0182).
     pub fn open_daemon_logs(&mut self) -> Result<(), String> {
@@ -247,7 +238,7 @@ impl GuiEngineBridge {
     }
 
     /// Returns `(epoch, last_seq)` of the attached telemetry cursor (ADR 0174).
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn attached_telemetry_cursor(&self) -> (u64, u64) {
         if let Some(reader) = &self.telemetry_reader {
@@ -266,7 +257,7 @@ impl GuiEngineBridge {
             let st = rt.status();
             return (st.recording_active, st.recording_elapsed_ms);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient
             && self.daemon_lifecycle_state.is_connected()
             && let Ok(IpcResponse::Status(st)) = self.send_attached_request(&IpcRequest::Status)
@@ -283,11 +274,11 @@ impl GuiEngineBridge {
     /// known daemon PID, or `None` after forwarding IPC errors through
     /// `observe_ipc_error`. Throttling (1000 ms) is enforced by `VoxidApp::poll_tray_backend`.
     pub fn refresh_tray_status_lightweight(&mut self) -> Option<AudioEngineStatus> {
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             None
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if self.mode != RuntimeMode::AttachedClient
                 || self.shut_down
@@ -321,7 +312,7 @@ impl GuiEngineBridge {
         }
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn observe_ipc_error(&mut self, err: &EngineError) {
         if self.mode != RuntimeMode::AttachedClient
             || matches!(
@@ -354,11 +345,11 @@ impl GuiEngineBridge {
     /// Returns `Ok(true)` if a restart was started, or `Ok(false)` if not in
     /// `AttachedClient` mode or if a restart is already in progress.
     pub fn begin_daemon_restart(&mut self) -> Result<bool, EngineError> {
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             Ok(false)
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if self.mode != RuntimeMode::AttachedClient
                 || matches!(
@@ -383,10 +374,8 @@ impl GuiEngineBridge {
 
             let controller = Arc::clone(&self.daemon_restart_controller);
             let config_path = self.config_path.clone();
-            let socket_path = self.socket_path.clone();
-            let runtime_dir = socket_path
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            let endpoint = self.endpoint.clone();
+            let runtime_dir = self.runtime_dir.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             self.daemon_restart_rx = Some(rx);
 
@@ -397,7 +386,7 @@ impl GuiEngineBridge {
                         &*controller,
                         &config_path,
                         &runtime_dir,
-                        &socket_path,
+                        &endpoint,
                     );
                     let _ = tx.send(completion);
                 })
@@ -419,15 +408,15 @@ impl GuiEngineBridge {
     /// `PollTelemetry` fallback if SHM cannot be opened, syncs `config` /
     /// `config_revision`, and transitions to `DaemonLifecycleState::Running`.
     /// On `protocol_mismatch` or failure, transitions to `DaemonLifecycleState::Error`
-    /// without falling back to `RuntimeMode::EmbeddedInGui`.
+    /// without falling back to an in-process engine (root ADR 0226).
     pub fn poll_daemon_restart(
         &mut self,
     ) -> Option<(DaemonRestartOutcome, Option<AudioEngineStatus>)> {
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         {
             None
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let rx = self.daemon_restart_rx.as_ref()?;
             let completion = match rx.try_recv() {
@@ -488,470 +477,31 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Returns the bound loopback address of `LocalBridgeServer` when active.
-    #[must_use]
-    pub fn local_bridge_addr(&self) -> Option<std::net::SocketAddr> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        {
-            self.local_bridge.as_ref().map(|b| b.local_addr())
-        }
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
-        {
-            None
-        }
-    }
-
-    /// Polls the embedded IPC server and local HTTP/WebSocket bridge when running in `EmbeddedInGui` mode.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    /// Polls the device-switch, I/O stall, and OBS event sources on the bridge.
+    ///
+    /// IPC requests are handled only by `voxid::host` in the daemon (root ADR 0226).
+    #[cfg(not(target_family = "wasm"))]
     pub fn poll_ipc(&mut self) {
         self.poll_monitor_device_switch();
         self.poll_io_stall_recovery();
-        if let Some(server) = self.ipc_server.take() {
-            let _ = server.poll(|req| self.handle_embedded_ipc(req));
-            self.ipc_server = Some(server);
-        }
-        if let Some(bridge) = self.local_bridge.take() {
-            bridge.poll(|req| self.handle_embedded_ipc(req));
-            self.local_bridge = Some(bridge);
-        }
         self.poll_obs_events();
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    pub(super) fn ipc_engine_result(res: Result<(), EngineError>) -> IpcResponse {
-        match res {
-            Ok(()) => IpcResponse::Ok,
-            Err(e) => IpcResponse::Error {
-                code: "engine_error".to_string(),
-                message: e.to_string(),
-            },
-        }
-    }
-
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    pub(super) fn ipc_not_found(code: &str, kind: &str, id: &str) -> IpcResponse {
-        IpcResponse::Error {
-            code: code.to_string(),
-            message: format!("unknown {kind} `{id}`"),
-        }
-    }
-
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    pub(super) fn handle_embedded_ipc(&mut self, req: IpcRequest) -> IpcResponse {
-        if let Some(rt) = self.runtime.as_mut()
-            && let Some(resp) = rt.handle_bgm_se_ipc_request(&req)
-        {
-            self.config.bgm_deck = rt.config().bgm_deck.clone();
-            self.mark_dirty();
-            return resp;
-        }
-        match req {
-            IpcRequest::Hello { protocol_version } => voxid::engine::negotiate_hello_response(
-                protocol_version,
-                None,
-                self.config_revision(),
-            ),
-            IpcRequest::PollTelemetry { epoch, .. } => IpcResponse::TelemetryBatch {
-                epoch,
-                latest_seq: 0,
-                buckets: Vec::new(),
-            },
-            IpcRequest::Status => IpcResponse::Status(self.status()),
-            IpcRequest::DevicesList { .. } | IpcRequest::GetConfig => {
-                IpcResponse::Config(self.config.clone())
-            }
-            IpcRequest::CatalogList => match self.refresh_catalog() {
-                Ok(snap) => IpcResponse::Catalog(snap),
-                Err(e) => IpcResponse::Error {
-                    code: "catalog_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::SendCommand(cmd) => Self::ipc_engine_result(self.dispatch_command(cmd)),
-            IpcRequest::DevicesMute { id, kind, muted } => {
-                if kind.as_deref() != Some("output")
-                    && let Some(idx) = self.config.inputs.iter().position(|d| d.id == id)
-                {
-                    Self::ipc_engine_result(self.set_input_mute(ChannelId(idx as u32), muted))
-                } else if kind.as_deref() != Some("input")
-                    && let Some(idx) = self.config.outputs.iter().position(|d| d.id == id)
-                {
-                    Self::ipc_engine_result(
-                        self.set_bus_mute(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), muted),
-                    )
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::BusMute { id, muted } => {
-                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(
-                        self.set_bus_mute(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), muted),
-                    )
-                } else {
-                    Self::ipc_not_found("bus_not_found", "bus", &id)
-                }
-            }
-            IpcRequest::GroupEnabled { id, enabled } => {
-                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
-                    Self::ipc_engine_result(self.set_group_enabled(GroupId(idx as u32), enabled))
-                } else {
-                    Self::ipc_not_found("group_not_found", "group", &id)
-                }
-            }
-            IpcRequest::DevicesPan { id, pan } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(self.set_input_pan(ChannelId(idx as u32), pan))
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::DevicesSolo { id, solo } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(self.set_input_solo_mode(ChannelId(idx as u32), solo))
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::DevicesPhase { id, phase_invert } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(
-                        self.set_input_phase_invert(ChannelId(idx as u32), phase_invert),
-                    )
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::DevicesDelay { id, ms } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(self.set_input_delay_ms(ChannelId(idx as u32), ms))
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::DevicesBypass { id, bypass } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(self.set_input_bypass(ChannelId(idx as u32), bypass))
-                } else {
-                    Self::ipc_not_found("device_not_found", "device", &id)
-                }
-            }
-            IpcRequest::GroupGain { id, db } => {
-                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
-                    Self::ipc_engine_result(self.set_group_gain_db(GroupId(idx as u32), db))
-                } else {
-                    Self::ipc_not_found("group_not_found", "group", &id)
-                }
-            }
-            IpcRequest::GroupSolo { id, solo } => {
-                if let Some(idx) = self.config.groups.iter().position(|g| g.id == id) {
-                    Self::ipc_engine_result(self.set_group_solo(GroupId(idx as u32), solo))
-                } else {
-                    Self::ipc_not_found("group_not_found", "group", &id)
-                }
-            }
-            IpcRequest::BusGain { id, db } => {
-                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
-                    Self::ipc_engine_result(
-                        self.set_bus_gain_db(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), db),
-                    )
-                } else {
-                    Self::ipc_not_found("bus_not_found", "bus", &id)
-                }
-            }
-            IpcRequest::SendSet {
-                input_id,
-                output_id,
-                level_db,
-                tap,
-            } => {
-                if let (Some(in_idx), Some(out_idx)) = (
-                    self.config.inputs.iter().position(|d| d.id == input_id),
-                    self.config.outputs.iter().position(|d| d.id == output_id),
-                ) {
-                    let existing = self
-                        .config
-                        .sends
-                        .iter()
-                        .find(|s| s.input_id == input_id && s.output_id == output_id);
-                    let mode = match tap.or_else(|| existing.map(|s| s.tap)) {
-                        Some(ConfigSendTap::PreFader) => PrePostMode::PreFader,
-                        _ => PrePostMode::PostFader,
-                    };
-                    let enabled = existing.is_none_or(|s| s.enabled);
-                    Self::ipc_engine_result(self.set_send(
-                        ChannelId(in_idx as u32),
-                        BusId(out_idx as u32),
-                        level_db,
-                        mode,
-                        enabled,
-                    ))
-                } else {
-                    IpcResponse::Error {
-                        code: "send_not_found".to_string(),
-                        message: format!("unknown send `{input_id}` -> `{output_id}`"),
-                    }
-                }
-            }
-            IpcRequest::ReloadConfig
-            | IpcRequest::ProfileUse { .. }
-            | IpcRequest::SnapshotApply { .. } => match vfs::load_config(&self.config_path) {
-                Ok(Some(cfg)) => match self.apply_structural_config(cfg) {
-                    Ok(()) => IpcResponse::Ok,
-                    Err(e) => IpcResponse::Error {
-                        code: "reload_failed".to_string(),
-                        message: e.to_string(),
-                    },
-                },
-                Ok(None) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "reload_failed".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::DevicesGain { id, db } => {
-                if let Some(idx) = self.config.inputs.iter().position(|d| d.id == id) {
-                    match self.set_input_gain_db(ChannelId(idx as u32), db) {
-                        Ok(()) => IpcResponse::Ok,
-                        Err(e) => IpcResponse::Error {
-                            code: "engine_error".to_string(),
-                            message: e.to_string(),
-                        },
-                    }
-                } else if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
-                    match self.set_bus_gain_db(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), db)
-                    {
-                        Ok(()) => IpcResponse::Ok,
-                        Err(e) => IpcResponse::Error {
-                            code: "engine_error".to_string(),
-                            message: e.to_string(),
-                        },
-                    }
-                } else {
-                    IpcResponse::Error {
-                        code: "device_not_found".to_string(),
-                        message: format!("unknown device `{id}`"),
-                    }
-                }
-            }
-            IpcRequest::MonitorSet { device } => match self.set_monitor_device(device) {
-                Ok(()) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "engine_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::BusMonitor { id, enabled } => {
-                if let Some(idx) = self.config.outputs.iter().position(|d| d.id == id) {
-                    match self
-                        .set_bus_monitor(ChannelId(OUTPUT_CHANNEL_ID_OFFSET + idx as u32), enabled)
-                    {
-                        Ok(()) => IpcResponse::Ok,
-                        Err(e) => IpcResponse::Error {
-                            code: "engine_error".to_string(),
-                            message: e.to_string(),
-                        },
-                    }
-                } else {
-                    IpcResponse::Error {
-                        code: "bus_not_found".to_string(),
-                        message: format!("unknown bus `{id}`"),
-                    }
-                }
-            }
-            IpcRequest::InputTrigger { id } => match self.trigger_one_shot(&id) {
-                Ok(()) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "engine_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::InputStop { id } => match self.stop_file_source(&id) {
-                Ok(()) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "engine_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::InputLoopPlay { id, playing } => {
-                match self.set_loop_playing(&id, playing) {
-                    Ok(()) => IpcResponse::Ok,
-                    Err(e) => IpcResponse::Error {
-                        code: "engine_error".to_string(),
-                        message: e.to_string(),
-                    },
-                }
-            }
-            IpcRequest::Shutdown => IpcResponse::Ok,
-            IpcRequest::ProfilerStatus => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    IpcResponse::ProfilerReport(rt.profiler_report(15))
-                } else {
-                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
-                    voxid::profiler::drain_global_samples(&mut agg);
-                    IpcResponse::ProfilerReport(agg.report(15))
-                }
-            }
-            IpcRequest::ProfilerControl { enabled, reset } => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    rt.set_profiler_enabled(enabled);
-                    if reset {
-                        rt.reset_profiler();
-                    }
-                } else {
-                    voxid::profiler::set_enabled(enabled);
-                    if reset {
-                        voxid::profiler::reset_global_profiler();
-                    }
-                }
-                IpcResponse::Ok
-            }
-            IpcRequest::ProfilerReport { top_n } => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    IpcResponse::ProfilerReport(rt.profiler_report(top_n))
-                } else {
-                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
-                    voxid::profiler::drain_global_samples(&mut agg);
-                    IpcResponse::ProfilerReport(agg.report(top_n))
-                }
-            }
-            IpcRequest::ProfilerTrace => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    IpcResponse::ProfilerTraceJson(rt.profiler_trace_json())
-                } else {
-                    let mut agg = voxid::profiler::ProfilerAggregator::new(2_666_667);
-                    voxid::profiler::drain_global_samples(&mut agg);
-                    IpcResponse::ProfilerTraceJson(agg.to_chrome_trace_json())
-                }
-            }
-            IpcRequest::IoDiagnostics => {
-                IpcResponse::IoDiagnostics(self.local_io_diagnostics_snapshot().unwrap_or_default())
-            }
-            IpcRequest::SetHowlingProtectionMode { mode } => {
-                match self.set_howling_protection_mode(mode) {
-                    Ok(()) => IpcResponse::Ok,
-                    Err(e) => IpcResponse::Error {
-                        code: "engine_error".to_string(),
-                        message: e.to_string(),
-                    },
-                }
-            }
-            IpcRequest::ResetHowlingGuard => match self.reset_howling_guard() {
-                Ok(()) => IpcResponse::Ok,
-                Err(e) => IpcResponse::Error {
-                    code: "engine_error".to_string(),
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::StartRecording { target } => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    match rt.start_recording(&self.config_path, target) {
-                        Ok(_) => {
-                            self.ipc_recording_dirty = true;
-                            IpcResponse::Status(self.status())
-                        }
-                        Err(e) => IpcResponse::Error {
-                            code: "engine_error".to_string(),
-                            message: e.to_string(),
-                        },
-                    }
-                } else {
-                    IpcResponse::Error {
-                        code: "not_running".to_string(),
-                        message: "embedded runtime is not active".to_string(),
-                    }
-                }
-            }
-            IpcRequest::StopRecording => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    match rt.stop_recording() {
-                        Ok(_) => {
-                            self.ipc_recording_dirty = true;
-                            IpcResponse::Status(self.status())
-                        }
-                        Err(e) => IpcResponse::Error {
-                            code: "engine_error".to_string(),
-                            message: e.to_string(),
-                        },
-                    }
-                } else {
-                    IpcResponse::Error {
-                        code: "not_running".to_string(),
-                        message: "embedded runtime is not active".to_string(),
-                    }
-                }
-            }
-            IpcRequest::SetRecordingOutputDir { output_dir } => {
-                let mut next = self.config.clone();
-                next.recording.output_dir = output_dir.clone();
-                if let Err(e) = next.validate() {
-                    return IpcResponse::Error {
-                        code: "invalid_config".to_string(),
-                        message: e.to_string(),
-                    };
-                }
-                if let Some(rt) = self.runtime.as_mut()
-                    && let Err(e) = rt.set_recording_output_dir(output_dir)
-                {
-                    return IpcResponse::Error {
-                        code: "engine_error".to_string(),
-                        message: e.to_string(),
-                    };
-                }
-                self.config = next;
-                self.sync_runtime_config();
-                self.ipc_recording_dirty = true;
-                IpcResponse::Ok
-            }
-            IpcRequest::CommitConfig { config } => match self.commit(*config) {
-                Ok(()) => IpcResponse::Config(self.config.clone()),
-                Err(err) => IpcResponse::Error {
-                    code: "commit_failed".to_string(),
-                    message: err.to_string(),
-                },
-            },
-            IpcRequest::LiveCommit(payload) => {
-                if let Some(rt) = self.runtime.as_mut() {
-                    match voxid::engine::apply_live_commit_on_runtime(
-                        rt,
-                        &payload,
-                        self.io_driver.as_mut(),
-                    ) {
-                        Ok(Ok(ack)) => {
-                            self.backend_warnings.extend(rt.take_backend_warnings());
-                            self.config = rt.config().clone();
-                            self.config_revision = ack.config_revision;
-                            self.mark_dirty();
-                            IpcResponse::Ack(ack)
-                        }
-                        Ok(Err(mismatch)) => IpcResponse::RevisionMismatch(mismatch),
-                        Err(err) => Self::ipc_engine_result(Err(err)),
-                    }
-                } else {
-                    Self::ipc_engine_result(Err(EngineError::NotRunning))
-                }
-            }
-            IpcRequest::BgmPlay { .. }
-            | IpcRequest::BgmStop { .. }
-            | IpcRequest::BgmSwitch { .. }
-            | IpcRequest::BgmSetFade { .. }
-            | IpcRequest::SeEnqueue { .. }
-            | IpcRequest::SeClearQueue { .. }
-            | IpcRequest::SeQueueStatus { .. } => IpcResponse::Error {
-                code: "not_running".to_string(),
-                message: "audio engine runtime is not active".to_string(),
-            },
-        }
-    }
-
-    /// Exposes IPC request handling for integration tests.
-    #[cfg(all(unix, not(target_family = "wasm")))]
-    pub fn handle_ipc_request_for_test(&mut self, req: IpcRequest) -> IpcResponse {
-        self.handle_embedded_ipc(req)
+    /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).
+    ///
+    /// Integration tests use this instead of handling requests in the GUI process;
+    /// a transport failure comes back as `IpcResponse::Error { code: "ipc_error" }`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn send_ipc_request_for_test(&self, req: IpcRequest) -> IpcResponse {
+        self.send_attached_request(&req)
+            .unwrap_or_else(|err| IpcResponse::Error {
+                code: "ipc_error".to_string(),
+                message: err.to_string(),
+            })
     }
 
     /// Pushes an externally received [`WaveformBucket`] into the attached client ring.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn push_attached_waveform_bucket(&mut self, bucket: WaveformBucket) -> bool {
         self.attached_wf_tx
             .as_mut()
@@ -966,7 +516,7 @@ impl GuiEngineBridge {
             .map_or(self.config_revision, AudioEngineRuntime::config_revision)
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn send_attached_request(
         &self,
         req: &IpcRequest,
@@ -980,22 +530,22 @@ impl GuiEngineBridge {
                 .map_err(|_| EngineError::Ipc("attached IPC client lock poisoned".to_string()))?
                 .send(req);
         }
-        send_ipc_request(&self.socket_path, req)
+        send_ipc_request(&self.endpoint, req)
     }
 
-    #[cfg(all(test, unix, not(target_family = "wasm")))]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn attached_request_count(&self) -> usize {
         self.attached_request_count
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    #[cfg(all(test, unix, not(target_family = "wasm")))]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn reset_attached_request_count(&self) {
         self.attached_request_count
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn build_live_commit_payload(
         committed: &VoxidConfig,
         desired: &VoxidConfig,
@@ -1036,7 +586,10 @@ impl GuiEngineBridge {
         })
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    /// Commits `norm` to the attached daemon in full. The daemon may rebuild its I/O for
+    /// the change, so the driver warnings are read back for `take_warnings` (ADR 0111,
+    /// root ADR 0226).
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn send_full_config_commit(&mut self, norm: VoxidConfig) -> Result<(), EngineError> {
         match self.send_attached_request(&IpcRequest::CommitConfig {
             config: Box::new(norm.clone()),
@@ -1048,11 +601,13 @@ impl GuiEngineBridge {
                     self.config_revision = st.config_revision;
                 }
                 self.mark_dirty();
+                let _ = self.refresh_io_diagnostics();
                 Ok(())
             }
             IpcResponse::Ok => {
                 self.config = norm;
                 self.mark_dirty();
+                let _ = self.refresh_io_diagnostics();
                 Ok(())
             }
             IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
@@ -1063,7 +618,7 @@ impl GuiEngineBridge {
         }
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn resync_and_retry_commit(
         &mut self,
         desired: VoxidConfig,
@@ -1138,7 +693,7 @@ impl GuiEngineBridge {
 
     /// Synchronizes local `config` and `config_revision` from the resident daemon
     /// if the daemon reports a newer revision (ADR 0162).
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn sync_remote_config_if_stale(&mut self) -> Result<bool, EngineError> {
         if self.mode != RuntimeMode::AttachedClient {
             return Ok(false);

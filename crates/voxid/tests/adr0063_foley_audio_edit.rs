@@ -404,7 +404,7 @@ fn adr0063_a3_audio_graph_preview_slot_does_not_leak_to_recording_or_config() {
     cfg.recording.target = RecordingTarget::MonitorOutput;
 
     let mut rt =
-        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::EmbeddedInGui).unwrap();
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let config_before = rt.config().clone();
 
     // Set up a direct AudioGraph with RecordingRing and FileClipReturnQueue to inspect

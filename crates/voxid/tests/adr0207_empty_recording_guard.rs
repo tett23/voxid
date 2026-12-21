@@ -44,7 +44,7 @@ fn adr0207_i2_i3_a2_zero_frame_stop_preserves_recording_output_path_and_wav_clos
     fs::create_dir_all(&rec_dir).unwrap();
 
     let mut rt =
-        AudioEngineRuntime::new_in_process(sample_config(&rec_dir), RuntimeMode::EmbeddedInGui)
+        AudioEngineRuntime::new_in_process(sample_config(&rec_dir), RuntimeMode::HeadlessDaemon)
             .unwrap();
     assert_eq!(rt.status().recording_output_path, None);
 

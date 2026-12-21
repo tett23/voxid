@@ -16,13 +16,13 @@ use super::io_health::{
 };
 use super::{DaemonLogger, reload_from_disk};
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct DaemonTelemetryContext<'a> {
     pub(super) shm_name: Option<&'a str>,
     pub(super) history: &'a crate::engine::TelemetryHistoryBuffer,
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_ipc_request(
     config_path: &Path,
@@ -83,7 +83,7 @@ pub(super) fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPan { id, pan } => {
@@ -105,7 +105,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesMute { id, kind, muted } => {
@@ -142,7 +142,7 @@ pub(super) fn handle_ipc_request(
             if let Err(err) = runtime.send_command(cmd) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesSolo { id, solo } => {
@@ -163,7 +163,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesPhase { id, phase_invert } => {
@@ -179,7 +179,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesDelay { id, ms } => {
@@ -201,7 +201,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::DevicesBypass { id, bypass } => {
@@ -217,7 +217,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupGain { id, db } => {
@@ -239,7 +239,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupEnabled { id, enabled } => {
@@ -255,7 +255,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::GroupSolo { id, solo } => {
@@ -270,7 +270,7 @@ pub(super) fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::SendSet {
@@ -291,7 +291,13 @@ pub(super) fn handle_ipc_request(
                     message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
                 };
             }
-            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut(), logger) {
+            match reload_from_disk(
+                config_path,
+                runtime,
+                io_driver.as_deref_mut(),
+                recent_io_warnings,
+                logger,
+            ) {
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => IpcResponse::Error {
                     code: "reload_failed".to_string(),
@@ -318,7 +324,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::BusMute { id, muted } => {
@@ -332,13 +338,19 @@ pub(super) fn handle_ipc_request(
             {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
         | IpcRequest::ReloadConfig => {
-            match reload_from_disk(config_path, runtime, io_driver.as_deref_mut(), logger) {
+            match reload_from_disk(
+                config_path,
+                runtime,
+                io_driver.as_deref_mut(),
+                recent_io_warnings,
+                logger,
+            ) {
                 Ok(()) => IpcResponse::Ok,
                 Err(err) => IpcResponse::Error {
                     code: "reload_failed".to_string(),
@@ -375,6 +387,7 @@ pub(super) fn handle_ipc_request(
                     logger.sync_from_config(runtime.config());
                     for warning in runtime.take_backend_warnings() {
                         logger.warn("backend", &warning);
+                        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
                     }
                     IpcResponse::Ack(ack)
                 }
@@ -386,7 +399,7 @@ pub(super) fn handle_ipc_request(
             if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::BusMonitor { id, enabled } => {
@@ -402,7 +415,7 @@ pub(super) fn handle_ipc_request(
             }) {
                 return engine_err_response(err);
             }
-            let _ = reload_from_disk(config_path, runtime, io_driver, logger);
+            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
             IpcResponse::Ok
         }
         IpcRequest::Shutdown => {
@@ -521,7 +534,7 @@ pub(super) fn handle_ipc_request(
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
     IpcResponse::Error {
         code: "engine_error".to_string(),
@@ -529,7 +542,7 @@ pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn handle_daemon_obs_event(
     path: &Path,
     runtime: &mut AudioEngineRuntime,

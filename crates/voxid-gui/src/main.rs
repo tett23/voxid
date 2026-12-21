@@ -11,23 +11,27 @@ const CLI_HELP_TEXT: &str = "Usage: voxid-gui [OPTIONS]
 
 Options:
   -c, --config <PATH>            Path to config.toml (overrides VOXID_CONFIG)
-      --embedded                 Run embedded audio engine inside the GUI process
-      --allow-embedded-fallback  Fall back to embedded mode if daemon connection fails
       --render-tray-preview <DIR> Render tray icon snapshots into <DIR> and exit
       --catalog                  Launch standalone UI component catalog window
                                  (requires `--features native-window`; exclusive with
-                                 --config/-c, --embedded, --allow-embedded-fallback,
-                                 and --render-tray-preview)
+                                 --config/-c and --render-tray-preview)
   -h, --help                     Print this help message and exit
+
+voxid-gui always connects to the voxid daemon and starts it when it is not running.
 ";
+
+/// Flags removed by root ADR 0226: the GUI no longer embeds the audio engine.
+#[cfg(not(target_family = "wasm"))]
+const REMOVED_EMBEDDED_FLAGS: [&str; 2] = ["--embedded", "--allow-embedded-fallback"];
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(feature = "native-window"), allow(dead_code))]
 struct GuiCliArgs {
     config_path: std::path::PathBuf,
-    attach_policy: voxid_gui::bridge::DaemonAttachPolicy,
     render_tray_preview_dir: Option<std::path::PathBuf>,
+    /// Warnings to print once before starting (root ADR 0226 section 10).
+    warnings: Vec<String>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -51,14 +55,17 @@ where
     let mut args = args.into_iter();
     let mut cli_arg = None;
     let mut saw_config_flag = false;
-    let mut embedded_flag = false;
-    let mut allow_embedded_fallback = false;
     let mut render_tray_preview_dir = None;
     let mut saw_render_tray_preview_flag = false;
     let mut catalog_flag = false;
     let mut help_flag = false;
 
     while let Some(arg) = args.next() {
+        if let Some(removed) = REMOVED_EMBEDDED_FLAGS.iter().find(|flag| arg == **flag) {
+            return Err(format!(
+                "{removed} was removed (root ADR 0226); voxid-gui always connects to the voxid daemon"
+            ));
+        }
         if arg == "--help" || arg == "-h" {
             help_flag = true;
         } else if arg == "--catalog" {
@@ -71,10 +78,6 @@ where
         {
             saw_config_flag = true;
             cli_arg = Some(std::path::PathBuf::from(rest));
-        } else if arg == "--embedded" {
-            embedded_flag = true;
-        } else if arg == "--allow-embedded-fallback" {
-            allow_embedded_fallback = true;
         } else if arg == "--render-tray-preview" {
             saw_render_tray_preview_flag = true;
             render_tray_preview_dir = args.next().map(std::path::PathBuf::from);
@@ -95,12 +98,6 @@ where
         if saw_config_flag {
             conflicts.push("--config/-c");
         }
-        if embedded_flag {
-            conflicts.push("--embedded");
-        }
-        if allow_embedded_fallback {
-            conflicts.push("--allow-embedded-fallback");
-        }
         if saw_render_tray_preview_flag {
             conflicts.push("--render-tray-preview");
         }
@@ -118,14 +115,14 @@ where
         return Ok(CliOutcome::Catalog);
     }
 
+    let warnings = env_embedded
+        .map(|_| "VOXID_EMBEDDED is ignored (root ADR 0226)".to_string())
+        .into_iter()
+        .collect();
     Ok(CliOutcome::Run(GuiCliArgs {
         config_path: voxid_gui::bridge::resolve_config_path(cli_arg.as_deref(), env_config),
-        attach_policy: voxid_gui::bridge::resolve_daemon_attach_policy(
-            embedded_flag,
-            allow_embedded_fallback,
-            env_embedded,
-        ),
         render_tray_preview_dir,
+        warnings,
     }))
 }
 
@@ -139,7 +136,14 @@ fn parse_cli_args() -> CliOutcome {
         env_embedded.as_deref(),
         cfg!(feature = "native-window"),
     ) {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if let CliOutcome::Run(args) = &outcome {
+                for warning in &args.warnings {
+                    eprintln!("warning: {warning}");
+                }
+            }
+            outcome
+        }
         Err(err) => {
             eprintln!("error: {err}");
             std::process::exit(1);
@@ -507,7 +511,6 @@ fn main() {
         return;
     }
     let config_path = cli_args.config_path;
-    let attach_policy = cli_args.attach_policy;
     let app = application();
     let app_slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<VoxidApp>>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -569,8 +572,7 @@ fn main() {
             },
             move |_, cx| {
                 let path = config_path.clone();
-                let entity =
-                    cx.new(|cx| VoxidApp::new_with_config_and_policy(cx, path, attach_policy));
+                let entity = cx.new(|cx| VoxidApp::new_with_config(cx, path));
                 *open_app_slot.borrow_mut() = Some(entity.clone());
                 entity
             },
@@ -711,8 +713,8 @@ mod tests {
             };
             assert!(text.contains("--catalog"));
             assert!(text.contains("--config"));
-            assert!(text.contains("--embedded"));
-            assert!(text.contains("--allow-embedded-fallback"));
+            assert!(!text.contains("--embedded"));
+            assert!(!text.contains("--allow-embedded-fallback"));
             assert!(text.contains("--render-tray-preview"));
             assert!(text.contains("--help"));
             assert!(text.contains("exclusive"));
@@ -732,8 +734,6 @@ mod tests {
             &["--catalog", "--config", "a.toml"][..],
             &["--catalog", "-c", "a.toml"][..],
             &["--catalog", "--config=a.toml"][..],
-            &["--catalog", "--embedded"][..],
-            &["--catalog", "--allow-embedded-fallback"][..],
             &["--catalog", "--render-tray-preview", "/tmp/tray"][..],
             &["--catalog", "--render-tray-preview=/tmp/tray"][..],
         ] {
@@ -748,12 +748,43 @@ mod tests {
     #[test]
     fn cli_help_overrides_conflicting_flags() {
         let outcome = parse_cli_args_from(
-            os_args(&["--catalog", "--embedded", "--help"]),
+            os_args(&["--catalog", "--config", "a.toml", "--help"]),
             None,
             None,
             false,
         )
         .unwrap();
         assert!(matches!(outcome, CliOutcome::Help(_)));
+    }
+
+    #[test]
+    fn adr0226_i10_removed_flags_rejected() {
+        for flag in ["--embedded", "--allow-embedded-fallback"] {
+            for args in [
+                &[flag][..],
+                &["--config", "a.toml", flag][..],
+                &[flag, "--help"][..],
+            ] {
+                let err = parse_cli_args_from(os_args(args), None, None, true).unwrap_err();
+                assert!(err.contains("root ADR 0226"), "{args:?}: {err}");
+                assert!(err.starts_with(flag), "{args:?}: {err}");
+                assert!(err.contains("always connects to the voxid daemon"));
+            }
+        }
+
+        let CliOutcome::Run(args) =
+            parse_cli_args_from(os_args(&["--config", "a.toml"]), None, Some("1"), true).unwrap()
+        else {
+            panic!("VOXID_EMBEDDED=1 alone must still run");
+        };
+        assert_eq!(
+            args.warnings,
+            vec!["VOXID_EMBEDDED is ignored (root ADR 0226)".to_string()]
+        );
+        let CliOutcome::Run(args) = parse_cli_args_from(os_args(&[]), None, None, true).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(args.warnings.is_empty());
     }
 }

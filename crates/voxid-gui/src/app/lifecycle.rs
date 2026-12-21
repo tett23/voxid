@@ -55,14 +55,15 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
 }
 
 impl VoxidApp {
-    /// Pumps the engine-facing work that is not waveform rendering: the embedded IPC server,
-    /// local bridge, OBS events, monitor switch, and I/O stall recovery (`poll_ipc`), then the
-    /// debounced config save (root ADR 0178 `lifecycle.rs`, ADR 0072, ADR 0124).
+    /// Pumps the engine-facing work that is not waveform rendering: OBS events, monitor
+    /// switch, and I/O stall recovery (`poll_ipc`), then the debounced config save (root ADR
+    /// 0178 `lifecycle.rs`, ADR 0072, ADR 0124). IPC requests are served only by the daemon
+    /// (root ADR 0226).
     ///
     /// `tick_waveform` still calls this first, so the pump keeps the same cadence and order.
     pub(crate) fn pump_engine_io(&mut self) {
         if let Some(bridge) = &mut self.bridge {
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             bridge.poll_ipc();
             if let Err(err) = bridge.flush_debounced_save() {
                 self.last_error = Some(err.to_string());

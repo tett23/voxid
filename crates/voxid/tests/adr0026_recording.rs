@@ -64,7 +64,7 @@ fn sample_config() -> VoxidConfig {
 #[test]
 fn adr0026_i1_realtime_audio_thread_zero_alloc_during_recording() {
     let cfg = sample_config();
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
 
     let in_buf: Vec<StereoFrame> = (0..256)
         .map(|i| {
@@ -248,7 +248,7 @@ fn adr0026_i4_wav_roundtrip_and_zero_frame_recording() {
             output_dir: Some(rec_dir.display().to_string()),
             target: RecordingTarget::MonitorOutput,
         };
-        let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+        let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
 
         // 1) Sine wave recording roundtrip
         let wav_path = PathBuf::from(rt.start_recording(&cfg_path, None).unwrap());
@@ -331,7 +331,7 @@ fn adr0026_i5_ring_overrun_drops_frames_without_blocking() {
 
     // Also verify AudioEngineRuntime::process_block does not block when ring overflows
     let cfg = sample_config();
-    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     rt.send_command(EngineCommand::StartRecording {
         tap: RecordingTap::MonitorOutput,
     })
@@ -390,7 +390,7 @@ fn adr0026_a1_a2_recording_config_persistence_and_catalog_refresh() {
     let reloaded = load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(reloaded.recording, cfg.recording);
 
-    let mut rt = AudioEngineRuntime::new_in_process(reloaded, RuntimeMode::EmbeddedInGui).unwrap();
+    let mut rt = AudioEngineRuntime::new_in_process(reloaded, RuntimeMode::HeadlessDaemon).unwrap();
     let wav_path = PathBuf::from(rt.start_recording(&cfg_path, None).unwrap());
     let in_buf = vec![[0.2f32, -0.2f32]; 256];
     let mut out_buf = vec![[0.0f32; 2]; 256];

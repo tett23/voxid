@@ -49,12 +49,12 @@ fn adr0021_a4_gui_top_bar_mode_switch_and_reset() {
     );
 
     // IPC request handling
-    let resp = bridge.handle_ipc_request_for_test(IpcRequest::SetHowlingProtectionMode {
+    let resp = bridge.send_ipc_request_for_test(IpcRequest::SetHowlingProtectionMode {
         mode: HowlingProtectionMode::Off,
     });
     assert!(matches!(resp, IpcResponse::Ok));
 
-    let resp_reset = bridge.handle_ipc_request_for_test(IpcRequest::ResetHowlingGuard);
+    let resp_reset = bridge.send_ipc_request_for_test(IpcRequest::ResetHowlingGuard);
     assert!(matches!(resp_reset, IpcResponse::Ok));
 
     // Shell state top-bar mode cycling & tripped badge helpers

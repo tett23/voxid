@@ -7,13 +7,13 @@ pub mod binaural;
 pub mod compiled_graph;
 pub mod graph;
 pub mod howling_guard;
-#[cfg(all(unix, feature = "ipc"))]
+#[cfg(all(any(unix, windows), feature = "ipc"))]
 pub mod ipc;
 #[cfg(feature = "ipc")]
 pub mod ipc_wire;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub mod local_bridge;
-#[cfg(all(unix, feature = "fs"))]
+#[cfg(all(any(unix, windows), feature = "fs"))]
 pub mod lock;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub mod obs_ws;
@@ -46,10 +46,20 @@ use crate::telemetry::{AudioEngineStatus, WaveformBucket};
 /// Explicit IPC wire protocol version negotiated during `IpcRequest::Hello` (ADR 0162).
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 
-/// IPC peer identity verification result obtained from OS socket credentials (ADR 0162).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// OS identity of an IPC peer: the effective UID on Unix, the user SID string
+/// on Windows (ADR 0162, root ADR 0226 section 4).
+#[cfg(not(windows))]
+pub type PeerUserId = u32;
+/// OS identity of an IPC peer: the effective UID on Unix, the user SID string
+/// on Windows (ADR 0162, root ADR 0226 section 4).
+#[cfg(windows)]
+pub type PeerUserId = String;
+
+/// IPC peer identity verification result obtained from OS credentials (ADR 0162).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(windows), derive(Copy))]
 pub struct PeerCredentials {
-    pub uid: u32,
+    pub uid: PeerUserId,
     pub pid: Option<u32>,
 }
 
@@ -90,9 +100,11 @@ pub use compiled_graph::{
 pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
+pub use ipc::read_peer_credentials;
+#[cfg(all(any(unix, windows), feature = "ipc"))]
 pub use ipc::{
-    DEFAULT_DAEMON_WAIT_TIMEOUT, IpcClient, IpcServer, IpcWaitOutcome, PersistentIpcClient,
-    WakeupPipe, read_peer_credentials, send_ipc_request,
+    DEFAULT_DAEMON_WAIT_TIMEOUT, IpcClient, IpcEndpoint, IpcServer, IpcWaitOutcome,
+    PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, send_ipc_request,
 };
 #[cfg(feature = "ipc")]
 pub use ipc_wire::{
@@ -103,9 +115,11 @@ pub use ipc_wire::{
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use local_bridge::LocalBridgeServer;
 #[cfg(all(unix, feature = "fs"))]
+pub use lock::current_euid;
+#[cfg(all(any(unix, windows), feature = "fs"))]
 pub use lock::{
-    RuntimeLock, current_euid, default_runtime_dir, ensure_private_dir, is_runtime_lock_held,
-    lock_file_path, socket_file_path,
+    RuntimeLock, default_runtime_dir, ensure_private_dir, is_runtime_lock_held, lock_file_path,
+    socket_file_path,
 };
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use obs_ws::{
@@ -127,13 +141,17 @@ pub use runtime::{
     config_to_snapshot,
 };
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32"), feature = "ipc"))]
+pub use telemetry_shm::current_user_telemetry_shm_name;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub use telemetry_shm::unlink_telemetry_shm;
 pub use telemetry_shm::{
     TELEMETRY_FLAG_CLIPPED, TELEMETRY_SHM_CAPACITY, TELEMETRY_SHM_MAGIC, TELEMETRY_SHM_VERSION,
     TelemetryBucketSlot, TelemetryHistoryBuffer, TelemetryShmHeader, default_telemetry_shm_name,
     telemetry_shm_byte_len,
 };
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-pub use telemetry_shm::{TelemetryShmReader, TelemetryShmWriter, unlink_telemetry_shm};
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+pub use telemetry_shm::{TelemetryShmReader, TelemetryShmWriter};
 pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 pub use voice_isolation::{
     VOICE_ISOLATION_FRAME_SAMPLES, VOICE_ISOLATION_MAX_DELAY_MS, VoiceIsolationProcessor,
@@ -697,12 +715,13 @@ pub enum IpcResponse {
 }
 
 /// Placement of the audio engine according to the launch mode.
+///
+/// `voxid-gui` never embeds the engine on native targets; it is always an
+/// `AttachedClient` (root ADR 0226).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeMode {
     /// Headless daemon started via `voxid run`.
     HeadlessDaemon,
-    /// In-process engine embedded inside `voxid-gui`.
-    EmbeddedInGui,
     /// `voxid-gui` attached to an existing headless daemon over IPC.
     AttachedClient,
     /// In-process engine running in `wasm32` without IPC.

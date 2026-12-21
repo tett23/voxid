@@ -16,13 +16,13 @@ use voxid::driver::{
 };
 use voxid::engine::{
     AudioEngineRuntime, IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
-    RuntimeMode, negotiate_hello_response, socket_file_path,
+    RuntimeMode, engine_endpoint, negotiate_hello_response,
 };
 use voxid::fs as vfs;
 use voxid::io::CaptureStreamLatencyReport;
 use voxid::ui_state::{AudioEngineStatus, DeviceLatencyMetrics, IoClockMode};
 use voxid_gui::app::{DegradedRecoveryFeedback, QuitRequestSource, VoxidApp};
-use voxid_gui::bridge::{DaemonAttachPolicy, DaemonLogOpener, GuiEngineBridge};
+use voxid_gui::bridge::{DaemonLogOpener, GuiEngineBridge};
 use voxid_gui::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DegradedReason, DiagnosisSeverity,
     SAFE_BUFFER_FRAMES, diagnose_degraded_status, redact_diagnostic_text,
@@ -200,7 +200,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         ..compatible_preflight()
     };
     let d2 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -231,7 +231,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         ..compatible_preflight()
     };
     let d3 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -268,7 +268,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         ..compatible_preflight()
     };
     let d4 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -310,7 +310,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         ..Default::default()
     };
     let d5 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -339,7 +339,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
     let mut tf_status = healthy_status(256);
     tf_status.clock_mode = IoClockMode::TimerFallback;
     let d6 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &tf_status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -375,7 +375,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         faulted_devices: Vec::new(),
     };
     let d7 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -422,7 +422,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
         faulted_devices: Vec::new(),
     };
     let d8 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -446,38 +446,9 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
     );
     assert_no_forbidden_terminal_commands(&d8);
 
-    // 9. NoActiveIoDriver
-    let mut stopped_status = healthy_status(256);
-    stopped_status.running = false;
-    let d9 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
-        audio_status: &stopped_status,
-        planned_clock_mode: IoClockMode::OutputCallbackDirect,
-        configured_buffer_frames: 256,
-        is_degraded: false,
-        has_io_driver: false,
-        io_diagnostics: None,
-        io_diagnostics_unavailable_over_ipc: false,
-        daemon_lifecycle: &DaemonLifecycleState::Embedded,
-        preflight: &preflight,
-        last_error: None,
-        secrets: &secrets,
-        io_driver_restarting: false,
-        buffer_switch_in_progress: false,
-        driver_operation_in_progress: false,
-        os_settings_supported: true,
-    });
-    assert_eq!(d9.severity, DiagnosisSeverity::StoppedOrDisconnected);
-    assert!(
-        d9.reasons
-            .iter()
-            .any(|r| matches!(r.reason, DegradedReason::NoActiveIoDriver))
-    );
-    assert_no_forbidden_terminal_commands(&d9);
-
     // 10. UnknownDegraded with redacted secret
     let d10 = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -511,7 +482,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
     let preflight = compatible_preflight();
 
     let healthy = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -532,7 +503,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
     assert!(healthy.reasons.is_empty());
 
     let err_only = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -558,7 +529,7 @@ fn adr0192_i3_healthy_vs_degraded_and_stopped_classification() {
         ..compatible_preflight()
     };
     let warn_only = diagnose_degraded_status(&DegradedDiagnosisInput {
-        runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+        runtime_mode: Some(RuntimeMode::AttachedClient),
         audio_status: &status,
         planned_clock_mode: IoClockMode::OutputCallbackDirect,
         configured_buffer_frames: 256,
@@ -588,7 +559,7 @@ fn adr0192_i4_safe_buffer_512_boundary_and_disabled_reason() {
         let mut status = healthy_status(frames);
         status.clock_mode = IoClockMode::TimerFallback;
         let d = diagnose_degraded_status(&DegradedDiagnosisInput {
-            runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+            runtime_mode: Some(RuntimeMode::AttachedClient),
             audio_status: &status,
             planned_clock_mode: IoClockMode::OutputCallbackDirect,
             configured_buffer_frames: frames,
@@ -636,7 +607,7 @@ fn adr0192_i5_driver_compatibility_and_not_applicable_alignment() {
             ..compatible_preflight()
         };
         diagnose_degraded_status(&DegradedDiagnosisInput {
-            runtime_mode: Some(RuntimeMode::EmbeddedInGui),
+            runtime_mode: Some(RuntimeMode::AttachedClient),
             audio_status: &status,
             planned_clock_mode: IoClockMode::OutputCallbackDirect,
             configured_buffer_frames: 256,
@@ -750,7 +721,7 @@ fn adr0192_i6_a2_a6_attached_client_cached_degraded_and_ipc_diagnostics_fallback
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     let _lock = RuntimeLock::acquire(&rt_dir).expect("lock");
-    let sock_path = socket_file_path(&rt_dir);
+    let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).expect("bind");
     let runtime = Arc::new(Mutex::new(
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap(),
@@ -802,10 +773,15 @@ fn adr0192_i6_a2_a6_attached_client_cached_degraded_and_ipc_diagnostics_fallback
         }
     });
 
-    let mut bridge = GuiEngineBridge::startup_with_policy(
+    let mut bridge = GuiEngineBridge::startup_with_spawner(
         cfg_path,
         rt_dir.clone(),
-        DaemonAttachPolicy::AttachOrAutoStart,
+        Duration::from_secs(1),
+        |_, _, _| {
+            Err(voxid::engine::EngineError::Ipc(
+                "should not spawn".to_string(),
+            ))
+        },
     )
     .expect("attach");
     assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);

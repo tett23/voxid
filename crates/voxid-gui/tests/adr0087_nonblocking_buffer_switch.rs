@@ -157,9 +157,10 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
         })
         .unwrap();
     vcx.run_until_parked();
-    click_selector(&mut vcx, "buffer-preset-128");
 
-    // Edit another setting while switch is in flight (or immediately) so pending_save == true.
+    // Edit another setting before the switch so pending_save == true when it runs. The
+    // attached daemon applies the switch synchronously (root ADR 0226), so an edit made
+    // after the click would land after the switch's save.
     window
         .update(&mut vcx, |app, _window, _cx| {
             if let Some(bridge) = app.bridge_mut() {
@@ -170,6 +171,7 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
             }
         })
         .unwrap();
+    click_selector(&mut vcx, "buffer-preset-128");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut completed = false;
@@ -193,7 +195,6 @@ fn adr0087_i1_i2_a1_a2_real_worker_switch_and_adr0072_persistence(cx: &mut gpui:
             assert_eq!(app.state.audio_status.block_size_frames, 128);
             assert_eq!(app.last_error, None);
             let bridge = app.bridge().expect("bridge");
-            assert_eq!(bridge.io_block_frames(), Some(128));
             assert!(!bridge.pending_save());
         })
         .unwrap();
@@ -294,7 +295,7 @@ fn adr0087_i3_a3_error_disconnected_device_and_disconnect_recovery(cx: &mut gpui
         })
         .unwrap();
 
-    // 4. Bridge shutdown while switch in progress flushes pending save and collects worker
+    // 4. Bridge shutdown after a switch flushes the pending save
     let dir2 = temp_dir("shutdown-flush");
     let config_path2 = dir2.join("config.toml");
     let runtime_dir2 = dir2.join("runtime");
@@ -305,12 +306,14 @@ fn adr0087_i3_a3_error_disconnected_device_and_disconnect_recovery(cx: &mut gpui
         .set_howling_protection_mode(HowlingProtectionMode::AutoDisable)
         .expect("mark pending");
     assert!(bridge.pending_save());
+    // The attached daemon applies the switch synchronously; the GUI holds no worker
+    // (root ADR 0226).
     let started = bridge
         .begin_buffer_frames_switch(128)
         .expect("begin switch");
-    assert!(started);
-    assert!(bridge.has_pending_buffer_switch());
-    bridge.shutdown().expect("shutdown during switch");
+    assert!(!started);
+    assert!(!bridge.has_pending_buffer_switch());
+    bridge.shutdown().expect("shutdown after switch");
     assert!(!bridge.has_pending_buffer_switch());
 
     let reloaded =

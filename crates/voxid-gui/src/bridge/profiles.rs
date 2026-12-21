@@ -86,7 +86,7 @@ impl GuiEngineBridge {
 
     /// Reloads `profiles/*.toml` from disk on native targets.
     pub fn refresh_profiles(&mut self) {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if let Ok(list) = vfs::list_profiles(&self.config_path) {
                 self.profiles = list;
@@ -106,7 +106,7 @@ impl GuiEngineBridge {
                 "voice profile `{id}` already exists"
             )));
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let path = vfs::profile_path(&self.config_path, id)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -118,7 +118,7 @@ impl GuiEngineBridge {
         }
         let profile = edit::create_voice_profile(id, name, mode)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::save_profile(&self.config_path, &profile)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -137,7 +137,7 @@ impl GuiEngineBridge {
         if let Some(existing) = self.profiles.iter().find(|p| p.id == id).cloned() {
             return Ok(existing);
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let path = vfs::profile_path(&self.config_path, id)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -151,7 +151,7 @@ impl GuiEngineBridge {
         }
         let profile = edit::create_voice_profile_from_preset(preset, None, None)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::save_profile(&self.config_path, &profile)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -195,7 +195,7 @@ impl GuiEngineBridge {
         cloned
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::save_profile(&self.config_path, &cloned)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -219,7 +219,7 @@ impl GuiEngineBridge {
             .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
         let renamed = edit::rename_voice_profile(&current, new_name)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::save_profile(&self.config_path, &renamed)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -237,7 +237,7 @@ impl GuiEngineBridge {
                 "cannot delete active voice profile `{id}`"
             )));
         }
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             vfs::delete_profile(&self.config_path, id, &self.config)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -249,10 +249,10 @@ impl GuiEngineBridge {
     /// Switches `VoxidConfig::active_profile` to `id` and applies its parameters to
     /// `VoiceConversion` nodes via live parameter commands without restarting audio I/O (ADR 0059).
     pub fn switch_profile(&mut self, id: &str) -> Result<VoiceProfileConfig, EngineError> {
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         let profile = vfs::load_profile(&self.config_path, id)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(not(all(unix, not(target_family = "wasm"))))]
+        #[cfg(target_family = "wasm")]
         let profile = self
             .profiles
             .iter()
@@ -407,7 +407,7 @@ impl GuiEngineBridge {
         if activate {
             let mut next = self.config.clone();
             next.active_config_profile = Some(id.to_string());
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             self.save_config_and_record(&next)?;
             self.config = next.normalized();
         }
@@ -494,19 +494,16 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         let prev_swap_count = self.structural_graph_swap_count;
         let plan = if let Some(rt) = self.runtime.as_mut() {
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             let p = commit_config_on_runtime_with_crossfade(
                 rt,
                 candidate.clone(),
                 self.io_driver.as_mut(),
                 crossfade_ms,
             )?;
-            #[cfg(all(not(unix), not(target_family = "wasm")))]
-            let p =
-                commit_config_on_runtime_with_crossfade(rt, candidate.clone(), None, crossfade_ms)?;
             #[cfg(target_family = "wasm")]
             let p = commit_config_on_runtime_with_crossfade(rt, candidate.clone(), crossfade_ms)?;
             if matches!(p, voxid::engine::ReconcilePlan::Structural { .. }) {
@@ -525,7 +522,7 @@ impl GuiEngineBridge {
             .runtime
             .as_ref()
             .map_or_else(|| candidate.normalized(), |rt| rt.config().clone());
-        #[cfg(all(unix, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         match vfs::save_config(&self.config_path, &norm) {
             Ok(()) => {
                 if let Ok(toml_str) = norm.to_toml_string() {
@@ -839,7 +836,7 @@ impl GuiEngineBridge {
             let mut updated = edit::set_voice_profile_baseline(&self.profiles[idx], baseline, None)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
             updated.mode = VoiceTuningMode::Sampled;
-            #[cfg(all(unix, not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             {
                 vfs::save_profile(&self.config_path, &updated)
                     .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;

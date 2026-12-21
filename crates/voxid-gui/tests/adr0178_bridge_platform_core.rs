@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,14 +12,14 @@ use voxid::driver::{
 };
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
 use voxid_gui::bridge::GuiEngineBridge;
-use voxid_gui::bridge::platform::unix::UnixBridgePlatformAdapter;
 use voxid_gui::bridge::platform::wasm::WasmBridgePlatformAdapter;
 use voxid_gui::bridge::platform::windows::{
-    WindowsBridgePlatformAdapter, WindowsMicrophonePermissionProvider,
-    WindowsSystemAudioPermissionProvider, WindowsSystemSettingsOpener,
+    WindowsMicrophonePermissionProvider, WindowsSystemAudioPermissionProvider,
+    WindowsSystemSettingsOpener,
 };
 use voxid_gui::bridge::platform::{
-    BridgeCore, BridgePlatformAdapter, preserves_daemon_and_os_mute_on_shutdown,
+    BridgeCore, BridgePlatformAdapter, NativeBridgePlatformAdapter,
+    preserves_daemon_and_os_mute_on_shutdown,
 };
 use voxid_gui::tray::DaemonLifecycleState;
 
@@ -48,14 +48,14 @@ fn adr0178_i7_a6_bridge_core_shutdown_semantics() {
     let base_dir = temp_dir("init");
     let init_path = base_dir.join("config.toml");
     let core = BridgeCore::new(
-        RuntimeMode::EmbeddedInGui,
+        RuntimeMode::AttachedClient,
         DaemonLifecycleState::Embedded,
         init_path.clone(),
         cfg.clone(),
         None,
     )
     .with_obs_warnings(vec!["startup-warning".to_string()]);
-    assert_eq!(core.mode, RuntimeMode::EmbeddedInGui);
+    assert_eq!(core.mode, RuntimeMode::AttachedClient);
     assert_eq!(core.daemon_lifecycle_state, DaemonLifecycleState::Embedded);
     assert_eq!(core.config_path, init_path);
     assert!(!core.pending_save);
@@ -65,161 +65,49 @@ fn adr0178_i7_a6_bridge_core_shutdown_semantics() {
     assert_eq!(core.obs_warnings, vec!["startup-warning".to_string()]);
     assert!(core.runtime.is_none());
 
-    // 2) Windows EmbeddedInGui: stops IO, stops runtime, releases resources, flushes config, idempotent.
-    let win_emb_dir = temp_dir("win-embedded");
-    let win_emb_cfg = win_emb_dir.join("config.toml");
-    let mut win_emb = BridgeCore::new(
-        RuntimeMode::EmbeddedInGui,
-        DaemonLifecycleState::Embedded,
-        win_emb_cfg.clone(),
-        cfg.clone(),
-        Some(new_runtime(&cfg, RuntimeMode::EmbeddedInGui)),
-    );
-    win_emb.pending_save = true;
-    let events = RefCell::new(Vec::new());
-    {
-        let mut adapter = WindowsBridgePlatformAdapter::default().with_embedded_hooks(
-            |c| {
-                assert!(c.runtime.is_some());
-                events.borrow_mut().push("stop_io");
-            },
-            |c| {
-                assert!(c.runtime.is_none());
-                events.borrow_mut().push("release_resources");
-            },
-        );
-        win_emb
-            .shutdown_with(&mut adapter)
-            .expect("windows embedded shutdown");
-        // Second call must be a no-op (idempotent).
-        win_emb
-            .shutdown_with(&mut adapter)
-            .expect("windows embedded shutdown idempotent");
-    }
-    assert_eq!(events.into_inner(), vec!["stop_io", "release_resources"]);
-    assert!(win_emb.runtime.is_none());
-    assert!(win_emb.shut_down);
-    assert_eq!(
-        win_emb.daemon_lifecycle_state,
-        DaemonLifecycleState::Stopped
-    );
-    assert!(!win_emb.pending_save);
-    assert_eq!(win_emb.config_save_count, 1);
-    assert!(win_emb.last_written_toml.is_some());
-    assert!(
-        win_emb_cfg.exists(),
-        "Windows EmbeddedInGui shutdown must flush config.toml"
-    );
-
-    // 3) Windows AttachedClient: flushes config without stopping daemon/runtime and preserves OS mute.
-    let win_att_dir = temp_dir("win-attached");
-    let win_att_cfg = win_att_dir.join("config.toml");
-    let mut win_att = BridgeCore::new(
+    // 2) Native AttachedClient (every OS, root ADR 0226): detaches, flushes config without
+    //    stopping the daemon/runtime, preserves OS mute, and is idempotent.
+    let att_dir = temp_dir("attached");
+    let att_cfg = att_dir.join("config.toml");
+    let mut att = BridgeCore::new(
         RuntimeMode::AttachedClient,
-        DaemonLifecycleState::Running { pid: Some(4242) },
-        win_att_cfg.clone(),
+        DaemonLifecycleState::Running { pid: Some(777) },
+        att_cfg.clone(),
         cfg.clone(),
-        Some(new_runtime(&cfg, RuntimeMode::EmbeddedInGui)),
+        Some(new_runtime(&cfg, RuntimeMode::AttachedClient)),
     );
-    win_att.pending_save = true;
-    let mut stop_io_called = false;
+    att.pending_save = true;
+    let detached = Cell::new(0);
     {
-        let mut adapter = WindowsBridgePlatformAdapter::default()
-            .with_embedded_hooks(|_| stop_io_called = true, |_| {});
-        win_att
-            .shutdown_with(&mut adapter)
-            .expect("windows attached shutdown");
+        let mut adapter = NativeBridgePlatformAdapter::default()
+            .with_detach_hook(|_| detached.set(detached.get() + 1));
+        att.shutdown_with(&mut adapter).expect("attached shutdown");
+        // Second call must be a no-op (idempotent).
+        att.shutdown_with(&mut adapter)
+            .expect("attached shutdown idempotent");
     }
+    assert_eq!(detached.get(), 1);
     assert!(
-        !stop_io_called,
-        "AttachedClient must not run embedded IO stop hook"
-    );
-    assert!(
-        win_att
-            .runtime
-            .as_ref()
-            .is_some_and(|rt| rt.status().running),
+        att.runtime.as_ref().is_some_and(|rt| rt.status().running),
         "AttachedClient shutdown must keep daemon/runtime alive"
     );
-    assert!(win_att.shut_down);
-    assert_eq!(
-        win_att.daemon_lifecycle_state,
-        DaemonLifecycleState::Stopped
-    );
-    assert!(!win_att.pending_save);
-    assert_eq!(win_att.config_save_count, 1);
+    assert!(att.shut_down);
+    assert_eq!(att.daemon_lifecycle_state, DaemonLifecycleState::Stopped);
+    assert!(!att.pending_save);
+    assert_eq!(att.config_save_count, 1);
+    assert!(att.last_written_toml.is_some());
     assert!(
-        win_att_cfg.exists(),
-        "Windows AttachedClient shutdown must flush config.toml"
+        att_cfg.exists(),
+        "AttachedClient shutdown must flush config.toml"
     );
     assert!(preserves_daemon_and_os_mute_on_shutdown(
         RuntimeMode::AttachedClient
     ));
     assert!(!preserves_daemon_and_os_mute_on_shutdown(
-        RuntimeMode::EmbeddedInGui
-    ));
-    assert!(!preserves_daemon_and_os_mute_on_shutdown(
         RuntimeMode::WasmInProcess
     ));
 
-    // 4) Unix EmbeddedInGui & AttachedClient lifecycle parity.
-    let unix_emb_dir = temp_dir("unix-embedded");
-    let unix_emb_cfg = unix_emb_dir.join("config.toml");
-    let mut unix_emb = BridgeCore::new(
-        RuntimeMode::EmbeddedInGui,
-        DaemonLifecycleState::Embedded,
-        unix_emb_cfg.clone(),
-        cfg.clone(),
-        Some(new_runtime(&cfg, RuntimeMode::EmbeddedInGui)),
-    );
-    unix_emb.pending_save = true;
-    let unix_events = RefCell::new(Vec::new());
-    {
-        let mut adapter = UnixBridgePlatformAdapter::default().with_embedded_hooks(
-            |_| unix_events.borrow_mut().push("stop_io"),
-            |_| unix_events.borrow_mut().push("release_ipc"),
-        );
-        unix_emb
-            .shutdown_with(&mut adapter)
-            .expect("unix embedded shutdown");
-        unix_emb
-            .shutdown_with(&mut adapter)
-            .expect("unix embedded shutdown idempotent");
-    }
-    assert_eq!(unix_events.into_inner(), vec!["stop_io", "release_ipc"]);
-    assert!(unix_emb.runtime.is_none());
-    assert_eq!(unix_emb.config_save_count, 1);
-    assert!(unix_emb_cfg.exists());
-
-    let unix_att_dir = temp_dir("unix-attached");
-    let unix_att_cfg = unix_att_dir.join("config.toml");
-    let mut unix_att = BridgeCore::new(
-        RuntimeMode::AttachedClient,
-        DaemonLifecycleState::Running { pid: Some(777) },
-        unix_att_cfg.clone(),
-        cfg.clone(),
-        Some(new_runtime(&cfg, RuntimeMode::EmbeddedInGui)),
-    );
-    unix_att.pending_save = true;
-    let mut detached = false;
-    {
-        let mut adapter =
-            UnixBridgePlatformAdapter::default().with_detach_hook(|_| detached = true);
-        unix_att
-            .shutdown_with(&mut adapter)
-            .expect("unix attached shutdown");
-    }
-    assert!(detached);
-    assert!(
-        unix_att
-            .runtime
-            .as_ref()
-            .is_some_and(|rt| rt.status().running)
-    );
-    assert_eq!(unix_att.config_save_count, 1);
-    assert!(unix_att_cfg.exists());
-
-    // 5) WASM and Windows WasmInProcess: stop runtime without writing to disk.
+    // 3) WasmInProcess through the wasm and native adapters: stop runtime without writing to disk.
     let wasm_dir = temp_dir("wasm");
     let wasm_cfg = wasm_dir.join("config.toml");
     let mut wasm_core = BridgeCore::new(
@@ -253,7 +141,7 @@ fn adr0178_i7_a6_bridge_core_shutdown_semantics() {
         Some(new_runtime(&cfg, RuntimeMode::WasmInProcess)),
     );
     win_wasm_core.pending_save = true;
-    let mut win_adapter = WindowsBridgePlatformAdapter::default();
+    let mut win_adapter = NativeBridgePlatformAdapter::default();
     win_wasm_core
         .shutdown_with(&mut win_adapter)
         .expect("windows wasm-mode shutdown");
@@ -261,7 +149,7 @@ fn adr0178_i7_a6_bridge_core_shutdown_semantics() {
     assert_eq!(win_wasm_core.config_save_count, 0);
     assert!(!win_wasm_cfg.exists());
 
-    // 6) GuiEngineBridge::new_wasm exercises set_window_bounds & shutdown via BridgePlatformAdapter.
+    // 4) GuiEngineBridge::new_wasm exercises set_window_bounds & shutdown via BridgePlatformAdapter.
     let mut bridge = GuiEngineBridge::new_wasm(cfg).expect("new_wasm bridge");
     let bounds = WindowBoundsConfig {
         x: 100.0,
@@ -284,16 +172,8 @@ fn adr0178_i7_a6_bridge_core_shutdown_semantics() {
     assert!(bridge.runtime_config().is_none());
     assert_eq!(bridge.config_save_count(), 0);
 
-    // 7) Cleanup temp directories.
-    for dir in [
-        base_dir,
-        win_emb_dir,
-        win_att_dir,
-        unix_emb_dir,
-        unix_att_dir,
-        wasm_dir,
-        win_wasm_dir,
-    ] {
+    // 5) Cleanup temp directories.
+    for dir in [base_dir, att_dir, wasm_dir, win_wasm_dir] {
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -365,7 +245,7 @@ fn adr0178_i7_windows_typed_adapters_replace_wasm_noop_placeholders() {
 fn adr0178_i7_platform_adapter_poll_and_bounds_hooks() {
     let cfg = VoxidConfig::default().normalized();
     let mut core = BridgeCore::new(
-        RuntimeMode::EmbeddedInGui,
+        RuntimeMode::AttachedClient,
         DaemonLifecycleState::Embedded,
         PathBuf::from("unused.toml"),
         cfg,
@@ -373,7 +253,7 @@ fn adr0178_i7_platform_adapter_poll_and_bounds_hooks() {
     );
     let dirty_count = Cell::new(0usize);
     let polled = Cell::new(false);
-    let mut adapter = UnixBridgePlatformAdapter::default()
+    let mut adapter = NativeBridgePlatformAdapter::default()
         .with_dirty_hook(|_| dirty_count.set(dirty_count.get() + 1))
         .with_poll_hook(|_| {
             polled.set(true);
