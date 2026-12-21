@@ -1,6 +1,6 @@
 # ADR 0225: コアと GUI のモジュールの責務と依存の向き（モジュール責務監査の第一段）
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md"]}
 
 ## 文脈
 
