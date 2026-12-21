@@ -1,6 +1,6 @@
 # ADR 0098: ノードエディタのグループ枠ドラッグ移動とグループ枠レイアウト修正
 
-Status: superseded [{"part":"グループ枠ドラッグ確定時の StateAction::SetGraph と即時保存","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"}]
+Status: superseded [{"part":"グループ枠ドラッグ確定時の StateAction::SetGraph と即時保存","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"},{"part":"実装すること / 5. (in / out ポートの上端 32.0 * zoom と下端 56.0 px、グループのエッジ端点 +42.0 px)、不変条件 I5","by":["docs/adr/0235-unify-control-height-and-group-port-row.md"],"kind":"replace"}]
 
 ## 文脈
 

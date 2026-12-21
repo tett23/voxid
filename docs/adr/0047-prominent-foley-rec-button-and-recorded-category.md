@@ -1,6 +1,6 @@
 # ADR 0047: フォーリー録音ボタンの独立強調配置と Recorded カテゴリ表記の統一
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 2. (録音ボタン自体は pill_button より大きいクリック領域)","by":["docs/adr/0235-unify-control-height-and-group-port-row.md"],"kind":"replace"}]
 
 ## 文脈
 

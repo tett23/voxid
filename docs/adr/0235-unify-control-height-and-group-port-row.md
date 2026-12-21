@@ -1,6 +1,6 @@
 # ADR 0235: 操作できるコントロールの高さを一つの値からそろえ、グループのポートをヘッダーの下に置く
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0098-node-editor-drag-move-group.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0206-node-editor-context-menu-flip-and-dynamic-height.md","docs/adr/0231-node-frame-on-state-and-meter-label-clipping.md"]}
 
 ## 文脈
 

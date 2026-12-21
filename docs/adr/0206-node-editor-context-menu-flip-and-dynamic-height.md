@@ -1,6 +1,6 @@
 # ADR 0206: ノードエディタコンテキストメニューの上側および左側反転、動的高さ算出、および縦スクロール安全弁
 
-Status: accepted
+Status: superseded [{"part":"CONTEXT_MENU_ITEM_HEIGHT_PX = 30.0 と、そこから求めた高さの数値 (GROUP_CONTEXT_MENU_HEIGHT 278.0 px、EDGE_CONTEXT_MENU_HEIGHT 301.0 px など)","by":["docs/adr/0235-unify-control-height-and-group-port-row.md"],"kind":"replace"}]
 
 ## 文脈
 
