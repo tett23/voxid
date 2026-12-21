@@ -1,6 +1,6 @@
 # ADR 0229: GUI の `features/` から `bridge` の `GuiEngineBridge` への依存を認める
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

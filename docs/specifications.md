@@ -485,6 +485,7 @@ macOS では呼び出し側（`QuitVoxid`、`on_key_down`、`on_window_should_cl
 `TrayStatusInputs` には `tray_resident` フィールドを追加し、`tray_resident == true` のとき `build_tray_menu_snapshot` は `quit_gui_enabled` を `false` にする。
 `restart_gui_enabled` は `tray_resident` によらない（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
 非表示中（`window_visible == false`）の `tick_ui()` は先頭で `poll_daemon_restart()`、`poll_config_watch()`、および `bridge.flush_debounced_save()` のみを実行して `false` を返し、`tick_waveform()`、`tick_loading()` 内の残りポーリング、`bridge.take_ipc_recording_update()`、`cpu_sampler.sample()`、および `tooltip_state.tick()` を停止する。
+ただし、エンジンの IO のポンプ（`pump_engine_io`）は `tick_ui()` から独立したタイマーで回るので、非表示中も止まらない（[root ADR 0228](adr/0228-engine-io-pump-on-its-own-timer.md)）。
 あわせて、`start_system_tray_loop` の `cx.notify()` 呼び出しを `app.window_visible && !outcomes.is_empty()` に限定し、`poll_tray_backend` が `TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS`（`1000` ms）間隔で `bridge.refresh_tray_status_lightweight()`（`IpcRequest::Status` 1 回、失敗時は `observe_ipc_error` へ委譲）を実行する。
 macOS 実機でのトレイ常駐・復帰操作確認（`A5`）および CPU 使用率計測（`A6`）は未完了のため、[ADR 0185](adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md) のステータスは `accepted-pending` のまま維持している。
 
@@ -530,8 +531,13 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 
 `crates/voxid-gui/src/` は依存方向を一方向に保つ構造へ分割している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)、[root ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
+依存の向きは `main` → `app` → `features` → `ui`、`app` → `bridge` → `platform`、および `features` → `bridge`（`GuiEngineBridge` だけ）である（[root ADR 0229](adr/0229-allow-features-to-depend-on-bridge-facade.md)）。
+`features/` が `bridge/` から参照してよいのは `crate::bridge::GuiEngineBridge` だけで、それも関数の引数の `&GuiEngineBridge` か `&mut GuiEngineBridge` としてだけ使う。`features/` の型は `GuiEngineBridge` を欄に持たず、`features/` の関数は `GuiEngineBridge` を作らず返さないので、持ち主は `app/` の `VoxidApp` だけである。`features/` のテスト（`tests.rs`）はこの制限を受けない。
+`bridge/` は `features/` と `app/` を参照しない。ただし、`bridge/graph.rs` の `GuiEngineBridge::move_node_group` が `crate::node_editor::layout_group_members` を呼ぶ 1 か所は、例外として残している。
 `features/` は各機能の状態と純粋ロジック（グラフの幾何とレイアウト、パラメータ、`WaveformEditorSession`、チェーンのダイアログ状態）を持ち、`VoxidApp` に結びつく描画と操作のアダプタ（`impl VoxidApp`）は `app/views/node_editor/`、`app/views/foley_editor.rs`、および `app/views/chain_ui.rs` に置く。移行中の互換のため、`voxid_gui::node_editor`、`voxid_gui::foley_editor`、および `voxid_gui::chain_ui` は `features/` の再エクスポートとして残す。SVG アイコン定義は `ui/icons.rs` に置き、`voxid_gui::icons` はその再エクスポートとして残す。
-埋め込み IPC サーバー、ローカルブリッジ、OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc`）と遅延保存（`flush_debounced_save`）のポンプは `app/lifecycle.rs` の `pump_engine_io` が受け持ち、`tick_waveform` が波形のバケットを取り出す前に呼ぶ（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
+埋め込み IPC サーバー、ローカルブリッジ、OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc`）と遅延保存（`flush_debounced_save`）のポンプは `app/lifecycle.rs` の `pump_engine_io` が受け持つ（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
+`pump_engine_io` を呼ぶのは、同じファイルの `spawn_engine_io_pump` が起こすタイマーだけである。このタイマーは UI の tick（`UI_TICK_INTERVAL_MS`）とは別の定数 `ENGINE_IO_PUMP_INTERVAL_MS`（`33` ms）ごとに、`window_visible` を見ずに回り、`cx.notify()` を呼ばない。ポンプが変えた表示にかかわる状態は、次の `tick_ui` が拾う。`tick_ui` と `tick_waveform` はポンプを呼ばない（[root ADR 0228](adr/0228-engine-io-pump-on-its-own-timer.md)）。
+`poll_ipc` は Unix の対象にだけあるので、Windows のポンプは遅延保存だけを行い、`wasm` のポンプは何もしない。
 
 | パス | 役割 |
 | --- | --- |

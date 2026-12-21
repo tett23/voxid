@@ -1,6 +1,6 @@
 # ADR 0178: GUI アーキテクチャ再構築、単方向データフロー完全化、および UI パーツカタログの導入
 
-Status: accepted {"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 2. モジュール分割計画（依存方向の文と features の参照先の文）","by":["docs/adr/0229-allow-features-to-depend-on-bridge-facade.md"],"kind":"replace"}],"depends":["docs/adr/0056-wcag-target-size-typography-and-se-filter-layout.md","docs/adr/0075-design-principle-svg-icons-no-text-fallback.md","docs/adr/0151-unify-zoom-controls-between-waveform-and-node-editor.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
 
 ## 文脈
 
