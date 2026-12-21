@@ -1,15 +1,16 @@
 //! CLI integration tests for ADR 0146 (read-only `voxid devices discover` on macOS).
 #![cfg(target_os = "macos")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use voxid::backend::shm::{MacOsShmAudioBackend, ShmArena};
 use voxid::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
 use voxid::driver::{DRIVER_BUNDLE_ID, DRIVER_BUNDLE_NAME, SHM_PROTOCOL_VERSION};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::{isolated_voxid, shared_root};
 
 struct TempTestDir(PathBuf);
 
@@ -59,7 +60,7 @@ fn create_dummy_driver_bundle(hal_dir: &Path, protocol_version: u32) {
 }
 
 fn run_discover_json(shm_file: &Path, hal_dir: &Path) -> serde_json::Value {
-    let out = Command::new(BIN)
+    let out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", shm_file)
         .env("VOXID_HAL_DIR", hal_dir)
         .args(["devices", "discover", "--json"])

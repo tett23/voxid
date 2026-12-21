@@ -2,6 +2,8 @@
 //! CLI and live-engine IPC integration tests for ADR 0010
 //! (docs/adr/0010-cli-mixer-group-send-commands.md).
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::time::{Duration, Instant};
 use voxid::config::{InputSoloMode, VoxidConfig};
 use voxid::engine::{IpcRequest, IpcResponse, IpcServer, socket_file_path};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::isolated_voxid;
 
 struct TempDir(PathBuf);
 
@@ -42,8 +44,7 @@ impl Drop for TempDir {
 }
 
 fn voxid(runtime_dir: &Path) -> Command {
-    let mut command = Command::new(BIN);
-    command.env_remove("VOXID_CONFIG");
+    let mut command = isolated_voxid(runtime_dir);
     command.env("VOXID_RUNTIME_DIR", runtime_dir);
     command
 }

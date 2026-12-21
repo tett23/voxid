@@ -1,6 +1,8 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use voxid::daemon::{
@@ -10,6 +12,8 @@ use voxid::daemon::{
     windows_schtasks_create_args,
 };
 use voxid::driver::{EXIT_NOPERM, Privilege, systemd_user_unit_path};
+
+use common::isolated_voxid;
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -81,9 +85,8 @@ fn adr0162_a1_render_macos_plist_linux_unit_and_windows_task() {
     );
 
     // Dry-run via real CLI binary leaves filesystem untouched.
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
     let dry_home = temp_dir("dry-run-home");
-    let out = Command::new(voxid_bin)
+    let out = isolated_voxid(&fake_home)
         .env("HOME", &dry_home)
         .env("XDG_CONFIG_HOME", dry_home.join(".config"))
         .args([
@@ -113,7 +116,7 @@ fn adr0162_a1_render_macos_plist_linux_unit_and_windows_task() {
     );
 
     // Verify `voxid daemon --help` mentions unprivileged daemon and subcommands.
-    let help = Command::new(voxid_bin)
+    let help = isolated_voxid(&fake_home)
         .args(["daemon", "--help"])
         .output()
         .expect("run voxid daemon --help");
@@ -141,10 +144,8 @@ fn adr0162_a1_daemon_lifecycle_start_status_stop() {
     fs::create_dir_all(&home).unwrap();
     voxid::fs::save_config(&cfg_path, &voxid::config::VoxidConfig::default()).unwrap();
 
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
-
     // Start daemon via `voxid engine serve --foreground` alias with isolated runtime & SHM.
-    let mut child = Command::new(voxid_bin)
+    let mut child = isolated_voxid(&dir)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("VOXID_RUNTIME_DIR", &rt_dir)
@@ -163,7 +164,7 @@ fn adr0162_a1_daemon_lifecycle_start_status_stop() {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut saw_running = false;
     while std::time::Instant::now() < deadline {
-        let out = Command::new(voxid_bin)
+        let out = isolated_voxid(&dir)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("VOXID_RUNTIME_DIR", &rt_dir)
@@ -193,7 +194,7 @@ fn adr0162_a1_daemon_lifecycle_start_status_stop() {
     assert!(saw_running, "daemon did not become ready within timeout");
 
     // Stop cleanly via `voxid daemon stop`.
-    let stop_out = Command::new(voxid_bin)
+    let stop_out = isolated_voxid(&dir)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("VOXID_RUNTIME_DIR", &rt_dir)

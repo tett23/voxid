@@ -6,8 +6,6 @@ use std::env;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
-use std::process::Command;
 use std::process::ExitCode;
 
 use clap::{Subcommand, ValueEnum};
@@ -25,6 +23,9 @@ use voxid::driver::{
     PipeWireStatus, Platform, Privilege, execute, plan_install, plan_uninstall,
     render_systemd_unit, systemd_user_unit_path, validate_bundle_protocol,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::daemon_cmd::{ServiceCommandMode, service_command_log, service_command_ok};
 
 #[derive(Debug, Subcommand)]
 #[command(
@@ -289,6 +290,8 @@ pub fn run_service(config_path: &Path, command: ServiceCommand) -> ExitCode {
     let exe = current_exe_abs();
     let abs_config = abs_path(config_path);
     let expected = render_systemd_unit(&exe, &abs_config);
+    let service_log = service_command_log();
+    let service_mode = ServiceCommandMode::new(service_log.as_deref());
 
     match command {
         ServiceCommand::Status => {
@@ -318,9 +321,11 @@ pub fn run_service(config_path: &Path, command: ServiceCommand) -> ExitCode {
                 eprintln!("error: failed to write {}: {err}", unit_path.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            let _ = Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .status();
+            if let Err(code) =
+                service_command_ok(service_mode, "systemctl", &["--user", "daemon-reload"])
+            {
+                return code;
+            }
             println!(
                 "wrote {}\nEnable and start with:\n  systemctl --user enable --now voxid.service",
                 unit_path.display()
@@ -338,9 +343,11 @@ pub fn run_service(config_path: &Path, command: ServiceCommand) -> ExitCode {
                 eprintln!("error: failed to remove {}: {err}", unit_path.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            let _ = Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .status();
+            if let Err(code) =
+                service_command_ok(service_mode, "systemctl", &["--user", "daemon-reload"])
+            {
+                return code;
+            }
             println!("removed {}", unit_path.display());
             ExitCode::SUCCESS
         }

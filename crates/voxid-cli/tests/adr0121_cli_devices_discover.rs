@@ -1,12 +1,12 @@
 //! CLI integration tests for ADR 0121 (`voxid devices discover` and `--json`).
 
-use std::process::Command;
+mod common;
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::{isolated_voxid, shared_root};
 
 #[test]
 fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
-    let help_out = Command::new(BIN)
+    let help_out = isolated_voxid(&shared_root())
         .args(["devices", "discover", "--help"])
         .output()
         .expect("voxid devices discover --help must execute");
@@ -23,7 +23,7 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
 
     let shm_file =
         std::env::temp_dir().join(format!("voxid-adr0121-discover-{}.shm", std::process::id()));
-    let plain_out = Command::new(BIN)
+    let plain_out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", &shm_file)
         .args(["devices", "discover"])
         .output()
@@ -37,7 +37,7 @@ fn adr0121_a3_cli_devices_discover_reports_os_and_virtual_devices() {
     assert!(plain_stdout.contains("capabilities\t"));
     assert!(plain_stdout.contains("virtual_backend\t"));
 
-    let json_out = Command::new(BIN)
+    let json_out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", &shm_file)
         .args(["devices", "discover", "--json"])
         .output()
@@ -130,7 +130,7 @@ fn adr0148_i2_a2_cli_devices_discover_preserves_live_shm_and_reports_devices() {
     let empty_shm_file = root.join("empty-live.shm");
     let empty_backend =
         MacOsShmAudioBackend::open_file(&empty_shm_file).expect("open empty live SHM");
-    let empty_json_out = Command::new(BIN)
+    let empty_json_out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", &empty_shm_file)
         .env("VOXID_HAL_DIR", &hal_dir)
         .args(["devices", "discover", "--json"])
@@ -172,7 +172,7 @@ fn adr0148_i2_a2_cli_devices_discover_preserves_live_shm_and_reports_devices() {
         })
         .expect("add Virtual Out 1");
 
-    let plain_out = Command::new(BIN)
+    let plain_out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", &shm_file)
         .env("VOXID_HAL_DIR", &hal_dir)
         .args(["devices", "discover"])
@@ -184,7 +184,7 @@ fn adr0148_i2_a2_cli_devices_discover_preserves_live_shm_and_reports_devices() {
         String::from_utf8_lossy(&plain_out.stderr)
     );
 
-    let json_out = Command::new(BIN)
+    let json_out = isolated_voxid(&shared_root())
         .env("VOXID_TEST_SHM_FILE", &shm_file)
         .env("VOXID_HAL_DIR", &hal_dir)
         .args(["devices", "discover", "--json"])

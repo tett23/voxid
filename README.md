@@ -20,6 +20,8 @@ Run the tests of the whole workspace with Cargo.
 cargo test --workspace
 ```
 
+Integration tests of `voxid-cli` must start `voxid` through `isolated_voxid` (`crates/voxid-cli/tests/common/mod.rs`), which keeps them away from your resident daemon, configuration, and logs ([root ADR 0224](docs/adr/0224-test-isolation-from-resident-daemon.md)).
+
 The CLI stores its settings in a plain-text TOML file.
 It uses `config.toml` in the current directory unless `--config <PATH>` or the `VOXID_CONFIG` environment variable points elsewhere.
 The following commands add a device, list the devices, show the status, and start the headless loop after validating the configuration.

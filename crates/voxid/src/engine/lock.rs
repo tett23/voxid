@@ -21,6 +21,45 @@ pub fn current_euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Returns `pw_dir` of `getpwuid_r(geteuid())`, or `None` on failure.
+///
+/// Unlike `$HOME`, this names the login user's home regardless of the environment
+/// (root ADR 0224).
+#[cfg(unix)]
+#[must_use]
+pub fn login_home_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    const MAX_BUF_BYTES: usize = 1 << 20;
+    let mut buf: Vec<libc::c_char> = vec![0; 4096];
+    loop {
+        // SAFETY: `passwd` is a plain C struct for which all-zero bytes are valid.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: Every pointer refers to a live local, and `buf.len()` is the buffer length.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                current_euid(),
+                &raw mut entry,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut found,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < MAX_BUF_BYTES {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: On success `pw_dir` points to a NUL-terminated string inside `buf`.
+        let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+        return (!dir.is_empty())
+            .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())));
+    }
+}
+
 /// Creates `dir` (and parents) if missing and, on Unix, enforces mode `0o700`.
 ///
 /// On Windows the default directory sits under the per-user `%LOCALAPPDATA%`,

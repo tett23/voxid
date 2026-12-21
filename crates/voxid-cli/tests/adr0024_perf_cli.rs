@@ -1,12 +1,14 @@
 //! CLI integration tests for ADR 0024 `voxid perf` p99_upper_ns and rt_schedule output
 //! (docs/adr/0024-audio-workgroup-and-rt-scheduling.md).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::isolated_voxid;
 
 struct TempDir(PathBuf);
 
@@ -35,8 +37,7 @@ impl Drop for TempDir {
 }
 
 fn voxid(runtime_dir: &Path) -> Command {
-    let mut command = Command::new(BIN);
-    command.env_remove("VOXID_CONFIG");
+    let mut command = isolated_voxid(runtime_dir);
     command.env("VOXID_RUNTIME_DIR", runtime_dir);
     command
 }

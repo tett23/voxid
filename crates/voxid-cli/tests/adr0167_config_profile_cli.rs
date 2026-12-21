@@ -2,19 +2,18 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig, WindowBoundsConfig};
 use voxid::fs::save_config;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+use common::isolated_voxid;
 
-fn voxid_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_voxid")
-}
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -30,7 +29,6 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     let dir = temp_dir("subcmds");
-    let rt = dir.join("rt");
     let cfg_path = dir.join("config.toml");
 
     let mut cfg = VoxidConfig::default();
@@ -46,9 +44,7 @@ fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     save_config(&cfg_path, &cfg).unwrap();
 
     let run = |args: &[&str]| {
-        Command::new(voxid_bin())
-            .env_remove("VOXID_CONFIG")
-            .env("VOXID_RUNTIME_DIR", &rt)
+        isolated_voxid(&dir)
             .arg("--config")
             .arg(&cfg_path)
             .args(args)
@@ -57,7 +53,7 @@ fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     };
 
     // --help exposes all 7 subcommands.
-    let help = Command::new(voxid_bin())
+    let help = isolated_voxid(&dir)
         .args(["config-profile", "--help"])
         .output()
         .unwrap();
