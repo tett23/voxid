@@ -1,12 +1,11 @@
 //! Integration tests for `voxid install` and `voxid uninstall` CLI commands (root ADR 0202).
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
-fn voxid_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_voxid")
-}
+use common::isolated_voxid;
 
 fn unique_temp_dir(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -38,7 +37,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     fs::write(&cfg_path, b"version = 1\n").unwrap();
 
     // voxid install --help
-    let help_install = Command::new(voxid_bin())
+    let help_install = isolated_voxid(&dir)
         .args(["install", "--help"])
         .output()
         .unwrap();
@@ -48,7 +47,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     assert!(help_install_out.contains("verify"));
 
     // voxid install verify --help
-    let help_verify = Command::new(voxid_bin())
+    let help_verify = isolated_voxid(&dir)
         .args(["install", "verify", "--help"])
         .output()
         .unwrap();
@@ -58,7 +57,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     assert!(help_verify_out.contains("json"));
 
     // voxid uninstall --help
-    let help_uninstall = Command::new(voxid_bin())
+    let help_uninstall = isolated_voxid(&dir)
         .args(["uninstall", "--help"])
         .output()
         .unwrap();
@@ -75,7 +74,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     }
 
     // voxid install verify --format json (returns valid JSON health report).
-    let verify = Command::new(voxid_bin())
+    let verify = isolated_voxid(&dir)
         .args(["--config"])
         .arg(&cfg_path)
         .args(["install", "verify", "--format", "json"])
@@ -107,7 +106,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     }
 
     // voxid uninstall --dry-run must exit 0 and preserve files.
-    let dry_run = Command::new(voxid_bin())
+    let dry_run = isolated_voxid(&dir)
         .args(["--config"])
         .arg(&cfg_path)
         .args(["uninstall", "--dry-run"])
@@ -124,7 +123,7 @@ fn adr0202_a1_install_verify_and_uninstall_dry_run_cli() {
     assert!(cfg_path.exists());
 
     // voxid uninstall --verify-only detects existing runtime/log dirs as residuals.
-    let verify_only = Command::new(voxid_bin())
+    let verify_only = isolated_voxid(&dir)
         .args(["--config"])
         .arg(&cfg_path)
         .args(["uninstall", "--verify-only"])

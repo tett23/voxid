@@ -1,12 +1,14 @@
 //! Integration tests of `voxid driver` and `voxid service` for ADR 0008
 //! (docs/adr/0008-native-driver-install-and-permissions.md).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::{isolated_voxid, shared_root};
 
 struct TempDir(PathBuf);
 
@@ -35,9 +37,7 @@ impl Drop for TempDir {
 }
 
 fn voxid() -> Command {
-    let mut command = Command::new(BIN);
-    command.env_remove("VOXID_CONFIG");
-    command
+    isolated_voxid(&shared_root())
 }
 
 fn stdout(output: &Output) -> String {

@@ -1,6 +1,8 @@
 //! Integration tests for ADR 0085 CLI profile expression parameters
 //! (`--breathiness`, `--tilt`, `presets`, and `--help`).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -8,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use voxid::fs as vfs;
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::isolated_voxid;
 
 struct TempDir(PathBuf);
 
@@ -37,7 +39,7 @@ impl Drop for TempDir {
 }
 
 fn voxid_cmd(cfg_path: &Path, rt_dir: &Path) -> Command {
-    let mut cmd = Command::new(BIN);
+    let mut cmd = isolated_voxid(rt_dir);
     cmd.env("VOXID_CONFIG", cfg_path);
     cmd.env("VOXID_RUNTIME_DIR", rt_dir);
     cmd

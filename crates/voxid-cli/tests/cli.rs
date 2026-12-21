@@ -1,12 +1,14 @@
 //! Integration tests of the `voxid` binary for ADR 0001
 //! (docs/adr/0001-crate-layout-cli-and-plaintext-config.md).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::{isolated_voxid, shared_root};
 
 struct TempDir(PathBuf);
 
@@ -35,8 +37,7 @@ impl Drop for TempDir {
 fn voxid() -> Command {
     static RT_COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = RT_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut command = Command::new(BIN);
-    command.env_remove("VOXID_CONFIG");
+    let mut command = isolated_voxid(&shared_root());
     command.env(
         "VOXID_RUNTIME_DIR",
         std::env::temp_dir().join(format!("voxid-cli-rt-{}-{n}", std::process::id())),

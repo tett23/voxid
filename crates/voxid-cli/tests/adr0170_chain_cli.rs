@@ -2,11 +2,13 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::chain::{FORBIDDEN_KEYS, MAX_CHAIN_BYTES};
@@ -16,11 +18,9 @@ use voxid::config::{
 };
 use voxid::fs::save_config;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+use common::isolated_voxid;
 
-fn voxid_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_voxid")
-}
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -36,13 +36,12 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn adr0170_i1_i2_i4_a4_chain_cli_export_import_stdin_and_dry_run() {
     let dir = temp_dir("chain");
-    let rt = dir.join("rt");
     let src_cfg_path = dir.join("sender.toml");
     let dst_cfg_path = dir.join("receiver.toml");
     let export_path = dir.join("streamer-mic.voxid-chain.toml");
 
     // Verify exact `voxid chain --help` output from ADR 0170.
-    let help = Command::new(voxid_bin())
+    let help = isolated_voxid(&dir)
         .args(["chain", "--help"])
         .output()
         .unwrap();
@@ -157,9 +156,7 @@ Options:
     save_config(&src_cfg_path, &sender).unwrap();
 
     // 1. Export
-    let exp = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let exp = isolated_voxid(&dir)
         .arg("--config")
         .arg(&src_cfg_path)
         .args([
@@ -205,9 +202,7 @@ Options:
     let before_dst_toml = fs::read_to_string(&dst_cfg_path).unwrap();
 
     // 2. --dry-run without --map succeeds and leaves config untouched.
-    let dry = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let dry = isolated_voxid(&dir)
         .arg("--config")
         .arg(&dst_cfg_path)
         .args([
@@ -232,9 +227,7 @@ Options:
     assert_eq!(fs::read_to_string(&dst_cfg_path).unwrap(), before_dst_toml);
 
     // 3. Invalid stdin (> MAX_CHAIN_BYTES) fails with plain error.
-    let mut child = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let mut child = isolated_voxid(&dir)
         .arg("--config")
         .arg(&dst_cfg_path)
         .args(["chain", "import", "-", "--dry-run"])
@@ -262,9 +255,7 @@ Options:
         "format_version = 1\nauth_token = \"oops\"\n[metadata]\nname = \"Bad\"\n",
     )
     .unwrap();
-    let bad = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let bad = isolated_voxid(&dir)
         .arg("--config")
         .arg(&dst_cfg_path)
         .args(["chain", "import", bad_file.to_str().unwrap(), "--dry-run"])
@@ -277,9 +268,7 @@ Options:
     assert_eq!(fs::read_to_string(&dst_cfg_path).unwrap(), before_dst_toml);
 
     // 5. Missing --map fails non-destructively.
-    let missing_map = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let missing_map = isolated_voxid(&dir)
         .arg("--config")
         .arg(&dst_cfg_path)
         .args([
@@ -295,9 +284,7 @@ Options:
     assert_eq!(fs::read_to_string(&dst_cfg_path).unwrap(), before_dst_toml);
 
     // 6. Import from stdin with --as-config-profile succeeds and preserves machine-local settings.
-    let mut child = Command::new(voxid_bin())
-        .env_remove("VOXID_CONFIG")
-        .env("VOXID_RUNTIME_DIR", &rt)
+    let mut child = isolated_voxid(&dir)
         .arg("--config")
         .arg(&dst_cfg_path)
         .args([

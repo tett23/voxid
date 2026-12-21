@@ -1,5 +1,6 @@
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use voxid::daemon::{
     DaemonRestartStep, DaemonServiceKind, LINUX_DAEMON_UNIT_FILENAME, MACOS_LAUNCH_AGENT_LABEL,
@@ -7,13 +8,14 @@ use voxid::daemon::{
 };
 use voxid::driver::{EXIT_NOPERM, Privilege};
 
+use common::{isolated_voxid, shared_root};
+
 #[test]
 fn adr0174_i6_a3_daemon_restart_refuses_root() {
     assert_eq!(check_daemon_privilege(Privilege::Root), Err(EXIT_NOPERM));
     assert_eq!(check_daemon_privilege(Privilege::User), Ok(()));
 
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
-    let daemon_help = Command::new(voxid_bin)
+    let daemon_help = isolated_voxid(&shared_root())
         .args(["daemon", "--help"])
         .output()
         .expect("run voxid daemon --help");
@@ -25,7 +27,7 @@ fn adr0174_i6_a3_daemon_restart_refuses_root() {
         "expected restart entry in `voxid daemon --help`, got:\n{daemon_help_text}"
     );
 
-    let restart_help = Command::new(voxid_bin)
+    let restart_help = isolated_voxid(&shared_root())
         .args(["daemon", "restart", "--help"])
         .output()
         .expect("run voxid daemon restart --help");

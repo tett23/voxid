@@ -1,9 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +13,8 @@ use voxid::daemon::{
     render_linux_systemd_daemon_unit, render_linux_systemd_daemon_unit_with_log_dir,
     render_macos_launch_agent_plist, render_macos_launch_agent_plist_with_log_dir,
 };
+
+use common::isolated_voxid;
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -27,10 +31,6 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn voxid_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_voxid")
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn adr0182_i3_a2_service_templates_and_bootstrap_log_wiring() {
     let cfg_path = dir.join("config.toml");
     fs::write(&cfg_path, "schema_version = 1\n").unwrap();
     let custom_logs = dir.join("my-logs");
-    let output = Command::new(voxid_bin())
+    let output = isolated_voxid(&dir)
         .env("HOME", &dir)
         .env("XDG_CONFIG_HOME", dir.join("xdg-cfg"))
         .env("VOXID_LOG_DIR", &custom_logs)
@@ -125,7 +125,7 @@ fn adr0182_i3_a2_service_templates_and_bootstrap_log_wiring() {
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let install_out = Command::new(voxid_bin())
+        let install_out = isolated_voxid(&dir)
             .env("HOME", &dir)
             .env("XDG_CONFIG_HOME", dir.join("xdg-cfg"))
             .env("VOXID_LOG_DIR", &custom_logs)
@@ -160,7 +160,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     let boot_log = log_dir.join("daemon-bootstrap.log");
 
     // `voxid daemon --help` lists `logs`.
-    let daemon_help = Command::new(voxid_bin())
+    let daemon_help = isolated_voxid(&dir)
         .args(["daemon", "--help"])
         .output()
         .expect("daemon --help");
@@ -169,7 +169,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     assert!(daemon_help_txt.contains("logs"), "help={daemon_help_txt}");
 
     // `voxid daemon logs --help` hides --tail alias and matches documented flags.
-    let logs_help = Command::new(voxid_bin())
+    let logs_help = isolated_voxid(&dir)
         .args(["daemon", "logs", "--help"])
         .output()
         .expect("daemon logs --help");
@@ -185,7 +185,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     );
 
     // Missing file: body print warns on stderr and exits 0.
-    let missing_out = Command::new(voxid_bin())
+    let missing_out = isolated_voxid(&dir)
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("APPDATA")
@@ -203,7 +203,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     assert!(!missing_out.stderr.is_empty());
 
     // `--path --follow` takes --path precedence, prints resolved path, exits 0 without hanging.
-    let path_out = Command::new(voxid_bin())
+    let path_out = isolated_voxid(&dir)
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("APPDATA")
@@ -226,7 +226,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
 
     // 0-line file.
     fs::write(&main_log, "").unwrap();
-    let zero_out = Command::new(voxid_bin())
+    let zero_out = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -243,7 +243,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
 
     // 1-line file without trailing newline.
     fs::write(&main_log, "single-line").unwrap();
-    let one_out = Command::new(voxid_bin())
+    let one_out = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -261,7 +261,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     // 100-line file with --lines 10, --tail 5, and --lines 0.
     let lines: String = (1..=100).map(|i| format!("line-{i}\n")).collect();
     fs::write(&main_log, &lines).unwrap();
-    let last10 = Command::new(voxid_bin())
+    let last10 = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -279,7 +279,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     assert_eq!(last10_txt.lines().next(), Some("line-91"));
     assert_eq!(last10_txt.lines().last(), Some("line-100"));
 
-    let tail5 = Command::new(voxid_bin())
+    let tail5 = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -294,7 +294,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     assert!(tail5.status.success());
     assert_eq!(String::from_utf8_lossy(&tail5.stdout).lines().count(), 5);
 
-    let n0 = Command::new(voxid_bin())
+    let n0 = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -311,7 +311,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
 
     // --bootstrap reads daemon-bootstrap.log.
     fs::write(&boot_log, "boot-1\nboot-2\n").unwrap();
-    let boot_out = Command::new(voxid_bin())
+    let boot_out = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -331,7 +331,7 @@ fn adr0182_i8_a6_daemon_logs_lines_tail_bootstrap_path_and_missing() {
     // Corrupt config.toml emits warning and falls back to VOXID_LOG_DIR.
     let bad_cfg = dir.join("bad-config.toml");
     fs::write(&bad_cfg, "not valid toml = [").unwrap();
-    let bad_out = Command::new(voxid_bin())
+    let bad_out = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",
@@ -362,7 +362,7 @@ fn adr0182_i8_a6_daemon_logs_follow_appends_and_rotation() {
     let main_log = log_dir.join("daemon.log");
     fs::write(&main_log, "initial-old\n").unwrap();
 
-    let mut child = Command::new(voxid_bin())
+    let mut child = isolated_voxid(&dir)
         .env("VOXID_LOG_DIR", &log_dir)
         .args([
             "--config",

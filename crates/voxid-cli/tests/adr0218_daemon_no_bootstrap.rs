@@ -1,10 +1,13 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use voxid::daemon::DaemonServiceKind;
 use voxid::fs::resolve_default_config_path_for;
+
+use common::isolated_voxid;
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -19,7 +22,6 @@ fn temp_dir(label: &str) -> PathBuf {
 
 #[test]
 fn adr0218_i1_i2_a2_daemon_install_and_start_never_create_missing_config() {
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
     let home = temp_dir("daemon-home");
     let xdg = home.join(".config");
     let appdata = home.join("AppData").join("Roaming");
@@ -28,12 +30,11 @@ fn adr0218_i1_i2_a2_daemon_install_and_start_never_create_missing_config() {
         .join("voxid")
         .join("config.toml");
 
-    let dry = Command::new(voxid_bin)
+    let dry = isolated_voxid(&home)
         .current_dir(&home)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("APPDATA", &appdata)
-        .env_remove("VOXID_CONFIG")
         .args([
             "--config",
             missing_cfg.to_str().unwrap(),
@@ -72,12 +73,11 @@ fn adr0218_i1_i2_a2_daemon_install_and_start_never_create_missing_config() {
     assert!(!missing_cfg.exists());
 
     // Actual install into isolated HOME must not create missing config.toml.
-    let install = Command::new(voxid_bin)
+    let install = isolated_voxid(&home)
         .current_dir(&home)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("APPDATA", &appdata)
-        .env_remove("VOXID_CONFIG")
         .args([
             "--config",
             missing_cfg.to_str().unwrap(),
@@ -98,12 +98,11 @@ fn adr0218_i1_i2_a2_daemon_install_and_start_never_create_missing_config() {
     );
 
     // `daemon start` against missing config must fail non-zero and not create config.toml.
-    let start = Command::new(voxid_bin)
+    let start = isolated_voxid(&home)
         .current_dir(&home)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("APPDATA", &appdata)
-        .env_remove("VOXID_CONFIG")
         .args(["--config", missing_cfg.to_str().unwrap(), "daemon", "start"])
         .output()
         .expect("run daemon start");
@@ -126,7 +125,6 @@ fn adr0218_i1_i2_a2_daemon_install_and_start_never_create_missing_config() {
 
 #[test]
 fn adr0218_i1_i2_a2_voxid_run_rejects_missing_default_and_explicit_config() {
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
     let home = temp_dir("run-missing");
     let xdg = home.join(".config");
     let appdata = home.join("AppData").join("Roaming");
@@ -156,12 +154,11 @@ fn adr0218_i1_i2_a2_voxid_run_rejects_missing_default_and_explicit_config() {
             "--foreground",
         ],
     ] {
-        let out = Command::new(voxid_bin)
+        let out = isolated_voxid(&home)
             .current_dir(&home)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &xdg)
             .env("APPDATA", &appdata)
-            .env_remove("VOXID_CONFIG")
             .args(&args)
             .output()
             .expect("run voxid run");
@@ -182,12 +179,11 @@ fn adr0218_i1_i2_a2_voxid_run_rejects_missing_default_and_explicit_config() {
     let bad_cfg = home.join("invalid.toml");
     let bad_content = "not = [valid toml\n";
     fs::write(&bad_cfg, bad_content).unwrap();
-    let bad_out = Command::new(voxid_bin)
+    let bad_out = isolated_voxid(&home)
         .current_dir(&home)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("APPDATA", &appdata)
-        .env_remove("VOXID_CONFIG")
         .args(["--config", bad_cfg.to_str().unwrap(), "run", "--foreground"])
         .output()
         .expect("run voxid with invalid TOML");

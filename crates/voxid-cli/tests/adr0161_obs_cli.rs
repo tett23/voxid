@@ -2,13 +2,16 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
+
+use common::isolated_voxid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -23,10 +26,6 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn voxid_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_voxid")
-}
-
 #[test]
 fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     let dir = temp_dir("cli");
@@ -38,7 +37,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     save_config(&cfg_path, &cfg).unwrap();
 
     // --password flag must not exist on `voxid obs set`.
-    let reject_pwd_flag = Command::new(voxid_bin())
+    let reject_pwd_flag = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -52,7 +51,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     assert!(!reject_pwd_flag.status.success());
 
     // Reject insecure non-loopback ws:// unless allow_insecure_remote = true.
-    let reject_remote = Command::new(voxid_bin())
+    let reject_remote = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -66,7 +65,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     assert!(!reject_remote.status.success());
 
     // Configure password_env and crossfade_ms cleanly.
-    let set_out = Command::new(voxid_bin())
+    let set_out = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -92,7 +91,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     );
 
     // Bind scene -> snapshot + profile.
-    let bind_out = Command::new(voxid_bin())
+    let bind_out = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -114,7 +113,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     );
 
     // List bindings.
-    let list_out = Command::new(voxid_bin())
+    let list_out = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -131,7 +130,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
 
     // Status output must mask both env secret and inline password.
     let env_secret = "cli-env-secret-999";
-    let status_out = Command::new(voxid_bin())
+    let status_out = isolated_voxid(&dir)
         .env("VOXID_TEST_OBS_CLI_SECRET", env_secret)
         .args(["--config", cfg_path.to_str().unwrap(), "obs", "status"])
         .output()
@@ -145,7 +144,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     assert!(!status_txt.contains("inline-secret-value"));
 
     // Unbind removes the entry.
-    let unbind_out = Command::new(voxid_bin())
+    let unbind_out = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -158,7 +157,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
         .unwrap();
     assert!(unbind_out.status.success());
 
-    let list_after = Command::new(voxid_bin())
+    let list_after = isolated_voxid(&dir)
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -175,7 +174,7 @@ fn adr0161_i2_a4_obs_cli_status_masks_secret_and_manages_bindings() {
     );
 
     // Help output exposes expected subcommands.
-    let help_out = Command::new(voxid_bin())
+    let help_out = isolated_voxid(&dir)
         .args(["obs", "--help"])
         .output()
         .unwrap();

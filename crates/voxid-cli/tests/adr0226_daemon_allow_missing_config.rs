@@ -1,12 +1,16 @@
 //! root ADR 0226 `I8`: `voxid run --allow-missing-config` starts without
 //! `config.toml` and never creates it; without the flag the daemon still fails.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxid::engine::{IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, engine_endpoint};
+
+use common::isolated_voxid;
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -19,19 +23,14 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn isolated(cmd: &mut Command, dir: &Path) {
-    let home = dir.join("home");
-    fs::create_dir_all(&home).unwrap();
-    cmd.env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("LOCALAPPDATA", home.join("AppData").join("Local"))
-        .env("VOXID_LOG_DIR", dir.join("logs"))
-        .env("VOXID_RUNTIME_DIR", dir.join("rt"))
-        .env(
-            "VOXID_TELEMETRY_SHM_NAME",
-            format!("file:{}", dir.join("telemetry.shm").display()),
-        )
-        .env("VOXID_TEST_SHM_FILE", dir.join("audio.shm"));
+fn isolated(dir: &Path) -> Command {
+    let mut cmd = isolated_voxid(dir);
+    cmd.env(
+        "VOXID_TELEMETRY_SHM_NAME",
+        format!("file:{}", dir.join("telemetry.shm").display()),
+    )
+    .env("VOXID_TEST_SHM_FILE", dir.join("audio.shm"));
+    cmd
 }
 
 fn wait_for_hello(rt: &Path, child: &mut Child) -> bool {
@@ -73,11 +72,8 @@ fn adr0226_i8_daemon_starts_without_config_file() {
     let dir = temp_dir("allow-missing");
     let cfg = dir.join("config.toml");
     let rt = dir.join("rt");
-    let voxid_bin = env!("CARGO_BIN_EXE_voxid");
 
-    let mut cmd = Command::new(voxid_bin);
-    isolated(&mut cmd, &dir);
-    let mut child = cmd
+    let mut child = isolated(&dir)
         .args([
             "--config",
             cfg.to_str().unwrap(),
@@ -103,9 +99,7 @@ fn adr0226_i8_daemon_starts_without_config_file() {
     );
 
     // `voxid engine serve` accepts the same flag.
-    let mut cmd = Command::new(voxid_bin);
-    isolated(&mut cmd, &dir);
-    let mut serve = cmd
+    let mut serve = isolated(&dir)
         .args([
             "--config",
             cfg.to_str().unwrap(),
@@ -127,9 +121,7 @@ fn adr0226_i8_daemon_starts_without_config_file() {
     assert!(!cfg.exists());
 
     // Without the flag the daemon still fails (root ADR 0218 section 1).
-    let mut cmd = Command::new(voxid_bin);
-    isolated(&mut cmd, &dir);
-    let out = cmd
+    let out = isolated(&dir)
         .args(["--config", cfg.to_str().unwrap(), "run", "--foreground"])
         .output()
         .expect("run voxid run without flag");

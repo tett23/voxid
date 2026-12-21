@@ -1,12 +1,14 @@
 //! CLI integration tests for ADR 0055 (`voxid help` human and AI JSON output)
 //! (docs/adr/0055-cli-help-human-and-ai-json.md).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::isolated_voxid;
 
 struct TempDir(PathBuf);
 
@@ -35,9 +37,8 @@ impl Drop for TempDir {
 }
 
 fn voxid(work_dir: &Path, runtime_dir: &Path) -> Command {
-    let mut command = Command::new(BIN);
+    let mut command = isolated_voxid(work_dir);
     command.current_dir(work_dir);
-    command.env_remove("VOXID_CONFIG");
     command.env("VOXID_RUNTIME_DIR", runtime_dir);
     command
 }

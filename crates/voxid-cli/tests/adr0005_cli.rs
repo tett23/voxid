@@ -1,6 +1,8 @@
 //! CLI and local IPC integration tests for ADR 0005
 //! (docs/adr/0005-audio-engine-runtime-and-control-plane.md).
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -8,7 +10,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_voxid");
+use common::isolated_voxid;
 
 struct TempDir(PathBuf);
 
@@ -37,8 +39,7 @@ impl Drop for TempDir {
 }
 
 fn voxid(runtime_dir: &Path) -> Command {
-    let mut command = Command::new(BIN);
-    command.env_remove("VOXID_CONFIG");
+    let mut command = isolated_voxid(runtime_dir);
     command.env("VOXID_RUNTIME_DIR", runtime_dir);
     command
 }
