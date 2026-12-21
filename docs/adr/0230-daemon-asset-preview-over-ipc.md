@@ -1,6 +1,6 @@
 # ADR 0230: Assets の試聴を常駐デーモンに IPC で頼む
 
-Status: proposed {"depends":["docs/adr/0063-foley-waveform-editor-trim-and-eq.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0205-waveform-excludes-removed-graph-nodes-and-nonpersistent-preview.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: accepted-pending {"depends":["docs/adr/0063-foley-waveform-editor-trim-and-eq.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0205-waveform-excludes-removed-graph-nodes-and-nonpersistent-preview.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
