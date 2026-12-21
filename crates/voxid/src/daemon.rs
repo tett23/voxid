@@ -109,6 +109,20 @@ pub fn macos_launch_agent_path(home: Option<&str>) -> Option<PathBuf> {
     )
 }
 
+/// Whether `service_path` is the `LaunchAgent` plist of the login user's own home (root ADR 0224 I5).
+///
+/// Both parent directories are canonicalized before the comparison; a side that cannot be
+/// canonicalized is compared as given. `login_home = None` never matches.
+#[must_use]
+pub fn launch_agent_is_login_owned(service_path: &Path, login_home: Option<&Path>) -> bool {
+    let Some((home, dir)) = login_home.zip(service_path.parent()) else {
+        return false;
+    };
+    let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    service_path.file_name() == Some(MACOS_LAUNCH_AGENT_FILENAME.as_ref())
+        && resolve(dir) == resolve(&home.join("Library").join("LaunchAgents"))
+}
+
 /// Renders the macOS user `LaunchAgent` plist (`KeepAlive.PathState` only; no `RunAtLoad` / `SuccessfulExit`, root ADR 0218).
 #[must_use]
 pub fn render_macos_launch_agent_plist(
@@ -586,4 +600,56 @@ pub fn format_daemon_status_text(report: &DaemonStatusReport) -> String {
         out.push_str(&format!("warning: {warn}\n"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0224_i5_launch_agent_ownership_by_login_home() {
+        let owned = Path::new("/Users/u/Library/LaunchAgents/com.voxid.engine.plist");
+        let home = Path::new("/Users/u");
+        for (service_path, login_home, expected) in [
+            (owned, None, false),
+            (owned, Some(home), true),
+            (
+                Path::new("/tmp/h/Library/LaunchAgents/com.voxid.engine.plist"),
+                Some(home),
+                false,
+            ),
+            (
+                Path::new("/Users/u/Library/LaunchAgents/other.plist"),
+                Some(home),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                launch_agent_is_login_owned(service_path, login_home),
+                expected,
+                "service_path={} login_home={login_home:?}",
+                service_path.display()
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("voxid-adr0224-i5-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let real = dir.join("real");
+            std::fs::create_dir_all(real.join("Library").join("LaunchAgents")).unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let via_link = macos_launch_agent_path(link.to_str()).unwrap();
+            assert!(launch_agent_is_login_owned(&via_link, Some(&real)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "fs"))]
+    #[test]
+    fn adr0224_i5_login_home_dir_reads_the_password_database() {
+        let home = crate::engine::login_home_dir().expect("pw_dir");
+        assert!(home.is_dir(), "pw_dir={}", home.display());
+    }
 }

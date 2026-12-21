@@ -188,6 +188,9 @@ pub fn run_daemon_command(
         None
     };
 
+    let service_log = service_command_log();
+    let mode = ServiceCommandMode::new(service_log.as_deref());
+
     match command {
         DaemonCommand::Install { dry_run, no_start } => {
             if let Some(warn) = &legacy_warning {
@@ -225,13 +228,20 @@ pub fn run_daemon_command(
                 eprintln!("error: failed to write {}: {err}", service_path.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            register_service(
-                kind,
-                &service_path,
-                &exe,
-                &abs_cfg,
-                !no_start && abs_cfg.exists(),
-            );
+            if service_manager_applies(kind, &service_path) {
+                if let Err(code) = register_service(
+                    mode,
+                    kind,
+                    &service_path,
+                    &exe,
+                    &abs_cfg,
+                    !no_start && abs_cfg.exists(),
+                ) {
+                    return code;
+                }
+            } else {
+                warn_foreign_launch_agent(&service_path);
+            }
             println!("installed {}", service_path.display());
             ExitCode::SUCCESS
         }
@@ -240,7 +250,13 @@ pub fn run_daemon_command(
                 println!("remove {}", service_path.display());
                 return ExitCode::SUCCESS;
             }
-            unregister_service(kind, &service_path);
+            if service_manager_applies(kind, &service_path) {
+                if let Err(code) = unregister_service(mode, kind, &service_path) {
+                    return code;
+                }
+            } else {
+                warn_foreign_launch_agent(&service_path);
+            }
             if service_path.exists()
                 && let Err(err) = std::fs::remove_file(&service_path)
             {
@@ -255,9 +271,15 @@ pub fn run_daemon_command(
                 eprintln!("error: config file {} does not exist", abs_cfg.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            if service_path.exists() && start_installed_service(kind, &service_path) {
-                println!("started {}", service_path.display());
-                return ExitCode::SUCCESS;
+            if service_path.exists() && service_manager_applies(kind, &service_path) {
+                match start_installed_service(mode, kind, &service_path) {
+                    Ok(true) => {
+                        println!("started {}", service_path.display());
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(false) => {}
+                    Err(code) => return code,
+                }
             }
             match spawn_detached_daemon(
                 &exe,
@@ -289,8 +311,10 @@ pub fn run_daemon_command(
                     stopped = true;
                 }
             }
-            if service_path.exists() {
-                let _ = stop_installed_service(kind, &service_path);
+            if service_path.exists() && service_manager_applies(kind, &service_path) {
+                if let Err(code) = stop_installed_service(mode, kind, &service_path) {
+                    return code;
+                }
                 stopped = true;
             }
             if stopped {
@@ -301,9 +325,11 @@ pub fn run_daemon_command(
             ExitCode::SUCCESS
         }
         DaemonCommand::Restart => {
-            let steps =
-                plan_daemon_restart(kind, service_path.exists(), &service_path, &exe, &abs_cfg);
+            let service_installed =
+                service_path.exists() && service_manager_applies(kind, &service_path);
+            let steps = plan_daemon_restart(kind, service_installed, &service_path, &exe, &abs_cfg);
             execute_restart_plan(
+                mode,
                 &steps,
                 kind,
                 runtime_dir.as_deref(),
@@ -331,6 +357,7 @@ pub fn run_daemon_command(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn execute_restart_plan(
+    mode: ServiceCommandMode<'_>,
     steps: &[DaemonRestartStep],
     kind: DaemonServiceKind,
     runtime_dir: Option<&Path>,
@@ -393,18 +420,20 @@ fn execute_restart_plan(
             } => {
                 let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
                     && args.first().map(String::as_str) == Some("/End");
-                let primary_ok = matches!(
-                    std::process::Command::new(program).args(args).status(),
-                    Ok(s) if s.success()
-                );
+                let primary_ok = match service_command_ok(mode, program, args) {
+                    Ok(ok) => ok,
+                    Err(code) => return code,
+                };
                 if !primary_ok && !is_windows_end {
-                    let fallback_ok =
-                        fallback_command.as_ref().is_some_and(|(fb_prog, fb_args)| {
-                            matches!(
-                                std::process::Command::new(fb_prog).args(fb_args).status(),
-                                Ok(s) if s.success()
-                            )
-                        });
+                    let fallback_ok = match fallback_command {
+                        Some((fb_prog, fb_args)) => {
+                            match service_command_ok(mode, fb_prog, fb_args) {
+                                Ok(ok) => ok,
+                                Err(code) => return code,
+                            }
+                        }
+                        None => false,
+                    };
                     if !fallback_ok {
                         eprintln!(
                             "error: failed to restart daemon via `{program} {}`",
@@ -544,190 +573,261 @@ fn collect_daemon_status(
     }
 }
 
+/// How service manager commands (`launchctl`, `systemctl`, `schtasks`, `reg`) are handled
+/// (root ADR 0224).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ServiceCommandMode<'a> {
+    /// Spawn the command.
+    Execute,
+    /// Append the argv to this file and report success without spawning anything.
+    Record(&'a Path),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> ServiceCommandMode<'a> {
+    pub(crate) fn new(log: Option<&'a Path>) -> Self {
+        log.map_or(Self::Execute, Self::Record)
+    }
+}
+
+/// Reads `VOXID_SERVICE_COMMAND_LOG`; an empty value counts as unset (root ADR 0224).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn service_command_log() -> Option<std::path::PathBuf> {
+    std::env::var_os("VOXID_SERVICE_COMMAND_LOG")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// The single entry point for service manager commands (root ADR 0224 I1, I2).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_service_command(
+    mode: ServiceCommandMode<'_>,
+    program: &str,
+    args: &[String],
+) -> std::io::Result<std::process::ExitStatus> {
+    match mode {
+        ServiceCommandMode::Execute => std::process::Command::new(program).args(args).status(),
+        ServiceCommandMode::Record(path) => {
+            use std::io::Write;
+
+            let line = std::iter::once(program)
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?
+                .write_all(format!("{line}\n").as_bytes())?;
+            Ok(std::process::ExitStatus::default())
+        }
+    }
+}
+
+/// Runs a service manager command and returns whether it succeeded.
+///
+/// A command that cannot be spawned counts as failed, while a command that cannot be
+/// recorded ends `voxid` with `EXIT_IOERR` (root ADR 0224 I2).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn service_command_ok<S: AsRef<str>>(
+    mode: ServiceCommandMode<'_>,
+    program: &str,
+    args: &[S],
+) -> Result<bool, ExitCode> {
+    let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+    match (run_service_command(mode, program, &args), mode) {
+        (Ok(status), _) => Ok(status.success()),
+        (Err(_), ServiceCommandMode::Execute) => Ok(false),
+        (Err(err), ServiceCommandMode::Record(path)) => {
+            eprintln!(
+                "error: failed to record service command to {}: {err}",
+                path.display()
+            );
+            Err(ExitCode::from(EXIT_IOERR))
+        }
+    }
+}
+
+/// Whether the OS service manager may be used for the definition at `service_path`.
+///
+/// `launchctl bootout` and `kickstart` address the service by its label, so a `LaunchAgent`
+/// outside the login user's home would stop the real one (root ADR 0224 I5).
+#[cfg(not(target_arch = "wasm32"))]
+fn service_manager_applies(kind: DaemonServiceKind, service_path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        kind != DaemonServiceKind::MacOsLaunchAgent
+            || voxid::daemon::launch_agent_is_login_owned(
+                service_path,
+                voxid::engine::login_home_dir().as_deref(),
+            )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (kind, service_path);
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn warn_foreign_launch_agent(service_path: &Path) {
+    #[cfg(target_os = "macos")]
+    let login_dir = voxid::engine::login_home_dir().map_or_else(
+        || "unknown".to_string(),
+        |home| {
+            home.join("Library")
+                .join("LaunchAgents")
+                .display()
+                .to_string()
+        },
+    );
+    #[cfg(not(target_os = "macos"))]
+    let login_dir = "unknown";
+    eprintln!(
+        "warning: {} is outside the login user's LaunchAgents ({login_dir}); skipping launchctl",
+        service_path.display()
+    );
+}
+
+/// `gui/<uid>`, the launchd domain of the login session.
+#[cfg(target_os = "macos")]
+fn launchd_domain() -> String {
+    format!("gui/{}", voxid::engine::current_euid())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn register_service(
+    mode: ServiceCommandMode<'_>,
     kind: DaemonServiceKind,
     service_path: &Path,
     voxid_bin: &Path,
     config_path: &Path,
     start_now: bool,
-) {
+) -> Result<(), ExitCode> {
     match kind {
         DaemonServiceKind::MacOsLaunchAgent => {
             #[cfg(target_os = "macos")]
             {
-                let uid = voxid::engine::current_euid();
-                let domain = format!("gui/{uid}");
-                let _ = std::process::Command::new("launchctl")
-                    .args(["bootout", &domain, &service_path.display().to_string()])
-                    .status();
+                let domain = launchd_domain();
+                let path = service_path.display().to_string();
+                service_command_ok(mode, "launchctl", &["bootout", &domain, &path])?;
                 if start_now {
-                    let _ = std::process::Command::new("launchctl")
-                        .args(["bootstrap", &domain, &service_path.display().to_string()])
-                        .status();
+                    service_command_ok(mode, "launchctl", &["bootstrap", &domain, &path])?;
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (service_path, voxid_bin, config_path, start_now);
         }
         DaemonServiceKind::LinuxSystemdUser => {
-            let _ = std::process::Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .status();
-            let args = if start_now {
-                vec![
-                    "--user",
-                    "enable",
-                    "--now",
-                    voxid::daemon::LINUX_DAEMON_UNIT_FILENAME,
-                ]
+            service_command_ok(mode, "systemctl", &["--user", "daemon-reload"])?;
+            let unit = voxid::daemon::LINUX_DAEMON_UNIT_FILENAME;
+            let args: &[&str] = if start_now {
+                &["--user", "enable", "--now", unit]
             } else {
-                vec![
-                    "--user",
-                    "enable",
-                    voxid::daemon::LINUX_DAEMON_UNIT_FILENAME,
-                ]
+                &["--user", "enable", unit]
             };
-            let _ = std::process::Command::new("systemctl").args(args).status();
+            service_command_ok(mode, "systemctl", args)?;
         }
         DaemonServiceKind::WindowsUserTask => {
-            let schtasks = std::process::Command::new("schtasks")
-                .args(voxid::daemon::windows_schtasks_create_args(service_path))
-                .status();
-            if !matches!(schtasks, Ok(s) if s.success()) {
-                let _ = std::process::Command::new("reg")
-                    .args(voxid::daemon::windows_hkcu_run_fallback_args(
-                        voxid_bin,
-                        config_path,
-                    ))
-                    .status();
+            let create_args = voxid::daemon::windows_schtasks_create_args(service_path);
+            if !service_command_ok(mode, "schtasks", &create_args)? {
+                let run_args =
+                    voxid::daemon::windows_hkcu_run_fallback_args(voxid_bin, config_path);
+                service_command_ok(mode, "reg", &run_args)?;
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn unregister_service(kind: DaemonServiceKind, service_path: &Path) {
+fn unregister_service(
+    mode: ServiceCommandMode<'_>,
+    kind: DaemonServiceKind,
+    service_path: &Path,
+) -> Result<(), ExitCode> {
     match kind {
         DaemonServiceKind::MacOsLaunchAgent => {
-            #[cfg(target_os = "macos")]
-            {
-                let uid = voxid::engine::current_euid();
-                let domain = format!("gui/{uid}");
-                let _ = std::process::Command::new("launchctl")
-                    .args(["bootout", &domain, &service_path.display().to_string()])
-                    .status();
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = service_path;
+            stop_installed_service(mode, kind, service_path)?;
         }
         DaemonServiceKind::LinuxSystemdUser => {
-            let _ = std::process::Command::new("systemctl")
-                .args([
-                    "--user",
-                    "disable",
-                    "--now",
-                    voxid::daemon::LINUX_DAEMON_UNIT_FILENAME,
-                ])
-                .status();
-            let _ = std::process::Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .status();
+            let unit = voxid::daemon::LINUX_DAEMON_UNIT_FILENAME;
+            service_command_ok(mode, "systemctl", &["--user", "disable", "--now", unit])?;
+            service_command_ok(mode, "systemctl", &["--user", "daemon-reload"])?;
         }
         DaemonServiceKind::WindowsUserTask => {
-            let _ = std::process::Command::new("schtasks")
-                .args(["/Delete", "/TN", voxid::daemon::WINDOWS_TASK_NAME, "/F"])
-                .status();
+            let task = voxid::daemon::WINDOWS_TASK_NAME;
+            service_command_ok(mode, "schtasks", &["/Delete", "/TN", task, "/F"])?;
         }
     }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn start_installed_service(kind: DaemonServiceKind, service_path: &Path) -> bool {
+fn start_installed_service(
+    mode: ServiceCommandMode<'_>,
+    kind: DaemonServiceKind,
+    service_path: &Path,
+) -> Result<bool, ExitCode> {
     match kind {
         DaemonServiceKind::MacOsLaunchAgent => {
             #[cfg(target_os = "macos")]
             {
-                let uid = voxid::engine::current_euid();
-                let domain = format!("gui/{uid}");
+                let domain = launchd_domain();
                 let target = format!("{domain}/{}", voxid::daemon::MACOS_LAUNCH_AGENT_LABEL);
-                let status = std::process::Command::new("launchctl")
-                    .args(["kickstart", "-k", &target])
-                    .status();
-                if matches!(status, Ok(s) if s.success()) {
-                    return true;
+                if service_command_ok(mode, "launchctl", &["kickstart", "-k", &target])? {
+                    return Ok(true);
                 }
-                let boot = std::process::Command::new("launchctl")
-                    .args(["bootstrap", &domain, &service_path.display().to_string()])
-                    .status();
-                matches!(boot, Ok(s) if s.success())
+                let path = service_path.display().to_string();
+                service_command_ok(mode, "launchctl", &["bootstrap", &domain, &path])
             }
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = service_path;
-                false
+                Ok(false)
             }
         }
-        DaemonServiceKind::LinuxSystemdUser => {
-            let _ = service_path;
-            matches!(
-                std::process::Command::new("systemctl")
-                    .args(["--user", "start", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME])
-                    .status(),
-                Ok(s) if s.success()
-            )
-        }
-        DaemonServiceKind::WindowsUserTask => {
-            let _ = service_path;
-            matches!(
-                std::process::Command::new("schtasks")
-                    .args(["/Run", "/TN", voxid::daemon::WINDOWS_TASK_NAME])
-                    .status(),
-                Ok(s) if s.success()
-            )
-        }
+        DaemonServiceKind::LinuxSystemdUser => service_command_ok(
+            mode,
+            "systemctl",
+            &["--user", "start", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME],
+        ),
+        DaemonServiceKind::WindowsUserTask => service_command_ok(
+            mode,
+            "schtasks",
+            &["/Run", "/TN", voxid::daemon::WINDOWS_TASK_NAME],
+        ),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn stop_installed_service(kind: DaemonServiceKind, service_path: &Path) -> bool {
+fn stop_installed_service(
+    mode: ServiceCommandMode<'_>,
+    kind: DaemonServiceKind,
+    service_path: &Path,
+) -> Result<bool, ExitCode> {
     match kind {
         DaemonServiceKind::MacOsLaunchAgent => {
             #[cfg(target_os = "macos")]
             {
-                let uid = voxid::engine::current_euid();
-                let domain = format!("gui/{uid}");
-                matches!(
-                    std::process::Command::new("launchctl")
-                        .args(["bootout", &domain, &service_path.display().to_string()])
-                        .status(),
-                    Ok(s) if s.success()
-                )
+                let path = service_path.display().to_string();
+                service_command_ok(mode, "launchctl", &["bootout", &launchd_domain(), &path])
             }
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = service_path;
-                false
+                Ok(false)
             }
         }
-        DaemonServiceKind::LinuxSystemdUser => {
-            let _ = service_path;
-            matches!(
-                std::process::Command::new("systemctl")
-                    .args(["--user", "stop", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME])
-                    .status(),
-                Ok(s) if s.success()
-            )
-        }
-        DaemonServiceKind::WindowsUserTask => {
-            let _ = service_path;
-            matches!(
-                std::process::Command::new("schtasks")
-                    .args(["/End", "/TN", voxid::daemon::WINDOWS_TASK_NAME])
-                    .status(),
-                Ok(s) if s.success()
-            )
-        }
+        DaemonServiceKind::LinuxSystemdUser => service_command_ok(
+            mode,
+            "systemctl",
+            &["--user", "stop", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME],
+        ),
+        DaemonServiceKind::WindowsUserTask => service_command_ok(
+            mode,
+            "schtasks",
+            &["/End", "/TN", voxid::daemon::WINDOWS_TASK_NAME],
+        ),
     }
 }
 
@@ -1110,6 +1210,50 @@ mod tests {
         let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
         assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
         assert!(!dir.exists(), "root restart must not create any files");
+    }
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    #[test]
+    fn adr0224_i1_record_mode_appends_argv_without_spawning() {
+        const MISSING: &str = "voxid-adr0224-no-such-program";
+        let dir = std::env::temp_dir().join(format!("voxid-adr0224-i1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("service-commands.log");
+        let mode = ServiceCommandMode::new(Some(&log));
+
+        for args in [argv(&["--user", "daemon-reload"]), argv(&["second"])] {
+            let status = run_service_command(mode, MISSING, &args).expect("record");
+            assert!(status.success());
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("{MISSING} --user daemon-reload\n{MISSING} second\n")
+        );
+        assert!(matches!(
+            ServiceCommandMode::new(None),
+            ServiceCommandMode::Execute
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0224_i2_record_mode_fails_closed_when_log_unwritable() {
+        let log = std::env::temp_dir()
+            .join(format!("voxid-adr0224-i2-missing-{}", std::process::id()))
+            .join("service-commands.log");
+        let mode = ServiceCommandMode::Record(&log);
+
+        assert!(run_service_command(mode, "voxid-adr0224-no-such-program", &[]).is_err());
+        assert_eq!(
+            service_command_ok(mode, "voxid-adr0224-no-such-program", &argv(&["x"])),
+            Err(ExitCode::from(EXIT_IOERR))
+        );
+        assert!(!log.exists());
     }
 
     #[cfg(unix)]
