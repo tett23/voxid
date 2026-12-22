@@ -60,6 +60,9 @@ fn deck_config(dir: &Path) -> VoxidConfig {
     let wav = dir.join("tone.wav");
     write_test_wav(&wav, 48_000);
     let wav = wav.to_string_lossy().to_string();
+    // Long enough to keep sounding for a whole test, even on a loaded machine.
+    let se_wav = dir.join("long.wav");
+    write_test_wav(&se_wav, 60 * 48_000);
     let mut cfg = VoxidConfig {
         inputs: vec![InputDevice::new("mic", "Mic")],
         outputs: vec![OutputDevice::new("main", "Main")],
@@ -79,7 +82,7 @@ fn deck_config(dir: &Path) -> VoxidConfig {
         id: "se-1".to_string(),
         label: "Chime".to_string(),
         queue_id: "q-main".to_string(),
-        asset_path: wav,
+        asset_path: se_wav.to_string_lossy().to_string(),
         shortcut: Some("f1".to_string()),
     }];
     cfg
