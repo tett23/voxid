@@ -1,6 +1,6 @@
 # ADR 0239: ノードエディタの配置を文字サイズに合わせて広げ、カードの重なりをなくす
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0235-unify-control-height-and-group-port-row.md"]}
 
 ## 文脈
 

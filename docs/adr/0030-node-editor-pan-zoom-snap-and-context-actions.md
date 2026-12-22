@@ -1,6 +1,6 @@
 # ADR 0030: ノードエディタのパン・ズーム・スナップおよびコンテキスト操作
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 1. (ドラッグでの移動量とカーソル中心の拡大の式の graph_zoom)、不変条件 I3 の (cursor - origin) / zoom - pan","by":["docs/adr/0239-scale-node-positions-with-text-size.md"],"kind":"replace"}]
 
 ## 文脈
 
