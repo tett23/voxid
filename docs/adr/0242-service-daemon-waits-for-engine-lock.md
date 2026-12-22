@@ -1,6 +1,6 @@
 # ADR 0242: OS のサービスが起動したデーモンは、ロックが空くまで待つ
 
-Status: proposed {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0224-test-isolation-from-resident-daemon.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0224-test-isolation-from-resident-daemon.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
