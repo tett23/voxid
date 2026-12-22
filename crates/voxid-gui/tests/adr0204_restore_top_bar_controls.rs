@@ -440,7 +440,7 @@ async fn adr0204_i3_a3_top_bar_density_budget_11_normal_and_14_with_bonus(
     );
     assert_eq!(
         region_density_budget(UiRegionId::CenterToolbar).max_always_visible_controls,
-        4
+        5
     );
     assert_eq!(
         region_density_budget(UiRegionId::WaveformToolbar).max_always_visible_controls,

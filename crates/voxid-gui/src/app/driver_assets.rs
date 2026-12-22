@@ -1398,8 +1398,7 @@ impl VoxidApp {
                 if close_picker {
                     self.close_picker();
                 } else {
-                    self.se_panel_collapsed = false;
-                    self.persist_ui_layout();
+                    self.reveal_se_deck();
                 }
                 let _ = self.refresh_se_queue_statuses();
             }
@@ -2039,6 +2038,9 @@ impl VoxidApp {
                 if prev != self.desired_config {
                     self.push_config_undo(prev);
                 }
+                if self.set_bottom_deck_visible(true) {
+                    self.persist_ui_layout();
+                }
                 self.last_error = None;
                 Some(id)
             }
@@ -2069,8 +2071,7 @@ impl VoxidApp {
         match bridge.add_se_button_from_asset(entry, preferred_queue_id) {
             Ok(_) => {
                 self.sync_desired_from_bridge();
-                self.se_panel_collapsed = false;
-                self.persist_ui_layout();
+                self.reveal_se_deck();
                 if prev != self.desired_config {
                     self.push_config_undo(prev);
                 }
@@ -2193,8 +2194,7 @@ impl VoxidApp {
                         ) {
                             Ok(_) => {
                                 self.sync_desired_from_bridge();
-                                self.se_panel_collapsed = false;
-                                self.persist_ui_layout();
+                                self.reveal_se_deck();
                                 if prev != self.desired_config {
                                     self.push_config_undo(prev);
                                 }

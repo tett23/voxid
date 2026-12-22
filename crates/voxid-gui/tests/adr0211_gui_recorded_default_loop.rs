@@ -173,7 +173,7 @@ fn adr0211_i3_i5_a3_existing_se_pad_and_recorded_se_add_stay_one_shot(
             let expected_limits = [
                 (UiRegionId::TopBar, 11, 3, 0),
                 (UiRegionId::SidebarHeader, 4, 0, 0),
-                (UiRegionId::CenterToolbar, 4, 0, 0),
+                (UiRegionId::CenterToolbar, 5, 0, 0),
                 (UiRegionId::WaveformToolbar, 8, 0, 0),
                 (UiRegionId::NodeEditorToolbar, 8, 0, 3),
                 (UiRegionId::BgmDeckHeader, 5, 0, 0),

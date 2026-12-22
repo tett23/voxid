@@ -3,6 +3,7 @@
 use voxid::telemetry::RECORDING_CHANNEL_ID;
 
 use crate::app::*;
+use crate::ui::{BadgeTone, status_badge};
 
 /// Formats the waveform card header `dBTP | LUFS` readout with fixed 6-char width fields (ADR 0143).
 pub(crate) fn format_meter_readout(true_peak: f32, lufs: f32) -> String {
@@ -1056,11 +1057,18 @@ impl VoxidApp {
         let mode = self.state.center_pane_mode;
         let (wf_active, ne_active, eq_active, split_active) = self.center_toolbar_active_states();
 
+        // While the deck is closed, the toolbar names what is still sounding (root ADR 0232).
+        let deck_playing_label = (!narrow && !self.show_bottom_deck)
+            .then(|| self.deck_playing_summary().label())
+            .flatten();
+
         let center_toolbar = div()
             .id("center-toolbar")
             .debug_selector(|| "center-toolbar".to_string())
             .w_full()
             .min_h(px(40.0))
+            // Wrapped rows must not be cut when the pane is short (root ADR 0232).
+            .flex_shrink_0()
             .px_3()
             .py_1()
             .border_b_1()
@@ -1125,6 +1133,20 @@ impl VoxidApp {
                                 cx.notify();
                             })),
                     )
+                    // The narrow layout reaches the deck through its own tab.
+                    .when(!narrow, |row| {
+                        row.child(
+                            pill_button("toggle-bottom-deck", "BGM / SE", self.show_bottom_deck)
+                                .aria_toggled(gpui::Toggled::from(self.show_bottom_deck))
+                                .flex_shrink_0()
+                                .debug_selector(|| "toggle-bottom-deck".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_bottom_deck_visible(!this.show_bottom_deck);
+                                    this.persist_ui_layout();
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         pill_button("mode-split", "Split", split_active)
                             .flex_shrink_0()
@@ -1138,7 +1160,10 @@ impl VoxidApp {
                                 }
                             })),
                     ),
-            );
+            )
+            .children(deck_playing_label.map(|label| {
+                status_badge("deck-playing-status", label, BadgeTone::Success).max_w_full()
+            }));
 
         let (tracks, waveform_toolbar) = if mode.is_waveform_visible() {
             let scope = self.state.waveform_scope;

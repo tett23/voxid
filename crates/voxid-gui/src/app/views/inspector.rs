@@ -1718,6 +1718,7 @@ impl VoxidApp {
             right_pane_collapsed: self.state.right_pane_collapsed,
             sidebar_tab: self.sidebar_tab,
             show_eq_panel: self.show_eq_panel,
+            show_bottom_deck: self.show_bottom_deck,
             se_panel_collapsed: self.se_panel_collapsed,
             se_selected_queue_id: self.se_selected_queue_id.clone(),
             waveform_scope: self.state.waveform_scope,

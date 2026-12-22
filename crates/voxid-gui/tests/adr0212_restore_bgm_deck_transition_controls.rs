@@ -303,7 +303,7 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
     let expected_other_regions = [
         (UiRegionId::TopBar, 11, 3, 0, "settings-toggle"),
         (UiRegionId::SidebarHeader, 4, 0, 0, "sidebar-add-menu"),
-        (UiRegionId::CenterToolbar, 4, 0, 0, "center-toolbar"),
+        (UiRegionId::CenterToolbar, 5, 0, 0, "center-toolbar"),
         (UiRegionId::WaveformToolbar, 8, 0, 0, "waveform-view-menu"),
         (
             UiRegionId::NodeEditorToolbar,
