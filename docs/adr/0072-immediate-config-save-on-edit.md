@@ -1,6 +1,6 @@
 # ADR 0072: 全編集操作の 5 秒デバウンス保存統合と終了時確実フラッシュ
 
-Status: superseded [{"part":"グループ名確定・グループ枠ドラッグ確定時の即時保存 (save_config_now)","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"}]
+Status: superseded [{"part":"グループ名確定・グループ枠ドラッグ確定時の即時保存 (save_config_now)","by":["docs/adr/0158-declarative-state-reconciler-architecture.md"],"kind":"supplement"},{"part":"実装すること / 1. と 4.（書く前にファイルを確かめること）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"}]
 
 ## 文脈
 

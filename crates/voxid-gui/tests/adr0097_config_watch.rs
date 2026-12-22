@@ -368,6 +368,8 @@ to = { node_id = "out-main", port = "in" }
 enabled = true
 "#
         );
+        // The GUI takes over what the daemon read from the file (root ADR 0241).
+        fs::write(&cfg_path, &legacy_toml).unwrap();
         let outcome = this.apply_external_config_str_for_test(&legacy_toml);
         assert!(
             matches!(outcome, ConfigReloadOutcome::Applied { .. }),

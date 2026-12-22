@@ -307,7 +307,10 @@ fn root_adr0237_i6_config_reload_keeps_recording_history(cx: &mut TestAppContext
         this.state.set_frozen(true);
         let before = this.state.histories[&RECORDING_CHANNEL_ID].buckets.clone();
         let reloaded = config_with_inputs(&dir, 3);
-        let _ = this.apply_external_config_str_for_test(&reloaded.to_toml_string().unwrap());
+        let reloaded = reloaded.to_toml_string().unwrap();
+        // The GUI takes over what the daemon read from the file (root ADR 0241).
+        fs::write(dir.join("config.toml"), &reloaded).unwrap();
+        let _ = this.apply_external_config_str_for_test(&reloaded);
         assert_eq!(this.state.channels.len(), 3, "the reload must be applied");
         let _ = this.tick_waveform();
         assert!(this.state.histories[&RECORDING_CHANNEL_ID].buckets == before);

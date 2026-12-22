@@ -1,6 +1,6 @@
 # ADR 0005: オーディオエンジンランタイムと制御プレーンの設計
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 4.（未保存の変更を残す読み直し）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"}]
 
 ## 文脈
 

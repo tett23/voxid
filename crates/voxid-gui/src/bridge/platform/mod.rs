@@ -88,12 +88,17 @@ impl BridgeCore {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.pending_save {
-                voxid::fs::save_config(&self.config_path, &self.config)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-                if let Ok(toml_str) = self.config.to_toml_string() {
-                    self.last_written_toml = Some(toml_str);
-                }
-                self.config_save_count = self.config_save_count.saturating_add(1);
+                let plan = crate::bridge::plan_save(
+                    &self.config_path,
+                    &self.config,
+                    self.last_written_toml.as_deref(),
+                )?;
+                crate::bridge::write_save_plan(
+                    &self.config_path,
+                    plan,
+                    &mut self.last_written_toml,
+                    &mut self.config_save_count,
+                )?;
                 self.pending_save = false;
             }
         }

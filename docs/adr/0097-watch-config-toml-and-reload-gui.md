@@ -1,6 +1,6 @@
 # ADR 0097: OS ネイティブ監視による `config.toml` の外部変更検知と GUI への非ブロッキング反映
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 5. の第 1 段落（保存待ちの取り消しと、書き戻しをしないこと）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"replace"},{"part":"実装すること / 3.（last_written_toml に記録する文面）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"}]
 
 ## 文脈
 

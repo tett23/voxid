@@ -42,6 +42,7 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `voxid` の依存グラフには GPUI と `clap` が含まれない。
 
 `voxid::config` モジュールは、設定ファイルの型とその検証を提供する。
+`voxid::config_merge` モジュールは、入出力を持たない関数 `merge_unsaved` を提供する。この関数は、基準の設定から変わった項目を、外のプログラムが変えた設定に重ねる（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
 `voxid::edit` モジュールは、デバイスの追加、削除、有効化、無効化、ゲインの変更、およびスナップショットの適用を、新しい設定を返す純粋な関数として提供する。
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
@@ -340,11 +341,38 @@ Windows の CLI はデーモンの状態を問い合わせないので、この�
 `voxid-gui` は、GPUI を用いた 3 ペイン構成のデスクトップアプリケーション骨格、縦並び 2D 波形ビュー、および `GuiEngineBridge` によるエンジン統合を実装する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
 起動時は `--config`（または `-c`）、環境変数 `VOXID_CONFIG`、カレントディレクトリの `config.toml`、OS 標準ユーザー設定ディレクトリの順に設定を解決して読み込み、どの OS でもエンジンの端点が応答すれば `RuntimeMode::AttachedClient` で接続し、未応答で `engine.lock` が他のプロセスに握られていなければ `voxid run --foreground` をデタッチした子プロセス（Unix は `setsid`、Windows は `DETACHED_PROCESS | CREATE_NO_WINDOW`）として起動して既定 5 秒まで `Hello` を再試行する。`config.toml` が存在しない場合はファイルを自動作成せず、子プロセスへ `--allow-missing-config` を渡してメモリ上の既定設定でデーモンを起動させ（GUI 側も自動 `SetWindowBounds` 更新だけでは書き出さず、明示保存時に初めて親ディレクトリ作成と永続化を行う）、接続も自動起動もできなければ GUI はエンジンを内蔵せず `bridge == None` で起動する（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。`bridge == None` で起動した場合も `RetryAudioIo` およびトレイまたは診断モーダルの `Restart Daemon` から共通の `start_bridge_reinit` でバックグラウンド非同期再初期化を行い、`engine.lock` が既に他プロセスに保持されている間は重複 `spawn_daemon` を抑止する（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)、[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
 トレイの `Restart GUI` で起動された GUI は、引数の解析と設定の読み込みより前に、環境変数 `VOXID_GUI_RESTART_WAIT_PID` が `1` から `2147483647` までの十進の整数であれば、その PID の古い GUI が終わるまで待つ（Unix は `libc::kill(pid, 0)` が `ESRCH` を返すまで 50 ms ごと、Windows は `OpenProcess` と `WaitForSingleObject`。上限 10 秒で、超えたときは標準エラーに警告を書いて起動を続ける）。この環境変数は再起動のための内部のもので、ヘルプには載せない（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
-単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 5 秒デバウンスで `config.toml` へアトミック保存し（ウィンドウクローズおよびアプリ終了時は即座にフラッシュし）、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う（[ADR 0072](adr/0072-immediate-config-save-on-edit.md)）。既存ダッキングルールの有効・無効切替（`GuiEngineBridge::set_ducking_rule_enabled` および 1 件以上のルールを持つチャンネルの `VoxidApp::toggle_channel_ducking_strip`）およびパラメータ編集（`GuiEngineBridge::update_ducking_rule`）も構造再構築や `AudioIoDriver` 再起動を行わず `EngineCommand::SetDuckingRuleEnabled` / `EngineCommand::SetDuckingRule`（ゼロアロケーション、`SmoothedParam` によるクリックレス遷移および既存エンベロープ・ゲイン状態の引き継ぎ）と `mark_dirty()` による 5 秒デバウンス保存でライブ反映する（[ADR 0080](adr/0080-glitch-free-ducking-toggle.md)、[ADR 0133](adr/0133-click-free-dsp-node-enable-and-bypass-crossfade.md)）。
+単一パラメータの編集は即座に `EngineCommand` または IPC へ送りつつ 5 秒デバウンスで `config.toml` へアトミック保存し（ウィンドウクローズおよびアプリ終了時は即座にフラッシュし）、構造変更は検証成功時のみ即時保存とスナップショット再読込を行う（[ADR 0072](adr/0072-immediate-config-save-on-edit.md)）。どの保存でも、書く直前にファイルを読み、外のプログラムの変更を消さない（後述の「外の変更と保存前の変更」、[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。既存ダッキングルールの有効・無効切替（`GuiEngineBridge::set_ducking_rule_enabled` および 1 件以上のルールを持つチャンネルの `VoxidApp::toggle_channel_ducking_strip`）およびパラメータ編集（`GuiEngineBridge::update_ducking_rule`）も構造再構築や `AudioIoDriver` 再起動を行わず `EngineCommand::SetDuckingRuleEnabled` / `EngineCommand::SetDuckingRule`（ゼロアロケーション、`SmoothedParam` によるクリックレス遷移および既存エンベロープ・ゲイン状態の引き継ぎ）と `mark_dirty()` による 5 秒デバウンス保存でライブ反映する（[ADR 0080](adr/0080-glitch-free-ducking-toggle.md)、[ADR 0133](adr/0133-click-free-dsp-node-enable-and-bypass-crossfade.md)）。
 `config.toml` の `window_bounds` には、`persisted_window_bounds` がウィンドウの位置（`x`、`y`）と、タイトルバーと枠を含まない中身の大きさ（`width`、`height`、論理ピクセル）を作って保存し、次の起動ではその値をそのまま `WindowOptions` に渡す（[root ADR 0234](adr/0234-window-content-size-persistence-and-tray-ampersand.md)）。
 最大化と全画面の間、および中身が `320x240` 未満のときは保存せず、次の起動では最後の通常の位置と大きさで開く。ただし、Linux の X11 の全画面は通常のウィンドウとして届くので、その大きさを保存する。
 また、UI レイアウトおよび表示状態（ペイン分割比率、各パネル高さ、`center_pane_mode`、`right_pane_collapsed`、`sidebar_tab`、`show_eq_panel`、下部デッキの開閉 `show_bottom_deck`（キーが無いときと不正値は `true`。`config.toml` が無いときだけ、デーモンが `VoxidConfig::for_first_run()` により `false` で始める。[root ADR 0232](adr/0232-toggle-bottom-deck-from-center-toolbar.md)）、`se_panel_collapsed`、`se_selected_queue_id`、`waveform_scope`、`timebase`、`graph_zoom`、`graph_pan_x` / `graph_pan_y`、波形の更新間隔 `waveform_refresh_rate`（`"fps30"`、`"fps15"`、`"fps10"`、既定値 `"fps30"`、キーが無いときと不正値は `"fps30"`、[root ADR 0222](adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)）、および `ChannelGroup::collapsed`）も `GuiEngineBridge::set_ui_layout` と `set_group_collapsed` 経由で `mark_dirty()` による非同期デバウンス保存および終了時フラッシュで永続化し、再起動時に復元する（[ADR 0094](adr/0094-persist-and-restore-ui-state.md)）。`config.toml` の手編集や旧設定読み込みに対しては未知キーの無視とフィールド単位の安全側フォールバックを行い、`graph_zoom`（`[0.5, 2.0]`）と `graph_pan`（`[-100_000.0, 100_000.0]`）のクランプおよび無効・未存在 `se_selected_queue_id` の `None` フォールバックを適用する。
-さらにネイティブ環境では、`notify::RecommendedWatcher`（`RecursiveMode::NonRecursive` で `config.toml` の親ディレクトリを監視）により外部からの通常書き込みおよび原子的リネーム保存をイベント駆動で検知し、33 ms 周期の `tick_loading()` が `CONFIG_WATCH_DEBOUNCE`（150 ms）後に非ブロッキング回収して反映する（[ADR 0097](adr/0097-watch-config-toml-and-reload-gui.md)）。GUI 自身の `last_written_toml` と一致する自己書き出しや論理差分のない更新は無視して保存ループを防ぎ、不正な TOML や検証エラー時は既存のエンジンと UI 状態を維持したまま `last_error` を表示して次回の有効な保存で自動復旧し、`ui_layout` やメタデータのみの変更は `AudioIoDriver` や `AudioEngineRuntime` を停止せずに反映する。
+さらにネイティブ環境では、`notify::RecommendedWatcher`（`RecursiveMode::NonRecursive` で `config.toml` の親ディレクトリを監視）により外部からの通常書き込みおよび原子的リネーム保存をイベント駆動で検知し、33 ms 周期の `tick_loading()` が `CONFIG_WATCH_DEBOUNCE`（150 ms）後に非ブロッキング回収して反映する（[ADR 0097](adr/0097-watch-config-toml-and-reload-gui.md)）。GUI が最後に書いたか取り込んだ文面 `last_written_toml` と一致する更新や、論理差分のない更新は無視して保存ループを防ぎ、不正な TOML や検証エラー時は既存のエンジンと UI 状態を維持したまま `last_error` を表示して次回の有効な保存で自動復旧し、`ui_layout` やメタデータのみの変更は `AudioIoDriver` や `AudioEngineRuntime` を停止せずに反映する。
+
+外の変更と保存前の変更は、`voxid::config_merge::merge_unsaved` で重ねて両方を残す（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
+
+- 基準は `last_written_toml` である。この値は、起動時（デーモンに接続する前）に読んだ文面で始まり、GUI が保存した文面か、取り込んだ文面に替わる。文面を拒んだときと、重ねた結果を保存したときは変えない。基準が無い（起動時にファイルが無かった）ときは、保存待ちがあれば GUI の設定の全体を残す。
+- 同じ項目を GUI と外の両方が変えたときは GUI の値を残し、違う項目なら両方を残す。項目は、テーブルならキー、要素を見分けられる配列（`id`、送りの `input_id` と `output_id`、配線の `from` と `to`、`scene_name`、`path`、文字列）なら要素の中のキーである。`kind` を持つテーブルと、EQ の `bands` などほかの配列は、全体で一つの項目とする。
+- 片方が消した要素は、もう片方が変えていても消す。外が構成プロファイルを切り替えたときは、`ConfigProfile` に含まれるキーをすべて外の値にする。ただし、GUI も同じプロファイルに切り替えていれば、ふつうに重ねる。
+- 重ねた結果が検証に通らないときは、外の設定に、GUI が変えた最上位のキーを名前の順に重ね、検証に通るものだけを残す。捨てたキーは画面に通知する。
+
+取り込みは、次の順に進む。目標は、保存待ちがあれば重ねた結果、無ければ外の設定である。
+
+1. 目標が今の GUI の設定とも外の設定とも音声の差を持たなければ、GUI の設定を目標に替えて終わる。外の設定とも比べるのは、デーモンがファイルを自分で読み直し、GUI の保存前の値を失っているためである。
+2. 差があれば、`ReloadConfig` を送り、`GetConfig` と `Status` でデーモンの設定と版を受け取る。保存待ちがあれば目標との差を `commit` で送り、無ければ受け取った設定を GUI の設定にする。
+
+デーモンは外のファイルの値を先に読むので、保存前の音量は一度戻り、手順 2 で GUI の値になる。
+取り込みの後、保存待ちは設定が外の文面と違うときだけ残り、期限（最後の操作から 5 秒後）は延びない。
+デーモンへの反映に失敗したときは、設定、画面、保存待ち、`last_written_toml` を変えない。
+デーモンの再起動中（`Restarting`）は、終わるまで取り込みを待つ。
+
+GUI は、保存の直前に読んだファイルの文面によって、次のように書く。
+
+| ファイルの文面 | 書くもの |
+| --- | --- |
+| `last_written_toml` と同じ、または無い | GUI の設定 |
+| 違うが有効 | GUI の設定を重ねた結果。150 ms 後の取り込みを予約する。結果がファイルと同じなら書かない |
+| 不正 | 5 秒後の保存は書かずに 5 秒延ばす。終了時などのすぐに書く保存は上書きする |
+
+GUI の設定をそのまま書くときは、書く前に `GetConfig` でデーモンの設定と比べ、違えば `CommitConfig` で送る。配置や並び順など、ほかの要求では届かない変更を、デーモンにも持たせるためである。送信に失敗しても保存は行う。直後に `ReloadConfig` を送る構造変更の保存と、構成プロファイルの切り替えでは、この送信を省く。
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行う。
 右ペインの `Voice Profiles` ヘッダ直下にはビルトインプリセット行（`right-pane-profile-presets`、`prof-preset-moe-voice`、`prof-preset-ikemen-voice`、`prof-preset-ikemen-sampled`）を常時表示する。起動時に `profiles/<preset_id>.toml` を自動生成せず既存の並び順と `active_profile` を維持し、未作成時は 1 クリックで作成・適用、既存時は既存設定を上書きせず切り替えのみを行う（[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0083](adr/0083-voice-profile-ikemen-preset.md)）。
 右ペインおよびノードエディタ内インラインパネルの `VoiceConversion` コントロールが備える `Calibrate 3s` 操作（`start_voice_calibration`）は、非 `wasm` 環境では 3 秒分のサンプル生成と YIN 基本周波数（F0）解析（`calibrate_speaker_baseline`）をバックグラウンドスレッドで非同期実行し、進行中は `LoadingTracker`（500 ms しきい値）へ登録して双方のボタンを `"Calibrating..."` 無効状態に保って多重起動を防ぎつつ、33 ms 周期の `tick_loading()`（`poll_voice_calibration`）で結果を回収して `SetGraphNodeParam` 経由のライブパラメータ更新とアクティブプロファイル保存を行う（[ADR 0046](adr/0046-right-pane-voice-conversion-panel.md)、[ADR 0067](adr/0067-async-voice-calibration-nonblocking-ui.md)）。

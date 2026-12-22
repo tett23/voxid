@@ -1,6 +1,7 @@
 //! `config_store` submodule of `GuiEngineBridge` (root ADR 0178).
 
 use super::*;
+use voxid::config_merge::merge_unsaved;
 
 /// Debounce interval before flushing single-parameter edits to `config.toml` (ADR 0072).
 #[cfg(not(target_family = "wasm"))]
@@ -103,16 +104,133 @@ pub(super) fn config_requires_audio_reload(current: &VoxidConfig, next: &VoxidCo
     current_audio != *next
 }
 
+fn parse_valid_config(text: &str) -> Option<VoxidConfig> {
+    let config = VoxidConfig::from_toml_str(text).ok()?;
+    config.validate().is_ok().then(|| config.normalized())
+}
+
+/// What a save writes, given the text found in `config.toml` just before (root ADR 0241).
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn save_config_and_record_parts(
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::bridge) enum SavePlan {
+    /// The file is absent or holds the text that the GUI last wrote or took in.
+    Own(VoxidConfig),
+    /// Another program changed the file: its changes with the GUI edits on top.
+    Merged {
+        config: VoxidConfig,
+        dropped_keys: Vec<String>,
+        /// The file already says the same, so it is left as it is.
+        in_file: bool,
+    },
+    /// The file is not a valid configuration.
+    OverInvalid(VoxidConfig),
+}
+
+/// A finished write of `config.toml`.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::bridge) struct SavedConfig {
+    /// Content of the file, or `None` when nothing had to be written.
+    written: Option<VoxidConfig>,
+    /// Dropped keys of a merge with external changes, which the GUI still has to take in.
+    pub(in crate::bridge) merged: Option<Vec<String>>,
+}
+
+/// Reads `config.toml` and decides what saving `cfg` writes. `last_written_toml` is the text
+/// that `cfg` was edited from.
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::bridge) fn plan_save(
     config_path: &Path,
     cfg: &VoxidConfig,
+    last_written_toml: Option<&str>,
+) -> Result<SavePlan, EngineError> {
+    let text = match std::fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SavePlan::Own(cfg.clone()));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(SavePlan::OverInvalid(cfg.clone()));
+        }
+        Err(err) => {
+            return Err(EngineError::InvalidConfig(format!(
+                "failed to read config.toml before saving: {err}"
+            )));
+        }
+    };
+    if last_written_toml == Some(text.as_str()) {
+        return Ok(SavePlan::Own(cfg.clone()));
+    }
+    let Some(theirs) = parse_valid_config(&text) else {
+        return Ok(SavePlan::OverInvalid(cfg.clone()));
+    };
+    // Without a base every value of the GUI counts as its own edit.
+    let Some(base) = last_written_toml.and_then(parse_valid_config) else {
+        return Ok(SavePlan::Own(cfg.clone()));
+    };
+    let outcome = merge_unsaved(&base, cfg, &theirs)
+        .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
+    Ok(SavePlan::Merged {
+        in_file: outcome.config == theirs,
+        config: outcome.config,
+        dropped_keys: outcome.dropped_keys,
+    })
+}
+
+/// Writes `plan` to `config.toml`. `last_written_toml` keeps its text after a merge, so that the
+/// next reload still brings the external changes to the GUI and the daemon.
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::bridge) fn write_save_plan(
+    config_path: &Path,
+    plan: SavePlan,
+    last_written_toml: &mut Option<String>,
+    config_save_count: &mut u64,
+) -> Result<SavedConfig, EngineError> {
+    let (config, merged) = match plan {
+        SavePlan::Merged {
+            dropped_keys,
+            in_file: true,
+            ..
+        } => {
+            return Ok(SavedConfig {
+                written: None,
+                merged: Some(dropped_keys),
+            });
+        }
+        SavePlan::Merged {
+            config,
+            dropped_keys,
+            in_file: false,
+        } => (config, Some(dropped_keys)),
+        SavePlan::Own(config) | SavePlan::OverInvalid(config) => (config, None),
+    };
+    vfs::save_config(config_path, &config)
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    if merged.is_none()
+        && let Ok(toml_str) = config.to_toml_string()
+    {
+        *last_written_toml = Some(toml_str);
+    }
+    *config_save_count = config_save_count.saturating_add(1);
+    Ok(SavedConfig {
+        written: Some(config),
+        merged,
+    })
+}
+
+/// Writes `plan` and brings the file of the active configuration profile up to date.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn save_plan_and_record_parts(
+    config_path: &Path,
+    plan: SavePlan,
     config_profiles: &mut Vec<ConfigProfile>,
     last_written_toml: &mut Option<String>,
     config_save_count: &mut u64,
-) -> Result<(), EngineError> {
-    vfs::save_config(config_path, cfg).map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-    if let Some(ref active_cp_id) = cfg.active_config_profile {
+) -> Result<SavedConfig, EngineError> {
+    let saved = write_save_plan(config_path, plan, last_written_toml, config_save_count)?;
+    if let Some(cfg) = &saved.written
+        && let Some(ref active_cp_id) = cfg.active_config_profile
+    {
         let existing = vfs::load_config_profile(config_path, active_cp_id).ok();
         let (name, description, include_audio) = match existing {
             Some(ref cp) => (cp.name.clone(), cp.description.clone(), cp.audio.is_some()),
@@ -129,11 +247,7 @@ pub(super) fn save_config_and_record_parts(
             config_profiles.sort_by(|a, b| a.id.cmp(&b.id));
         }
     }
-    if let Ok(toml_str) = cfg.to_toml_string() {
-        *last_written_toml = Some(toml_str);
-    }
-    *config_save_count = config_save_count.saturating_add(1);
-    Ok(())
+    Ok(saved)
 }
 
 impl GuiEngineBridge {
@@ -164,13 +278,69 @@ impl GuiEngineBridge {
 
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn save_config_and_record(&mut self, cfg: &VoxidConfig) -> Result<(), EngineError> {
-        save_config_and_record_parts(
+        let plan = self.plan_save(cfg)?;
+        self.save_plan_and_record(plan)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn plan_save(&self, cfg: &VoxidConfig) -> Result<SavePlan, EngineError> {
+        plan_save(&self.config_path, cfg, self.last_written_toml.as_deref())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_plan_and_record(&mut self, plan: SavePlan) -> Result<(), EngineError> {
+        let saved = save_plan_and_record_parts(
             &self.config_path,
-            cfg,
+            plan,
             &mut self.config_profiles,
             &mut self.last_written_toml,
             &mut self.config_save_count,
-        )
+        )?;
+        self.schedule_reload_after_merge(&saved);
+        Ok(())
+    }
+
+    /// Schedules taking in the external changes that a save merged (root ADR 0241).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn schedule_reload_after_merge(&mut self, saved: &SavedConfig) {
+        if let Some(dropped_keys) = &saved.merged {
+            self.pending_config_reload_at = Some(Instant::now());
+            self.announce_dropped_edits(dropped_keys);
+        }
+    }
+
+    fn announce_dropped_edits(&mut self, dropped_keys: &[String]) {
+        if !dropped_keys.is_empty() {
+            self.notices.push(format!(
+                "config.toml was changed by another program; unsaved edits that no longer fit were dropped: {}",
+                dropped_keys.join(", ")
+            ));
+        }
+    }
+
+    /// Sends `cfg` to the daemon when its configuration differs, as with a layout edit, which
+    /// no command carries (root ADR 0241). The save goes on when this fails.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn send_unsent_edits(&mut self, cfg: &VoxidConfig) {
+        if self.mode != RuntimeMode::AttachedClient || !self.daemon_lifecycle_state.is_connected() {
+            return;
+        }
+        let Ok(IpcResponse::Config(remote)) = self.send_attached_request(&IpcRequest::GetConfig)
+        else {
+            return;
+        };
+        let norm = cfg.normalized();
+        if remote.normalized() == norm {
+            return;
+        }
+        let commit = IpcRequest::CommitConfig {
+            config: Box::new(norm),
+        };
+        if let Ok(IpcResponse::Config(_)) = self.send_attached_request(&commit)
+            && let Ok(IpcResponse::Status(st)) = self.send_attached_request(&IpcRequest::Status)
+        {
+            self.config_revision = st.config_revision;
+        }
     }
 
     /// Injects a test `ConfigWatchEvent` receiver to simulate OS file notifications without waiting.
@@ -187,6 +357,13 @@ impl GuiEngineBridge {
     pub fn poll_config_watch(&mut self) -> Option<ConfigReloadOutcome> {
         #[cfg(not(target_family = "wasm"))]
         {
+            // The daemon cannot take part before it is back.
+            if matches!(
+                self.daemon_lifecycle_state,
+                crate::tray::DaemonLifecycleState::Restarting
+            ) {
+                return None;
+            }
             let mut received_any = false;
             if let Some(rx) = &self.config_watch_rx {
                 while rx.try_recv().is_ok() {
@@ -221,8 +398,8 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Parses, validates, and applies an externally modified `config.toml` string
-    /// without writing back to disk.
+    /// Parses and validates an externally modified `config.toml` string, and takes it in without
+    /// writing back to disk. Unsaved edits stay on top of it (root ADR 0241).
     pub fn apply_external_config_str(&mut self, raw_text: &str) -> ConfigReloadOutcome {
         if self.last_written_toml.as_deref() == Some(raw_text) {
             return ConfigReloadOutcome::Ignored;
@@ -238,36 +415,119 @@ impl GuiEngineBridge {
         if let Err(err) = next.validate() {
             return ConfigReloadOutcome::Rejected(format!("invalid config.toml: {err}"));
         }
-        let norm = next.normalized();
-        if norm == self.config.normalized() {
+        let base = self
+            .last_written_toml
+            .as_deref()
+            .and_then(parse_valid_config);
+        let outcome = self.take_in_external_config(base.as_ref(), &next);
+        if !matches!(outcome, ConfigReloadOutcome::Rejected(_)) {
+            self.last_written_toml = Some(raw_text.to_string());
             if let Some(report) = migration {
                 self.announce_migration(&report);
             }
-            return ConfigReloadOutcome::Ignored;
         }
+        outcome
+    }
 
-        let ui_layout_changed =
-            self.config.ui_layout != norm.ui_layout || self.config.se_queues != norm.se_queues;
-        if config_requires_audio_reload(&self.config, &norm) {
-            if let Err(err) = self.apply_structural_config_impl(norm, false) {
+    /// Takes in the valid configuration `theirs` of another program, with the unsaved edits made
+    /// since `base` on top (root ADR 0241). Without `base`, unsaved edits keep all of the GUI
+    /// configuration. Does not touch `config.toml`, so that a GUI without access to the file can
+    /// use it with a configuration from the daemon.
+    fn take_in_external_config(
+        &mut self,
+        base: Option<&VoxidConfig>,
+        theirs: &VoxidConfig,
+    ) -> ConfigReloadOutcome {
+        let theirs = theirs.normalized();
+        let current = self.config.normalized();
+        let had_unsaved = self.pending_save;
+        #[cfg(not(target_family = "wasm"))]
+        let dirty_at = self.last_dirty_at;
+        let (target, dropped_keys) = match (had_unsaved, base) {
+            (false, _) => (theirs.clone(), Vec::new()),
+            (true, None) => (current.clone(), Vec::new()),
+            (true, Some(base)) => match merge_unsaved(base, &current, &theirs) {
+                Ok(outcome) => (outcome.config, outcome.dropped_keys),
+                Err(err) => {
+                    return ConfigReloadOutcome::Rejected(format!(
+                        "failed to merge config.toml: {err}"
+                    ));
+                }
+            },
+        };
+
+        // The daemon reloads the file by itself, which undoes the unsaved edits there. So they
+        // are sent again even when the GUI configuration does not change.
+        let reaches_engine = config_requires_audio_reload(&current, &target)
+            || (had_unsaved && config_requires_audio_reload(&theirs, &target));
+        if reaches_engine {
+            if let Err(err) = self.apply_external_target(target, had_unsaved) {
                 return ConfigReloadOutcome::Rejected(format!(
                     "failed to apply config.toml: {err}"
                 ));
             }
-        } else {
-            self.config = norm;
+        } else if current != target {
+            self.config = target;
             self.sync_runtime_config();
-            self.pending_save = false;
-            #[cfg(not(target_family = "wasm"))]
-            {
-                self.last_dirty_at = None;
-            }
         }
 
-        if let Some(report) = migration {
-            self.announce_migration(&report);
+        let taken = self.config.normalized();
+        self.pending_save = had_unsaved && taken != theirs;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.last_dirty_at = dirty_at.filter(|_| self.pending_save);
         }
-        ConfigReloadOutcome::Applied { ui_layout_changed }
+        self.announce_dropped_edits(&dropped_keys);
+        if !reaches_engine && taken == current {
+            return ConfigReloadOutcome::Ignored;
+        }
+        ConfigReloadOutcome::Applied {
+            ui_layout_changed: current.ui_layout != taken.ui_layout
+                || current.se_queues != taken.se_queues,
+        }
+    }
+
+    /// Brings the engine to `target`. Leaves the bridge as it was on failure.
+    fn apply_external_target(
+        &mut self,
+        target: VoxidConfig,
+        has_unsaved: bool,
+    ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.runtime.is_none() {
+            let config = self.config.clone();
+            let revision = self.config_revision;
+            let (pending_save, dirty_at) = (self.pending_save, self.last_dirty_at);
+            let result = self.reload_daemon_and_commit(has_unsaved.then_some(target));
+            if result.is_err() {
+                self.config = config;
+                // The next live edit then finds the newer revision of the daemon and resyncs.
+                self.config_revision = revision;
+                self.pending_save = pending_save;
+                self.last_dirty_at = dirty_at;
+            }
+            return result;
+        }
+        let _ = has_unsaved;
+        self.apply_structural_config_impl(target, false)
+    }
+
+    /// Lets the daemon read `config.toml`, takes over its configuration, and commits what
+    /// `target` has on top of it.
+    #[cfg(not(target_family = "wasm"))]
+    fn reload_daemon_and_commit(&mut self, target: Option<VoxidConfig>) -> Result<(), EngineError> {
+        if let IpcResponse::Error { message, .. } =
+            self.send_attached_request(&IpcRequest::ReloadConfig)?
+        {
+            return Err(EngineError::Ipc(message));
+        }
+        (self.config, self.config_revision) = self.fetch_daemon_config()?;
+        if let Some(target) = target {
+            self.commit(target)?;
+        }
+        // The daemon may rebuild its I/O on reload (ADR 0111, root ADR 0226).
+        let _ = self.refresh_io_diagnostics();
+        Ok(())
     }
 
     /// Tells the user what the root ADR 0223 migration moved, and schedules a save so that the
@@ -288,8 +548,13 @@ impl GuiEngineBridge {
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE
             {
-                let cfg = self.config.clone();
-                self.save_config_and_record(&cfg)?;
+                let plan = self.plan_save(&self.config)?;
+                if matches!(plan, SavePlan::OverInvalid(_)) {
+                    // A hand edit may be unfinished; look again after the next interval.
+                    self.last_dirty_at = Some(Instant::now());
+                    return Ok(());
+                }
+                self.save_edits(plan)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
             }
@@ -302,13 +567,22 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.pending_save {
-                let cfg = self.config.clone();
-                self.save_config_and_record(&cfg)?;
+                let plan = self.plan_save(&self.config)?;
+                self.save_edits(plan)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
             }
         }
         Ok(())
+    }
+
+    /// Saves edits that no reload of the daemon follows, sending it what it does not have yet.
+    #[cfg(not(target_family = "wasm"))]
+    fn save_edits(&mut self, plan: SavePlan) -> Result<(), EngineError> {
+        if let SavePlan::Own(cfg) = &plan {
+            self.send_unsent_edits(cfg);
+        }
+        self.save_plan_and_record(plan)
     }
 
     /// Persists the current in-memory configuration to `config.toml` immediately
@@ -387,7 +661,8 @@ impl GuiEngineBridge {
         let norm = next.normalized();
         #[cfg(not(target_family = "wasm"))]
         {
-            self.save_config_and_record(&norm)?;
+            let plan = self.plan_save(&norm)?;
+            self.save_edits(plan)?;
         }
         self.config = norm;
         self.sync_runtime_config();
