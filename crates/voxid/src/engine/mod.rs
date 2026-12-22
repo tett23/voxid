@@ -403,6 +403,22 @@ pub enum EngineCommand {
     StopPreview,
 }
 
+impl EngineCommand {
+    /// Whether the command starts or stops deck playback. The control thread and the audio thread
+    /// both count these commands, so [`PlaybackSnapshot::settled`] depends on their agreement
+    /// (root ADR 0238).
+    #[must_use]
+    pub const fn is_deck_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::BgmPlay { .. }
+                | Self::BgmStop { .. }
+                | Self::BgmSwitch { .. }
+                | Self::FoleyLoopPlay { .. }
+        )
+    }
+}
+
 /// Real-time status snapshot for a single SE FIFO queue (ADR 0041).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeQueueStatusEntry {
@@ -567,6 +583,8 @@ pub enum IpcRequest {
     SeQueueStatus {
         queue_id: Option<String>,
     },
+    /// Reads what the BGM deck and the foley loops are playing (root ADR 0238).
+    PlaybackStatus,
     /// On-demand non-destructive I/O diagnostics snapshot over cold JSON IPC (ADR 0192).
     IoDiagnostics,
     /// Replaces the current preview with the audio file at the absolute `path` and answers
@@ -582,6 +600,26 @@ pub enum IpcRequest {
     PreviewStatus {
         preview_id: u64,
     },
+}
+
+/// Playback phase of the BGM deck (root ADR 0238).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BgmPlaybackPhase {
+    Stopped,
+    Playing,
+    FadingOut,
+}
+
+/// What the BGM deck and the foley loops are playing in the audio graph (root ADR 0238).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackSnapshot {
+    /// Every deck command accepted so far has reached the audio thread.
+    pub settled: bool,
+    pub bgm_phase: BgmPlaybackPhase,
+    /// `None` exactly when `bgm_phase` is `Stopped`.
+    pub bgm_track_id: Option<String>,
+    /// Ids of the playing foley loops, in config order.
+    pub foley_playing: Vec<String>,
 }
 
 /// Phase of a preview owned by the daemon (root ADR 0230).
@@ -739,6 +777,8 @@ pub enum IpcResponse {
     RevisionMismatch(RevisionMismatchPayload),
     Catalog(CatalogSnapshot),
     SeQueueStatus(Vec<SeQueueStatusEntry>),
+    /// Playback state of the decks (root ADR 0238).
+    Playback(PlaybackSnapshot),
     ProfilerReport(crate::profiler::ProfilerReport),
     ProfilerTraceJson(String),
     IoDiagnostics(IoDiagnosticsSnapshot),

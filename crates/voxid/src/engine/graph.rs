@@ -31,7 +31,7 @@ use super::compiled_graph::{
 use super::howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 use super::queue::EngineCommandConsumer;
 use super::smoothing::{SmoothedParam, smoothing_samples_for_rate};
-use super::{AudioGraphStats, EngineCommand, EngineError};
+use super::{AudioGraphStats, BgmPlaybackPhase, EngineCommand, EngineError, PlaybackSnapshot};
 
 /// Default frames per 10 ms waveform bucket at 48 kHz.
 pub const DEFAULT_METERING_FRAMES: usize = 480;
@@ -319,6 +319,92 @@ pub struct SeQueueTelemetry {
     pub rejected: AtomicUsize,
 }
 
+/// Lock-free copy of the deck playback state, written by the audio thread and read by the control
+/// thread (root ADR 0238). The ids never change after construction, so a track index always
+/// resolves against the list it was written for.
+#[derive(Debug)]
+pub struct DeckPlaybackTelemetry {
+    bgm_track_ids: Box<[String]>,
+    foley_track_ids: Box<[String]>,
+    /// Phase in the high 32 bits, track index in the low 32 bits.
+    bgm: AtomicU64,
+    /// One flag per entry of `foley_track_ids`.
+    foley: Box<[AtomicBool]>,
+    /// Deck commands processed by the audio thread. Written last, read first.
+    applied_commands: AtomicU64,
+}
+
+impl DeckPlaybackTelemetry {
+    fn new(bgm_tracks: &[AudioTrackConfig], foley_tracks: &[AudioTrackConfig]) -> Self {
+        let ids = |tracks: &[AudioTrackConfig]| tracks.iter().map(|t| t.id.clone()).collect();
+        Self {
+            bgm_track_ids: ids(bgm_tracks),
+            foley_track_ids: ids(foley_tracks),
+            bgm: AtomicU64::new(pack_bgm(BgmPlaybackPhase::Stopped, None)),
+            foley: foley_tracks
+                .iter()
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            applied_commands: AtomicU64::new(0),
+        }
+    }
+
+    /// Publishes the state without allocating or locking.
+    fn publish(&self, bgm: &BgmDeckProcessor, foley: &[FilePlaybackSlot], applied_commands: u64) {
+        let (phase, track_idx) = bgm.playback_state();
+        self.bgm
+            .store(pack_bgm(phase, track_idx), Ordering::Relaxed);
+        for (flag, slot) in self.foley.iter().zip(foley) {
+            flag.store(slot.is_audible(), Ordering::Relaxed);
+        }
+        // Last, so a reader that sees the new count also sees the state it produced.
+        self.applied_commands
+            .store(applied_commands, Ordering::Release);
+    }
+
+    /// Reads the state; `sent_commands` is the number of deck commands queued so far.
+    pub(super) fn snapshot(&self, sent_commands: u64) -> PlaybackSnapshot {
+        // First, so the state read below is at least as new as the count.
+        let settled = self.applied_commands.load(Ordering::Acquire) == sent_commands;
+        let (phase, track_idx) = unpack_bgm(self.bgm.load(Ordering::Relaxed));
+        let bgm_track_id = track_idx.and_then(|idx| self.bgm_track_ids.get(idx).cloned());
+        PlaybackSnapshot {
+            settled,
+            bgm_phase: if bgm_track_id.is_some() {
+                phase
+            } else {
+                BgmPlaybackPhase::Stopped
+            },
+            bgm_track_id,
+            foley_playing: self
+                .foley_track_ids
+                .iter()
+                .zip(&self.foley)
+                .filter(|(_, playing)| playing.load(Ordering::Relaxed))
+                .map(|(id, _)| id.clone())
+                .collect(),
+        }
+    }
+}
+
+const fn pack_bgm(phase: BgmPlaybackPhase, track_idx: Option<usize>) -> u64 {
+    let (phase, idx) = match (phase, track_idx) {
+        (BgmPlaybackPhase::Playing, Some(idx)) => (1, idx),
+        (BgmPlaybackPhase::FadingOut, Some(idx)) => (2, idx),
+        _ => (0, 0),
+    };
+    (phase << 32) | (idx as u64 & 0xFFFF_FFFF)
+}
+
+const fn unpack_bgm(packed: u64) -> (BgmPlaybackPhase, Option<usize>) {
+    let idx = Some((packed & 0xFFFF_FFFF) as usize);
+    match packed >> 32 {
+        1 => (BgmPlaybackPhase::Playing, idx),
+        2 => (BgmPlaybackPhase::FadingOut, idx),
+        _ => (BgmPlaybackPhase::Stopped, None),
+    }
+}
+
 /// Real-time 6-stage audio graph processor.
 pub struct AudioGraph {
     sample_rate_hz: u32,
@@ -341,6 +427,9 @@ pub struct AudioGraph {
     bgm_tracks: Vec<AudioTrackConfig>,
     bgm_deck_input_index: Option<usize>,
     bgm_scratch: Vec<StereoFrame>,
+    deck_playback: Arc<DeckPlaybackTelemetry>,
+    /// Deck playback commands drained so far (root ADR 0238).
+    applied_deck_commands: u64,
     se_queues: Vec<SeQueueSlot>,
     se_queue_input_indices: Vec<Option<usize>>,
     se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
@@ -409,6 +498,10 @@ impl AudioGraph {
             .set_default_fade_seconds(config.bgm_deck.fade_seconds);
         graph.foley_tracks.clone_from(&config.foley_loops.tracks);
         graph.foley_slots = vec![FilePlaybackSlot::default(); graph.foley_tracks.len()];
+        graph.deck_playback = Arc::new(DeckPlaybackTelemetry::new(
+            &graph.bgm_tracks,
+            &graph.foley_tracks,
+        ));
         let norm = config.normalized();
         let deck_input = |kind| norm.inputs.iter().position(|d| d.source_kind == kind);
         graph.bgm_deck_input_index = deck_input(InputSourceKind::BgmDeck);
@@ -604,6 +697,8 @@ impl AudioGraph {
             bgm_tracks: Vec::new(),
             bgm_deck_input_index: None,
             bgm_scratch: vec![[0.0, 0.0]; alloc_frames],
+            deck_playback: Arc::new(DeckPlaybackTelemetry::new(&[], &[])),
+            applied_deck_commands: 0,
             se_queues,
             se_queue_input_indices,
             se_queue_telemetry,
@@ -680,6 +775,10 @@ impl AudioGraph {
                 }
             }
         }
+        // The command queue is kept, so the count continues. Publishing here keeps a reader from
+        // seeing `Stopped` until the first block (root ADR 0238).
+        rebuilt.applied_deck_commands = self.applied_deck_commands;
+        rebuilt.publish_deck_playback();
         rebuilt.recording_active = self.recording_active;
         rebuilt.recording_tap = self.recording_tap;
         rebuilt.stats = self.stats;
@@ -746,6 +845,20 @@ impl AudioGraph {
     #[must_use]
     pub fn se_queue_telemetry(&self) -> &[Arc<SeQueueTelemetry>] {
         &self.se_queue_telemetry
+    }
+
+    /// Returns the shared handle to the deck playback state (root ADR 0238).
+    #[must_use]
+    pub fn deck_playback(&self) -> Arc<DeckPlaybackTelemetry> {
+        Arc::clone(&self.deck_playback)
+    }
+
+    fn publish_deck_playback(&self) {
+        self.deck_playback.publish(
+            &self.bgm_deck,
+            &self.foley_slots,
+            self.applied_deck_commands,
+        );
     }
 
     /// Returns the resolved input channel index for each configured SE queue (ADR 0076).
@@ -942,6 +1055,7 @@ impl AudioGraph {
             for slot in self.foley_slots.iter_mut().filter(|slot| slot.playing) {
                 slot.mix_into(&mut self.foley_scratch[..n]);
             }
+            self.publish_deck_playback();
 
             for q in 0..self.se_queues.len() {
                 let slot = &mut self.se_queues[q];
@@ -1332,6 +1446,9 @@ impl AudioGraph {
     fn drain_commands(&mut self) {
         while let Some(cmd) = self.cmd_rx.pop() {
             let ramp = self.ramp_samples;
+            if cmd.is_deck_playback() {
+                self.applied_deck_commands = self.applied_deck_commands.wrapping_add(1);
+            }
             match cmd {
                 EngineCommand::SetMasterBypass(bypass) => {
                     self.master_bypass = bypass;
