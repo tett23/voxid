@@ -40,6 +40,8 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 常駐デーモンの診断ログは、既定で macOS が `~/Library/Logs/voxid/`、Linux が `$XDG_STATE_HOME/voxid/`（または `~/.local/state/voxid/`）、Windows が `%LOCALAPPDATA%\voxid\logs\` に保存される。
 環境変数 `VOXID_LOG_DIR` または `config.toml` の `[logging].dir` で出力先を変更でき、`voxid daemon logs`（`--lines`、`--follow`、`--bootstrap`、`--path`）またはトレイメニューの `Open Logs` から参照できる。
 デスクトップ GUI では、トップバーのオーディオ状態ピル（`ACTIVE`、`DEGRADED`、または `STOPPED`）をクリックすると原因診断および復旧モーダルが開き、平易な原因説明、秘密情報をマスクした診断サマリーのコピー、および端末操作不要の復旧アクション（音声 I/O やデーモンの再起動、安全バッファ 512 フレームへの切替、ドライバや権限の管理、診断ログの参照）を実行できる。
+`BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、デーモンが再生しているものを表示する（`root ADR 0238`）。
+デーモンが古くて再生状態を答えないときは `UNKNOWN` と表示するので、トレイメニューからデーモンを再起動する。
 OBS などのキャプチャと併用するときの CPU 負荷を下げるため、波形だけの更新では波形トラックだけを再描画し、`Settings -> Appearance` の `Waveform refresh rate` で波形の更新間隔を既定の `30 fps` から `15 fps` または `10 fps` に下げられる（`[ui_layout].waveform_refresh_rate` に保存する、`root ADR 0222`）。
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。

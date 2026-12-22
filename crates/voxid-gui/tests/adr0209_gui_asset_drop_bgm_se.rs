@@ -188,7 +188,10 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             let dev = &app.desired_config.bgm_deck.tracks[0];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
-            assert!(!app.bgm_playing, "drop into empty deck must not auto-play");
+            assert!(
+                !app.deck_playback().is_bgm_playing(),
+                "drop into empty deck must not auto-play"
+            );
             assert_eq!(app.undo_stack.len(), 1);
 
             let disk = load_config(&cfg_path).unwrap().unwrap();
@@ -228,7 +231,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
             let dev = &app.desired_config.bgm_deck.tracks[1];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
-            assert!(!app.bgm_playing);
+            assert!(!app.deck_playback().is_bgm_playing());
         })
         .unwrap();
 
@@ -264,7 +267,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             app.bgm_selected_track_id = Some(track1_id.clone());
             app.bgm_play();
             assert_eq!(app.last_error, None);
-            assert!(app.bgm_playing);
+            assert!(app.deck_playback().is_bgm_playing());
             cx.notify();
         })
         .unwrap();
@@ -283,7 +286,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             let dev = &app.desired_config.bgm_deck.tracks[2];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
             assert!(
-                app.bgm_playing,
+                app.deck_playback().is_bgm_playing(),
                 "dropping another track while playing must not stop playback"
             );
             assert_eq!(
@@ -645,7 +648,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
                     "{src} -> {dst} mutated config"
                 );
                 assert_eq!(app.bgm_selected_track_id, None);
-                assert!(!app.bgm_playing);
+                assert!(!app.deck_playback().is_bgm_playing());
                 assert!(app.undo_stack.is_empty());
             })
             .unwrap();

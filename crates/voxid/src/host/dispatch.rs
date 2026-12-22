@@ -509,7 +509,8 @@ pub(super) fn handle_ipc_request(
         | IpcRequest::FoleyPlay { .. }
         | IpcRequest::SeEnqueue { .. }
         | IpcRequest::SeClearQueue { .. }
-        | IpcRequest::SeQueueStatus { .. } => unreachable!("handled above"),
+        | IpcRequest::SeQueueStatus { .. }
+        | IpcRequest::PlaybackStatus => unreachable!("handled above"),
     }
 }
 

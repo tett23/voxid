@@ -248,8 +248,8 @@ fn adr0223_i5_a2_asset_add_paths_do_not_create_file_inputs(cx: &mut gpui::TestAp
     }
     window
         .update(&mut vcx, |app, _, _| {
-            assert!(!app.bgm_playing);
-            assert!(app.foley_playing.is_empty());
+            assert!(!app.deck_playback().is_bgm_playing());
+            assert!(app.deck_playback().foley_playing_count() == 0);
         })
         .unwrap();
     let _ = fs::remove_dir_all(&dir);

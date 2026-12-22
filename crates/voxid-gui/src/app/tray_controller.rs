@@ -88,6 +88,7 @@ impl VoxidApp {
         }
         if matches!(outcome, crate::bridge::DaemonRestartOutcome::Restarted(_)) {
             self.sync_desired_from_bridge();
+            self.invalidate_playback_state();
         }
         if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
             || self.degraded_diagnosis_modal.open

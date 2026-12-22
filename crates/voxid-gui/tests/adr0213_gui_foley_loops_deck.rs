@@ -161,7 +161,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
             assert!(app.desired_config.inputs.is_empty());
             assert!(app.undo_stack.is_empty());
             assert_eq!(app.bgm_selected_track_id, None);
-            assert!(!app.bgm_playing);
+            assert!(!app.deck_playback().is_bgm_playing());
             app.last_error = None;
             cx.notify();
         })
@@ -180,7 +180,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
                 app.desired_config.inputs[0].source_kind,
                 InputSourceKind::FoleyLoops
             );
-            assert!(app.foley_playing.is_empty());
+            assert!(app.deck_playback().foley_playing_count() == 0);
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
             assert_eq!(app.foley_loop_tracks().len(), 3);
@@ -247,15 +247,15 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
     window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
-            assert!(app.foley_playing.contains("f-1"));
-            assert!(app.foley_playing.contains("f-2"));
+            assert!(app.deck_playback().is_foley_playing("f-1"));
+            assert!(app.deck_playback().is_foley_playing("f-2"));
 
             // Moving the playing BGM track to the foley deck stops it and leaves it stopped there.
             app.bgm_switch_track("b-1");
-            assert!(app.bgm_playing);
+            assert!(app.deck_playback().is_bgm_playing());
             assert!(app.move_deck_track(TrackDeck::Bgm, "b-1"));
             assert_eq!(app.last_error, None);
-            assert!(!app.bgm_playing);
+            assert!(!app.deck_playback().is_bgm_playing());
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b-2"));
             assert_eq!(
                 deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
@@ -265,7 +265,7 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
                 deck_support::track_ids(&app.desired_config, TrackDeck::Foley).len(),
                 3
             );
-            assert_eq!(app.foley_playing.len(), 2);
+            assert_eq!(app.deck_playback().foley_playing_count(), 2);
 
             // Undo and redo move the track back and forth without stopping the foley loops.
             assert!(app.undo_config());
@@ -278,7 +278,7 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
                 deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
                 ["b-2"]
             );
-            assert_eq!(app.foley_playing.len(), 2);
+            assert_eq!(app.deck_playback().foley_playing_count(), 2);
         })
         .unwrap();
 

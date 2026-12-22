@@ -466,7 +466,9 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
     assert_wcag_target_size("foley-play-foley-3", foley_play);
     click_selector(&mut vcx, "foley-play-foley-3");
     let foley_playing = window
-        .update(&mut vcx, |app, _, _| app.foley_playing.contains("foley-3"))
+        .update(&mut vcx, |app, _, _| {
+            app.deck_playback().is_foley_playing("foley-3")
+        })
         .unwrap();
     assert!(foley_playing, "clicking foley-play-foley-3 must start loop");
 

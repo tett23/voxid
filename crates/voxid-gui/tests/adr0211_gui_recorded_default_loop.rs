@@ -82,7 +82,7 @@ fn adr0211_i2_i4_a2_recorded_add_registers_a_stopped_foley_loop(cx: &mut gpui::T
 
             let tracks = app.foley_loop_tracks();
             assert_eq!(tracks.len(), 2);
-            assert!(app.foley_playing.is_empty());
+            assert!(app.deck_playback().foley_playing_count() == 0);
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
 
@@ -96,9 +96,9 @@ fn adr0211_i2_i4_a2_recorded_add_registers_a_stopped_foley_loop(cx: &mut gpui::T
             let first = tracks[0].0.clone();
             app.toggle_foley_loop(&first);
             assert_eq!(app.last_error, None);
-            assert!(app.foley_playing.contains(&first));
+            assert!(app.deck_playback().is_foley_playing(&first));
             app.toggle_foley_loop(&first);
-            assert!(app.foley_playing.is_empty());
+            assert!(app.deck_playback().foley_playing_count() == 0);
         })
         .unwrap();
 

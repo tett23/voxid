@@ -36,12 +36,12 @@ use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, Wave
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
-use super::graph::{AudioGraph, SeQueueTelemetry};
+use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry};
 use super::howling_guard::HowlingGuardTelemetry;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
 use super::{
-    AudioGraphStats, EngineCommand, EngineError, IpcRequest, IpcResponse, RuntimeMode,
-    SeQueueStatusEntry,
+    AudioGraphStats, EngineCommand, EngineError, IpcRequest, IpcResponse, PlaybackSnapshot,
+    RuntimeMode, SeQueueStatusEntry,
 };
 
 /// Converts a validated [`VoxidConfig`] into a [`MixerSnapshot`] and index mappings.
@@ -290,6 +290,9 @@ pub struct AudioEngineRuntime {
     loaded_se_slots: BTreeMap<usize, LoadedSeSlotState>,
     last_file_source_load_stats: FileSourceLoadStats,
     se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
+    deck_playback: Arc<DeckPlaybackTelemetry>,
+    /// Deck playback commands queued so far (root ADR 0238).
+    sent_deck_commands: u64,
     cmd_tx: EngineCommandProducer,
     graph_return_rx: GraphReturnConsumer,
     file_return_rx: FileClipReturnConsumer,
@@ -337,6 +340,7 @@ impl AudioEngineRuntime {
         graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
         let se_queue_telemetry = graph.se_queue_telemetry().to_vec();
+        let deck_playback = graph.deck_playback();
         let preview_cursor_frames = graph.preview_cursor_frames();
         let preview_playing = graph.preview_playing();
         let preview_load_seq = graph.preview_load_seq();
@@ -375,6 +379,8 @@ impl AudioEngineRuntime {
             loaded_se_slots: BTreeMap::new(),
             last_file_source_load_stats: FileSourceLoadStats::default(),
             se_queue_telemetry,
+            deck_playback,
+            sent_deck_commands: 0,
             cmd_tx,
             graph_return_rx,
             file_return_rx,
@@ -934,7 +940,19 @@ impl AudioEngineRuntime {
     pub fn send_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
         self.drain_returned_graphs();
         self.drain_returned_clips();
-        self.cmd_tx.push(cmd)
+        let is_deck_playback = cmd.is_deck_playback();
+        self.cmd_tx.push(cmd)?;
+        if is_deck_playback {
+            self.sent_deck_commands = self.sent_deck_commands.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Returns what the BGM deck and the foley loops are playing in the audio graph
+    /// (root ADR 0238).
+    #[must_use]
+    pub fn playback_snapshot(&self) -> PlaybackSnapshot {
+        self.deck_playback.snapshot(self.sent_deck_commands)
     }
 
     /// Processes one audio block in-process (delegating to [`AudioGraph::process_block`]).
@@ -1071,6 +1089,7 @@ impl AudioEngineRuntime {
         let rebuilt_graph = if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&norm)?;
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
+            self.deck_playback = g.deck_playback();
             self.graph_generation = self.graph_generation.wrapping_add(1);
             true
         } else {
@@ -1821,6 +1840,7 @@ impl AudioEngineRuntime {
                     },
                 })
             }
+            IpcRequest::PlaybackStatus => Some(IpcResponse::Playback(self.playback_snapshot())),
             _ => None,
         }
     }

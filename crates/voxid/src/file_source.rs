@@ -20,7 +20,7 @@ use crate::config::{
     BGM_FADE_SECONDS_MIN, BgmDeckConfig, BgmTransitionMode, DEFAULT_BGM_FADE_SECONDS,
     DEFAULT_SE_QUEUE_CAPACITY, MAX_SE_QUEUE_CAPACITY,
 };
-use crate::engine::EngineError;
+use crate::engine::{BgmPlaybackPhase, EngineError};
 use crate::mixer::StereoFrame;
 
 /// Supported audio file extensions (lowercase, without leading dot) for decode,
@@ -681,6 +681,16 @@ impl FilePlaybackSlot {
         }
     }
 
+    /// Returns `true` while the slot advances through audio data (root ADR 0238).
+    #[must_use]
+    pub fn is_audible(&self) -> bool {
+        self.playing
+            && self
+                .clip
+                .as_ref()
+                .is_some_and(|clip| !clip.frames.is_empty())
+    }
+
     /// Installs a loop clip without changing whether the slot plays, and returns the clip to drop
     /// off-thread. Reloading the audio already loaded keeps the playhead (ADR 0223).
     pub fn load_loop_clip(&mut self, clip: DecodedAudioClip) -> Option<DecodedAudioClip> {
@@ -986,6 +996,26 @@ impl BgmDeckProcessor {
     #[must_use]
     pub const fn is_playing(&self) -> bool {
         self.current.playing || self.next.playing || self.fade_remaining_samples > 0
+    }
+
+    /// Returns the audible phase and the track it refers to; the track is `None` exactly when
+    /// stopped. A cross-fade already reports its destination (root ADR 0238).
+    #[must_use]
+    pub fn playback_state(&self) -> (BgmPlaybackPhase, Option<usize>) {
+        let fading = self.fade_remaining_samples > 0;
+        let (phase, track) = if fading && self.fading_out_only {
+            (BgmPlaybackPhase::FadingOut, self.active_track_idx)
+        } else if fading && self.next.is_audible() {
+            (BgmPlaybackPhase::Playing, self.next_track_idx)
+        } else if self.current.is_audible() {
+            (BgmPlaybackPhase::Playing, self.active_track_idx)
+        } else {
+            (BgmPlaybackPhase::Stopped, None)
+        };
+        match track {
+            Some(_) => (phase, track),
+            None => (BgmPlaybackPhase::Stopped, None),
+        }
     }
 
     /// Returns `true` when a sample-accurate fade transition is in progress.

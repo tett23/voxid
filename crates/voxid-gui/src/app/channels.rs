@@ -1065,21 +1065,13 @@ impl VoxidApp {
         }
         // The engine keeps decks playing across edits, except when the playing track or the
         // deck's enabled input goes away (ADR 0223).
-        let playing_track_gone = self
-            .bgm_playing_track_id
-            .as_deref()
-            .is_some_and(|id| !bgm_deck.has_track(id));
-        if playing_track_gone || !self.is_bgm_deck_enabled() {
-            self.bgm_playing = false;
-            self.bgm_playing_track_id = None;
-        }
-        if self.is_foley_deck_enabled() {
-            let tracks = &self.desired_config.foley_loops.tracks;
-            self.foley_playing
-                .retain(|id| tracks.iter().any(|t| t.id == *id));
-        } else {
-            self.foley_playing.clear();
-        }
+        let bgm_enabled = self.is_bgm_deck_enabled();
+        let foley_enabled = self.is_foley_deck_enabled();
+        let foley_tracks = &self.desired_config.foley_loops.tracks;
+        self.deck_playback
+            .retain_bgm(|id| bgm_enabled && id.is_none_or(|id| bgm_deck.has_track(id)));
+        self.deck_playback
+            .retain_foley(|id| foley_enabled && foley_tracks.iter().any(|t| t.id == id));
     }
 
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).

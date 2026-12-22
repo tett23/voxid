@@ -112,26 +112,26 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             // 1. Removing the playing track stops playback, clears active_track_id, and moves
             //    the selection to the remaining track.
             this.bgm_switch_track("bgm-1");
-            assert!(this.bgm_playing);
+            assert!(this.deck_playback().is_bgm_playing());
             assert!(this.remove_bgm_track("bgm-1"));
-            assert!(!this.bgm_playing);
+            assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.desired_config.bgm_deck.active_track_id, None);
             assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
             assert!(this.has_pending_save());
 
             // 2. Removing the last track while it plays empties the selection.
             this.bgm_switch_track("bgm-2");
-            assert!(this.bgm_playing);
+            assert!(this.deck_playback().is_bgm_playing());
             assert!(this.remove_bgm_track("bgm-2"));
-            assert!(!this.bgm_playing);
+            assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.bgm_selected_track_id, None);
 
             // 3. Undo restores the track, stopped and selected; redo removes it again.
             assert!(this.undo_config());
-            assert!(!this.bgm_playing);
+            assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
             assert!(this.redo_config());
-            assert!(!this.bgm_playing);
+            assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.bgm_selected_track_id, None);
 
             // 4. Undoing both removals brings back both tracks.
@@ -142,9 +142,9 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             // 5. Removing a track that is not playing keeps playback going.
             this.bgm_switch_track("bgm-1");
             assert!(this.remove_bgm_track("bgm-2"));
-            assert!(this.bgm_playing);
+            assert!(this.deck_playback().is_bgm_playing());
             assert!(this.undo_config());
-            assert!(this.bgm_playing);
+            assert!(this.deck_playback().is_bgm_playing());
 
             // 6. Disabling the deck input stops playback.
             for enabled in [false, true] {
@@ -152,10 +152,10 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
                     id: deck_support::BGM_INPUT.to_string(),
                     enabled,
                 }));
-                assert!(!this.bgm_playing);
+                assert!(!this.deck_playback().is_bgm_playing());
             }
             this.bgm_switch_track("bgm-1");
-            assert!(this.bgm_playing);
+            assert!(this.deck_playback().is_bgm_playing());
         })
         .unwrap();
     vcx.run_until_parked();
@@ -187,7 +187,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
     window
         .read_with(&vcx, |app, _| {
             assert!(!app.desired_config.inputs.iter().any(|d| d.id == "mic-1"));
-            assert!(app.bgm_playing);
+            assert!(app.deck_playback().is_bgm_playing());
         })
         .unwrap();
 
