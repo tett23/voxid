@@ -179,9 +179,9 @@ fn adr0196_i2_a2_sidebar_and_node_editor_endpoint_groups_stay_synced_with_wavefo
             this.state.waveform_scope = WaveformScope::EnabledOnly;
 
             // Create Output endpoint group from selection -> must allocate "out-grp-1" / "Out Group 1".
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("out-1".to_string());
-            this.selected_graph_nodes.insert("out-2".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("out-1");
+            this.node_editor_mut_for_test().toggle_node("out-2");
             assert!(this.create_node_group_from_selection(None));
             assert!(this.last_error.is_none());
             let cg = this
@@ -306,7 +306,7 @@ fn adr0196_i2_a2_sidebar_and_node_editor_endpoint_groups_stay_synced_with_wavefo
             assert!(detect_group_sync_conflicts(&this.desired_config).is_empty());
 
             // Single node delete removes ONLY node_id, keeping ChannelGroup and its member_ids.
-            this.selected_graph_nodes.clear();
+            this.node_editor_mut_for_test().clear_selection();
             this.state.graph_selection = Some(voxid::ui_state::GraphSelectionTarget::GraphNode(
                 "out-2".to_string(),
             ));
@@ -530,8 +530,8 @@ fn adr0196_i1_i6_a4_rejects_dsp_drop_into_endpoint_empty_and_series_collision(
             this.last_error = None;
 
             // Creating a Series group with a duplicate name is rejected.
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("n-gain");
             assert!(!this.create_node_group_from_selection(Some("Empty Out")));
             assert!(this.last_error.is_some());
             assert_eq!(this.desired_config.groups.len(), 1);

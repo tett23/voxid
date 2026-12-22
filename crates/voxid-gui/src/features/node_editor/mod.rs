@@ -29,6 +29,7 @@ use crate::ui::tokens::{
 mod geometry;
 mod layout;
 mod params;
+mod state;
 #[cfg(test)]
 mod tests;
 
@@ -70,6 +71,9 @@ pub(crate) use self::params::{
     kind_slug, node_binaural_mode, node_param_bool, node_param_f64, node_voice_isolation_preset,
     node_voice_latency_mode, node_voice_mode, paint_binaural_elev_bar, paint_binaural_pad,
 };
+
+pub(crate) use self::state::MarqueeSelection;
+pub use self::state::NodeEditorState;
 
 /// Active drag state for a DSP parameter row slider (ADR 0066).
 #[derive(Debug, Clone, PartialEq)]

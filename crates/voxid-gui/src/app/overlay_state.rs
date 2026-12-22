@@ -425,7 +425,7 @@ impl VoxidApp {
         if self.stage_rename.is_some() {
             return Some(TextFocusTarget::StageRename);
         }
-        if self.group_rename_input.is_some() {
+        if self.node_editor.group_rename().is_some() {
             return Some(TextFocusTarget::GroupRename);
         }
         if self.deck.is_se_search_focused() {
@@ -552,7 +552,7 @@ impl VoxidApp {
     }
 
     pub fn is_panning_canvas(&self) -> bool {
-        self.panning_canvas.is_some()
+        self.node_editor.is_panning()
     }
 
     pub fn profiles_snapshot(&self) -> Vec<voxid::config::VoiceProfileConfig> {

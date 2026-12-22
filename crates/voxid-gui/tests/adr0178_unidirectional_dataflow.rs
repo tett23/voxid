@@ -312,8 +312,8 @@ fn adr0178_i4_a3_node_drag_preview_commits_once_on_mouse_up(cx: &mut gpui::TestA
                 .unwrap()
                 .position;
             let preview_pos = this
-                .drag_preview_graph
-                .as_ref()
+                .node_editor()
+                .preview_graph()
                 .expect("drag_preview_graph must be populated during drag")
                 .nodes
                 .iter()
@@ -345,7 +345,7 @@ fn adr0178_i4_a3_node_drag_preview_commits_once_on_mouse_up(cx: &mut gpui::TestA
 
     window
         .update(&mut vcx, |this, _, _| {
-            assert!(this.drag_preview_graph.is_none());
+            assert!(this.node_editor().preview_graph().is_none());
             assert_eq!(this.undo_stack.len(), 1);
             let committed_pos = this
                 .bridge_for_test()

@@ -19,7 +19,9 @@ pub use self::state::{
 };
 use crate::degraded::redact_diagnostic_text;
 
-use std::cell::{Cell, RefCell};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -108,12 +110,13 @@ use crate::features::deck_state::DeckState;
 use crate::features::deck_state::PendingSeAddRequest;
 use crate::features::driver_setup::DriverSetup;
 use crate::features::eq_panel::EqPanelState;
+use crate::features::node_editor::NodeEditorState;
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
     EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
     WaveformEditorSession, eq_norm_x_to_freq, sample_eq_curve_columns, shape_waveform_sample,
 };
-pub(in crate::app) use crate::node_editor::{DraggedAsset, DraggedChannel, DspParamDragState};
+pub(in crate::app) use crate::node_editor::{DraggedAsset, DraggedChannel};
 pub use crate::quit_guard::{
     DEFAULT_QUIT_GUARD_PREDICATES, QuitConfirmationChoice, QuitConfirmationPlan,
     QuitConfirmationState, QuitExecutionAction, QuitGuardContext, QuitGuardPredicate,
@@ -335,13 +338,7 @@ pub struct VoxidApp {
     bridge_link: BridgeLink,
     pub last_error: Option<String>,
     layout: LayoutState,
-    pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
-    pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
-    pub(crate) dragging_endpoint: Option<(crate::node_editor::EndpointDragTarget, f32, f32)>,
-    pub(crate) dragging_endpoint_raw: Option<voxid::config::NodePosition>,
-    pub(crate) panning_canvas: Option<(f32, f32)>,
-    pub(crate) pan_start_pos: Option<(f32, f32)>,
-    pub(crate) active_snap_guides: (Option<f32>, Option<f32>),
+    node_editor: NodeEditorState,
     pub(crate) node_context_menu: Option<(String, f32, f32)>,
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) group_context_menu: Option<(String, f32, f32)>,
@@ -350,8 +347,6 @@ pub struct VoxidApp {
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
     pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
     pub(crate) add_node_palette_menu: Option<(f32, f32)>,
-    pub pending_wire_from: Option<GraphPortRef>,
-    pub(crate) next_node_seq: u32,
     pub inline_rename: Option<InlineRenameState>,
     pub active_picker: Option<PickerKind>,
     pub active_picker_replace_channel: Option<ChannelId>,
@@ -389,28 +384,15 @@ pub struct VoxidApp {
     pub chain_toast: Option<crate::chain_ui::ChainToastState>,
     pub dragging_fader: Option<(ChannelId, f32, f32)>,
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
-    pub dragging_dsp_param: Option<DspParamDragState>,
-    pub(crate) dsp_slider_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     eq: EqPanelState,
-    pub(crate) binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub(crate) inline_binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub(crate) binaural_dragging_node: Option<(String, bool)>,
-    pub(crate) binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub(crate) inline_binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub(crate) binaural_elev_dragging_node: Option<(String, bool)>,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
     pub stage_rename: Option<StageRenameState>,
-    pub drag_preview_graph: Option<AudioGraphConfig>,
     pub session_audio: SessionAudioState,
     pub desired_config: VoxidConfig,
     pub undo_stack: VecDeque<VoxidConfig>,
     pub redo_stack: VecDeque<VoxidConfig>,
     pub drag_start_config_snapshot: Option<VoxidConfig>,
-    pub selected_graph_nodes: std::collections::BTreeSet<String>,
-    pub selected_graph_group: Option<String>,
-    pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
-    pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
     /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
     engine_io_pump_count: u64,
     last_recording_elapsed_sec: Option<u64>,
@@ -434,13 +416,6 @@ pub struct VoxidApp {
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
-    graph_revision: u64,
-    pub(crate) graph_render_cache: RefCell<
-        Option<(
-            crate::node_editor::NodeGraphCacheKey,
-            Rc<crate::node_editor::GraphRenderCache>,
-        )>,
-    >,
     /// Cached child views created by the first `render` (root ADR 0222).
     pub(crate) regions: Option<AppRegions>,
     /// `true` when the last `render` embedded the `WaveformTracks` region as a cached view (root ADR 0222).
@@ -451,8 +426,6 @@ pub struct VoxidApp {
     waveform_track_build_count_for_test: Cell<usize>,
     #[cfg(test)]
     channel_row_build_count_for_test: Cell<usize>,
-    #[cfg(test)]
-    pub(crate) graph_cache_rebuild_count_for_test: Cell<usize>,
     #[cfg(test)]
     pub(crate) node_editor_build_count_for_test: Cell<usize>,
 }
@@ -647,7 +620,7 @@ impl Render for VoxidApp {
                     cx.notify();
                     return;
                 }
-                if let Some(drag) = this.dragging_dsp_param.clone() {
+                if let Some(drag) = this.node_editor.dsp_drag().cloned() {
                     if event.pressed_button != Some(MouseButton::Left) {
                         if this.finish_dsp_param_drag() {
                             cx.notify();
@@ -1349,13 +1322,7 @@ impl VoxidApp {
             bridge_link,
             last_error,
             layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
-            graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
-            canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
-            dragging_endpoint: None,
-            dragging_endpoint_raw: None,
-            panning_canvas: None,
-            pan_start_pos: None,
-            active_snap_guides: (None, None),
+            node_editor: NodeEditorState::new(),
             node_context_menu: None,
             edge_context_menu: None,
             group_context_menu: None,
@@ -1364,8 +1331,6 @@ impl VoxidApp {
             channel_context_menu: None,
             overflow_menu: None,
             add_node_palette_menu: None,
-            pending_wire_from: None,
-            next_node_seq: 1,
             inline_rename: None,
             active_picker: None,
             active_picker_replace_channel: None,
@@ -1405,28 +1370,15 @@ impl VoxidApp {
             chain_toast: None,
             dragging_fader: None,
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
-            dragging_dsp_param: None,
-            dsp_slider_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             eq: EqPanelState::new(),
-            binaural_pad_bounds: Rc::new(RefCell::new(None)),
-            inline_binaural_pad_bounds: Rc::new(RefCell::new(None)),
-            binaural_dragging_node: None,
-            binaural_elev_bounds: Rc::new(RefCell::new(None)),
-            inline_binaural_elev_bounds: Rc::new(RefCell::new(None)),
-            binaural_elev_dragging_node: None,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             stage_rename: None,
-            drag_preview_graph: None,
             session_audio,
             desired_config,
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
             drag_start_config_snapshot: None,
-            selected_graph_nodes: std::collections::BTreeSet::new(),
-            selected_graph_group: None,
-            marquee_select: None,
-            group_rename_input: None,
             engine_io_pump_count: 0,
             last_recording_elapsed_sec,
             channel_row_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -1448,8 +1400,6 @@ impl VoxidApp {
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
-            graph_revision: 0,
-            graph_render_cache: RefCell::new(None),
             regions: None,
             waveform_region_embedded: false,
             #[cfg(test)]
@@ -1458,8 +1408,6 @@ impl VoxidApp {
             waveform_track_build_count_for_test: Cell::new(0),
             #[cfg(test)]
             channel_row_build_count_for_test: Cell::new(0),
-            #[cfg(test)]
-            graph_cache_rebuild_count_for_test: Cell::new(0),
             #[cfg(test)]
             node_editor_build_count_for_test: Cell::new(0),
         };

@@ -82,7 +82,7 @@ impl crate::app::VoxidApp {
                     palette.default.text_color,
                 ))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pending_wire_from = Some(port_ref.clone());
+                    this.node_editor.start_wire(port_ref.clone());
                     cx.notify();
                 })),
         }
@@ -201,8 +201,8 @@ impl crate::app::VoxidApp {
         }
         let title_dbg = title_id.clone();
         let title_el = if is_group
-            && let Some((ren_id, buf, focus_handle)) = &self.group_rename_input
-            && ren_id == &id
+            && let Some((ren_id, buf, focus_handle)) = self.node_editor.group_rename()
+            && ren_id == id
         {
             apply_control_height(div(), layout.scale)
                 .id(SharedString::from(title_id.clone()))
@@ -288,15 +288,16 @@ impl crate::app::VoxidApp {
                 .saturating_add(1),
         );
         let graph: AudioGraphConfig = self
-            .drag_preview_graph
-            .clone()
+            .node_editor
+            .preview_graph()
+            .cloned()
             .or_else(|| self.bridge.as_ref().and_then(|b| b.config().graph.clone()))
             .unwrap_or_default();
 
         let view = self.graph_view();
         let zoom = view.zoom();
         let selected = self.state.graph_selection.clone();
-        let pending_from = self.pending_wire_from.clone();
+        let pending_from = self.node_editor.pending_wire().cloned();
 
         // Single-row compact toolbar capped at 8 always-visible controls (+3 on selection/wire) (root ADR 0201).
         let palette_open = matches!(
@@ -321,8 +322,8 @@ impl crate::app::VoxidApp {
         let has_graph_sel = matches!(
             selected,
             Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
-        ) || self.selected_graph_group.is_some();
-        let selected_count = self.selected_graph_nodes.len();
+        ) || self.node_editor.selected_group().is_some();
+        let selected_count = self.node_editor.selected_nodes().len();
         let show_selection_group = pending_from.is_some() || selected_count > 0 || has_graph_sel;
 
         let toolbar_row = labeled_toolbar_row()
@@ -357,7 +358,7 @@ impl crate::app::VoxidApp {
                                 .flex_shrink_0()
                                 .debug_selector(|| "cancel-wire".to_string())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_wire_from = None;
+                                    this.node_editor.cancel_wire();
                                     cx.notify();
                                 })),
                         )
@@ -509,10 +510,10 @@ impl crate::app::VoxidApp {
         let edges_for_canvas = Rc::clone(&edges_shared);
         let render_cache_for_canvas = Rc::clone(&render_cache);
         let selected_for_canvas = selected.clone();
-        let canvas_origin_cell = self.graph_canvas_origin.clone();
-        let canvas_bounds_cell = self.canvas_bounds.clone();
-        let snap_guides = self.active_snap_guides;
-        let marquee_for_canvas = self.marquee_select;
+        let canvas_origin_cell = Rc::clone(self.node_editor.canvas_origin());
+        let canvas_bounds_cell = Rc::clone(self.node_editor.canvas_size());
+        let snap_guides = self.node_editor.snap_guides();
+        let marquee_for_canvas = self.node_editor.marquee();
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -713,17 +714,16 @@ impl crate::app::VoxidApp {
                 this.node_context_menu = None;
                 this.edge_context_menu = None;
                 this.group_context_menu = None;
-                if this.dragging_endpoint.is_none() {
+                if !this.node_editor.is_dragging_endpoint() {
                     let px_x: f32 = ev.position.x.into();
                     let px_y: f32 = ev.position.y.into();
-                    let (ox, oy) = this.graph_canvas_origin.get();
+                    let (ox, oy) = this.node_editor.canvas_origin().get();
                     if let Some((edge, _)) = hit_test_edge_with_cache(
                         (px_x - ox, px_y - oy),
                         &edges_for_left_hit,
                         &render_cache_for_left_hit,
                     ) {
-                        this.selected_graph_group = None;
-                        this.selected_graph_nodes.clear();
+                        this.node_editor.clear_selection();
                         this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
                             from: edge.from,
                             to: edge.to,
@@ -734,10 +734,9 @@ impl crate::app::VoxidApp {
                     if ev.modifiers.shift {
                         let lx = px_x - ox;
                         let ly = px_y - oy;
-                        this.marquee_select = Some(((lx, ly), (lx, ly)));
+                        this.node_editor.start_marquee((lx, ly));
                     } else {
-                        this.panning_canvas = Some((px_x, px_y));
-                        this.pan_start_pos = Some((px_x, px_y));
+                        this.node_editor.start_canvas_press((px_x, px_y));
                     }
                     cx.notify();
                 }
@@ -751,7 +750,7 @@ impl crate::app::VoxidApp {
                 this.group_context_menu = None;
                 let px_x: f32 = ev.position.x.into();
                 let px_y: f32 = ev.position.y.into();
-                let (ox, oy) = this.graph_canvas_origin.get();
+                let (ox, oy) = this.node_editor.canvas_origin().get();
                 let lx = px_x - ox;
                 let ly = px_y - oy;
                 if let Some((edge, _)) = hit_test_edge_with_cache(
@@ -763,7 +762,7 @@ impl crate::app::VoxidApp {
                         from: edge.from.clone(),
                         to: edge.to.clone(),
                     });
-                    let (cw, ch) = this.canvas_bounds.get();
+                    let (cw, ch) = this.node_editor.canvas_size().get();
                     let (cx_pos, cy_pos) = clamp_context_menu_position(
                         lx,
                         ly,
@@ -782,7 +781,7 @@ impl crate::app::VoxidApp {
             cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                 let px_x: f32 = ev.position.x.into();
                 let px_y: f32 = ev.position.y.into();
-                this.panning_canvas = Some((px_x, px_y));
+                this.node_editor.start_canvas_drag((px_x, px_y));
                 cx.notify();
             }),
         )
@@ -797,7 +796,7 @@ impl crate::app::VoxidApp {
             if (new_zoom - old_zoom).abs() < 1e-4 {
                 return;
             }
-            let (ox, oy) = this.graph_canvas_origin.get();
+            let (ox, oy) = this.node_editor.canvas_origin().get();
             let cursor_x: f32 = ev.position.x.into();
             let cursor_y: f32 = ev.position.y.into();
             let next = this
@@ -808,23 +807,21 @@ impl crate::app::VoxidApp {
             cx.notify();
         }))
         .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-            if this.layout.pane_height_drag().is_some() || this.dragging_dsp_param.is_some() {
+            if this.layout.pane_height_drag().is_some() || this.node_editor.dsp_drag().is_some() {
                 return;
             }
             let cur_x: f32 = ev.position.x.into();
             let cur_y: f32 = ev.position.y.into();
-            if this.dragging_endpoint.is_some() {
+            if this.node_editor.is_dragging_endpoint() {
                 // Handled at root level so drags continue even if the canvas hitbox lags or exits bounds.
-            } else if let Some((start, _)) = this.marquee_select {
-                let (ox, oy) = this.graph_canvas_origin.get();
-                this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
+                return;
+            }
+            let (ox, oy) = this.node_editor.canvas_origin().get();
+            if this.node_editor.drag_marquee_to((cur_x - ox, cur_y - oy)) {
                 cx.notify();
-            } else if let Some((last_x, last_y)) = this.panning_canvas {
-                let moved = this
-                    .graph_view()
-                    .delta_to_world((cur_x - last_x, cur_y - last_y));
+            } else if let Some(moved) = this.node_editor.drag_canvas_to((cur_x, cur_y)) {
+                let moved = this.graph_view().delta_to_world(moved);
                 this.layout.drag_graph(moved);
-                this.panning_canvas = Some((cur_x, cur_y));
                 cx.notify();
             }
         }))
@@ -843,7 +840,7 @@ impl crate::app::VoxidApp {
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(|this, _, _, cx| {
-                this.panning_canvas = None;
+                this.node_editor.finish_canvas_drag();
                 cx.notify();
             }),
         )
@@ -852,10 +849,10 @@ impl crate::app::VoxidApp {
         // Render group frames behind node cards
         let group_chrome = group_chrome_metrics(zoom, view.text_scale());
         let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
-        let drop_target_eval = match &self.dragging_endpoint {
+        let drop_target_eval = match self.node_editor.dragging_endpoint() {
             Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
                 let pointer_world =
-                    view.window_to_world((*cur_x, *cur_y), self.graph_canvas_origin.get());
+                    view.window_to_world((*cur_x, *cur_y), self.node_editor.canvas_origin().get());
                 evaluate_drop_target_group_at_with_groups(
                     &graph,
                     self.drag_start_config_snapshot
@@ -869,7 +866,7 @@ impl crate::app::VoxidApp {
             }
             _ => None,
         };
-        let dragging_node_id = match &self.dragging_endpoint {
+        let dragging_node_id = match self.node_editor.dragging_endpoint() {
             Some((EndpointDragTarget::Node(nid), _, _)) => Some(nid.as_str()),
             _ => None,
         };
@@ -885,7 +882,7 @@ impl crate::app::VoxidApp {
                 continue;
             };
             let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, view);
-            let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
+            let is_group_selected = self.node_editor.selected_group() == Some(group.id.as_str());
             let frame_border = endpoint_frame_border(
                 group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
                 is_group_selected,
@@ -947,15 +944,11 @@ impl crate::app::VoxidApp {
                             }
                             let px_x: f32 = ev.position.x.into();
                             let px_y: f32 = ev.position.y.into();
-                            this.drag_preview_graph = None;
                             this.drag_start_config_snapshot = Some(this.desired_config.clone());
                             let target = EndpointDragTarget::Group(gid_sel.clone());
-                            this.dragging_endpoint_raw = this
-                                .desired_config
-                                .graph
-                                .as_ref()
-                                .and_then(|g| endpoint_position(g, &target));
-                            this.dragging_endpoint = Some((target, px_x, px_y));
+                            let graph = this.desired_config.graph.as_ref();
+                            this.node_editor
+                                .start_endpoint_drag(target, (px_x, px_y), graph);
                             this.select_graph_group_on_left_click(&gid_sel);
                             cx.notify();
                         }),
@@ -968,10 +961,10 @@ impl crate::app::VoxidApp {
                             this.node_context_menu = None;
                             this.edge_context_menu = None;
                             this.select_graph_group_on_left_click(&gid_ctx);
-                            let (ox, oy) = this.graph_canvas_origin.get();
+                            let (ox, oy) = this.node_editor.canvas_origin().get();
                             let mx: f32 = ev.position.x.into();
                             let my: f32 = ev.position.y.into();
-                            let (cw, ch) = this.canvas_bounds.get();
+                            let (cw, ch) = this.node_editor.canvas_size().get();
                             let (cx_pos, cy_pos) = clamp_context_menu_position(
                                 mx - ox,
                                 my - oy,
@@ -1048,7 +1041,7 @@ impl crate::app::VoxidApp {
             let is_selected = matches!(
                 &selected,
                 Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
-            ) || self.selected_graph_nodes.contains(&node.id);
+            ) || self.node_editor.selected_nodes().contains(&node.id);
             let (in_ports, out_ports) = node.kind.ports();
             let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
             let node_id = node.id.clone();
@@ -1144,15 +1137,11 @@ impl crate::app::VoxidApp {
                         this.group_context_menu = None;
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
-                        this.drag_preview_graph = None;
                         this.drag_start_config_snapshot = Some(this.desired_config.clone());
                         let target = EndpointDragTarget::Node(node_id_drag.clone());
-                        this.dragging_endpoint_raw = this
-                            .desired_config
-                            .graph
-                            .as_ref()
-                            .and_then(|g| endpoint_position(g, &target));
-                        this.dragging_endpoint = Some((target, px_x, px_y));
+                        let graph = this.desired_config.graph.as_ref();
+                        this.node_editor
+                            .start_endpoint_drag(target, (px_x, px_y), graph);
                         this.select_graph_node_on_left_click(&node_id, ev.modifiers.shift);
                         if ev.click_count >= 2 {
                             this.state.right_pane_collapsed = false;
@@ -1168,14 +1157,14 @@ impl crate::app::VoxidApp {
                         this.dismiss_tooltip();
                         this.edge_context_menu = None;
                         this.group_context_menu = None;
-                        let (ox, oy) = this.graph_canvas_origin.get();
+                        let (ox, oy) = this.node_editor.canvas_origin().get();
                         let mx: f32 = ev.position.x.into();
                         let my: f32 = ev.position.y.into();
                         this.select_graph_node_on_right_click(&node_id_ctx);
-                        let (cw, ch) = this.canvas_bounds.get();
+                        let (cw, ch) = this.node_editor.canvas_size().get();
                         let menu_h = this
-                            .drag_preview_graph
-                            .as_ref()
+                            .node_editor
+                            .preview_graph()
                             .or_else(|| {
                                 this.bridge.as_ref().and_then(|b| b.config().graph.as_ref())
                             })
@@ -1183,7 +1172,7 @@ impl crate::app::VoxidApp {
                                 || {
                                     node_context_menu_height(
                                         false,
-                                        !this.selected_graph_nodes.is_empty(),
+                                        !this.node_editor.selected_nodes().is_empty(),
                                         0,
                                     )
                                 },
@@ -1202,7 +1191,7 @@ impl crate::app::VoxidApp {
                                     .len();
                                     node_context_menu_height(
                                         member_gid.is_some(),
-                                        !this.selected_graph_nodes.is_empty(),
+                                        !this.node_editor.selected_nodes().is_empty(),
                                         compat_count,
                                     )
                                 },
@@ -1281,7 +1270,7 @@ impl crate::app::VoxidApp {
                 canvas_area = canvas_area.child(self.render_inline_graph_edge_panel(from, to, cx));
             }
             _ => {
-                if let Some(group_id) = self.selected_graph_group.as_deref()
+                if let Some(group_id) = self.node_editor.selected_group()
                     && let Some(panel) = self.render_inline_graph_group_panel(group_id, cx)
                 {
                     canvas_area = canvas_area.child(panel);
@@ -1290,7 +1279,7 @@ impl crate::app::VoxidApp {
         }
 
         if let Some((ctx_from, ctx_to, raw_mx, raw_my)) = self.active_edge_context_menu() {
-            let (cw, ch) = self.canvas_bounds.get();
+            let (cw, ch) = self.node_editor.canvas_size().get();
             let (mx, my) = if cw > 0.0 && ch > 0.0 {
                 clamp_context_menu_position(
                     raw_mx,
@@ -1362,13 +1351,13 @@ impl crate::app::VoxidApp {
         }
 
         if let Some((ctx_node_id, raw_mx, raw_my)) = self.active_node_context_menu() {
-            let (cw, ch) = self.canvas_bounds.get();
+            let (cw, ch) = self.node_editor.canvas_size().get();
             let member_group_id = graph
                 .node_groups
                 .iter()
                 .find(|g| g.node_ids.contains(&ctx_node_id))
                 .map(|g| g.id.clone());
-            let can_group_sel = !self.selected_graph_nodes.is_empty();
+            let can_group_sel = !self.node_editor.selected_nodes().is_empty();
             let compatible_groups = compatible_groups_for_node_menu(
                 &graph,
                 &self.desired_config.groups,
@@ -1526,7 +1515,7 @@ impl crate::app::VoxidApp {
         if let Some((ctx_group_id, raw_mx, raw_my)) = self.active_group_context_menu()
             && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
         {
-            let (cw, ch) = self.canvas_bounds.get();
+            let (cw, ch) = self.node_editor.canvas_size().get();
             let (mx, my) = if cw > 0.0 && ch > 0.0 {
                 clamp_context_menu_position(
                     raw_mx,

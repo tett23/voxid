@@ -1759,7 +1759,7 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         let c2 = this
             .get_or_build_graph_render_cache(&empty_graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert!(Rc::ptr_eq(&c1, &c2));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 1);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 1);
 
         // Single node + revision bump.
         let mut graph = AudioGraphConfig {
@@ -1780,7 +1780,7 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         let single =
             this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert_eq!(single.endpoint_rects.len(), 1);
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 2);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 2);
 
         // Multiple nodes + obstacle + edge.
         graph.nodes.push(GraphNodeConfig {
@@ -1816,7 +1816,7 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         });
         this.bump_graph_revision();
         let g1 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 3);
         assert_eq!(g1.routed_edges.len(), 1);
 
         // Selection-only change reuses cache.
@@ -1826,25 +1826,25 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         });
         let g2 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert!(Rc::ptr_eq(&g1, &g2));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 3);
 
         // Zoom change invalidates.
         let g3 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g1, &g3));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 4);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 4);
 
         // Pan change invalidates.
         let g4 =
             this.get_or_build_graph_render_cache(&graph, GraphView::new((10.0, -5.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g3, &g4));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 5);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 5);
 
         // Revision change invalidates.
         this.bump_graph_revision();
         let g5 =
             this.get_or_build_graph_render_cache(&graph, GraphView::new((10.0, -5.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g4, &g5));
-        assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 6);
+        assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 6);
     });
     let _ = std::fs::remove_dir_all(&dir);
 }

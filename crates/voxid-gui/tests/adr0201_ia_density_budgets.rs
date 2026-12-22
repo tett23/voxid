@@ -284,8 +284,7 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
             .update(&mut vcx, |app, _, cx| {
                 app.state.center_pane_mode = CenterPaneMode::NodeEditor;
                 app.state.graph_selection = None;
-                app.selected_graph_nodes.clear();
-                app.selected_graph_group = None;
+                app.node_editor_mut_for_test().clear_selection();
                 cx.notify();
             })
             .unwrap();
@@ -300,8 +299,8 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
             .update(&mut vcx, |app, _, cx| {
                 app.state.graph_selection =
                     Some(GraphSelectionTarget::GraphNode("gain-1".to_string()));
-                app.selected_graph_nodes.insert("gain-1".to_string());
-                app.pending_wire_from = Some(GraphPortRef {
+                app.node_editor_mut_for_test().toggle_node("gain-1");
+                app.node_editor_mut_for_test().start_wire(GraphPortRef {
                     node_id: "n-in".to_string(),
                     port: "out".to_string(),
                 });
@@ -418,7 +417,7 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpu
     window
         .update(&mut vcx, |app, _, cx| {
             app.state.graph_selection = None;
-            app.selected_graph_group = None;
+            app.node_editor_mut_for_test().deselect_group();
             cx.notify();
         })
         .unwrap();
@@ -442,7 +441,7 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpu
     click_selector(&mut vcx, "ctx-group-edit");
     window
         .read_with(&vcx, |app, _| {
-            assert_eq!(app.selected_graph_group.as_deref(), Some("grp-1"));
+            assert_eq!(app.node_editor().selected_group(), Some("grp-1"));
             assert!(app.state.right_pane_collapsed);
         })
         .unwrap();
