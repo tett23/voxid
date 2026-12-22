@@ -16,7 +16,7 @@ impl VoxidApp {
             .rounded_sm()
             .border_1()
             .border_color(rgb(BG_PANEL))
-            .track_focus(&self.asset_text_focus)
+            .track_focus(self.forms.text_focus())
             .on_scroll(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 if this.dismiss_tooltip() {
@@ -121,7 +121,7 @@ impl VoxidApp {
         panel = panel.child(cat_bar);
 
         // Search box & action buttons
-        let is_search_focused = self.active_asset_text_field == Some(AssetTextField::SearchQuery);
+        let is_search_focused = self.forms.is_editing(AssetTextField::SearchQuery);
         let search_display = if self.asset_filter.query.is_empty() {
             "Search assets...".to_string()
         } else {
@@ -162,8 +162,7 @@ impl VoxidApp {
                         ))
                         .child(search_display)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.active_asset_text_field = Some(AssetTextField::SearchQuery);
-                            this.asset_text_focus.focus(window, cx);
+                            this.focus_asset_text_field(AssetTextField::SearchQuery, window, cx);
                             cx.notify();
                         })),
                 )
@@ -181,17 +180,17 @@ impl VoxidApp {
                         render_svg_icon(
                             IconKind::Plus,
                             ICON_SIZE_SM_PX,
-                            if self.show_manual_asset_form {
+                            if self.forms.is_manual_asset_form_shown() {
                                 TEXT_ON_ACCENT
                             } else {
                                 TEXT_PRIMARY
                             },
                         ),
                         "Register",
-                        self.show_manual_asset_form,
+                        self.forms.is_manual_asset_form_shown(),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_manual_asset_form = !this.show_manual_asset_form;
+                        this.forms.toggle_manual_asset_form();
                         cx.notify();
                     })),
                 ),
@@ -261,9 +260,9 @@ impl VoxidApp {
         }
 
         // Manual asset registration form
-        if self.show_manual_asset_form {
-            let name_focused = self.active_asset_text_field == Some(AssetTextField::ManualName);
-            let path_focused = self.active_asset_text_field == Some(AssetTextField::ManualPath);
+        if self.forms.is_manual_asset_form_shown() {
+            let name_focused = self.forms.is_editing(AssetTextField::ManualName);
+            let path_focused = self.forms.is_editing(AssetTextField::ManualPath);
             panel = panel.child(
                 div()
                     .p_2()
@@ -297,19 +296,20 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.manual_asset_name.is_empty() {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_PRIMARY
-                            }))
-                            .child(if self.manual_asset_name.is_empty() {
+                            .text_color(rgb(
+                                if self.forms.text(AssetTextField::ManualName).is_empty() {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ))
+                            .child(if self.forms.text(AssetTextField::ManualName).is_empty() {
                                 "Display name (optional)".to_string()
                             } else {
-                                self.manual_asset_name.clone()
+                                self.forms.text(AssetTextField::ManualName).to_string()
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field = Some(AssetTextField::ManualName);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ManualName, window, cx);
                                 cx.notify();
                             })),
                     )
@@ -330,19 +330,20 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.manual_asset_path.is_empty() {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_PRIMARY
-                            }))
-                            .child(if self.manual_asset_path.is_empty() {
+                            .text_color(rgb(
+                                if self.forms.text(AssetTextField::ManualPath).is_empty() {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ))
+                            .child(if self.forms.text(AssetTextField::ManualPath).is_empty() {
                                 "Path to audio file (.wav, .flac, .mp3, .ogg, .m4a)...".to_string()
                             } else {
-                                self.manual_asset_path.clone()
+                                self.forms.text(AssetTextField::ManualPath).to_string()
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field = Some(AssetTextField::ManualPath);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ManualPath, window, cx);
                                 cx.notify();
                             })),
                     )
@@ -362,12 +363,14 @@ impl VoxidApp {
                                         small_toggle(
                                             "manual-cat-bgm",
                                             "BGM",
-                                            self.manual_asset_category == AudioAssetCategory::Bgm,
+                                            self.forms.manual_asset_category()
+                                                == AudioAssetCategory::Bgm,
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.manual_asset_category =
-                                                    AudioAssetCategory::Bgm;
+                                                this.forms.choose_manual_asset_category(
+                                                    AudioAssetCategory::Bgm,
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -376,12 +379,14 @@ impl VoxidApp {
                                         small_toggle(
                                             "manual-cat-sfx",
                                             "SFX",
-                                            self.manual_asset_category == AudioAssetCategory::Sfx,
+                                            self.forms.manual_asset_category()
+                                                == AudioAssetCategory::Sfx,
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.manual_asset_category =
-                                                    AudioAssetCategory::Sfx;
+                                                this.forms.choose_manual_asset_category(
+                                                    AudioAssetCategory::Sfx,
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -390,14 +395,15 @@ impl VoxidApp {
                                         small_toggle(
                                             "manual-cat-rec",
                                             "Recorded",
-                                            self.manual_asset_category
+                                            self.forms.manual_asset_category()
                                                 == AudioAssetCategory::Recorded,
                                         )
                                         .debug_selector(|| "manual-cat-rec".to_string())
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.manual_asset_category =
-                                                    AudioAssetCategory::Recorded;
+                                                this.forms.choose_manual_asset_category(
+                                                    AudioAssetCategory::Recorded,
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -433,7 +439,7 @@ impl VoxidApp {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_manual_asset_form = true;
+                                    this.forms.show_manual_asset_form();
                                     cx.notify();
                                 })),
                             )

@@ -156,7 +156,8 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
                 this.show_settings_panel,
                 "settings shortcut must open settings panel"
             );
-            this.active_asset_text_field = Some(AssetTextField::RecordingOutputDir);
+            this.forms_mut_for_test()
+                .start_editing(AssetTextField::RecordingOutputDir);
         })
         .unwrap();
 
@@ -168,7 +169,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
                 !this.show_settings_panel,
                 "settings shortcut must close settings panel"
             );
-            assert_eq!(this.active_asset_text_field, None);
+            assert_eq!(this.forms().editing(), None);
         })
         .unwrap();
 
@@ -246,9 +247,10 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, window, cx| {
             this.sidebar_tab = SidebarTab::Assets;
-            this.active_asset_text_field = Some(AssetTextField::SearchQuery);
+            this.forms_mut_for_test()
+                .start_editing(AssetTextField::SearchQuery);
             this.asset_filter.query = "bgm".to_string();
-            window.focus(&this.asset_text_focus, cx);
+            window.focus(this.forms().text_focus(), cx);
             cx.notify();
             window.refresh();
         })
@@ -260,14 +262,19 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.asset_filter.query, "bgm");
             assert!(this.show_settings_panel);
-            this.active_asset_text_field = Some(AssetTextField::RecordingOutputDir);
-            this.recording_dir_input = "/tmp/rec".to_string();
+            this.forms_mut_for_test()
+                .start_editing(AssetTextField::RecordingOutputDir);
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::RecordingOutputDir, "/tmp/rec".to_string());
         })
         .unwrap();
     send_key_down(&mut vcx, settings_keystroke());
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert_eq!(this.recording_dir_input, "/tmp/rec");
+            assert_eq!(
+                this.forms().text(AssetTextField::RecordingOutputDir),
+                "/tmp/rec"
+            );
             assert!(!this.show_settings_panel);
         })
         .unwrap();

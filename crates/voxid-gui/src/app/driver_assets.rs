@@ -472,16 +472,7 @@ impl VoxidApp {
         &mut self,
         rx: std::sync::mpsc::Receiver<Option<String>>,
     ) {
-        let now_ms = self.now_ms();
-        if let Some(old_op_id) = self.recording_folder_picker_op_id.take() {
-            self.state.loading_tracker.finish(old_op_id);
-        }
-        let op_id = self
-            .state
-            .loading_tracker
-            .start("Choosing recording folder", now_ms, false);
-        self.recording_folder_picker_op_id = Some(op_id);
-        self.recording_folder_picker_rx = Some(rx);
+        self.track_recording_folder_picker(rx);
     }
 
     /// テスト向けに非同期アセットフォルダ選択の開始状態と受信チャネルを注入する (ADR 0128)。
@@ -490,16 +481,7 @@ impl VoxidApp {
         &mut self,
         rx: std::sync::mpsc::Receiver<Option<String>>,
     ) {
-        let now_ms = self.now_ms();
-        if let Some(old_op_id) = self.asset_folder_picker_op_id.take() {
-            self.state.loading_tracker.finish(old_op_id);
-        }
-        let op_id = self
-            .state
-            .loading_tracker
-            .start("Choosing asset folder", now_ms, false);
-        self.asset_folder_picker_op_id = Some(op_id);
-        self.asset_folder_picker_rx = Some(rx);
+        self.track_asset_folder_picker(rx);
     }
 
     pub fn graph_node_param_for_test(&self, node_id: &str, key: &str) -> Option<f64> {
@@ -1312,16 +1294,13 @@ impl VoxidApp {
     }
 
     pub(crate) fn register_manual_asset_from_form(&mut self) {
-        let name = self.manual_asset_name.clone();
-        let path = self.manual_asset_path.clone();
-        let category = self.manual_asset_category;
+        let name = self.forms.text(AssetTextField::ManualName);
+        let path = self.forms.text(AssetTextField::ManualPath);
+        let category = self.forms.manual_asset_category();
         if let Some(bridge) = &mut self.bridge {
-            match bridge.register_manual_asset(&name, &path, category) {
+            match bridge.register_manual_asset(name, path, category) {
                 Ok(()) => {
-                    self.manual_asset_name.clear();
-                    self.manual_asset_path.clear();
-                    self.show_manual_asset_form = false;
-                    self.active_asset_text_field = None;
+                    self.forms.finish_manual_asset();
                     self.last_error = None;
                     self.start_asset_scan();
                 }
@@ -1615,22 +1594,24 @@ pub(crate) fn sanitize_pasted_single_line_text(raw: &str) -> String {
 }
 
 impl VoxidApp {
-    fn asset_text_field_mut(&mut self, field: AssetTextField) -> &mut String {
-        match field {
-            AssetTextField::SearchQuery => &mut self.asset_filter.query,
-            AssetTextField::ManualName => &mut self.manual_asset_name,
-            AssetTextField::ManualPath => &mut self.manual_asset_path,
-            AssetTextField::RecordingOutputDir => &mut self.recording_dir_input,
-            AssetTextField::AssetLoadDir => &mut self.asset_dir_input,
-            AssetTextField::ObsUrl => &mut self.obs_url_input,
-            AssetTextField::ObsPasswordEnv => &mut self.obs_password_env_input,
-            AssetTextField::ObsPassword => &mut self.obs_password_input,
-            AssetTextField::ObsCrossfadeMs => &mut self.obs_crossfade_ms_input,
-            AssetTextField::ObsFallbackSnapshot => &mut self.obs_fallback_snapshot_input,
-            AssetTextField::ObsBindingScene => &mut self.obs_binding_scene_input,
-            AssetTextField::ObsBindingSnapshot => &mut self.obs_binding_snapshot_input,
-            AssetTextField::ObsBindingProfile => &mut self.obs_binding_profile_input,
+    /// Appends text to the draft of `field`, or to the search text of the asset browser.
+    fn type_asset_text(&mut self, field: AssetTextField, text: &str) {
+        if field == AssetTextField::SearchQuery {
+            self.asset_filter.query.push_str(text);
+        } else {
+            self.forms.type_text(field, text);
         }
+    }
+
+    /// Directs key input to `field`.
+    pub(crate) fn focus_asset_text_field(
+        &mut self,
+        field: AssetTextField,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forms.start_editing(field);
+        self.forms.text_focus().focus(window, cx);
     }
 
     /// Focuses `field` and appends sanitized clipboard text without logging secrets (root ADR 0198).
@@ -1640,8 +1621,7 @@ impl VoxidApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.active_asset_text_field = Some(field);
-        self.asset_text_focus.focus(window, cx);
+        self.focus_asset_text_field(field, window, cx);
         let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return false;
         };
@@ -1649,7 +1629,7 @@ impl VoxidApp {
         if sanitized.is_empty() {
             return false;
         }
-        self.asset_text_field_mut(field).push_str(&sanitized);
+        self.type_asset_text(field, &sanitized);
         true
     }
 
@@ -1658,7 +1638,7 @@ impl VoxidApp {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(field) = self.active_asset_text_field else {
+        let Some(field) = self.forms.editing() else {
             return;
         };
         let key = event.keystroke.key.as_str();
@@ -1669,15 +1649,14 @@ impl VoxidApp {
             };
             let sanitized = sanitize_pasted_single_line_text(&raw);
             if !sanitized.is_empty() {
-                self.asset_text_field_mut(field).push_str(&sanitized);
+                self.type_asset_text(field, &sanitized);
                 cx.notify();
             }
             return;
         }
-        let target = self.asset_text_field_mut(field);
         match key {
             "escape" => {
-                self.active_asset_text_field = None;
+                self.forms.stop_editing();
                 cx.notify();
             }
             "enter" => {
@@ -1686,7 +1665,7 @@ impl VoxidApp {
                 } else if field == AssetTextField::RecordingOutputDir {
                     self.save_recording_settings();
                 } else if field == AssetTextField::AssetLoadDir {
-                    let raw = self.asset_dir_input.clone();
+                    let raw = self.forms.text(AssetTextField::AssetLoadDir).to_string();
                     if !raw.trim().is_empty() {
                         self.add_asset_load_dir(&raw);
                     }
@@ -1705,25 +1684,35 @@ impl VoxidApp {
                         | AssetTextField::ObsBindingSnapshot
                         | AssetTextField::ObsBindingProfile
                 ) {
-                    let scene = self.obs_binding_scene_input.clone();
-                    let snap = self.obs_binding_snapshot_input.clone();
-                    let prof = self.obs_binding_profile_input.clone();
+                    let scene = self.forms.text(AssetTextField::ObsBindingScene).to_string();
+                    let snap = self
+                        .forms
+                        .text(AssetTextField::ObsBindingSnapshot)
+                        .to_string();
+                    let prof = self
+                        .forms
+                        .text(AssetTextField::ObsBindingProfile)
+                        .to_string();
                     let _ = self.add_obs_scene_binding(
                         &scene,
                         (!snap.trim().is_empty()).then_some(snap.trim()),
                         (!prof.trim().is_empty()).then_some(prof.trim()),
                     );
                 } else {
-                    self.active_asset_text_field = None;
+                    self.forms.stop_editing();
                 }
                 cx.notify();
             }
             "backspace" => {
-                target.pop();
+                if field == AssetTextField::SearchQuery {
+                    self.asset_filter.query.pop();
+                } else {
+                    self.forms.delete_last_char(field);
+                }
                 cx.notify();
             }
             "space" => {
-                target.push(' ');
+                self.type_asset_text(field, " ");
                 cx.notify();
             }
             _ => {
@@ -1733,7 +1722,7 @@ impl VoxidApp {
                     && let Some(ch) = event.keystroke.key_char.as_deref()
                     && !ch.chars().any(char::is_control)
                 {
-                    target.push_str(ch);
+                    self.type_asset_text(field, ch);
                     cx.notify();
                 }
             }

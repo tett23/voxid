@@ -57,7 +57,7 @@ impl VoxidApp {
         match self.active_overlay_kind() {
             OverlayKind::None => OverlayState::None,
             OverlayKind::Settings => OverlayState::Settings {
-                tab: self.active_settings_tab,
+                tab: self.forms.settings_tab(),
             },
             OverlayKind::ConfigProfileManage => OverlayState::ConfigProfileManage,
             OverlayKind::ChainExport => OverlayState::ChainExport(self.chain_export.clone()),
@@ -323,23 +323,7 @@ impl VoxidApp {
     }
 
     pub(super) fn clear_settings_asset_text_field(&mut self) {
-        if matches!(
-            self.active_asset_text_field,
-            Some(
-                AssetTextField::RecordingOutputDir
-                    | AssetTextField::AssetLoadDir
-                    | AssetTextField::ObsUrl
-                    | AssetTextField::ObsPasswordEnv
-                    | AssetTextField::ObsPassword
-                    | AssetTextField::ObsCrossfadeMs
-                    | AssetTextField::ObsFallbackSnapshot
-                    | AssetTextField::ObsBindingScene
-                    | AssetTextField::ObsBindingSnapshot
-                    | AssetTextField::ObsBindingProfile
-            )
-        ) {
-            self.active_asset_text_field = None;
-        }
+        self.forms.stop_editing_settings();
     }
 
     pub(crate) fn clear_other_overlays_for(&mut self, keep: OverlayKind) {
@@ -349,8 +333,7 @@ impl VoxidApp {
         }
         if keep != OverlayKind::ConfigProfileManage {
             self.config_profile_manage_open = false;
-            self.config_profile_rename_target = None;
-            self.config_profile_error = None;
+            self.profile_form.close();
         }
         if keep != OverlayKind::ChainExport {
             self.chain_export.open = false;
@@ -451,13 +434,13 @@ impl VoxidApp {
         if self.eq_freq_input.is_some() {
             return Some(TextFocusTarget::EqFreqInput);
         }
-        if let Some(field) = self.active_asset_text_field {
+        if let Some(field) = self.forms.editing() {
             return Some(TextFocusTarget::AssetTextField(field));
         }
         if self.active_picker.is_some() {
             return Some(TextFocusTarget::PickerSearch);
         }
-        if self.config_profile_manage_open && self.config_profile_rename_target.is_some() {
+        if self.config_profile_manage_open && self.profile_form.rename_target().is_some() {
             return Some(TextFocusTarget::ConfigProfileField);
         }
         if matches!(self.ui.text_focus, Some(TextFocusTarget::ChainDialogField)) {
@@ -509,12 +492,12 @@ impl VoxidApp {
                 TextFocusTarget::GroupRename => self.cancel_group_rename(),
                 TextFocusTarget::SeSearch => self.se_search_focused = false,
                 TextFocusTarget::EqFreqInput => self.cancel_eq_freq_input(),
-                TextFocusTarget::AssetTextField(_) => self.active_asset_text_field = None,
+                TextFocusTarget::AssetTextField(_) => self.forms.stop_editing(),
                 TextFocusTarget::PickerSearch => {
                     self.close_picker();
                 }
                 TextFocusTarget::ConfigProfileField => {
-                    self.config_profile_rename_target = None;
+                    self.profile_form.stop_rename();
                 }
                 TextFocusTarget::ChainDialogField => {}
             }

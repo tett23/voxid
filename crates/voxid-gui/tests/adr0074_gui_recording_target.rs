@@ -179,7 +179,10 @@ async fn adr0074_i1_i2_i3_adr0090_i2_i3_gui_settings_panel_retains_off_and_falls
     window
         .update(&mut vcx, |this, _window, cx| {
             this.open_settings_panel();
-            assert_eq!(this.recording_target_draft, RecordingTarget::MonitorOutput);
+            assert_eq!(
+                this.forms().recording_target().clone(),
+                RecordingTarget::MonitorOutput
+            );
             this.save_recording_settings();
             cx.notify();
         })

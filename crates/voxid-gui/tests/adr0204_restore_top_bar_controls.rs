@@ -353,7 +353,7 @@ async fn adr0204_i1_i2_a1_a2_top_bar_controls_restored_without_more_or_double_bo
     window
         .read_with(&vcx, |app, _| {
             assert!(app.show_settings_panel);
-            assert_eq!(app.active_settings_tab, SettingsTab::Recording);
+            assert_eq!(app.forms().settings_tab(), SettingsTab::Recording);
         })
         .unwrap();
 

@@ -588,7 +588,7 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
         .update(&mut vcx, |app, _w, _cx| {
             app.eq_freq_input = None;
             app.config_profile_manage_open = true;
-            app.config_profile_rename_target = Some("default".to_string());
+            app.profile_form_mut_for_test().start_rename("default");
             assert_eq!(
                 app.active_text_focus(),
                 Some(TextFocusTarget::ConfigProfileField)

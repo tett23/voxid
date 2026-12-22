@@ -15,7 +15,7 @@ fn root_adr0227_i6_os_launcher_reports_missing_executable() {
     assert!(launcher.launch(&command).is_err());
 }
 
-/// `started` is taken before the child, which sleeps for 300 ms, is spawned.
+/// `started` is taken before the child, which lives for at least 300 ms, is spawned.
 fn assert_waits_until_child_exits(started: Instant, mut child: std::process::Child) {
     let pid = child.id();
     // Reap the child on another thread, as the previous GUI's parent would, so the
@@ -27,7 +27,7 @@ fn assert_waits_until_child_exits(started: Instant, mut child: std::process::Chi
     let waited = started.elapsed();
     assert!(observed_exit, "wait_for_pid_exit timed out for PID {pid}");
     reaper.join().expect("reaper thread");
-    // Compare with the child's own sleep: on Windows the exit wakes both waiting threads
+    // Compare with the child's own lifetime: on Windows the exit wakes both waiting threads
     // at once, so their clocks can be read in either order. Allow one 16 ms timer tick.
     assert!(
         waited >= Duration::from_millis(280),
@@ -50,10 +50,13 @@ fn root_adr0227_a4_wait_returns_after_sleeping_child_exits_unix() {
 #[test]
 fn root_adr0227_a4_wait_returns_after_sleeping_child_exits_windows() {
     let started = Instant::now();
-    let child = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 300"])
+    // Two echo requests are one second apart. PowerShell is not used, because its start alone
+    // can take longer than the 10 s limit on a busy CI runner.
+    let child = std::process::Command::new("ping")
+        .args(["-n", "2", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
         .spawn()
-        .expect("spawn powershell");
+        .expect("spawn ping");
     assert_waits_until_child_exits(started, child);
 }
 

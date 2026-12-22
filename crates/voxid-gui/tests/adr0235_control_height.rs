@@ -24,7 +24,7 @@ use voxid::config::{
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
 use voxid::fs::{save_config, save_profile};
 use voxid::ui_state::{CenterPaneMode, IoDirection, SelectionTarget, SidebarTab, WaveformScope};
-use voxid_gui::app::{PickerKind, SettingsTab, VoxidApp};
+use voxid_gui::app::{AssetTextField, PickerKind, SettingsTab, VoxidApp};
 use voxid_gui::ui::tokens::{TEXT_PRIMARY, WCAG_TARGET_MIN_PX};
 use voxid_gui::ui::{
     AddNodePaletteMenuSpec, ButtonVariant, CONTROL_HEIGHT_EXCEPTIONS, CollapsibleDetailsSpec,
@@ -554,10 +554,12 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             }];
             this.previewing_asset_input = Some("a1".to_string());
             this.sidebar_tab = SidebarTab::Assets;
-            this.show_manual_asset_form = true;
+            this.forms_mut_for_test().show_manual_asset_form();
             // Placeholders wrap in this narrow pane; the check is about one line of text.
-            this.manual_asset_name = "a".to_string();
-            this.manual_asset_path = "a.wav".to_string();
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ManualName, "a".to_string());
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ManualPath, "a.wav".to_string());
             this.asset_import_status = Some("Imported 1 asset".to_string());
         },
     );
@@ -586,10 +588,14 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             }
             this.set_settings_tab(tab);
             // Placeholders and paths wrap at text scale 2.0.
-            this.recording_dir_input = "/a".to_string();
-            this.asset_dir_input = "/a".to_string();
-            this.obs_crossfade_ms_input = "0".to_string();
-            this.obs_fallback_snapshot_input = "a".to_string();
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::RecordingOutputDir, "/a".to_string());
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "/a".to_string());
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ObsCrossfadeMs, "0".to_string());
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ObsFallbackSnapshot, "a".to_string());
         });
     }
 

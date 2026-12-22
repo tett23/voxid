@@ -77,8 +77,7 @@ use voxid::config::{
     GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
     MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
     UiLayoutConfig, VoxidConfig, WAVEFORM_TIME_ZOOM_DEFAULT, WAVEFORM_ZOOM_DEFAULT,
-    eligible_recording_targets, is_recording_target_active, normalize_eq_slope,
-    resolve_effective_recording_target,
+    eligible_recording_targets, normalize_eq_slope, resolve_effective_recording_target,
 };
 use voxid::driver::{
     Compatibility, DriverInstallState, GuiDriverInstallOutcome, GuiDriverUninstallOutcome,
@@ -141,8 +140,10 @@ fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> 
 mod bridge_link;
 mod bridge_link_adapter;
 mod channels;
+mod config_profile_form;
 mod driver_assets;
 mod driver_setup_adapter;
+mod form_drafts;
 mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
@@ -156,7 +157,9 @@ mod views;
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
 use self::bridge_link::{BridgeReinitCompletion, DaemonChange};
+pub use self::config_profile_form::ConfigProfileForm;
 pub use self::driver_assets::VoiceCalibrationOutcome;
+pub use self::form_drafts::{AssetTextField, FolderPickerCompletion, FormDrafts, SettingsTab};
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
@@ -187,7 +190,6 @@ pub use self::views::inspector::{
 pub use self::views::right_pane::{
     resolve_active_voice_conversion_node, right_pane_toggle_presentation,
 };
-pub use self::views::settings::{AssetTextField, SettingsTab};
 pub use self::views::sidebar::{
     InlineRenameState, PickerKind, SidebarDropTarget, StageRenameState,
 };
@@ -421,48 +423,16 @@ pub struct VoxidApp {
     pub(crate) se_add_rx: Option<std::sync::mpsc::Receiver<SeAddDecodeOutcome>>,
     pub(crate) se_add_in_flight: Option<PendingSeAddRequest>,
     pub(crate) se_add_queue: VecDeque<PendingSeAddRequest>,
-    pub show_manual_asset_form: bool,
-    pub manual_asset_name: String,
-    pub manual_asset_path: String,
-    pub manual_asset_category: AudioAssetCategory,
-    pub active_asset_text_field: Option<AssetTextField>,
-    pub asset_text_focus: gpui::FocusHandle,
+    forms: FormDrafts,
     /// Asset ID currently loaded for non-persistent preview in the preview slot (ADR 0205).
     pub previewing_asset_input: Option<String>,
     pub show_settings_panel: bool,
-    pub active_settings_tab: SettingsTab,
-    pub settings_asset_category: AudioAssetCategory,
-    pub asset_dir_input: String,
-    pub asset_settings_error: Option<String>,
-    pub asset_folder_picker_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub asset_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     pub foley_editor: Option<WaveformEditorSession>,
-    pub recording_dir_input: String,
-    pub recording_target_draft: RecordingTarget,
-    pub recording_settings_error: Option<String>,
     pub recording_status_notice: Option<String>,
     pub monitor_device_switch_op_id: Option<OperationId>,
-    pub recording_folder_picker_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub recording_folder_picker_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
-    pub obs_url_input: String,
-    pub obs_password_env_input: String,
-    pub obs_password_input: String,
-    pub obs_crossfade_ms_input: String,
-    pub obs_fallback_snapshot_input: String,
-    pub obs_binding_scene_input: String,
-    pub obs_binding_snapshot_input: String,
-    pub obs_binding_profile_input: String,
-    pub obs_settings_error: Option<String>,
     pub config_profile_menu_open: bool,
     pub config_profile_manage_open: bool,
-    pub config_profile_id_input: String,
-    pub config_profile_name_input: String,
-    pub config_profile_rename_target: Option<String>,
-    pub config_profile_include_audio: bool,
-    pub config_profile_fallback_inline: bool,
-    pub config_profile_error: Option<String>,
+    profile_form: ConfigProfileForm,
     pub chain_export: crate::chain_ui::ChainExportDialogState,
     pub chain_import: crate::chain_ui::ChainImportDialogState,
     pub chain_toast: Option<crate::chain_ui::ChainToastState>,
@@ -757,7 +727,7 @@ impl Render for VoxidApp {
                 }
                 if this.active_picker.is_none()
                     && this.inline_rename.is_none()
-                    && this.active_asset_text_field.is_none()
+                    && this.forms.editing().is_none()
                     && this.profile_rename.is_none()
                     && this.handle_se_shortcut(key)
                 {
@@ -1544,47 +1514,19 @@ impl VoxidApp {
             se_add_rx: None,
             se_add_in_flight: None,
             se_add_queue: VecDeque::new(),
-            show_manual_asset_form: false,
-            manual_asset_name: String::new(),
-            manual_asset_path: String::new(),
-            manual_asset_category: AudioAssetCategory::Bgm,
-            active_asset_text_field: None,
-            asset_text_focus: cx.focus_handle(),
+            forms: FormDrafts::new(
+                cx.focus_handle(),
+                recording_dir_input,
+                recording_target_draft,
+            ),
             previewing_asset_input: None,
             show_settings_panel: false,
-            active_settings_tab: SettingsTab::default(),
-            settings_asset_category: AudioAssetCategory::Bgm,
-            asset_dir_input: String::new(),
-            asset_settings_error: None,
-            asset_folder_picker_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            asset_folder_picker_rx: None,
             foley_editor: None,
-            recording_dir_input,
-            recording_target_draft,
-            recording_settings_error: None,
             recording_status_notice: None,
             monitor_device_switch_op_id: None,
-            recording_folder_picker_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            recording_folder_picker_rx: None,
-            obs_url_input: voxid::config::DEFAULT_OBS_WS_URL.to_string(),
-            obs_password_env_input: String::new(),
-            obs_password_input: String::new(),
-            obs_crossfade_ms_input: format!("{:.1}", voxid::config::DEFAULT_OBS_CROSSFADE_MS),
-            obs_fallback_snapshot_input: String::new(),
-            obs_binding_scene_input: String::new(),
-            obs_binding_snapshot_input: String::new(),
-            obs_binding_profile_input: String::new(),
-            obs_settings_error: None,
             config_profile_menu_open: false,
             config_profile_manage_open: false,
-            config_profile_id_input: String::new(),
-            config_profile_name_input: String::new(),
-            config_profile_rename_target: None,
-            config_profile_include_audio: false,
-            config_profile_fallback_inline: false,
-            config_profile_error: None,
+            profile_form: ConfigProfileForm::default(),
             chain_export: crate::chain_ui::ChainExportDialogState::default(),
             chain_import: crate::chain_ui::ChainImportDialogState::default(),
             chain_toast: None,
@@ -1975,8 +1917,8 @@ impl VoxidApp {
             self.next_channel_id = self.next_channel_id.max(min_next_ch);
             self.next_group_id = self.next_group_id.max(min_next_grp);
             self.asset_catalog = asset_catalog;
-            self.recording_dir_input = recording_dir_input;
-            self.recording_target_draft = recording_target_draft;
+            self.forms
+                .load_recording(recording_dir_input, recording_target_draft);
             self.bgm_selected_track_id = bgm_selected_track_id;
             self.bgm_transition_mode = bgm_transition_mode;
             self.bgm_fade_seconds = bgm_fade_seconds;

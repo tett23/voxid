@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui::{AppContext, VisualTestContext};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs::save_config;
-use voxid_gui::app::{SettingsTab, VoxidApp};
+use voxid_gui::app::{AssetTextField, SettingsTab, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -51,7 +51,7 @@ async fn adr0161_i2_a4_obs_settings_tab_masks_password_and_edits_bindings(
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Obs);
-            assert_eq!(app.active_settings_tab, SettingsTab::Obs);
+            assert_eq!(app.forms().settings_tab(), SettingsTab::Obs);
             assert_eq!(app.obs_connection_state_label(), "Disabled");
             cx.notify();
         });
@@ -68,15 +68,19 @@ async fn adr0161_i2_a4_obs_settings_tab_masks_password_and_edits_bindings(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            app.obs_url_input = "ws://192.0.2.10:4455".to_string();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ObsUrl, "ws://192.0.2.10:4455".to_string());
             assert!(app.obs_url_is_non_loopback());
-            app.obs_password_input = "super-secret-value".to_string();
+            app.forms_mut_for_test().set_text_for_test(
+                AssetTextField::ObsPassword,
+                "super-secret-value".to_string(),
+            );
             let masked = app.obs_password_display_masked();
             assert!(!masked.contains("super-secret-value"));
             assert!(masked.chars().all(|c| c == '•'));
             // Saving insecure remote ws:// without allow_insecure_remote must fail.
             assert!(app.save_obs_settings().is_err());
-            assert!(app.obs_settings_error.is_some());
+            assert!(app.forms().obs_settings_error().is_some());
             cx.notify();
         });
     })
@@ -89,7 +93,8 @@ async fn adr0161_i2_a4_obs_settings_tab_masks_password_and_edits_bindings(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            app.obs_url_input = "ws://127.0.0.1:4455".to_string();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ObsUrl, "ws://127.0.0.1:4455".to_string());
             app.save_obs_settings().unwrap();
             app.add_obs_scene_binding("Chat", Some("talk"), Some("moe-voice"))
                 .unwrap();

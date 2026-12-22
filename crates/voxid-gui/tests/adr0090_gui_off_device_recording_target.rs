@@ -129,9 +129,10 @@ async fn adr0090_i1_i2_i3_a1_a2_gui_off_device_remains_in_settings_and_persists(
     window
         .update(&mut vcx, |this, _window, cx| {
             this.open_settings_panel();
-            this.recording_target_draft = RecordingTarget::Input {
-                id: "in-1".to_string(),
-            };
+            this.forms_mut_for_test()
+                .choose_recording_target(RecordingTarget::Input {
+                    id: "in-1".to_string(),
+                });
             this.save_recording_settings();
             cx.notify();
         })
@@ -157,7 +158,7 @@ async fn adr0090_i1_i2_i3_a1_a2_gui_off_device_remains_in_settings_and_persists(
             this.toggle_settings_panel(); // close
             this.open_settings_panel(); // re-open
             assert_eq!(
-                this.recording_target_draft,
+                this.forms().recording_target().clone(),
                 RecordingTarget::Input {
                     id: "in-1".to_string()
                 }

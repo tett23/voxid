@@ -311,8 +311,10 @@ fn adr0198_i4_i5_a4_obs_password_paste_via_shortcut_and_button(cx: &mut gpui::Te
         app.update(cx, |this, cx| {
             this.open_settings_panel();
             this.set_settings_tab(SettingsTab::Obs);
-            this.active_asset_text_field = Some(AssetTextField::ObsPassword);
-            this.obs_password_input.clear();
+            this.forms_mut_for_test()
+                .start_editing(AssetTextField::ObsPassword);
+            this.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ObsPassword, "");
             cx.notify();
         });
     })
@@ -335,7 +337,7 @@ fn adr0198_i4_i5_a4_obs_password_paste_via_shortcut_and_button(cx: &mut gpui::Te
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |this, _cx| {
-            assert_eq!(this.obs_password_input, "abcdef");
+            assert_eq!(this.forms().text(AssetTextField::ObsPassword), "abcdef");
         });
     })
     .unwrap();
@@ -352,7 +354,10 @@ fn adr0198_i4_i5_a4_obs_password_paste_via_shortcut_and_button(cx: &mut gpui::Te
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |this, _cx| {
-            assert_eq!(this.obs_password_input, "abcdef-1234");
+            assert_eq!(
+                this.forms().text(AssetTextField::ObsPassword),
+                "abcdef-1234"
+            );
         });
     })
     .unwrap();
@@ -367,7 +372,10 @@ fn adr0198_i4_i5_a4_obs_password_paste_via_shortcut_and_button(cx: &mut gpui::Te
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |this, _cx| {
-            assert_eq!(this.obs_password_input, "abcdef-1234");
+            assert_eq!(
+                this.forms().text(AssetTextField::ObsPassword),
+                "abcdef-1234"
+            );
         });
     })
     .unwrap();
@@ -379,7 +387,10 @@ fn adr0198_i4_i5_a4_obs_password_paste_via_shortcut_and_button(cx: &mut gpui::Te
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |this, _cx| {
-            assert_eq!(this.obs_password_input, "abcdef-1234");
+            assert_eq!(
+                this.forms().text(AssetTextField::ObsPassword),
+                "abcdef-1234"
+            );
         });
     })
     .unwrap();
