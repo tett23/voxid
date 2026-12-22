@@ -78,7 +78,12 @@ impl ToggleState {
 /// the core engine host ([`voxid::host::run_headless_daemon`]), wiring the
 /// Ctrl-C handler and, on Linux, the PipeWire virtual backend.
 #[cfg(any(all(unix, not(target_arch = "wasm32")), target_os = "windows"))]
-pub fn run_daemon(path: &Path, _foreground: bool, allow_missing_config: bool) -> CliResult<()> {
+pub fn run_daemon(
+    path: &Path,
+    _foreground: bool,
+    allow_missing_config: bool,
+    wait_for_lock: bool,
+) -> CliResult<()> {
     let hooks = voxid::host::HeadlessDaemonHooks {
         install_stop_handler: Box::new(|stop_flag: Arc<AtomicBool>| {
             ctrlc::set_handler(move || {
@@ -99,6 +104,7 @@ pub fn run_daemon(path: &Path, _foreground: bool, allow_missing_config: bool) ->
     };
     let options = voxid::host::DaemonRunOptions {
         allow_missing_config,
+        wait_for_lock,
         ..voxid::host::DaemonRunOptions::from_env()
     };
     voxid::host::run_headless_daemon_with(path, options, hooks)
@@ -189,7 +195,12 @@ pub fn send_live_command(_request: IpcRequest) -> CliResult<()> {
 
 /// Runs the headless audio engine daemon (`voxid run [--foreground]`).
 #[cfg(not(any(all(unix, not(target_arch = "wasm32")), target_os = "windows")))]
-pub fn run_daemon(_path: &Path, _foreground: bool, _allow_missing_config: bool) -> CliResult<()> {
+pub fn run_daemon(
+    _path: &Path,
+    _foreground: bool,
+    _allow_missing_config: bool,
+    _wait_for_lock: bool,
+) -> CliResult<()> {
     Err("headless daemon (`voxid run`) is not supported on this target".into())
 }
 

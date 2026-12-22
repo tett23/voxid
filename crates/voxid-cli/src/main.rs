@@ -121,6 +121,11 @@ enum Command {
             help = "Start with the default configuration in memory when config.toml is missing (the file is not created)"
         )]
         allow_missing_config: bool,
+        #[arg(
+            long,
+            help = "Wait until no other audio engine is running instead of failing (used by the OS service)"
+        )]
+        wait_for_lock: bool,
     },
     #[command(about = "Install, update, and remove the native virtual audio driver")]
     Driver {
@@ -530,14 +535,15 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Run {
             foreground,
             allow_missing_config,
-        } => engine_cmd::run_daemon(path, foreground, allow_missing_config),
+            wait_for_lock,
+        } => engine_cmd::run_daemon(path, foreground, allow_missing_config, wait_for_lock),
         Command::Engine {
             command:
                 daemon_cmd::EngineCommand::Serve {
                     foreground,
                     allow_missing_config,
                 },
-        } => engine_cmd::run_daemon(path, foreground, allow_missing_config),
+        } => engine_cmd::run_daemon(path, foreground, allow_missing_config, false),
         Command::Daemon { .. } => unreachable!("daemon command is handled with ExitCode"),
         Command::Perf { command } => perf_cmd::run_perf(command),
         Command::Record { command } => run_record(path, command),

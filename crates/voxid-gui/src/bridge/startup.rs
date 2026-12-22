@@ -66,6 +66,7 @@ impl TestDaemon {
         let options = voxid::host::DaemonRunOptions {
             runtime_dir: runtime_dir.to_path_buf(),
             allow_missing_config: true,
+            wait_for_lock: false,
             stop_flag: Arc::clone(&stop_flag),
             telemetry_shm_spec: Some(format!(
                 "file:{}",

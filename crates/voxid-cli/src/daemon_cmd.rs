@@ -8,9 +8,10 @@ use clap::{Subcommand, ValueEnum};
 
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::daemon::{
-    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, check_daemon_privilege,
-    check_legacy_linux_service_warning, daemon_service_path, format_daemon_status_text,
-    plan_daemon_restart, render_service_definition_with_log_dir,
+    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep,
+    check_daemon_privilege, check_legacy_linux_service_warning, daemon_service_path,
+    format_daemon_status_text, plan_daemon_restart, plan_daemon_stop,
+    render_service_definition_with_log_dir,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::diagnostics::{
@@ -299,23 +300,18 @@ pub fn run_daemon_command(
             }
         }
         DaemonCommand::Stop => {
-            let mut stopped = false;
-            #[cfg(unix)]
-            {
-                let rt = voxid::engine::default_runtime_dir();
-                let sock = voxid::engine::socket_file_path(&rt);
-                if matches!(
-                    voxid::engine::send_ipc_request(&sock, &voxid::engine::IpcRequest::Shutdown),
-                    Ok(voxid::engine::IpcResponse::Ok)
-                ) {
-                    stopped = true;
+            let service_installed =
+                service_path.exists() && service_manager_applies(kind, &service_path);
+            let mut stopped = service_installed;
+            for step in plan_daemon_stop(kind, service_installed) {
+                match step {
+                    DaemonStopStep::SendIpcShutdown => stopped |= shut_engine_down(kind),
+                    DaemonStopStep::StopService => {
+                        if let Err(code) = stop_installed_service(mode, kind, &service_path) {
+                            return code;
+                        }
+                    }
                 }
-            }
-            if service_path.exists() && service_manager_applies(kind, &service_path) {
-                if let Err(code) = stop_installed_service(mode, kind, &service_path) {
-                    return code;
-                }
-                stopped = true;
             }
             if stopped {
                 println!("stopped");
@@ -353,6 +349,32 @@ pub fn run_daemon_command(
         }
         DaemonCommand::Logs { .. } => unreachable!("handled before service path resolution"),
     }
+}
+
+/// Sends `IpcRequest::Shutdown` and returns whether an engine accepted it.
+///
+/// On Windows it also gives the engine time to exit, because `schtasks /End` may follow.
+#[cfg(not(target_arch = "wasm32"))]
+fn shut_engine_down(kind: DaemonServiceKind) -> bool {
+    const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    let runtime_dir = voxid::engine::default_runtime_dir();
+    let accepted = matches!(
+        voxid::engine::send_ipc_request(
+            voxid::engine::engine_endpoint(&runtime_dir),
+            &voxid::engine::IpcRequest::Shutdown
+        ),
+        Ok(voxid::engine::IpcResponse::Ok)
+    );
+    if accepted && kind == DaemonServiceKind::WindowsUserTask {
+        let deadline = std::time::Instant::now() + EXIT_WAIT_TIMEOUT;
+        while voxid::engine::is_runtime_lock_held(&runtime_dir)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    accepted
 }
 
 #[cfg(not(target_arch = "wasm32"))]

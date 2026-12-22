@@ -190,6 +190,7 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
     <string>{cfg}</string>\n\
     <string>run</string>\n\
     <string>--foreground</string>\n\
+    <string>--wait-for-lock</string>\n\
   </array>\n\
 {env_section}\
 {stdio_section}\
@@ -275,7 +276,7 @@ After=pipewire.service\n\
 Type=simple\n\
 {env_lines}\
 {stdio_lines}\
-ExecStart={bin} --config {cfg} run --foreground\n\
+ExecStart={bin} --config {cfg} run --foreground --wait-for-lock\n\
 Restart=on-failure\n\
 RestartSec=2\n\
 \n\
@@ -321,7 +322,7 @@ pub fn windows_task_xml_path(appdata: Option<&str>, home: Option<&str>) -> Optio
 pub fn render_windows_user_task_xml(voxid_bin: &Path, config_path: &Path) -> String {
     let bin = xml_escape(&voxid_bin.display().to_string());
     let args = xml_escape(&format!(
-        "--config \"{}\" run --foreground",
+        "--config \"{}\" run --foreground --wait-for-lock",
         config_path.display()
     ));
     format!(
@@ -378,7 +379,7 @@ pub fn windows_schtasks_create_args(xml_path: &Path) -> Vec<String> {
 #[must_use]
 pub fn windows_hkcu_run_fallback_args(voxid_bin: &Path, config_path: &Path) -> Vec<String> {
     let cmd = format!(
-        "\"{}\" --config \"{}\" run --foreground",
+        "\"{}\" --config \"{}\" run --foreground --wait-for-lock",
         voxid_bin.display(),
         config_path.display()
     );
@@ -574,6 +575,30 @@ pub fn plan_daemon_restart(
         config_path,
         uid,
     )
+}
+
+/// A single step of `voxid daemon stop` (root ADR 0242).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonStopStep {
+    /// Stop the installed service through the OS service manager.
+    StopService,
+    /// Send `IpcRequest::Shutdown` to the running engine, whoever started it.
+    SendIpcShutdown,
+}
+
+/// Orders the steps of `voxid daemon stop` so that a daemon of the service that waits for the
+/// lock does not take over from the engine being stopped (root ADR 0242).
+///
+/// `schtasks /End` kills the process on Windows, so the engine is asked to shut down first there.
+#[must_use]
+pub fn plan_daemon_stop(kind: DaemonServiceKind, service_installed: bool) -> Vec<DaemonStopStep> {
+    use DaemonStopStep::{SendIpcShutdown, StopService};
+
+    match (service_installed, kind) {
+        (false, _) => vec![SendIpcShutdown],
+        (true, DaemonServiceKind::WindowsUserTask) => vec![SendIpcShutdown, StopService],
+        (true, _) => vec![StopService, SendIpcShutdown],
+    }
 }
 
 /// Formats a [`DaemonStatusReport`] as human-readable text.
