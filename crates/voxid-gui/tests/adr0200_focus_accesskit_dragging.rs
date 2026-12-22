@@ -1156,7 +1156,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     window
         .update(&mut vcx, |app, _, cx| {
             app.state.graph_selection = None;
-            app.selected_graph_group = Some("dsp-grp-a".to_string());
+            app.node_editor_mut_for_test().select_group("dsp-grp-a");
             cx.notify();
         })
         .unwrap();

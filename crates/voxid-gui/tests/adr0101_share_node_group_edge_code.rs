@@ -247,8 +247,8 @@ fn adr0101_i3_a3_shared_port_chip_highlight_and_stop_propagation(cx: &mut gpui::
     window
         .update(&mut vcx, |this, _, _| {
             assert_eq!(
-                this.pending_wire_from,
-                Some(GraphPortRef {
+                this.node_editor().pending_wire(),
+                Some(&GraphPortRef {
                     node_id: "n-in".to_string(),
                     port: "out".to_string(),
                 })
@@ -285,7 +285,7 @@ fn adr0101_i3_a3_shared_port_chip_highlight_and_stop_propagation(cx: &mut gpui::
             assert!(graph.edges.iter().any(|e| {
                 e.from.node_id == "n-in" && e.to.node_id == "grp-1" && e.to.port == "in"
             }));
-            assert!(this.pending_wire_from.is_none());
+            assert!(this.node_editor().pending_wire().is_none());
         })
         .unwrap();
 

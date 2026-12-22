@@ -97,8 +97,8 @@ fn adr0061_i3_create_group_arity_error_sets_last_error_without_modifying_graph(
 
     window
         .update(&mut vcx, |this, _, _cx| {
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("n-split".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("n-split");
             let ok = this.create_node_group_from_selection(Some("Bad Group"));
             assert!(!ok, "grouping Splitter must fail validation");
             assert!(
@@ -129,9 +129,9 @@ fn adr0061_i3_a3_group_lifecycle_toggle_and_undo_redo(cx: &mut gpui::TestAppCont
 
     window
         .update(&mut vcx, |this, _, _cx| {
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("n-comp".to_string());
-            this.selected_graph_nodes.insert("n-lim".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("n-comp");
+            this.node_editor_mut_for_test().toggle_node("n-lim");
 
             assert!(this.create_node_group_from_selection(Some("Dynamics")));
             assert!(this.last_error.is_none());
@@ -234,8 +234,8 @@ fn adr0155_i2_a2_node_group_toggle_dispatches_lightweight_command_without_swap(
 
     window
         .update(&mut vcx, |this, _, _cx| {
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("n-comp".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("n-comp");
             assert!(
                 this.create_node_group_from_selection(Some("Dynamics")),
                 "create_node_group_from_selection failed: {:?}",

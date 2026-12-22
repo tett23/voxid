@@ -98,7 +98,7 @@ fn adr0092_i1_i2_i3_group_hides_member_ports_and_restores_on_remove_and_ungroup(
     // pending_wire_from must be cleared when n-gain enters a group.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-gain".to_string(),
                 port: "out".to_string(),
             });
@@ -107,7 +107,7 @@ fn adr0092_i1_i2_i3_group_hides_member_ports_and_restores_on_remove_and_ungroup(
                 .id
                 .clone();
             assert!(this.add_node_to_group_with_undo(&gid, "n-gain"));
-            assert!(this.pending_wire_from.is_none());
+            assert!(this.node_editor().pending_wire().is_none());
             assert!(this.add_node_to_group_with_undo(&gid, "n-comp"));
             cx.notify();
         })

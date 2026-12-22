@@ -261,8 +261,8 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.selected_graph_nodes.insert("out-1".to_string());
-            this.selected_graph_group = Some("grp-1".to_string());
+            this.node_editor_mut_for_test()
+                .select_node_and_group_for_test("out-1", "grp-1");
             cx.notify();
         });
     })

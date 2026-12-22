@@ -102,16 +102,16 @@ fn adr0194_i6_a3_renders_unidirectional_group_ports_and_rejects_incompatible_dro
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
 
             // Create InputEndpoint group from selection (in-1, in-2)
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("in-1".to_string());
-            this.selected_graph_nodes.insert("in-2".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("in-1");
+            this.node_editor_mut_for_test().toggle_node("in-2");
             assert!(this.create_node_group_from_selection(Some("Inputs")));
             assert!(this.last_error.is_none());
 
             // Create OutputEndpoint group from selection (out-1, out-2)
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("out-1".to_string());
-            this.selected_graph_nodes.insert("out-2".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("out-1");
+            this.node_editor_mut_for_test().toggle_node("out-2");
             assert!(this.create_node_group_from_selection(Some("Outputs")));
             assert!(this.last_error.is_none());
 

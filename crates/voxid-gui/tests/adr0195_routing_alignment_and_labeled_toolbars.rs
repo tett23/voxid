@@ -415,10 +415,10 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
         let app = window.root(cx).unwrap();
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.selected_graph_nodes.clear();
-            this.pending_wire_from = None;
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().cancel_wire();
             this.state.graph_selection = None;
-            this.selected_graph_group = None;
+            this.node_editor_mut_for_test().deselect_group();
             cx.notify();
         });
         vcx.run_until_parked();
@@ -458,11 +458,11 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
 
         // Selected + wiring state: Selection group shows all 3 contextual controls.
         app.update(cx, |this, cx| {
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "in-1".to_string(),
                 port: "out".to_string(),
             });
-            this.selected_graph_nodes.insert("in-1".to_string());
+            this.node_editor_mut_for_test().toggle_node("in-1");
             this.state.graph_selection = Some(voxid::ui_state::GraphSelectionTarget::GraphNode(
                 "in-1".to_string(),
             ));

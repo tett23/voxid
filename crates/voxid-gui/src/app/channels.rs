@@ -706,14 +706,15 @@ impl VoxidApp {
         };
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        self.group_rename_input = Some((group_id.to_string(), current_name, focus_handle));
+        self.node_editor
+            .start_group_rename(group_id.to_string(), current_name, focus_handle);
     }
 
     pub fn commit_group_rename(&mut self) {
-        let Some((gid, buf, _)) = self.group_rename_input.as_ref() else {
+        let Some((gid, buf, _)) = self.node_editor.group_rename() else {
             return;
         };
-        let gid = gid.clone();
+        let gid = gid.to_string();
         let trimmed = buf.trim().to_string();
         if trimmed.is_empty() {
             self.last_error = Some("Group name must not be empty.".to_string());
@@ -724,19 +725,19 @@ impl VoxidApp {
             .and_then(|g| g.node_groups.into_iter().find(|grp| grp.id == gid))
             .map(|grp| grp.name);
         if current_name.as_deref() == Some(trimmed.as_str()) {
-            self.group_rename_input = None;
+            self.node_editor.end_group_rename();
             self.last_error = None;
             return;
         }
         if self.rename_node_group_with_undo(&gid, &trimmed) {
-            self.group_rename_input = None;
+            self.node_editor.end_group_rename();
             self.last_error = None;
             let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
         }
     }
 
     pub fn cancel_group_rename(&mut self) {
-        self.group_rename_input = None;
+        self.node_editor.end_group_rename();
     }
 
     pub(crate) fn handle_group_rename_key_down(
@@ -744,9 +745,9 @@ impl VoxidApp {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, ref mut buf, _)) = self.group_rename_input else {
+        if self.node_editor.group_rename().is_none() {
             return;
-        };
+        }
         match event.keystroke.key.as_str() {
             "enter" => {
                 self.commit_group_rename();
@@ -759,12 +760,12 @@ impl VoxidApp {
                 cx.notify();
             }
             "backspace" => {
-                buf.pop();
+                self.node_editor.delete_last_group_name_char();
                 cx.stop_propagation();
                 cx.notify();
             }
             "space" => {
-                buf.push(' ');
+                self.node_editor.type_group_name(" ");
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -775,7 +776,7 @@ impl VoxidApp {
                     && let Some(ch) = event.keystroke.key_char.as_deref()
                     && !ch.chars().any(char::is_control)
                 {
-                    buf.push_str(ch);
+                    self.node_editor.type_group_name(ch);
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -875,6 +876,17 @@ impl VoxidApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.eq.start_freq_input(band_idx, current_freq_hz, focus);
+    }
+
+    /// Returns the state of the node editor (root ADR 0240).
+    #[must_use]
+    pub const fn node_editor(&self) -> &NodeEditorState {
+        &self.node_editor
+    }
+
+    #[doc(hidden)]
+    pub const fn node_editor_mut_for_test(&mut self) -> &mut NodeEditorState {
+        &mut self.node_editor
     }
 
     /// Returns the state of the Master EQ panel (root ADR 0240).
@@ -1078,7 +1090,7 @@ impl VoxidApp {
 
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).
     pub(crate) fn bump_graph_revision(&mut self) {
-        self.graph_revision = self.graph_revision.wrapping_add(1);
+        self.node_editor.bump_graph_revision();
     }
 
     /// Returns a shared [`GraphRenderCache`] for `(graph_revision, zoom, pan, ui_text_scale)`,
@@ -1088,27 +1100,7 @@ impl VoxidApp {
         graph: &AudioGraphConfig,
         view: crate::node_editor::GraphView,
     ) -> Rc<crate::node_editor::GraphRenderCache> {
-        let key = crate::node_editor::NodeGraphCacheKey::new(
-            self.graph_revision,
-            view.zoom(),
-            view.pan(),
-            view.text_scale(),
-        );
-        let mut slot = self.graph_render_cache.borrow_mut();
-        if let Some((cached_key, cached)) = slot.as_ref()
-            && *cached_key == key
-        {
-            return Rc::clone(cached);
-        }
-        let built = Rc::new(crate::node_editor::GraphRenderCache::build(graph, view));
-        *slot = Some((key, Rc::clone(&built)));
-        #[cfg(test)]
-        self.graph_cache_rebuild_count_for_test.set(
-            self.graph_cache_rebuild_count_for_test
-                .get()
-                .saturating_add(1),
-        );
-        built
+        self.node_editor.render_cache(graph, view)
     }
 
     pub(crate) fn push_config_undo(&mut self, prev: VoxidConfig) {
@@ -1189,9 +1181,9 @@ impl VoxidApp {
 
     /// Finalizes an active DSP parameter slider drag, pushing a single Undo entry if changed (ADR 0066).
     pub fn finish_dsp_param_drag(&mut self) -> bool {
-        let Some(_drag) = self.dragging_dsp_param.take() else {
+        if !self.node_editor.finish_dsp_drag() {
             return false;
-        };
+        }
         let _ = self.finish_config_drag();
         true
     }

@@ -19,6 +19,7 @@ const STATE_TYPES: &[(&str, &str)] = &[
     ("AssetLibraryState", "features/asset_library.rs"),
     ("WaveformFeed", "app/waveform_feed.rs"),
     ("EqPanelState", "features/eq_panel.rs"),
+    ("NodeEditorState", "features/node_editor/state.rs"),
 ];
 
 /// `BridgeLink` prepares reconnections, so it may name `GuiEngineBridge` (root ADR 0240 section 2).
@@ -68,6 +69,30 @@ fn item_len(src: &str) -> usize {
     src.len()
 }
 
+/// Like [`item_len`], for the item after a `#[cfg(test)]`, which may also be a field of a struct
+/// or of a struct literal. A field ends at its comma, or before the brace that closes the struct.
+fn cfg_test_len(src: &str) -> usize {
+    let name_end = src
+        .trim_start()
+        .trim_start_matches("pub(crate) ")
+        .trim_start_matches("pub ")
+        .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    if !name_end.starts_with(':') || name_end.starts_with("::") {
+        return item_len(src);
+    }
+    let mut depth = 0_usize;
+    for (at, ch) in src.char_indices() {
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            '}' if depth == 0 => return at,
+            ')' | ']' | '}' | '>' => depth -= 1,
+            ',' if depth == 0 => return at + 1,
+            _ => {}
+        }
+    }
+    src.len()
+}
+
 /// Source without comments and `#[cfg(test)]` items.
 fn product_code(src: &str) -> String {
     const CFG_TEST: &str = "#[cfg(test)]";
@@ -77,7 +102,7 @@ fn product_code(src: &str) -> String {
     while let Some(at) = rest.find(CFG_TEST) {
         out.push_str(&rest[..at]);
         let item = &rest[at + CFG_TEST.len()..];
-        rest = &item[item_len(item)..];
+        rest = &item[cfg_test_len(item)..];
     }
     out.push_str(rest);
     out
@@ -125,6 +150,13 @@ fn adr0240_i1_state_types_have_no_public_fields() {
         ["pub b: u8,", "pub(crate) c: u8,"]
     );
     assert_eq!(public_fields(bad, "Other"), None);
+
+    let after_test_field = "struct Sample {\n    #[cfg(test)]\n    a: Map<u8, u8>,\n    pub b: u8,\n    \
+                            #[cfg(test)]\n    pub c: u8\n}\n";
+    assert_eq!(
+        public_fields(after_test_field, "Sample").unwrap(),
+        ["pub b: u8,"]
+    );
 }
 
 #[test]
@@ -147,6 +179,11 @@ fn adr0240_i2_state_types_do_not_reference_app_or_bridge() {
         "#[cfg(test)]\nmod tests {\n    use VoxidApp;\n}\nfn f(cx: &mut Context<VoxidApp>) {}\n";
     assert_eq!(
         forbidden_references(after_tests, "BridgeLink"),
+        ["VoxidApp"]
+    );
+    let after_test_value = "fn new() -> S {\n    S {\n        #[cfg(test)]\n        n: Cell::new(0),\n    }\n}\nfn f(app: VoxidApp) {}\n";
+    assert_eq!(
+        forbidden_references(after_test_value, "Sample"),
         ["VoxidApp"]
     );
     let allowed = "// VoxidApp\n#[cfg(test)]\nuse GuiEngineBridge;\nfn f() {}\n";

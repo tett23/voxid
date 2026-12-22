@@ -387,7 +387,7 @@ impl crate::app::VoxidApp {
                                     .debug_selector(|| "inline-graph-param-close".to_string())
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.selected_graph_group = None;
+                                            this.node_editor.deselect_group();
                                             cx.notify();
                                         },
                                     )),
@@ -1244,11 +1244,7 @@ impl crate::app::VoxidApp {
         let pad_dbg = pad_id.clone();
         let pad_nid_down = node.id.clone();
         let pad_nid_move = node.id.clone();
-        let pad_bounds_paint = if is_inline {
-            Rc::clone(&self.inline_binaural_pad_bounds)
-        } else {
-            Rc::clone(&self.binaural_pad_bounds)
-        };
+        let pad_bounds_paint = Rc::clone(self.node_editor.binaural_pad_bounds(is_inline));
         let pad = div()
             .id(pad_id)
             .debug_selector(move || pad_dbg.clone())
@@ -1264,29 +1260,22 @@ impl crate::app::VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.drag_start_config_snapshot = Some(this.desired_config.clone());
-                    this.binaural_dragging_node = Some((pad_nid_down.clone(), is_inline));
+                    this.node_editor
+                        .start_binaural_pad_drag(&pad_nid_down, is_inline);
                     this.apply_binaural_pad_drag(&pad_nid_down, is_inline, event.position);
                     cx.notify();
                 }),
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if this
-                        .binaural_dragging_node
-                        .as_ref()
-                        .map(|(id, _)| id.as_str())
-                        != Some(pad_nid_move.as_str())
-                    {
+                    let Some(inline_drag) = this.node_editor.binaural_pad_drag(&pad_nid_move)
+                    else {
                         return;
-                    }
+                    };
                     if event.pressed_button != Some(MouseButton::Left) {
                         this.finish_binaural_drag();
                         return;
                     }
-                    let inline_drag = this
-                        .binaural_dragging_node
-                        .as_ref()
-                        .is_some_and(|(_, i)| *i);
                     this.apply_binaural_pad_drag(&pad_nid_move, inline_drag, event.position);
                     cx.notify();
                 }),
@@ -1321,11 +1310,7 @@ impl crate::app::VoxidApp {
         let elev_dbg = elev_id.clone();
         let elev_nid_down = node.id.clone();
         let elev_nid_move = node.id.clone();
-        let elev_bounds_paint = if is_inline {
-            Rc::clone(&self.inline_binaural_elev_bounds)
-        } else {
-            Rc::clone(&self.binaural_elev_bounds)
-        };
+        let elev_bounds_paint = Rc::clone(self.node_editor.binaural_elev_bounds(is_inline));
         let elev_bar = div()
             .id(elev_id)
             .debug_selector(move || elev_dbg.clone())
@@ -1341,29 +1326,22 @@ impl crate::app::VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     this.drag_start_config_snapshot = Some(this.desired_config.clone());
-                    this.binaural_elev_dragging_node = Some((elev_nid_down.clone(), is_inline));
+                    this.node_editor
+                        .start_binaural_elev_drag(&elev_nid_down, is_inline);
                     this.apply_binaural_elev_drag(&elev_nid_down, is_inline, event.position);
                     cx.notify();
                 }),
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if this
-                        .binaural_elev_dragging_node
-                        .as_ref()
-                        .map(|(id, _)| id.as_str())
-                        != Some(elev_nid_move.as_str())
-                    {
+                    let Some(inline_drag) = this.node_editor.binaural_elev_drag(&elev_nid_move)
+                    else {
                         return;
-                    }
+                    };
                     if event.pressed_button != Some(MouseButton::Left) {
                         this.finish_binaural_drag();
                         return;
                     }
-                    let inline_drag = this
-                        .binaural_elev_dragging_node
-                        .as_ref()
-                        .is_some_and(|(_, i)| *i);
                     this.apply_binaural_elev_drag(&elev_nid_move, inline_drag, event.position);
                     cx.notify();
                 }),
@@ -1431,12 +1409,7 @@ impl crate::app::VoxidApp {
         is_inline: bool,
         pos: gpui::Point<Pixels>,
     ) {
-        let bounds_ref = if is_inline {
-            &self.inline_binaural_pad_bounds
-        } else {
-            &self.binaural_pad_bounds
-        };
-        let Some(bounds) = *bounds_ref.borrow() else {
+        let Some(bounds) = *self.node_editor.binaural_pad_bounds(is_inline).borrow() else {
             return;
         };
         let w: f32 = bounds.size.width.into();
@@ -1467,12 +1440,7 @@ impl crate::app::VoxidApp {
         is_inline: bool,
         pos: gpui::Point<Pixels>,
     ) {
-        let bounds_ref = if is_inline {
-            &self.inline_binaural_elev_bounds
-        } else {
-            &self.binaural_elev_bounds
-        };
-        let Some(bounds) = *bounds_ref.borrow() else {
+        let Some(bounds) = *self.node_editor.binaural_elev_bounds(is_inline).borrow() else {
             return;
         };
         let h: f32 = bounds.size.height.into();
@@ -1491,8 +1459,7 @@ impl crate::app::VoxidApp {
     }
 
     pub(super) fn finish_binaural_drag(&mut self) {
-        self.binaural_dragging_node = None;
-        self.binaural_elev_dragging_node = None;
+        self.node_editor.finish_binaural_drag();
         let _ = self.finish_config_drag();
     }
 
@@ -1544,7 +1511,7 @@ impl crate::app::VoxidApp {
         let (min, max) = dsp_node_param_range(kind, key);
         let drag_step = dsp_param_slider_step(kind, key);
         let ratio = param_value_to_ratio(value, min, max) as f32;
-        let bounds_map = Rc::clone(&self.dsp_slider_bounds_map);
+        let bounds_map = Rc::clone(self.node_editor.dsp_slider_bounds());
         let slider_id_down = slider_id.clone();
         let slider_id_paint = slider_id.clone();
 
@@ -1660,7 +1627,8 @@ impl crate::app::VoxidApp {
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             let bounds_opt = this
-                                .dsp_slider_bounds_map
+                                .node_editor
+                                .dsp_slider_bounds()
                                 .borrow()
                                 .get(&slider_id_down)
                                 .copied();
@@ -1690,7 +1658,7 @@ impl crate::app::VoxidApp {
                                     toml::Value::Float(next),
                                 );
                             }
-                            this.dragging_dsp_param = Some(DspParamDragState {
+                            this.node_editor.start_dsp_drag(DspParamDragState {
                                 slider_id: slider_id_down.clone(),
                                 node_id: nid_s.clone(),
                                 kind,

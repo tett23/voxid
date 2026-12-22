@@ -101,7 +101,7 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.selected_graph_nodes.clear();
+            this.node_editor_mut_for_test().clear_selection();
             assert!(this.add_empty_group());
             assert!(this.last_error.is_none());
 
@@ -116,7 +116,7 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
             assert!((bounds.3 - 110.0).abs() < 0.01);
 
             // Wire n-in.out -> grp.in and grp.out -> n-out.in
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
@@ -126,7 +126,7 @@ fn adr0091_i4_a3_add_empty_group_toolbar_and_wire_ports_with_undo(cx: &mut gpui:
             });
             assert!(this.last_error.is_none());
 
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: gid.clone(),
                 port: "out".to_string(),
             });
@@ -223,7 +223,7 @@ fn adr0091_i4_a3_insert_nodes_into_empty_group_vertical_stack_and_undo(
             assert!((first_node.position.x - (group.position.x + 18.0)).abs() < 0.01);
 
             // Delete selected empty/non-empty group via delete_selected_graph_target
-            this.selected_graph_group = Some(gid.clone());
+            this.node_editor_mut_for_test().select_group(&gid);
             this.state.graph_selection = None;
             this.delete_selected_graph_target();
             assert!(
@@ -295,9 +295,9 @@ fn adr0091_a3_rewire_rejects_multi_input_member_edges_and_sets_last_error(
 
     window
         .update(&mut vcx, |this, _, _cx| {
-            this.selected_graph_nodes.clear();
-            this.selected_graph_nodes.insert("n-gain".to_string());
-            this.selected_graph_nodes.insert("n-comp".to_string());
+            this.node_editor_mut_for_test().clear_selection();
+            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().toggle_node("n-comp");
             assert!(!this.create_node_group_from_selection(Some("Invalid")));
             assert!(this.last_error.is_some());
             assert!(

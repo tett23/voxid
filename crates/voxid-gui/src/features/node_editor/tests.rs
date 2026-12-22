@@ -891,9 +891,9 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
         .update(&mut vcx, |this, _, _| {
             this.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.selected_graph_nodes.insert("n-gain".to_string());
-            this.selected_graph_group = Some("grp-1".to_string());
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test()
+                .select_node_and_group_for_test("n-gain", "grp-1");
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
@@ -914,9 +914,9 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
             this.clear_graph_selection();
 
             assert!(this.state.graph_selection.is_none());
-            assert!(this.selected_graph_nodes.is_empty());
-            assert!(this.selected_graph_group.is_none());
-            assert!(this.pending_wire_from.is_none());
+            assert!(this.node_editor().selected_nodes().is_empty());
+            assert!(this.node_editor().selected_group().is_none());
+            assert!(this.node_editor().pending_wire().is_none());
             assert!(this.node_context_menu.is_none());
             assert!(this.edge_context_menu.is_none());
 
@@ -958,13 +958,15 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
         .update(&mut vcx, |this, _, cx| {
             this.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.selected_graph_nodes.insert("n-gain".to_string());
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
-            this.panning_canvas = Some((120.0, 120.0));
-            this.pan_start_pos = Some((100.0, 100.0));
+            this.node_editor_mut_for_test()
+                .start_canvas_press((100.0, 100.0));
+            this.node_editor_mut_for_test()
+                .drag_canvas_to((120.0, 120.0));
 
             let drag_ev = gpui::MouseUpEvent {
                 button: MouseButton::Left,
@@ -978,12 +980,12 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
             );
-            assert!(this.selected_graph_nodes.contains("n-gain"));
-            assert!(this.pending_wire_from.is_some());
-            assert!(this.pan_start_pos.is_none());
+            assert!(this.node_editor().selected_nodes().contains("n-gain"));
+            assert!(this.node_editor().pending_wire().is_some());
+            assert!(!this.node_editor().has_canvas_press_for_test());
 
-            this.panning_canvas = Some((100.0, 100.0));
-            this.pan_start_pos = Some((100.0, 100.0));
+            this.node_editor_mut_for_test()
+                .start_canvas_press((100.0, 100.0));
             let click_ev = gpui::MouseUpEvent {
                 button: MouseButton::Left,
                 position: point(px(103.0), px(102.0)),
@@ -993,9 +995,9 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
             this.handle_node_canvas_mouse_up(&click_ev, cx);
 
             assert!(this.state.graph_selection.is_none());
-            assert!(this.selected_graph_nodes.is_empty());
-            assert!(this.pending_wire_from.is_none());
-            assert!(this.pan_start_pos.is_none());
+            assert!(this.node_editor().selected_nodes().is_empty());
+            assert!(this.node_editor().pending_wire().is_none());
+            assert!(!this.node_editor().has_canvas_press_for_test());
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1021,12 +1023,15 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
             // Case 1: Empty marquee hit without Shift -> clears everything.
             this.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.selected_graph_nodes.insert("n-gain".to_string());
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
-            this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+            this.node_editor_mut_for_test()
+                .start_marquee((900.0, 900.0));
+            this.node_editor_mut_for_test()
+                .drag_marquee_to((950.0, 950.0));
             let ev_no_shift = gpui::MouseUpEvent {
                 button: MouseButton::Left,
                 position: point(px(950.0), px(950.0)),
@@ -1035,18 +1040,21 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
             };
             this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
             assert!(this.state.graph_selection.is_none());
-            assert!(this.selected_graph_nodes.is_empty());
-            assert!(this.pending_wire_from.is_none());
+            assert!(this.node_editor().selected_nodes().is_empty());
+            assert!(this.node_editor().pending_wire().is_none());
 
             // Case 2: Empty marquee hit WITH Shift -> preserves existing selection.
             this.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.selected_graph_nodes.insert("n-gain".to_string());
-            this.pending_wire_from = Some(GraphPortRef {
+            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
-            this.marquee_select = Some(((900.0, 900.0), (950.0, 950.0)));
+            this.node_editor_mut_for_test()
+                .start_marquee((900.0, 900.0));
+            this.node_editor_mut_for_test()
+                .drag_marquee_to((950.0, 950.0));
             let ev_shift = gpui::MouseUpEvent {
                 button: MouseButton::Left,
                 position: point(px(950.0), px(950.0)),
@@ -1061,15 +1069,17 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
             );
-            assert!(this.selected_graph_nodes.contains("n-gain"));
-            assert!(this.pending_wire_from.is_some());
+            assert!(this.node_editor().selected_nodes().contains("n-gain"));
+            assert!(this.node_editor().pending_wire().is_some());
 
             // Case 3: Marquee hits node "n-in" -> preserves selection.
-            this.marquee_select = Some(((20.0, 20.0), (220.0, 220.0)));
+            this.node_editor_mut_for_test().start_marquee((20.0, 20.0));
+            this.node_editor_mut_for_test()
+                .drag_marquee_to((220.0, 220.0));
             this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
-            assert!(this.selected_graph_nodes.contains("n-in"));
+            assert!(this.node_editor().selected_nodes().contains("n-in"));
             assert!(this.state.graph_selection.is_some());
-            assert!(this.pending_wire_from.is_some());
+            assert!(this.node_editor().pending_wire().is_some());
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1324,8 +1334,11 @@ fn adr0105_i1_a1_drag_grouped_node_outside_detaches_and_keeps_empty_group(
     window
         .update(&mut vcx, |this, _, cx| {
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-gain".to_string()),
+                (118.0, 166.0),
+                None,
+            );
             let target_pos = NodePosition { x: 800.0, y: 400.0 };
             this.bridge
                 .as_mut()
@@ -1394,11 +1407,11 @@ fn adr0105_i2_a1_drag_grouped_node_inside_reorders_by_y(cx: &mut gpui::TestAppCo
     window
         .update(&mut vcx, |this, _, cx| {
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint = Some((
+            this.node_editor_mut_for_test().start_endpoint_drag(
                 EndpointDragTarget::Node("n-gain".to_string()),
-                n_gain.position.x,
-                n_gain.position.y,
-            ));
+                (n_gain.position.x, n_gain.position.y),
+                None,
+            );
             // Move n-gain below n-comp while still intersecting original group bounds
             this.bridge
                 .as_mut()
@@ -1472,8 +1485,11 @@ fn adr0105_i3_a1_drag_grouped_node_into_other_group_moves_membership(
     window
         .update(&mut vcx, |this, _, cx| {
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-gain".to_string()),
+                (118.0, 166.0),
+                None,
+            );
             // Move n-gain outside grp-a and intersecting grp-b above n-eq
             this.bridge
                 .as_mut()
@@ -1547,11 +1563,11 @@ fn adr0105_i4_a1_drop_ungrouped_node_intersects_empty_and_nonempty_groups(
         .update(&mut vcx, |this, _, cx| {
             // 1. Edge-intersect empty group (node center is outside grp-empty x=400, but rect right edge x=410 >= 400)
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint = Some((
+            this.node_editor_mut_for_test().start_endpoint_drag(
                 EndpointDragTarget::Node("n-gain-empty".to_string()),
-                20.0,
-                20.0,
-            ));
+                (20.0, 20.0),
+                None,
+            );
             let edge_x = 400.0 - NODE_WIDTH + 10.0;
             this.bridge
                 .as_mut()
@@ -1568,11 +1584,11 @@ fn adr0105_i4_a1_drop_ungrouped_node_intersects_empty_and_nonempty_groups(
 
             // 2. Intersect nonempty group above n-eq
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint = Some((
+            this.node_editor_mut_for_test().start_endpoint_drag(
                 EndpointDragTarget::Node("n-gain-nonempty".to_string()),
-                20.0,
-                200.0,
-            ));
+                (20.0, 200.0),
+                None,
+            );
             this.bridge
                 .as_mut()
                 .unwrap()
@@ -1586,8 +1602,11 @@ fn adr0105_i4_a1_drop_ungrouped_node_intersects_empty_and_nonempty_groups(
                 ("n-in", NodePosition { x: 610.0, y: 420.0 }),
             ] {
                 this.drag_start_config_snapshot = Some(this.desired_config.clone());
-                this.dragging_endpoint =
-                    Some((EndpointDragTarget::Node(nid.to_string()), 20.0, 400.0));
+                this.node_editor_mut_for_test().start_endpoint_drag(
+                    EndpointDragTarget::Node(nid.to_string()),
+                    (20.0, 400.0),
+                    None,
+                );
                 this.bridge
                     .as_mut()
                     .unwrap()
@@ -1661,8 +1680,11 @@ fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestA
         .update(&mut vcx, |this, _, cx| {
             // 1. Detach from grp-a, then Undo in 1 step
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-gain".to_string()),
+                (118.0, 166.0),
+                None,
+            );
             this.bridge
                 .as_mut()
                 .unwrap()
@@ -1703,8 +1725,11 @@ fn adr0105_i5_a1_undo_restores_group_membership_in_one_step(cx: &mut gpui::TestA
 
             // 2. Move from grp-a to grp-b, then Undo in 1 step
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-gain".to_string()),
+                (118.0, 166.0),
+                None,
+            );
             this.bridge
                 .as_mut()
                 .unwrap()
@@ -1894,21 +1919,20 @@ fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext)
 
     window
         .update(&mut vcx, |this, _, _| {
-            this.selected_graph_group = Some("grp-1".to_string());
+            this.node_editor_mut_for_test().select_group("grp-1");
             this.select_graph_node_on_left_click("n-gain", false);
-            assert!(this.selected_graph_group.is_none());
-            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert!(this.node_editor().selected_group().is_none());
+            assert!(this.node_editor().selected_nodes().contains("n-gain"));
             assert_eq!(
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
             );
 
             // Shift+left click adds node and clears group selection
-            this.selected_graph_nodes.clear();
-            this.selected_graph_group = Some("grp-1".to_string());
+            this.node_editor_mut_for_test().select_group("grp-1");
             this.select_graph_node_on_left_click("n-gain", true);
-            assert!(this.selected_graph_group.is_none());
-            assert!(this.selected_graph_nodes.contains("n-gain"));
+            assert!(this.node_editor().selected_group().is_none());
+            assert!(this.node_editor().selected_nodes().contains("n-gain"));
             assert_eq!(
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
@@ -1916,13 +1940,13 @@ fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext)
 
             // Shift+left click removing the sole selected node clears graph_selection
             this.select_graph_node_on_left_click("n-gain", true);
-            assert!(this.selected_graph_nodes.is_empty());
+            assert!(this.node_editor().selected_nodes().is_empty());
             assert_eq!(this.state.graph_selection, None);
 
             // Right click clears group selection
-            this.selected_graph_group = Some("grp-1".to_string());
+            this.node_editor_mut_for_test().select_group("grp-1");
             this.select_graph_node_on_right_click("n-gain");
-            assert!(this.selected_graph_group.is_none());
+            assert!(this.node_editor().selected_group().is_none());
             assert_eq!(
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
@@ -1971,20 +1995,26 @@ fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
             this.layout_mut_for_test()
                 .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
             // Marquee covering the node inside the single-member group
-            this.marquee_select = Some(((110.0, 160.0), (350.0, 260.0)));
+            this.node_editor_mut_for_test()
+                .start_marquee((110.0, 160.0));
+            this.node_editor_mut_for_test()
+                .drag_marquee_to((350.0, 260.0));
             this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
-            assert!(this.selected_graph_nodes.contains("n-gain"));
-            assert!(this.selected_graph_group.is_none());
+            assert!(this.node_editor().selected_nodes().contains("n-gain"));
+            assert!(this.node_editor().selected_group().is_none());
             assert_eq!(
                 this.state.graph_selection,
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
             );
 
             // Marquee covering only the group header/padding without touching the node
-            this.marquee_select = Some(((105.0, 105.0), (200.0, 120.0)));
+            this.node_editor_mut_for_test()
+                .start_marquee((105.0, 105.0));
+            this.node_editor_mut_for_test()
+                .drag_marquee_to((200.0, 120.0));
             this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
-            assert!(this.selected_graph_nodes.is_empty());
-            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert!(this.node_editor().selected_nodes().is_empty());
+            assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
             assert_eq!(this.state.graph_selection, None);
         })
         .unwrap();
@@ -2023,14 +2053,14 @@ fn adr0114_i3_a1_group_click_clears_selected_nodes(cx: &mut gpui::TestAppContext
 
     window
         .update(&mut vcx, |this, _, _| {
-            this.selected_graph_nodes.insert("n-gain".to_string());
+            this.node_editor_mut_for_test().toggle_node("n-gain");
             this.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
 
             this.select_graph_group_on_left_click("grp-1");
 
-            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
-            assert!(this.selected_graph_nodes.is_empty());
+            assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
+            assert!(this.node_editor().selected_nodes().is_empty());
             assert_eq!(this.state.graph_selection, None);
         })
         .unwrap();
@@ -2080,8 +2110,11 @@ fn adr0114_i4_a1_drag_single_member_node_to_adjacent_group_moves_it(cx: &mut gpu
         .update(&mut vcx, |this, _, cx| {
             let prev = this.current_graph_snapshot().unwrap();
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-gain".to_string()), 118.0, 166.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-gain".to_string()),
+                (118.0, 166.0),
+                None,
+            );
             // Node left=355 still overlaps grp-1 (right=360), while center=355+112=467 is inside grp-2 (340..600)
             let target_pos = NodePosition { x: 355.0, y: 166.0 };
             this.bridge
@@ -2171,8 +2204,11 @@ fn adr0114_i5_a1_drop_connected_node_into_single_member_group_avoids_self_loop(
     window
         .update(&mut vcx, |this, _, cx| {
             this.drag_start_config_snapshot = Some(this.desired_config.clone());
-            this.dragging_endpoint =
-                Some((EndpointDragTarget::Node("n-free".to_string()), 118.0, 250.0));
+            this.node_editor_mut_for_test().start_endpoint_drag(
+                EndpointDragTarget::Node("n-free".to_string()),
+                (118.0, 250.0),
+                None,
+            );
             this.bridge
                 .as_mut()
                 .unwrap()
@@ -2520,8 +2556,9 @@ fn adr0239_i9_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::Test
 
         window
             .update(&mut vcx, |this, _, cx| {
-                this.graph_canvas_origin.set((200.0, 40.0));
-                this.canvas_bounds
+                this.node_editor().canvas_origin().set((200.0, 40.0));
+                this.node_editor()
+                    .canvas_size()
                     .set((1200.0 * text_scale, 800.0 * text_scale));
                 this.layout_mut_for_test()
                     .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
@@ -2532,8 +2569,11 @@ fn adr0239_i9_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::Test
 
                 // 1. Ungrouped node rect stays outside grp-2, pointer touches grp-2 left edge (-2px)
                 this.drag_start_config_snapshot = Some(this.desired_config.clone());
-                this.dragging_endpoint =
-                    Some((EndpointDragTarget::Node("n-free".to_string()), 220.0, 60.0));
+                this.node_editor_mut_for_test().start_endpoint_drag(
+                    EndpointDragTarget::Node("n-free".to_string()),
+                    (220.0, 60.0),
+                    None,
+                );
                 let ev_insert = gpui::MouseUpEvent {
                     button: MouseButton::Left,
                     position: point(
@@ -2555,8 +2595,11 @@ fn adr0239_i9_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::Test
 
                 // 2. Grouped node n-gain stays in grp-1 rect, pointer touches inside grp-2
                 this.drag_start_config_snapshot = Some(this.desired_config.clone());
-                this.dragging_endpoint =
-                    Some((EndpointDragTarget::Node("n-gain".to_string()), 318.0, 206.0));
+                this.node_editor_mut_for_test().start_endpoint_drag(
+                    EndpointDragTarget::Node("n-gain".to_string()),
+                    (318.0, 206.0),
+                    None,
+                );
                 let ev_move = gpui::MouseUpEvent {
                     button: MouseButton::Left,
                     position: point(
@@ -2819,22 +2862,22 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
         .expect("node-group-frame-grp-1 bounds");
     let (ox, oy, cw, ch) = window
         .read_with(&vcx, |this, _| {
-            let (ox, oy) = this.graph_canvas_origin.get();
-            let (cw, ch) = this.canvas_bounds.get();
+            let (ox, oy) = this.node_editor().canvas_origin().get();
+            let (cw, ch) = this.node_editor().canvas_size().get();
             (ox, oy, cw, ch)
         })
         .unwrap();
     // Click near bottom-right of the group frame and force a tight canvas bound if needed
     window
         .update(&mut vcx, |this, _, _| {
-            this.canvas_bounds.set((
+            this.node_editor().canvas_size().set((
                 (f32::from(frame_bounds.origin.x) - ox + 40.0).max(200.0),
                 (f32::from(frame_bounds.origin.y) - oy + 40.0).max(200.0),
             ));
         })
         .unwrap();
     let tight_bounds = window
-        .read_with(&vcx, |this, _| this.canvas_bounds.get())
+        .read_with(&vcx, |this, _| this.node_editor().canvas_size().get())
         .unwrap();
     let click_pos = adr0119_group_frame_safe_pos(&mut vcx);
     vcx.simulate_mouse_move(click_pos, None, gpui::Modifiers::default());
@@ -2861,7 +2904,7 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
             assert!((my - expected_y).abs() < 1e-3);
             assert!(this.node_context_menu.is_none());
             assert!(this.edge_context_menu.is_none());
-            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
         })
         .unwrap();
 
@@ -2917,7 +2960,7 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
     adr0119_left_click_selector(&mut vcx, "ctx-group-edit");
     window
         .update(&mut vcx, |this, _, cx| {
-            assert_eq!(this.selected_graph_group.as_deref(), Some("grp-1"));
+            assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
             assert!(this.state.right_pane_collapsed);
             assert!(this.group_context_menu.is_none());
             cx.notify();
@@ -2933,7 +2976,7 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
         .read_with(&vcx, |this, _| {
             let graph = this.current_graph_snapshot().expect("graph");
             assert!(!graph.node_groups.iter().any(|g| g.id == "grp-1"));
-            assert!(this.selected_graph_group.is_none());
+            assert!(this.node_editor().selected_group().is_none());
             assert!(this.group_context_menu.is_none());
         })
         .unwrap();
@@ -3352,8 +3395,8 @@ fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(cx: &mut gpui::Te
     window
         .read_with(&vcx, |this, _| {
             let (gid, buf, _) = this
-                .group_rename_input
-                .as_ref()
+                .node_editor()
+                .group_rename()
                 .expect("group_rename_input should be Some after title double-click");
             assert_eq!(gid, "grp-1");
             assert_eq!(buf, "Group 1");
@@ -3366,7 +3409,7 @@ fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(cx: &mut gpui::Te
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_rename_input.is_none());
+            assert!(this.node_editor().group_rename().is_none());
         })
         .unwrap();
 
@@ -3376,8 +3419,8 @@ fn adr0136_i1_a1_double_click_group_frame_starts_inline_rename(cx: &mut gpui::Te
     window
         .read_with(&vcx, |this, _| {
             let (gid, buf, _) = this
-                .group_rename_input
-                .as_ref()
+                .node_editor()
+                .group_rename()
                 .expect("group_rename_input should be Some after frame double-click");
             assert_eq!(gid, "grp-1");
             assert_eq!(buf, "Group 1");
@@ -3403,8 +3446,8 @@ fn adr0136_i1_a1_context_menu_rename_group_closes_menu_and_starts_rename(
         .read_with(&vcx, |this, _| {
             assert!(this.group_context_menu.is_none());
             let (gid, buf, _) = this
-                .group_rename_input
-                .as_ref()
+                .node_editor()
+                .group_rename()
                 .expect("group_rename_input should be Some after ctx-group-rename click");
             assert_eq!(gid, "grp-1");
             assert_eq!(buf, "Group 1");
@@ -3434,7 +3477,7 @@ fn adr0136_i3_a1_enter_commits_trimmed_name_persists_and_supports_undo_redo(
 
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_rename_input.is_none());
+            assert!(this.node_editor().group_rename().is_none());
             assert!(this.last_error.is_none());
             assert_eq!(this.undo_stack.len(), 1);
             let g = this.current_graph_snapshot().unwrap();
@@ -3506,7 +3549,7 @@ fn adr0136_i2_a1_enter_rejects_empty_and_whitespace_name_with_error(cx: &mut gpu
     window
         .read_with(&vcx, |this, _| {
             assert!(this.last_error.is_some());
-            assert!(this.group_rename_input.is_some());
+            assert!(this.node_editor().group_rename().is_some());
             assert_eq!(this.undo_stack.len(), 0);
             let g = this.current_graph_snapshot().unwrap();
             let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
@@ -3522,7 +3565,7 @@ fn adr0136_i2_a1_enter_rejects_empty_and_whitespace_name_with_error(cx: &mut gpu
     window
         .read_with(&vcx, |this, _| {
             assert!(this.last_error.is_some());
-            assert!(this.group_rename_input.is_some());
+            assert!(this.node_editor().group_rename().is_some());
             assert_eq!(this.undo_stack.len(), 0);
             let g = this.current_graph_snapshot().unwrap();
             let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
@@ -3547,7 +3590,7 @@ fn adr0136_i4_i5_a1_escape_cancels_and_unchanged_enter_skips_undo(cx: &mut gpui:
 
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_rename_input.is_none());
+            assert!(this.node_editor().group_rename().is_none());
             assert_eq!(this.undo_stack.len(), 0);
             let g = this.current_graph_snapshot().unwrap();
             let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
@@ -3562,7 +3605,7 @@ fn adr0136_i4_i5_a1_escape_cancels_and_unchanged_enter_skips_undo(cx: &mut gpui:
 
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_rename_input.is_none());
+            assert!(this.node_editor().group_rename().is_none());
             assert_eq!(this.undo_stack.len(), 0);
             let g = this.current_graph_snapshot().unwrap();
             let grp = g.node_groups.iter().find(|g| g.id == "grp-1").unwrap();
@@ -4144,7 +4187,7 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
             let et = edge_to.clone();
             window
                 .update(&mut vcx, |this, _, cx| {
-                    this.canvas_bounds.set((cw, test_ch));
+                    this.node_editor().canvas_size().set((cw, test_ch));
                     this.edge_context_menu = None;
                     this.node_context_menu = None;
                     this.group_context_menu = None;
@@ -4189,14 +4232,14 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
             this.edge_context_menu = Some((edge_from.clone(), edge_to.clone(), cw - 20.0, 220.0));
             this.node_context_menu = None;
             this.group_context_menu = None;
-            this.canvas_bounds.set((cw, 240.0));
+            this.node_editor().canvas_size().set((cw, 240.0));
             cx.notify();
         })
         .unwrap();
     vcx.run_until_parked();
     window
         .update(&mut vcx, |this, _, cx| {
-            this.canvas_bounds.set((cw, 110.0));
+            this.node_editor().canvas_size().set((cw, 110.0));
             cx.notify();
         })
         .unwrap();
@@ -4218,7 +4261,7 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
         .update(&mut vcx, |this, _, cx| {
             this.edge_context_menu = None;
             this.group_context_menu = Some(("grp-1".to_string(), 100.0, 50.0));
-            this.canvas_bounds.set((cw, 70.0));
+            this.node_editor().canvas_size().set((cw, 70.0));
             cx.notify();
         })
         .unwrap();
@@ -4465,7 +4508,10 @@ fn adr0235_set_view(
                 .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
             this.layout_mut_for_test()
                 .edit_for_test(|c| c.ui_text_scale = text_scale);
-            this.selected_graph_group = selected_group.map(str::to_string);
+            match selected_group {
+                Some(group_id) => this.node_editor_mut_for_test().select_group(group_id),
+                None => this.node_editor_mut_for_test().deselect_group(),
+            }
             cx.notify();
         })
         .unwrap();
@@ -4543,8 +4589,8 @@ fn adr0235_i3_a1_group_edge_ends_at_port_center(cx: &mut gpui::TestAppContext) {
                 let origin_y = f32::from(adr0235_bounds(&mut vcx, "node-editor-canvas").top());
                 let edges = window
                     .update(&mut vcx, |this, _, _| {
-                        let cache = this.graph_render_cache.borrow();
-                        cache.as_ref().expect("render cache").1.routed_edges.clone()
+                        let cache = this.node_editor().last_render_cache_for_test();
+                        cache.as_ref().expect("render cache").routed_edges.clone()
                     })
                     .unwrap();
                 let ends = |from: &str, to: &str| {
@@ -4584,10 +4630,10 @@ fn adr0235_i3_i5_a1_text_scale_rebuilds_edges_without_moving_nodes(cx: &mut gpui
                     .iter()
                     .map(|g| compute_group_bounds(g, &graph.nodes))
                     .collect();
-                let cache = this.graph_render_cache.borrow();
-                let edges = cache.as_ref().expect("render cache").1.routed_edges.clone();
+                let cache = this.node_editor().last_render_cache_for_test();
+                let edges = cache.as_ref().expect("render cache").routed_edges.clone();
                 (
-                    this.graph_cache_rebuild_count_for_test.get(),
+                    this.node_editor().cache_rebuild_count_for_test(),
                     edges,
                     graph,
                     bounds,
@@ -4875,8 +4921,8 @@ fn adr0239_i3_a1_text_scale_does_not_reduce_gaps(cx: &mut gpui::TestAppContext) 
         graph.nodes[1].position.y = 20.0 + top_h / zoom;
         window
             .update(&mut vcx, |this, _, cx| {
-                this.drag_preview_graph = Some(graph.clone());
-                this.bump_graph_revision();
+                this.node_editor_mut_for_test()
+                    .show_preview_graph_for_test(graph.clone());
                 cx.notify();
             })
             .unwrap();
@@ -5067,8 +5113,8 @@ fn adr0239_i6_a1_text_scale_one_keeps_geometry(cx: &mut gpui::TestAppContext) {
         adr0239_set_view(&window, &mut vcx, pan, zoom, 1.0);
         let (rects, edges) = window
             .update(&mut vcx, |this, _, _| {
-                let cache = this.graph_render_cache.borrow();
-                let cache = &cache.as_ref().expect("render cache").1;
+                let cache = this.node_editor().last_render_cache_for_test();
+                let cache = cache.expect("render cache");
                 (cache.endpoint_rects.clone(), cache.routed_edges.clone())
             })
             .unwrap();
@@ -5253,7 +5299,9 @@ fn adr0239_i9_a1_drag_follows_pointer(cx: &mut gpui::TestAppContext) {
             vcx.simulate_mouse_down(pos, left, gpui::Modifiers::default());
             let raw = |vcx: &mut gpui::VisualTestContext| {
                 window
-                    .update(vcx, |this, _, _| this.dragging_endpoint_raw)
+                    .update(vcx, |this, _, _| {
+                        this.node_editor().unsnapped_position_for_test()
+                    })
                     .unwrap()
                     .unwrap_or_else(|| panic!("{at}: not dragging {bounds:?} in {canvas:?}"))
             };
@@ -5273,9 +5321,7 @@ fn adr0239_i9_a1_drag_follows_pointer(cx: &mut gpui::TestAppContext) {
             }
             window
                 .update(&mut vcx, |this, _, cx| {
-                    this.dragging_endpoint = None;
-                    this.dragging_endpoint_raw = None;
-                    this.drag_preview_graph = None;
+                    this.node_editor_mut_for_test().finish_endpoint_drag();
                     this.drag_start_config_snapshot = None;
                     this.bump_graph_revision();
                     cx.notify();
@@ -5308,10 +5354,13 @@ fn adr0239_i9_a1_drag_follows_pointer(cx: &mut gpui::TestAppContext) {
             window
                 .update(&mut vcx, |this, _, cx| {
                     this.clear_graph_selection();
-                    this.marquee_select = Some(((from_x, y + 4.0), (from_x + 2.0, y + 8.0)));
+                    this.node_editor_mut_for_test()
+                        .start_marquee((from_x, y + 4.0));
+                    this.node_editor_mut_for_test()
+                        .drag_marquee_to((from_x + 2.0, y + 8.0));
                     this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
                     assert_eq!(
-                        this.selected_graph_nodes.contains("n-in"),
+                        this.node_editor().selected_nodes().contains("n-in"),
                         selected,
                         "zoom={zoom}: marquee from {from_x}, card ends at {}",
                         x + w
@@ -5576,4 +5625,307 @@ fn adr0239_i10_a1_only_graph_view_converts_coordinates() {
         "app/views/node_editor/render.rs: old_zoom*factor",
     ];
     assert_eq!(found, allowed);
+}
+
+// ---------------------------------------------------------------------------
+// root ADR 0240: behavior that moving the node editor state must keep
+// ---------------------------------------------------------------------------
+
+/// Window position at a distance from the top left of a drawn element.
+fn adr0240_at(
+    vcx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+    offset: (f32, f32),
+) -> gpui::Point<gpui::Pixels> {
+    let origin = adr0235_bounds(vcx, selector).origin;
+    point(origin.x + px(offset.0), origin.y + px(offset.1))
+}
+
+fn adr0240_click(
+    vcx: &mut gpui::VisualTestContext,
+    pos: gpui::Point<gpui::Pixels>,
+    modifiers: gpui::Modifiers,
+) {
+    vcx.simulate_mouse_move(pos, None, modifiers);
+    vcx.simulate_mouse_down(pos, MouseButton::Left, modifiers);
+    vcx.simulate_mouse_up(pos, MouseButton::Left, modifiers);
+    vcx.run_until_parked();
+}
+
+/// Inspector target, selected nodes, and selected group.
+type Adr0240Selection = (Option<GraphSelectionTarget>, Vec<String>, Option<String>);
+
+fn adr0240_selection(
+    window: &Adr0239Window,
+    vcx: &mut gpui::VisualTestContext,
+) -> Adr0240Selection {
+    window
+        .update(vcx, |this, _, _| {
+            (
+                this.state.graph_selection.clone(),
+                this.node_editor()
+                    .selected_nodes()
+                    .iter()
+                    .cloned()
+                    .collect(),
+                this.node_editor().selected_group().map(str::to_string),
+            )
+        })
+        .unwrap()
+}
+
+fn adr0240_expected(node: Option<&str>, nodes: &[&str], group: Option<&str>) -> Adr0240Selection {
+    (
+        node.map(|id| GraphSelectionTarget::GraphNode(id.to_string())),
+        nodes.iter().map(ToString::to_string).collect(),
+        group.map(str::to_string),
+    )
+}
+
+#[gpui::test]
+fn adr0240_node_drag_shows_guides_until_release(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-guides");
+    let none = gpui::Modifiers::default();
+    let start = adr0240_at(&mut vcx, "graph-node-n-in", (3.0, 3.0));
+    vcx.simulate_mouse_move(start, None, none);
+    vcx.simulate_mouse_down(start, MouseButton::Left, none);
+    let end = point(start.x + px(101.0), start.y + px(2.0));
+    vcx.simulate_mouse_move(end, MouseButton::Left, none);
+    window
+        .update(&mut vcx, |this, _, _| {
+            assert!(this.is_dragging_endpoint());
+            assert_eq!(this.node_editor().snap_guides(), (None, Some(120.0)));
+            let preview = this.node_editor().preview_graph().expect("preview");
+            // 121 snaps to the grid, and 122 to the other card.
+            assert_eq!(
+                preview.nodes[0].position,
+                NodePosition { x: 128.0, y: 120.0 }
+            );
+        })
+        .unwrap();
+    vcx.simulate_mouse_up(end, MouseButton::Left, none);
+    window
+        .update(&mut vcx, |this, _, _| {
+            assert!(!this.is_dragging_endpoint());
+            assert_eq!(this.node_editor().snap_guides(), (None, None));
+            assert!(this.node_editor().preview_graph().is_none());
+            assert_eq!(this.undo_stack.len(), 1);
+            let graph = this.current_graph_snapshot().expect("graph");
+            assert_eq!(graph.nodes[0].position, NodePosition { x: 128.0, y: 120.0 });
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_clicks_select_nodes_and_groups(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-clicks");
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers::shift();
+    let n_in = adr0240_at(&mut vcx, "graph-node-n-in", (3.0, 3.0));
+    let n_out = adr0240_at(&mut vcx, "graph-node-n-out", (3.0, 3.0));
+    let group = adr0240_at(&mut vcx, "node-group-frame-grp-e", (3.0, 3.0));
+    let steps = [
+        (n_in, none, adr0240_expected(Some("n-in"), &["n-in"], None)),
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-out"), &["n-in", "n-out"], None),
+        ),
+        // Taking a node away leaves the inspector on one that stays selected.
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-in"), &["n-in"], None),
+        ),
+        (n_in, shift, adr0240_expected(None, &[], None)),
+        (group, none, adr0240_expected(None, &[], Some("grp-e"))),
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-out"), &["n-out"], None),
+        ),
+        (group, none, adr0240_expected(None, &[], Some("grp-e"))),
+        (n_in, none, adr0240_expected(Some("n-in"), &["n-in"], None)),
+    ];
+    for (step, (pos, modifiers, expected)) in steps.into_iter().enumerate() {
+        adr0240_click(&mut vcx, pos, modifiers);
+        assert_eq!(
+            adr0240_selection(&window, &mut vcx),
+            expected,
+            "step {step}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_canvas_drags_pan_or_select(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-canvas");
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers::shift();
+    let drag = |vcx: &mut gpui::VisualTestContext, from, to, button, modifiers| {
+        vcx.simulate_mouse_move(from, None, modifiers);
+        vcx.simulate_mouse_down(from, button, modifiers);
+        vcx.simulate_mouse_move(to, button, modifiers);
+        vcx.simulate_mouse_up(to, button, modifiers);
+        vcx.run_until_parked();
+    };
+    let pans = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |this, _, _| {
+                assert!(!this.is_panning_canvas());
+                let saved = &this.desired_config.ui_layout;
+                (
+                    this.layout().graph_pan(),
+                    (saved.graph_pan_x, saved.graph_pan_y),
+                )
+            })
+            .unwrap()
+    };
+    let (start_pan, start_saved) = pans(&mut vcx);
+
+    // Shift and drag: every node that the frame touches, without moving the canvas.
+    let canvas = adr0235_bounds(&mut vcx, "node-editor-canvas");
+    let card = adr0235_bounds(&mut vcx, "graph-node-n-out");
+    let below = point(canvas.left() + px(5.0), card.bottom() + px(200.0));
+    let above = point(card.left() + px(10.0), card.bottom() - px(5.0));
+    drag(&mut vcx, below, above, MouseButton::Left, shift);
+    let both = adr0240_expected(None, &["n-in", "n-out"], None);
+    assert_eq!(adr0240_selection(&window, &mut vcx), both);
+    assert_eq!(pans(&mut vcx), (start_pan, start_saved));
+
+    // Dragging the empty canvas moves it, keeps the selection, and saves the position.
+    let moved_to = point(below.x + px(40.0), below.y - px(30.0));
+    drag(&mut vcx, below, moved_to, MouseButton::Left, none);
+    let left_pan = (start_pan.0 + 40.0, start_pan.1 - 30.0);
+    assert_eq!(pans(&mut vcx), (left_pan, left_pan));
+    assert_eq!(adr0240_selection(&window, &mut vcx), both);
+
+    // The middle button moves it too, and does not save the position.
+    drag(&mut vcx, below, moved_to, MouseButton::Middle, none);
+    let middle_pan = (left_pan.0 + 40.0, left_pan.1 - 30.0);
+    assert_eq!(pans(&mut vcx), (middle_pan, left_pan));
+    adr0240_click(&mut vcx, below, none);
+    assert_eq!(
+        adr0240_selection(&window, &mut vcx),
+        adr0240_expected(None, &[], None)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_node_numbers_advance_with_new_nodes(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-numbers");
+    window
+        .update(&mut vcx, |this, _, _| {
+            let last_id = |this: &crate::app::VoxidApp| {
+                let graph = this.current_graph_snapshot().expect("graph");
+                graph.nodes.last().expect("node").id.clone()
+            };
+            this.add_intermediate_node(GraphNodeKind::GainPan);
+            let first = last_id(this);
+            let (stem, number) = first.rsplit_once('-').expect("numbered id");
+            assert_eq!(number, "1");
+
+            // An edge that does not exist takes no number.
+            let port = |node_id: &str, port: &str| GraphPortRef {
+                node_id: node_id.to_string(),
+                port: port.to_string(),
+            };
+            let (from, to) = (port("n-in", "out"), port("n-out", "in"));
+            assert!(!this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
+            assert!(this.last_error.take().is_some());
+
+            this.node_editor_mut_for_test().start_wire(from.clone());
+            this.complete_wire_to(to.clone());
+            assert!(this.node_editor().pending_wire().is_none());
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphEdge {
+                    from: from.clone(),
+                    to: to.clone()
+                })
+            );
+            assert!(this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
+            assert_eq!(last_id(this), format!("{stem}-2"));
+            // A group takes a number for its position.
+            assert!(this.add_empty_group());
+            this.add_intermediate_node(GraphNodeKind::GainPan);
+            assert_eq!(last_id(this), format!("{stem}-4"));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_group_that_cannot_be_removed_stays_selected(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-ungroup");
+    window
+        .update(&mut vcx, |this, _, _| {
+            for (group_id, left) in [("missing", Some("missing")), ("grp-e", None)] {
+                this.select_graph_group_on_left_click(group_id);
+                this.delete_selected_graph_target();
+                assert_eq!(this.node_editor().selected_group(), left);
+                assert_eq!(this.last_error.take().is_some(), left.is_some());
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_binaural_drags_follow_the_pressed_button(cx: &mut gpui::TestAppContext) {
+    let graph = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "n-bin",
+            GraphNodeKind::BinauralPanner,
+            20.0,
+            1200.0,
+        )],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    };
+    let (dir, window, mut vcx) = adr0239_setup(cx, "adr0240-binaural", graph);
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.select_graph_node_on_left_click("n-bin", false);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    let none = gpui::Modifiers::default();
+    let mut undo = 0;
+    for (selector, key) in [
+        ("inline-bin-spatial-pad", "azimuth_deg"),
+        ("inline-bin-elev-bar", "elevation_deg"),
+    ] {
+        let value = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .update(vcx, |this, _, _| {
+                    let graph = this.current_graph_snapshot().expect("graph");
+                    (
+                        node_param_f64(&graph.nodes[0], key, 0.0),
+                        this.undo_stack.len(),
+                    )
+                })
+                .unwrap()
+        };
+        let from = adr0240_at(&mut vcx, selector, (10.0, 40.0));
+        let to = adr0240_at(&mut vcx, selector, (14.0, 110.0));
+        vcx.simulate_mouse_move(from, None, none);
+        vcx.simulate_mouse_down(from, MouseButton::Left, none);
+        let pressed = value(&mut vcx);
+        vcx.simulate_mouse_move(to, MouseButton::Left, none);
+        let dragged = value(&mut vcx);
+        assert_ne!(dragged.0, pressed.0, "{selector}");
+        assert_eq!((pressed.1, dragged.1), (undo, undo), "{selector}");
+        // A move without the button ends the drag as one undo step.
+        vcx.simulate_mouse_move(from, None, none);
+        undo += 1;
+        assert_eq!(value(&mut vcx), (dragged.0, undo), "{selector}");
+        vcx.simulate_mouse_move(from, MouseButton::Left, none);
+        assert_eq!(value(&mut vcx), (dragged.0, undo), "{selector}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
