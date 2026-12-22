@@ -1,6 +1,6 @@
 # ADR 0240: `VoxidApp` の状態を責務ごとの型に分ける
 
-Status: proposed {"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0225-module-responsibilities-and-layering.md","docs/adr/0229-allow-features-to-depend-on-bridge-facade.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: accepted-pending {"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0225-module-responsibilities-and-layering.md","docs/adr/0229-allow-features-to-depend-on-bridge-facade.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
