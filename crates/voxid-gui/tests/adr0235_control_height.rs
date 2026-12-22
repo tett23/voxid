@@ -464,7 +464,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             this.layout_mut_for_test()
                 .edit_for_test(|c| c.show_eq_panel = true);
             this.add_active_eq_band();
-            this.eq_selected_band = 0;
+            this.eq_mut_for_test().select_band(0);
         },
     );
     check_screen(
@@ -492,7 +492,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
                 "insp-rename-cancel",
             ],
             |this, window, cx| {
-                this.eq_freq_input = None;
+                this.cancel_eq_freq_input();
                 this.select_target(target);
                 this.begin_inline_rename(target, window, cx);
             },

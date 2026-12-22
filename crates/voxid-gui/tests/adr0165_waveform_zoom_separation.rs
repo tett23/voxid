@@ -219,7 +219,8 @@ waveform_time_zoom = "bad-value"
                 .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
             this.layout_mut_for_test()
                 .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT);
-            this.waveform_scroll_handle
+            this.waveform()
+                .scroll_handle()
                 .set_offset(point(px(0.0), px(0.0)));
             cx.notify();
         });
@@ -242,7 +243,7 @@ waveform_time_zoom = "bad-value"
             (
                 this.layout().waveform_zoom(),
                 this.layout().waveform_time_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
 
@@ -256,7 +257,7 @@ waveform_time_zoom = "bad-value"
             (
                 this.layout().waveform_zoom(),
                 this.layout().waveform_time_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
         assert!(
@@ -282,7 +283,7 @@ waveform_time_zoom = "bad-value"
             (
                 this.layout().waveform_zoom(),
                 this.layout().waveform_time_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
         assert!(
@@ -304,7 +305,7 @@ waveform_time_zoom = "bad-value"
             (
                 this.layout().waveform_zoom(),
                 this.layout().waveform_time_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
         assert!((amp3 - amp2).abs() < 1e-4);

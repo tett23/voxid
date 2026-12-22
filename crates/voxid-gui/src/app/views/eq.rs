@@ -522,7 +522,7 @@ impl VoxidApp {
             return false;
         }
         eq.bands.push(EqBandConfig::default());
-        self.eq_selected_band = eq.bands.len() - 1;
+        self.eq.select_band(eq.bands.len() - 1);
         self.apply_active_eq_config(eq);
         true
     }
@@ -534,9 +534,7 @@ impl VoxidApp {
             return false;
         }
         eq.bands.remove(band_idx);
-        if self.eq_selected_band >= eq.bands.len() {
-            self.eq_selected_band = eq.bands.len().saturating_sub(1);
-        }
+        self.eq.limit_selection(eq.bands.len());
         self.apply_active_eq_config(eq);
         true
     }
@@ -563,7 +561,7 @@ impl VoxidApp {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_EQ_PANEL);
         let eq = self.active_eq_config();
         let sr = self.state.audio_status.sample_rate_hz.max(1) as f32;
-        let selected_band = self.eq_selected_band.min(eq.bands.len().saturating_sub(1));
+        let selected_band = self.eq.selected_band_of(eq.bands.len());
 
         let legacy_eq_count = self.active_legacy_device_eq_count();
 
@@ -647,8 +645,8 @@ impl VoxidApp {
             );
 
         let eq_for_canvas = eq.clone();
-        let eq_curve_cache = Rc::clone(&self.eq_curve_cache);
-        let bounds_cell_paint = Rc::clone(&self.eq_curve_bounds);
+        let eq_curve_cache = Rc::clone(self.eq.curve_cache());
+        let bounds_cell_paint = Rc::clone(self.eq.curve_bounds());
         let curve_box = div()
             .id("eq-curve-box")
             .w_full()
@@ -665,7 +663,7 @@ impl VoxidApp {
                     if this.layout.pane_height_drag().is_some() {
                         return;
                     }
-                    let Some(bounds) = *this.eq_curve_bounds.borrow() else {
+                    let Some(bounds) = *this.eq.curve_bounds().borrow() else {
                         return;
                     };
                     let eq_now = this.active_eq_config();
@@ -681,7 +679,7 @@ impl VoxidApp {
                     let y0: f32 = bounds.origin.y.into();
                     let mx: f32 = event.position.x.into();
                     let my: f32 = event.position.y.into();
-                    let mut best_idx = this.eq_selected_band.min(eq_now.bands.len() - 1);
+                    let mut best_idx = this.eq.selected_band_of(eq_now.bands.len());
                     let mut best_dist = f32::MAX;
                     for (idx, b) in eq_now.bands.iter().enumerate() {
                         let (ntx, nty) = eq_band_handle_norm_pos(*b);
@@ -693,8 +691,7 @@ impl VoxidApp {
                             best_idx = idx;
                         }
                     }
-                    this.eq_selected_band = best_idx;
-                    this.eq_dragging_band = Some(best_idx);
+                    this.eq.start_drag(best_idx);
                     if let Some((tx, ty)) = Self::eq_curve_norm_from_pos(bounds, event.position) {
                         this.update_active_eq_band(best_idx, |b| {
                             let (freq, gain, q) = eq_curve_drag_params_from_norm(
@@ -717,14 +714,14 @@ impl VoxidApp {
                     if this.layout.pane_height_drag().is_some() {
                         return;
                     }
-                    let Some(band_idx) = this.eq_dragging_band else {
+                    let Some(band_idx) = this.eq.dragging_band() else {
                         return;
                     };
                     if event.pressed_button != Some(MouseButton::Left) {
-                        this.eq_dragging_band = None;
+                        this.eq.end_drag();
                         return;
                     }
-                    let Some(bounds) = *this.eq_curve_bounds.borrow() else {
+                    let Some(bounds) = *this.eq.curve_bounds().borrow() else {
                         return;
                     };
                     if let Some((tx, ty)) = Self::eq_curve_norm_from_pos(bounds, event.position) {
@@ -747,14 +744,14 @@ impl VoxidApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.eq_dragging_band = None;
+                    this.eq.end_drag();
                     cx.notify();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.eq_dragging_band = None;
+                    this.eq.end_drag();
                     cx.notify();
                 }),
             )
@@ -794,7 +791,7 @@ impl VoxidApp {
                         idx == selected_band,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.eq_selected_band = idx;
+                        this.eq.select_band(idx);
                         cx.notify();
                     })),
                 );
@@ -840,8 +837,8 @@ impl VoxidApp {
                 None
             };
 
-            let freq_value_widget = if let Some((edit_idx, ref buf, ref focus_handle)) =
-                self.eq_freq_input
+            let freq_value_widget = if let Some((edit_idx, text, focus_handle)) =
+                self.eq.freq_input()
                 && edit_idx == selected_band
             {
                 apply_control_height(div(), 1.0)
@@ -850,7 +847,7 @@ impl VoxidApp {
                     .role(gpui::Role::TextInput)
                     .accessibility_id("eq-freq-input")
                     .aria_label("EQ Frequency Hz")
-                    .aria_value(buf.clone())
+                    .aria_value(text.to_string())
                     .px_2()
                     .flex()
                     .flex_col()
@@ -870,7 +867,7 @@ impl VoxidApp {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.handle_eq_freq_input_key_down(event, cx);
                     }))
-                    .child(format!("{buf}|"))
+                    .child(format!("{text}|"))
                     .into_any_element()
             } else {
                 apply_control_height(div(), 1.0)
@@ -1056,7 +1053,7 @@ impl VoxidApp {
             None => desired_h,
         };
 
-        let axis_width_px = if let Some(bounds) = *self.eq_curve_bounds.borrow() {
+        let axis_width_px = if let Some(bounds) = *self.eq.curve_bounds().borrow() {
             f32::from(bounds.size.width)
         } else if let Some(center_bounds) = *self.layout.center_pane_bounds().borrow() {
             (f32::from(center_bounds.size.width) - 18.0).max(0.0)

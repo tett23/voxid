@@ -2270,7 +2270,7 @@ fn adr0222_i3_tick_ui_matches_outcome(cx: &mut gpui::TestAppContext) {
 
 #[test]
 fn adr0222_i4_i5_a2_waveform_frame_gate_table() {
-    use super::WaveformFrameGate;
+    use super::regions::WaveformFrameGate;
     use voxid::config::WaveformRefreshRate;
 
     fn run(rate: WaveformRefreshRate, ticks: &[(bool, bool)]) -> Vec<bool> {
@@ -2823,20 +2823,20 @@ fn adr0240_eq_band_selection_follows_added_and_removed_bands(cx: &mut gpui::Test
     let dir = adr0222_temp_dir("adr0240-eq-band");
     let app = adr0240_detached_app(cx, &dir);
     app.update(cx, |app, _| {
-        assert_eq!(app.eq_selected_band, 0);
+        assert_eq!(app.eq.selected_band(), 0);
         assert!(app.add_active_eq_band());
-        assert_eq!(app.eq_selected_band, 0, "the first use fills four bands");
+        assert_eq!(app.eq.selected_band(), 0, "the first use fills four bands");
         assert_eq!(app.active_eq_config().bands.len(), 4);
         assert!(app.add_active_eq_band());
-        assert_eq!(app.eq_selected_band, 4);
+        assert_eq!(app.eq.selected_band(), 4);
         assert!(app.remove_active_eq_band(0));
-        assert_eq!(app.eq_selected_band, 3);
+        assert_eq!(app.eq.selected_band(), 3);
         assert!(!app.remove_active_eq_band(4));
-        app.eq_selected_band = 1;
+        app.eq.select_band(1);
         assert!(app.remove_active_eq_band(3));
-        assert_eq!(app.eq_selected_band, 1);
+        assert_eq!(app.eq.selected_band(), 1);
         while app.remove_active_eq_band(0) {}
-        assert_eq!(app.eq_selected_band, 0);
+        assert_eq!(app.eq.selected_band(), 0);
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2867,9 +2867,9 @@ fn adr0240_eq_frequency_input_takes_digits(cx: &mut gpui::TestAppContext) {
                     app.handle_eq_freq_input_key_down(&event, cx);
                 };
             let text = |app: &super::VoxidApp| {
-                app.eq_freq_input
-                    .as_ref()
-                    .map(|(band, text, _)| (*band, text.clone()))
+                app.eq
+                    .freq_input()
+                    .map(|(band, text, _)| (band, text.to_string()))
             };
             app.add_active_eq_band();
             press(app, "1", cx);
@@ -2922,7 +2922,11 @@ fn adr0240_eq_curve_drag_moves_the_nearest_band(cx: &mut gpui::TestAppContext) {
     vcx.run_until_parked();
     let start = window
         .read_with(&vcx, |app, _| {
-            let bounds = app.eq_curve_bounds.borrow().expect("the curve was painted");
+            let bounds = app
+                .eq
+                .curve_bounds()
+                .borrow()
+                .expect("the curve was painted");
             let (x, y) = super::eq_band_handle_norm_pos(app.active_eq_config().bands[2]);
             point(
                 bounds.origin.x + bounds.size.width * x,
@@ -2934,7 +2938,7 @@ fn adr0240_eq_curve_drag_moves_the_nearest_band(cx: &mut gpui::TestAppContext) {
         window
             .read_with(vcx, |app, _| {
                 let freq = app.active_eq_config().bands[2].freq_hz;
-                (app.eq_selected_band, app.eq_dragging_band, freq)
+                (app.eq.selected_band(), app.eq.dragging_band(), freq)
             })
             .unwrap()
     };

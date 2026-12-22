@@ -384,7 +384,13 @@ impl VoxidApp {
     }
 
     pub fn push_waveform_bucket_for_test(&mut self, bucket: WaveformBucket) -> bool {
-        self.producer.push(bucket)
+        self.waveform.push(bucket)
+    }
+
+    /// Returns the state of the waveform area (root ADR 0240).
+    #[must_use]
+    pub const fn waveform(&self) -> &WaveformFeed {
+        &self.waveform
     }
 
     #[doc(hidden)]
@@ -461,29 +467,26 @@ impl VoxidApp {
         let current = status
             .recording_active
             .then_some(&status.recording_output_path);
-        if self.recording_waveform_source.as_ref() == current {
-            return false;
-        }
-        self.recording_waveform_source = current.cloned();
-        self.state.histories.remove(&RECORDING_CHANNEL_ID).is_some()
+        self.waveform.follow_recording(current)
+            && self.state.histories.remove(&RECORDING_CHANNEL_ID).is_some()
     }
 
     pub fn tick_waveform(&mut self) -> bool {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_TICK_WAVEFORM);
         let mut updated = self.sync_recording_waveform_source();
-        let recording = self.recording_waveform_source.is_some();
+        let recording = self.waveform.is_recording();
         let waveforms_visible = self.state.center_pane_mode.is_waveform_visible();
         let mut got_real = false;
         if let Some(bridge) = &mut self.bridge {
             bridge.drain_waveform_buckets(|bucket| {
                 got_real = true;
-                let _ = self.producer.push(bucket);
+                let _ = self.waveform.push(bucket);
             });
         }
 
         let mut drained_any = got_real;
         let frozen = self.state.frozen;
-        while let Some(bucket) = self.consumer.pop() {
+        while let Some(bucket) = self.waveform.pop() {
             drained_any = true;
             let shown = recording || bucket.channel_id != RECORDING_CHANNEL_ID;
             if shown && !frozen {
@@ -503,31 +506,14 @@ impl VoxidApp {
             return false;
         }
 
-        self.sim_seq = self.sim_seq.wrapping_add(1);
-        let t = self.sim_seq as f32 * 0.12;
-        let mut pushed_sim = false;
-        for ch in &self.state.channels {
-            if !ch.enabled {
-                continue;
-            }
-            pushed_sim = true;
-            let phase = t + ch.id.0 as f32 * 0.7;
-            let amp = (phase.sin() * 0.5 + 0.5) * 0.55 + 0.05;
-            let amp_r = ((phase + 0.4).cos() * 0.5 + 0.5) * 0.5 + 0.05;
-            let db_approx = 20.0 * amp.max(1e-4).log10();
-            let _ = self.producer.push(WaveformBucket {
-                channel_id: ch.id,
-                seq: self.sim_seq,
-                peak_l_linear: amp,
-                peak_r_linear: amp_r,
-                rms_l_linear: amp * 0.65,
-                rms_r_linear: amp_r * 0.65,
-                true_peak_dbtp: db_approx,
-                lufs_momentary: db_approx - 3.0,
-                clipped: false,
-            });
-        }
-        self.state.drain_waveform_ring(&mut self.consumer);
+        let pushed_sim = self.waveform.push_simulated(
+            self.state
+                .channels
+                .iter()
+                .filter(|ch| ch.enabled)
+                .map(|ch| ch.id),
+        );
+        self.state.drain_waveform_ring(self.waveform.consumer());
         !self.state.frozen && pushed_sim && waveforms_visible
     }
 

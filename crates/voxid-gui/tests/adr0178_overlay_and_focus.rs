@@ -558,7 +558,7 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
         .update(&mut vcx, |app, w, cx| {
             app.deck_mut_for_test().end_se_search();
             let fh = cx.focus_handle();
-            app.eq_freq_input = Some((0, "1000".to_string(), fh));
+            app.eq_mut_for_test().start_freq_input(0, 1000.0, fh);
             assert_eq!(app.active_text_focus(), Some(TextFocusTarget::EqFreqInput));
             assert!(app.is_text_input_focused());
             app.root_focus.focus(w, cx);
@@ -588,7 +588,7 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
     // ConfigProfileField and ChainDialogField also report focused.
     window
         .update(&mut vcx, |app, _w, _cx| {
-            app.eq_freq_input = None;
+            app.cancel_eq_freq_input();
             app.config_profile_manage_open = true;
             app.profile_form_mut_for_test().start_rename("default");
             assert_eq!(
