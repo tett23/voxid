@@ -1,6 +1,6 @@
 # ADR 0004: GPUI アプリケーション骨格と縦並び 2D 波形ビュー
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"I7（絞り込みに従わない録音の行の追加）","by":["docs/adr/0237-live-recording-waveform-row.md"],"kind":"supplement"}]
 
 ## 文脈
 

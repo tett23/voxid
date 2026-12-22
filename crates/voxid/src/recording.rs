@@ -1,5 +1,6 @@
 //! Lock-free SPSC audio recording ring buffer and background WAV writer (ADR 0026),
-//! with periodic header updates and header repair (root ADR 0233).
+//! with periodic header updates and header repair (root ADR 0233), and waveform buckets of
+//! the written samples (root ADR 0237).
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
@@ -13,6 +14,10 @@ use crate::mixer::{BusId, InputId, StereoFrame};
 
 /// Default preallocated SPSC ring capacity: 4 seconds at 48 kHz.
 pub const DEFAULT_RECORDING_RING_FRAMES: usize = 192_000;
+
+/// Capacity of the waveform ring of one recording: holds the 2,000 buckets of a full
+/// [`DEFAULT_RECORDING_RING_FRAMES`] ring (root ADR 0237).
+pub const RECORDING_WAVEFORM_RING_BUCKETS: usize = 2_048;
 
 /// Standard RIFF WAVE header size in bytes.
 pub const WAV_HEADER_SIZE: usize = 44;
@@ -304,8 +309,10 @@ mod fs_writer {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use crate::engine::EngineError;
+    use crate::backend::SAMPLE_RATE_HZ;
+    use crate::engine::{Bs1770MeteringTap, EngineError, MeteringTap};
     use crate::mixer::StereoFrame;
+    use crate::telemetry::{RECORDING_CHANNEL_ID, WaveformProducer};
 
     use super::{
         BYTES_PER_FRAME, HEADER_UPDATE_INTERVAL_FRAMES, MAX_WAV_DATA_BYTES, RecordingConsumer,
@@ -350,6 +357,31 @@ mod fs_writer {
         PositionLost(io::Error),
     }
 
+    /// Turns written samples into waveform buckets, dropping those that do not fit the ring.
+    struct WaveformTap {
+        meter: Bs1770MeteringTap,
+        producer: WaveformProducer,
+    }
+
+    impl WaveformTap {
+        fn new(producer: WaveformProducer) -> Self {
+            Self {
+                meter: Bs1770MeteringTap::new(1),
+                producer,
+            }
+        }
+
+        fn push(&mut self, frames: &[StereoFrame]) {
+            self.meter.process_channel(
+                0,
+                RECORDING_CHANNEL_ID,
+                frames,
+                SAMPLE_RATE_HZ,
+                &mut self.producer,
+            );
+        }
+    }
+
     /// WAV byte stream that keeps the header in step with the written samples.
     struct WavStream<S> {
         sink: S,
@@ -366,11 +398,17 @@ mod fs_writer {
         periodic_sync: bool,
         size_limit_warned: bool,
         checkpoint_failures: u64,
+        waveform: Option<WaveformTap>,
     }
 
     impl<S: RecordingSink> WavStream<S> {
         /// Wraps `sink`, which already holds the 44-byte header of an empty recording.
-        fn new(sink: S, path: PathBuf, clock: Box<dyn Fn() -> Instant + Send>) -> Self {
+        fn new(
+            sink: S,
+            path: PathBuf,
+            clock: Box<dyn Fn() -> Instant + Send>,
+            waveform: Option<WaveformTap>,
+        ) -> Self {
             Self {
                 sink,
                 path,
@@ -383,6 +421,7 @@ mod fs_writer {
                 periodic_sync: true,
                 size_limit_warned: false,
                 checkpoint_failures: 0,
+                waveform,
             }
         }
 
@@ -407,6 +446,9 @@ mod fs_writer {
                 return Err(self.error("write WAV samples to", &err));
             }
             self.frames_written = self.frames_written.saturating_add(frames.len() as u64);
+            if let Some(waveform) = &mut self.waveform {
+                waveform.push(frames);
+            }
             self.warn_at_size_limit();
             if self.frames_written - self.last_update_frames >= HEADER_UPDATE_INTERVAL_FRAMES {
                 self.update_header()?;
@@ -521,9 +563,25 @@ mod fs_writer {
         /// Creates `output_dir`, opens a unique `voxid-rec-YYYYMMDD-HHMMSS.wav` file,
         /// writes the initial 44-byte 32-bit IEEE float WAV header, and spawns the
         /// background writer thread.
-        pub fn start(
+        pub fn start(consumer: RecordingConsumer, output_dir: &Path) -> Result<Self, EngineError> {
+            Self::spawn(consumer, output_dir, None)
+        }
+
+        /// Records like [`Self::start`] and also pushes a waveform bucket for every 96
+        /// written frames to `waveform`, under [`RECORDING_CHANNEL_ID`] (root ADR 0237).
+        /// Buckets that do not fit are dropped; writing never waits for the reader.
+        pub fn start_with_waveform(
+            consumer: RecordingConsumer,
+            output_dir: &Path,
+            waveform: WaveformProducer,
+        ) -> Result<Self, EngineError> {
+            Self::spawn(consumer, output_dir, Some(WaveformTap::new(waveform)))
+        }
+
+        fn spawn(
             mut consumer: RecordingConsumer,
             output_dir: &Path,
+            waveform: Option<WaveformTap>,
         ) -> Result<Self, EngineError> {
             fs::create_dir_all(output_dir).map_err(|e| {
                 EngineError::InvalidConfig(format!(
@@ -551,7 +609,8 @@ mod fs_writer {
             let handle = thread::Builder::new()
                 .name("voxid-rec-writer".to_string())
                 .spawn(move || {
-                    let mut stream = WavStream::new(file, thread_path, Box::new(Instant::now));
+                    let mut stream =
+                        WavStream::new(file, thread_path, Box::new(Instant::now), waveform);
                     writer_loop(consumer, &mut stream, &stop_clone)
                 })
                 .map_err(|e| {
@@ -704,8 +763,9 @@ mod fs_writer {
         use std::io::Cursor;
         use std::sync::atomic::AtomicU64;
 
-        use super::super::{RecordingProducer, RecordingRing};
+        use super::super::{RECORDING_WAVEFORM_RING_BUCKETS, RecordingProducer, RecordingRing};
         use super::*;
+        use crate::telemetry::{WaveformBucket, WaveformConsumer, WaveformRing};
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum Op {
@@ -836,6 +896,7 @@ mod fs_writer {
                 sink,
                 PathBuf::from("test.wav"),
                 Box::new(move || base + Duration::from_millis(clock_ms.load(Ordering::Relaxed))),
+                None,
             )
         }
 
@@ -891,7 +952,7 @@ mod fs_writer {
                 std::env::temp_dir().join(format!("voxid-adr0233-zero-{}.wav", std::process::id()));
             let mut file = File::create(&path).unwrap();
             file.write_all(&write_wav_header_bytes(0)).unwrap();
-            let mut stream = WavStream::new(file, path.clone(), Box::new(Instant::now));
+            let mut stream = WavStream::new(file, path.clone(), Box::new(Instant::now), None);
             let (_, summary) = writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
             assert_eq!(summary.frames_written, 0);
             assert_eq!(fs::read(&path).unwrap(), write_wav_header_bytes(0));
@@ -995,6 +1056,111 @@ mod fs_writer {
             let file = stream.sink.bytes();
             assert_eq!(header_sizes(file), (80_036, 80_000));
             assert!(file[WAV_HEADER_SIZE..][..80_000] == sample_bytes(&input)[..]);
+        }
+
+        /// Quiet varying samples with silent, tiny, and non-finite ones mixed in.
+        fn signal(frames: usize) -> Vec<StereoFrame> {
+            (0..frames)
+                .map(|i| match i % 500 {
+                    0..100 => [0.0, 0.0],
+                    100 => [f32::NAN, 0.25],
+                    101 => [1e-8, -1e-8],
+                    n => [n as f32 / 1_000.0, -(n as f32) / 2_000.0],
+                })
+                .collect()
+        }
+
+        fn drain(mut consumer: WaveformConsumer) -> Vec<WaveformBucket> {
+            let mut buckets = Vec::new();
+            consumer.drain_into(|bucket| buckets.push(bucket));
+            buckets
+        }
+
+        /// Asserts that `buckets` describe the complete 96-frame blocks of the WAV `file`.
+        fn assert_buckets_match_wav(buckets: &[WaveformBucket], file: &[u8]) {
+            let samples: Vec<f32> = file[WAV_HEADER_SIZE..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .map(|x| if x.is_finite() { x } else { 0.0 })
+                .collect();
+            let blocks = samples.as_chunks::<{ 96 * 2 }>().0;
+            assert_eq!(buckets.len(), blocks.len());
+            for (k, (bucket, block)) in buckets.iter().zip(blocks).enumerate() {
+                assert_eq!(bucket.channel_id, RECORDING_CHANNEL_ID);
+                for (channel, peak, rms) in [
+                    (0, bucket.peak_l_linear, bucket.rms_l_linear),
+                    (1, bucket.peak_r_linear, bucket.rms_r_linear),
+                ] {
+                    let channel = || block.iter().skip(channel).step_by(2);
+                    let expected_peak = channel().fold(0.0f32, |max, x| max.max(x.abs()));
+                    let sum: f64 = channel().map(|x| f64::from(*x).powi(2)).sum();
+                    let expected_rms = (sum / 96.0).sqrt() as f32;
+                    assert!((peak - expected_peak).abs() <= 1e-6, "peak of bucket {k}");
+                    assert!((rms - expected_rms).abs() <= 1e-6, "RMS of bucket {k}");
+                }
+            }
+        }
+
+        #[test]
+        fn root_adr0237_i1_buckets_match_written_frames() {
+            for (frames, expected) in [(0, 0), (95, 0), (96, 1), (97, 1), (4_097, 42)] {
+                let (_producer, consumer) = ring_with(&signal(frames));
+                let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+                let mut stream = stream(TestSink::new());
+                stream.waveform = Some(WaveformTap::new(tx));
+                writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
+                let buckets = drain(rx);
+                assert_eq!(buckets.len(), expected, "{frames} frames");
+                assert_buckets_match_wav(&buckets, stream.sink.bytes());
+            }
+
+            // The bucket boundaries do not depend on how the samples were split into writes.
+            let input = signal(5_000);
+            let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+            let mut split = stream(TestSink::new());
+            split.waveform = Some(WaveformTap::new(tx));
+            for chunk in input.chunks(77) {
+                split.write_frames(chunk).unwrap();
+            }
+            assert_buckets_match_wav(&drain(rx), split.sink.bytes());
+
+            // A failed write adds no bucket, although a part of it reached the file.
+            let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+            let mut sink = TestSink::new();
+            sink.capacity = WAV_HEADER_SIZE + (960 + 200) * 8;
+            let mut failing = stream(sink);
+            failing.waveform = Some(WaveformTap::new(tx));
+            failing.write_frames(&signal(960)).unwrap();
+            failing.write_frames(&signal(960)).unwrap_err();
+            let written = &failing.sink.bytes()[..WAV_HEADER_SIZE + 960 * 8];
+            assert_buckets_match_wav(&drain(rx), written);
+        }
+
+        #[test]
+        fn root_adr0237_i2_wav_bytes_do_not_depend_on_waveform() {
+            let frames = (RECORDING_WAVEFORM_RING_BUCKETS + 1) * 96;
+            let input = signal(frames);
+            let record = |waveform: Option<WaveformProducer>| {
+                let (_producer, consumer) = ring_with(&input);
+                let mut stream = stream(TestSink::new());
+                stream.waveform = waveform.map(WaveformTap::new);
+                writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
+                stream.sink.file.into_inner()
+            };
+            let without = record(None);
+            assert_eq!(without.len(), WAV_HEADER_SIZE + frames * 8);
+
+            let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS + 1);
+            assert!(record(Some(tx)) == without);
+            let all = drain(rx);
+            assert_eq!(all.len(), RECORDING_WAVEFORM_RING_BUCKETS + 1);
+
+            // One bucket more than the ring holds: the newest one is dropped.
+            let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+            assert!(record(Some(tx)) == without);
+            assert_eq!(drain(rx), all[..RECORDING_WAVEFORM_RING_BUCKETS]);
         }
     }
 }

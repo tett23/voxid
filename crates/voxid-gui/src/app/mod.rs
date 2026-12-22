@@ -185,7 +185,8 @@ pub use self::views::waveform::{
     WaveformToolbarLayoutPlan, decimate_waveform_buckets, decimate_waveform_buckets_into,
     effective_waveform_bucket_count, format_waveform_time_window, linear_to_dbfs,
     meter_db_to_ratio, plan_waveform_render_budget, plan_waveform_toolbar_layout,
-    plan_waveform_toolbar_layout_with_buffer, waveform_max_columns, waveform_meter_row_height_px,
+    plan_waveform_toolbar_layout_with_buffer, recording_row_title, waveform_max_columns,
+    waveform_meter_row_height_px,
 };
 
 pub use voxid::ui_state::SidebarTab;
@@ -578,6 +579,9 @@ pub struct VoxidApp {
     /// Waveform redraw rate persisted in `[ui_layout]` (root ADR 0222).
     pub waveform_refresh_rate: voxid::config::WaveformRefreshRate,
     waveform_frame_gate: WaveformFrameGate,
+    /// Recording shown by the recording row: the outer `None` means not recording, the inner
+    /// `None` means the output path is unknown (root ADR 0237).
+    recording_waveform_source: Option<Option<String>>,
     #[cfg(test)]
     se_queue_poll_count_for_test: usize,
     #[cfg(test)]
@@ -1722,6 +1726,7 @@ impl VoxidApp {
             waveform_region_embedded: false,
             waveform_refresh_rate: ui_layout.waveform_refresh_rate,
             waveform_frame_gate: WaveformFrameGate::new(),
+            recording_waveform_source: None,
             #[cfg(test)]
             se_queue_poll_count_for_test: 0,
             #[cfg(test)]

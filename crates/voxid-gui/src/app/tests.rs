@@ -2276,3 +2276,74 @@ fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// root ADR 0237: waveform row of the running recording
+// ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn root_adr0237_a3_recording_tick_skips_other_regions(cx: &mut gpui::TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use voxid::config::VoxidConfig;
+    use voxid::fs::save_config;
+    use voxid::telemetry::RECORDING_CHANNEL_ID;
+    use voxid::ui_state::CenterPaneMode;
+
+    for mode in [CenterPaneMode::Split, CenterPaneMode::Waveform2D] {
+        let dir = adr0222_temp_dir("adr0237-a3");
+        let cfg_path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.ui_layout.center_pane_mode = mode;
+        save_config(&cfg_path, &cfg).unwrap();
+        let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.join("run"))
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                app.detach_bridge_for_test();
+                app.set_now_ms_override_for_test(Some(0));
+                app.state.audio_status.recording_active = true;
+                // Settle the start of the recording and the first ticks.
+                let _ = app.tick_ui_outcome();
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        // Settle layout fed back from bounds trackers with one more full redraw.
+        window
+            .update(&mut vcx, |_app, _window, cx| cx.notify())
+            .unwrap();
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                adr0222_reset_counts(app, cx);
+                assert!(app.push_waveform_bucket_for_test(adr0222_bucket(RECORDING_CHANNEL_ID, 1)));
+                let outcome = app.tick_ui_outcome();
+                assert_eq!(
+                    outcome,
+                    super::UiTickOutcome {
+                        app_dirty: false,
+                        waveform_dirty: true,
+                    },
+                    "{mode:?}"
+                );
+                app.apply_tick_outcome(outcome, cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                assert_eq!(
+                    adr0222_region_render_counts(app, cx),
+                    [0, 0, 0, 0, 1],
+                    "{mode:?}"
+                );
+                assert_eq!(app.waveform_track_build_count_for_test.get(), 1, "{mode:?}");
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

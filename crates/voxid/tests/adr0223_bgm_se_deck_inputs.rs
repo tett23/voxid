@@ -1,6 +1,6 @@
 //! Tests for root ADR 0223: BGM, foley, and SE assets play through deck inputs, and legacy
 //! per-asset file inputs migrate without losing content.
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(all(feature = "fs", not(target_arch = "wasm32")))]
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
