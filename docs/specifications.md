@@ -635,12 +635,14 @@ CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features syste
 - 送る順序: 一つずつ送り、前の要求の応答を待つ間は次を送らない。応答を待っている種類の要求は、重ねて頼まない。
 - 受け取り: UI スレッドは、ティックの初めに、届いている応答だけを受け取る。ウィンドウが見えない間は、トレイの処理が受け取る。
 - 操作との順序: GUI の操作が成功するたびに番号を進め、番号が今より古い応答は捨てる。`PollTelemetry` と `PreviewStatus` の応答は、操作で古くならないので捨てない。試聴を始めるか止めたときは、その前の `PreviewStatus` の応答を捨てる。
+- つながり直しとの順序: 停止から戻ったデーモンや替わったデーモンの設定は、頼んだ時の GUI の設定と比べ、その後の GUI の編集を上に重ねて受け取る（`voxid::config_merge::merge_unsaved`、[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
 - 終わり: GUI が終わるとき、デーモンの再起動を頼んだとき、`GuiEngineBridge` を作り直したときに、待たずに終わらせる。応答を待っている途中なら、その応答か時間切れ（最長 10 秒）の後に終わる。
 
 送った要求に 3 秒応答が無いと、GUI は「応答が無い」状態（`NotResponding { pid }`）になる。
 
 - 表示: `audio-status-label` は `NOT RESPONDING`、トレイの行は `Daemon: Not responding`、トレイのアイコンは切断のものになる。診断の理由は `DaemonNotResponding` で、`Restart Daemon` を案内する。
-- 操作: 送らずに断り、理由を `last_error` に出し、値を変えない。`Stop Engine & Quit` の `Shutdown` も送らないので、GUI だけが終わる。`Restart Daemon` は使える。
+- 操作: 送らずに断り、理由を `last_error` に出し、値を変えない。`Restart Daemon` は使える。
+- `Stop Engine & Quit`: GUI の実行時ディレクトリがサービスの使う既定と同じなら、`voxid daemon stop` を呼ぶ。サービスが動かしているデーモンは、サービスと一緒に止まる。サービスが動かしていないデーモンは、`Shutdown` に応答できないので止まらず、GUI だけが終わる（[root ADR 0242](adr/0242-service-daemon-waits-for-engine-lock.md)）。
 - 終了: `is_connected()` は真のままなので、`Cmd+Q` はデーモンを止めない。終了と再起動の前の録音の確認には、最後に受け取った `Status` を使う。
 - 戻るとき: 応答が一つでも届くと元の状態に戻り、断った理由を `last_error` から消す。通信の時間切れは応答に数えない。
 
