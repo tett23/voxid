@@ -713,7 +713,7 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 ### GUI モジュール構成、排他オーバーレイ状態、および UI パーツカタログ
 
 `crates/voxid-gui/src/` は依存方向を一方向に保つ構造へ分割している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)、[root ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
-`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
+`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`、`eq_panel.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
 依存の向きは `main` → `app` → `features` → `ui`、`app` → `bridge` → `platform`、および `features` → `bridge`（`GuiEngineBridge` だけ）である（[root ADR 0229](adr/0229-allow-features-to-depend-on-bridge-facade.md)）。
 `features/` が `bridge/` から参照してよいのは `crate::bridge::GuiEngineBridge` だけで、それも関数の引数の `&GuiEngineBridge` か `&mut GuiEngineBridge` としてだけ使う。`features/` の型は `GuiEngineBridge` を欄に持たず、`features/` の関数は `GuiEngineBridge` を作らず返さないので、持ち主は `app/` の `VoxidApp` だけである。`features/` のテスト（`tests.rs`）はこの制限を受けない。
 `bridge/` は `features/` と `app/` を参照しない。ただし、`bridge/graph.rs` の `GuiEngineBridge::move_node_group` が `crate::node_editor::layout_group_members` を呼ぶ 1 か所は、例外として残している。
@@ -727,7 +727,7 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `crates/voxid-gui/src/ui/` | 共通 UI 基盤（`tokens.rs`、`accessibility.rs`、`ia.rs`、`icons.rs`、`primitives.rs`、`controls.rs`、`overlay.rs`、`catalog.rs`） |
 | `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、状態の型とそのアダプタ、`views/`） |
 | `crates/voxid-gui/src/bridge/` | エンジン統合ファサード（`mod.rs`、`startup.rs`、`config_store.rs`、`ipc.rs`、`obs.rs`、`audio_io.rs`、`mixer.rs`、`graph.rs`、`profiles.rs`、`assets.rs`、`preview.rs`、`platform/`） |
-| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`） |
+| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`、`eq_panel.rs`） |
 | `crates/voxid-gui/src/app/views/node_editor/` | ノードエディタの `impl VoxidApp` アダプタ（`render.rs`、`interaction.rs`、`inspector.rs`） |
 | `crates/voxid-gui/src/platform/macos_dock.rs` | macOS Dock アイコン設定 FFI |
 
@@ -745,11 +745,13 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `LayoutState` | `layout` | `app/layout_state.rs` | ペインの寸法、ズーム、文字の大きさ、表示の切り替えと、`UiLayoutConfig` との変換 |
 | `DeckState` | `deck` | `features/deck_state.rs` | デッキの選択、再生の表示、SE の検索と追加待ち |
 | `AssetLibraryState` | `assets` | `features/asset_library.rs` | アセットの一覧、走査、取り込み、試聴の表示 |
+| `WaveformFeed` | `waveform` | `app/waveform_feed.rs` | 波形の受け渡し、描画の作業領域、描画の間引き |
+| `EqPanelState` | `eq` | `features/eq_panel.rs` | EQ の選択、ドラッグ、周波数の入力、曲線のキャッシュ |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
 状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
 状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
-状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/channels.rs`、`app/views/bgm_se.rs`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/channels.rs`、`app/views/bgm_se.rs`、`app/views/eq.rs`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
 結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
 保存する表示の設定は、`LayoutState` の `apply_config` が `UiLayoutConfig` から読み、`write_into` が書き戻す。
 ただし、`center_pane_mode`、`right_pane_collapsed`、`waveform_scope`、`timebase` の 4 つは `state`（`VoxidShellState`）が持ち、アダプタの `apply_ui_layout_config` と `persist_ui_layout` が受け渡す。
@@ -862,5 +864,5 @@ OBS Studio や他の配信・収録アプリケーションと同時稼働する
 3 ペイン表示（`ReflowMode::ThreePane`）では、左ペイン、Node Editor、右ペイン、下部デッキ、波形トラックのスクロール領域を、`VoxidApp` を観測する子 `Entity`（`AppRegion`）として `Entity::cached` で埋め込む。33 ms の `tick_ui_outcome()` は結果を `UiTickOutcome { app_dirty, waveform_dirty }` に分け、`apply_tick_outcome` は波形だけの更新では `WaveformTracks` の領域だけを `notify` し、ほかの 4 領域は前のフレームの描画を再利用する（ルートの `VoxidApp::render` とトップバー、ツールバーは毎フレーム作り直す。1 ペイン表示と領域の作成前はルートを `notify` する）。波形の領域を `notify` する頻度は、設定画面の `Appearance` タブの `Waveform refresh rate`（`30 fps`、`15 fps`、`10 fps`）で選び、`[ui_layout].waveform_refresh_rate` に保存する。`WaveformFrameGate` が 1、2、3 ティックに 1 回へ間引き、33 ms のタイマー、IPC のポーリング、波形の履歴への蓄積は毎ティック続ける（[root ADR 0222](adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md)）。
 また GUI 描画経路（`VoxidApp::render` 配下）では、`AttachedClient` モードの同期 IPC ブロックを避けるため SE キュー状態（`render_se_queues_card`・`render_channel_row`・`render_inspector`）を `cached_se_queue_statuses` から読み取り、起動時・SE 操作および構成変更直後に即時更新したうえで `tick_ui` から `SE_QUEUE_POLL_INTERVAL_MS`（`250 ms`）周期で差分がある場合のみ再描画を要求する（公開メソッド `se_queue_statuses` と `se_deck_empty_state` は引き続き最新値を返す）。
 さらに `render_center_pane` は `CenterPaneMode::is_waveform_visible()` が偽のときに波形トラックおよび波形ツールバーの構築を、`render_sidebar` は `SidebarTab::Assets` 表示時にチャンネル行セクションの構築をそれぞれ省略する。
-描画ホットパスでは、`VoxidApp` と `WaveformEditorSession` がそれぞれ独立した `EqCurveCache` を保持して EQ 周波数応答の再計算を抑え、Node Editor は `GraphRenderCache`（改訂番号、`zoom`、表示位置、文字サイズの倍率を持つ `NodeGraphCacheKey` による無効化と `Rc` 共有）および各軸 `CANVAS_GRID_MAX_LINES_PER_AXIS`（`40` 本）上限のグリッド間隔計算 `compute_canvas_grid_step` を用い、波形描画は `TrackWaveformHistory::buckets` 全体のクローンを廃止して `as_slices()` 経由の再利用スクラッチバッファと `decimate_waveform_buckets_into` を使い、`tick_ui` の CPU 差分判定は `cpu_pct_tenths`（`Option<u32>` 比較）でヒープ割り当てを排除する（[ADR 0181](adr/0181-gui-view-switch-cpu-optimization.md)、[root ADR 0235](adr/0235-unify-control-height-and-group-port-row.md)、実機 CPU 計測 `A6` 待ち）。`GraphRenderCache` を作るときも、描画とポインタの操作でも、保存した位置の座標とキャンバスの座標の変換は `features/node_editor/geometry.rs` の `GraphView` だけが行う（[root ADR 0239](adr/0239-scale-node-positions-with-text-size.md)）。
+描画ホットパスでは、`EqPanelState` と `WaveformEditorSession` がそれぞれ独立した `EqCurveCache` を保持して EQ 周波数応答の再計算を抑え、Node Editor は `GraphRenderCache`（改訂番号、`zoom`、表示位置、文字サイズの倍率を持つ `NodeGraphCacheKey` による無効化と `Rc` 共有）および各軸 `CANVAS_GRID_MAX_LINES_PER_AXIS`（`40` 本）上限のグリッド間隔計算 `compute_canvas_grid_step` を用い、波形描画は `TrackWaveformHistory::buckets` 全体のクローンを廃止して `as_slices()` 経由の再利用スクラッチバッファと `decimate_waveform_buckets_into` を使い、`tick_ui` の CPU 差分判定は `cpu_pct_tenths`（`Option<u32>` 比較）でヒープ割り当てを排除する（[ADR 0181](adr/0181-gui-view-switch-cpu-optimization.md)、[root ADR 0235](adr/0235-unify-control-height-and-group-port-row.md)、実機 CPU 計測 `A6` 待ち）。`GraphRenderCache` を作るときも、描画とポインタの操作でも、保存した位置の座標とキャンバスの座標の変換は `features/node_editor/geometry.rs` の `GraphView` だけが行う（[root ADR 0239](adr/0239-scale-node-positions-with-text-size.md)）。
 利用者がブラウザ上で動作を試して利用可否を判断できるよう、コア機能と GUI は Wasm（ブラウザ向け）および WASI ターゲットへの対応を前提とする。
