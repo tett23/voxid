@@ -4,7 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext};
+use gpui::{
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, px, size,
+};
 use voxid::config::{ChannelGroup, GroupKind, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs as vfs;
 use voxid::ui_state::{ChannelId, GroupId, IoDirection, SelectionTarget, UiBlockingReason};
@@ -464,4 +466,111 @@ fn adr0032_i3_a3_sidebar_double_click_inline_rename(cx: &mut gpui::TestAppContex
         vcx.debug_bounds("sb-rename-input").is_some(),
         "sidebar group inline rename input should be rendered"
     );
+}
+
+/// Save and Cancel used to be covered by the controls at the end of the sidebar row.
+#[gpui::test]
+fn adr0032_rename_controls_stay_clear_of_the_row_controls(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("rename-width");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = sample_config();
+    cfg.inputs[0].name = "A microphone with a name that is much wider than the row".to_string();
+    cfg.groups[0].member_ids = vec!["mic-2".to_string()];
+    vfs::save_config(&cfg_path, &cfg).unwrap();
+    // High enough to show every row without scrolling at text scale 2.0.
+    let window = cx.open_window(size(px(1400.0), px(2400.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+
+    // (target, the row, its enable toggle or collapse toggle, a control at the end of the row)
+    let rows = window
+        .read_with(&vcx, |this, _| {
+            let mut rows: Vec<_> = this
+                .state
+                .channels
+                .iter()
+                .map(|c| {
+                    let last = match c.direction {
+                        IoDirection::Input => "ch-solo",
+                        IoDirection::Output => "ch-mon",
+                    };
+                    (
+                        SelectionTarget::Channel(c.id),
+                        "ch-row",
+                        "ch-en",
+                        last,
+                        c.id.0,
+                    )
+                })
+                .collect();
+            rows.extend(this.state.groups.iter().map(|g| {
+                let id = g.id.0;
+                (
+                    SelectionTarget::Group(g.id),
+                    "group-drop",
+                    "grp-collapse",
+                    "grp-solo",
+                    id,
+                )
+            }));
+            rows
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+
+    for text_scale in [1.0, 2.0] {
+        for (target, row, first, last, id) in &rows {
+            let at = format!("{target:?} at text scale {text_scale}");
+            let mut bounds = |name: String| vcx.debug_bounds(Box::leak(name.into_boxed_str()));
+            assert!(bounds(format!("{last}-{id}")).is_some(), "{at}: before");
+            window
+                .update(&mut vcx, |this, window, cx| {
+                    this.ui_text_scale = text_scale;
+                    this.begin_inline_rename(*target, window, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.run_until_parked();
+
+            let mut bounds = |name: String| {
+                vcx.debug_bounds(Box::leak(name.clone().into_boxed_str()))
+                    .unwrap_or_else(|| panic!("{at}: missing `{name}`"))
+            };
+            let row = bounds(format!("{row}-{id}"));
+            let mut placed = vec![bounds(format!("{first}-{id}"))];
+            for name in ["sb-rename-input", "sb-rename-save", "sb-rename-cancel"] {
+                let b = bounds(name.to_string());
+                assert!(
+                    b.left() >= row.left() && b.right() <= row.right(),
+                    "{at}: `{name}` leaves the row"
+                );
+                assert!(
+                    placed.iter().all(|other| !other.intersects(&b)),
+                    "{at}: `{name}` overlaps a control"
+                );
+                placed.push(b);
+            }
+            let input_width = f32::from(placed[1].size.width);
+            assert!(
+                input_width >= 80.0,
+                "{at}: the name field is {input_width} px"
+            );
+            assert!(
+                vcx.debug_bounds(Box::leak(format!("{last}-{id}").into_boxed_str()))
+                    .is_none(),
+                "{at}: the row controls are still drawn"
+            );
+
+            let cancel = vcx.debug_bounds("sb-rename-cancel").unwrap().center();
+            vcx.simulate_click(cancel, Modifiers::none());
+            vcx.run_until_parked();
+            window
+                .read_with(&vcx, |this, _| {
+                    assert!(this.inline_rename.is_none(), "{at}")
+                })
+                .unwrap();
+        }
+    }
 }
