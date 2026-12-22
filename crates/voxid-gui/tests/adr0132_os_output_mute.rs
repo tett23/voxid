@@ -107,12 +107,12 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
             let ch_enabled_before = this.state.channel(ChannelId(0)).map(|c| c.enabled);
 
             this.set_os_output_mute_backend_for_test(Box::new(backend));
-            assert!(!this.os_output_muted);
-            assert!(this.os_output_mute_supported);
+            assert!(!this.os_mute().is_output_muted());
+            assert!(this.os_mute().is_output_mute_supported());
 
             this.toggle_os_output_mute();
-            assert!(this.os_output_muted);
-            assert!(this.os_output_mute_guard.voxid_applied_mute);
+            assert!(this.os_mute().is_output_muted());
+            assert!(this.os_mute().has_applied_output_mute());
             assert!(mock_state.borrow().muted);
             assert_eq!(this.last_error, None);
 
@@ -125,8 +125,8 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
             );
 
             this.toggle_os_output_mute();
-            assert!(!this.os_output_muted);
-            assert!(!this.os_output_mute_guard.voxid_applied_mute);
+            assert!(!this.os_mute().is_output_muted());
+            assert!(!this.os_mute().has_applied_output_mute());
             assert!(!mock_state.borrow().muted);
             cx.notify();
         })
@@ -139,11 +139,11 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
     window
         .update(&mut vcx, |this, _window, cx| {
             this.set_os_output_mute_backend_for_test(Box::new(unsupported_backend));
-            assert!(!this.os_output_mute_supported);
+            assert!(!this.os_mute().is_output_mute_supported());
 
             this.toggle_os_output_mute();
-            assert!(!this.os_output_muted);
-            assert!(!this.os_output_mute_guard.voxid_applied_mute);
+            assert!(!this.os_mute().is_output_muted());
+            assert!(!this.os_mute().has_applied_output_mute());
             assert!(
                 this.last_error
                     .as_deref()
@@ -173,13 +173,13 @@ async fn adr0132_a2_i1_os_mute_guard_restores_on_clean_exit(cx: &mut gpui::TestA
         .update(&mut vcx, |this, _window, _cx| {
             this.set_os_output_mute_backend_for_test(Box::new(backend1));
             this.toggle_os_output_mute();
-            assert!(this.os_output_mute_guard.voxid_applied_mute);
+            assert!(this.os_mute().has_applied_output_mute());
 
             this.restore_os_output_mute_on_exit();
             // Calling a second time (e.g., Drop after on_app_quit) must be a no-op.
             this.restore_os_output_mute_on_exit();
 
-            assert!(!this.os_output_mute_guard.voxid_applied_mute);
+            assert!(!this.os_mute().has_applied_output_mute());
             assert!(!state1.borrow().muted);
             assert_eq!(
                 state1.borrow().set_calls,
@@ -196,8 +196,8 @@ async fn adr0132_a2_i1_os_mute_guard_restores_on_clean_exit(cx: &mut gpui::TestA
     window
         .update(&mut vcx, |this, _window, _cx| {
             this.set_os_output_mute_backend_for_test(Box::new(backend2));
-            assert!(this.os_output_muted);
-            assert!(!this.os_output_mute_guard.voxid_applied_mute);
+            assert!(this.os_mute().is_output_muted());
+            assert!(!this.os_mute().has_applied_output_mute());
 
             this.restore_os_output_mute_on_exit();
             assert!(state2.borrow().set_calls.is_empty());
@@ -212,7 +212,7 @@ async fn adr0132_a2_i1_os_mute_guard_restores_on_clean_exit(cx: &mut gpui::TestA
             this.set_os_output_mute_backend_for_test(Box::new(backend3));
             this.toggle_os_output_mute();
             this.toggle_os_output_mute();
-            assert!(!this.os_output_mute_guard.voxid_applied_mute);
+            assert!(!this.os_mute().has_applied_output_mute());
 
             let calls_before_exit = state3.borrow().set_calls.len();
             this.restore_os_output_mute_on_exit();

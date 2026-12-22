@@ -132,13 +132,13 @@ async fn adr0150_a1_i1_i4_os_mute_prefers_tap_direct_when_system_audio_present(
             this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
             this.toggle_os_output_mute();
 
-            assert!(this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(supported_state.borrow().set_calls.is_empty());
             assert!(!supported_state.borrow().muted);
             assert_eq!(
-                this.os_mute_tap_fallback.previous_states,
+                this.os_mute().tap_fallback().previous_states,
                 vec![(sys1_cid, false), (sys2_cid, true)]
             );
             assert!(this.is_system_audio_mute_direct(sys1_cid));
@@ -147,9 +147,9 @@ async fn adr0150_a1_i1_i4_os_mute_prefers_tap_direct_when_system_audio_present(
 
             // Second toggle restores pre-fallback values and keeps hardware mute untouched.
             this.toggle_os_output_mute();
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(this.os_mute_tap_fallback.previous_states.is_empty());
-            assert!(!this.os_output_muted);
+            assert!(!this.os_mute().tap_fallback().active);
+            assert!(this.os_mute().tap_fallback().previous_states.is_empty());
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(supported_state.borrow().set_calls.is_empty());
             assert!(!this.is_system_audio_mute_direct(sys1_cid));
@@ -194,8 +194,8 @@ async fn adr0150_a2_i2_os_mute_uses_hardware_mute_without_system_audio(
             this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
             this.toggle_os_output_mute();
 
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(this.os_output_muted);
+            assert!(!this.os_mute().tap_fallback().active);
+            assert!(this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(supported_state.borrow().muted);
             assert_eq!(
@@ -205,8 +205,8 @@ async fn adr0150_a2_i2_os_mute_uses_hardware_mute_without_system_audio(
             assert!(!this.is_system_audio_mute_direct(app_cid));
 
             this.toggle_os_output_mute();
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(!this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(!supported_state.borrow().muted);
             assert_eq!(
@@ -247,13 +247,13 @@ async fn adr0150_a3_i3_os_mute_unmutes_hardware_mute_first_when_already_muted(
             let sys1_cid = find_cid(this, "sys-1");
 
             this.set_os_output_mute_backend_for_test(Box::new(already_muted_backend));
-            assert!(this.os_output_muted);
-            assert!(!this.os_mute_tap_fallback.active);
+            assert!(this.os_mute().is_output_muted());
+            assert!(!this.os_mute().tap_fallback().active);
 
             // First toggle unmutes hardware mute before switching to tap direct.
             this.toggle_os_output_mute();
-            assert!(!this.os_output_muted);
-            assert!(!this.os_mute_tap_fallback.active);
+            assert!(!this.os_mute().is_output_muted());
+            assert!(!this.os_mute().tap_fallback().active);
             assert_eq!(this.last_error, None);
             assert!(!backend_state.borrow().muted);
             assert_eq!(
@@ -264,8 +264,8 @@ async fn adr0150_a3_i3_os_mute_unmutes_hardware_mute_first_when_already_muted(
 
             // Next toggle activates Mute OS Direct without touching hardware mute.
             this.toggle_os_output_mute();
-            assert!(this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(this.is_system_audio_mute_direct(sys1_cid));
             assert_eq!(backend_state.borrow().set_calls.len(), 1);
@@ -299,14 +299,14 @@ async fn adr0150_a4_i1_reconcile_adr0135_tap_fallback_expectations(cx: &mut gpui
 
             this.set_os_output_mute_backend_for_test(Box::new(unsupported_backend));
             this.toggle_os_output_mute();
-            assert!(this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(unsupported_state.borrow().set_calls.is_empty());
             assert!(this.is_system_audio_mute_direct(sys1_cid));
 
             this.restore_os_output_mute_on_exit();
-            assert!(!this.os_mute_tap_fallback.active);
+            assert!(!this.os_mute().tap_fallback().active);
             assert!(!this.is_system_audio_mute_direct(sys1_cid));
         })
         .unwrap();
@@ -340,8 +340,8 @@ async fn adr0154_a1_i1_disabled_system_audio_uses_hardware_mute(cx: &mut gpui::T
             this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
             this.toggle_os_output_mute();
 
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(this.os_output_muted);
+            assert!(!this.os_mute().tap_fallback().active);
+            assert!(this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert_eq!(
                 supported_state.borrow().set_calls,
@@ -380,8 +380,8 @@ async fn adr0154_a2_i2_enabled_system_audio_prefers_tap_direct(cx: &mut gpui::Te
             this.set_os_output_mute_backend_for_test(Box::new(supported_backend));
             this.toggle_os_output_mute();
 
-            assert!(this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert_eq!(this.last_error, None);
             assert!(supported_state.borrow().set_calls.is_empty());
             assert!(this.is_system_audio_mute_direct(sys1_cid));
@@ -419,8 +419,8 @@ async fn adr0154_a3_i3_disabled_system_audio_reports_error_when_hw_mute_unsuppor
             this.set_os_output_mute_backend_for_test(Box::new(unsupported_backend));
             this.toggle_os_output_mute();
 
-            assert!(!this.os_mute_tap_fallback.active);
-            assert!(!this.os_output_muted);
+            assert!(!this.os_mute().tap_fallback().active);
+            assert!(!this.os_mute().is_output_muted());
             assert!(this.last_error.is_some());
             assert!(unsupported_state.borrow().set_calls.is_empty());
             assert!(!this.is_system_audio_mute_direct(sys1_cid));

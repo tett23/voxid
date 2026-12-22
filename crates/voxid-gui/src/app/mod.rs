@@ -86,7 +86,7 @@ use voxid::driver::{
     SystemAudioPermission, format_preflight_warning_for_gui,
 };
 use voxid::edit::{DuckingRuleUpdate, TrackDeck};
-use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
+use voxid::io::{OsOutputMuteBackend, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
@@ -139,6 +139,8 @@ fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> 
 
 mod channels;
 mod driver_assets;
+mod os_output_mute;
+mod os_output_mute_adapter;
 mod overlay_state;
 mod regions;
 #[cfg(test)]
@@ -147,6 +149,7 @@ pub mod tray_controller;
 mod views;
 
 pub use self::driver_assets::VoiceCalibrationOutcome;
+pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
 pub use self::tray_controller::{
@@ -541,11 +544,7 @@ pub struct VoxidApp {
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
     loading_tick_ms: u64,
-    pub os_output_muted: bool,
-    pub os_output_mute_guard: OsOutputMuteGuard,
-    pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
-    pub os_output_mute_supported: bool,
-    os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
+    os_mute: OsOutputMute,
     pub window_visible: bool,
     pub tray_resident: bool,
     pub tray_active: bool,
@@ -1494,10 +1493,6 @@ impl VoxidApp {
         })
         .detach();
 
-        let os_output_mute_backend = default_os_output_mute_backend();
-        let (os_output_muted, os_output_mute_supported) =
-            Self::probe_os_output_mute_state(os_output_mute_backend.as_ref());
-
         let desired_config = bridge
             .as_ref()
             .map_or_else(VoxidConfig::default, |b| b.committed_config().clone());
@@ -1702,11 +1697,7 @@ impl VoxidApp {
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
             loading_tick_ms: 0,
-            os_output_muted,
-            os_output_mute_guard: OsOutputMuteGuard::default(),
-            os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
-            os_output_mute_supported,
-            os_output_mute_backend,
+            os_mute: OsOutputMute::new(default_os_output_mute_backend()),
             window_visible: true,
             tray_resident: false,
             tray_active: false,
@@ -2501,7 +2492,6 @@ impl VoxidApp {
     }
 }
 
-pub use self::driver_assets::OsMuteTapFallbackGuard;
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::app) use self::driver_assets::pick_directory_via_system_dialog;
 #[cfg(test)]
