@@ -153,7 +153,7 @@ mod views;
 
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
-use self::bridge_link::BridgeReinitCompletion;
+use self::bridge_link::{BridgeReinitCompletion, DaemonChange};
 pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
@@ -2114,6 +2114,7 @@ impl VoxidApp {
                 None => {}
             }
         }
+        dirty |= self.follow_daemon();
         let current_rec = if self.state.audio_status.recording_active {
             Some(self.state.audio_status.recording_elapsed_ms / 1000)
         } else {

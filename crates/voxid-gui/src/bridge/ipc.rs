@@ -313,15 +313,7 @@ impl GuiEngineBridge {
             }
             match self.send_attached_request(&IpcRequest::Status) {
                 Ok(IpcResponse::Status(status)) => {
-                    let existing_pid = match self.daemon_lifecycle_state {
-                        crate::tray::DaemonLifecycleState::Running { pid } => pid,
-                        _ => None,
-                    };
-                    self.daemon_lifecycle_state =
-                        crate::tray::DaemonLifecycleState::Running { pid: existing_pid };
-                    if let Ok(mut guard) = self.last_attached_status.lock() {
-                        *guard = Some(status.clone());
-                    }
+                    self.observe_ipc_answer(&status);
                     let _ = self.refresh_io_diagnostics();
                     Some(status)
                 }
@@ -332,6 +324,102 @@ impl GuiEngineBridge {
                 Ok(_) => None,
             }
         }
+    }
+
+    /// Follows a `Status` answer: a daemon that was lost is attached again (ADR 0174).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn observe_ipc_answer(&mut self, status: &AudioEngineStatus) {
+        if let Ok(mut guard) = self.last_attached_status.lock() {
+            *guard = Some(status.clone());
+        }
+        if !self.daemon_lifecycle_state.is_connected() {
+            let _ = self.attach_again();
+        }
+    }
+
+    /// Takes over the configuration, the telemetry, and the PID of the daemon that answers now,
+    /// which may be another process than before (ADR 0174 section 4).
+    ///
+    /// The persistent client has already repeated `Hello` with it (ADR 0166 I5).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn attach_again(&mut self) -> Result<(), EngineError> {
+        if self.mode != RuntimeMode::AttachedClient
+            || matches!(
+                self.daemon_lifecycle_state,
+                crate::tray::DaemonLifecycleState::Restarting
+            )
+        {
+            return Ok(());
+        }
+        // An edit that only the previous daemon knew must reach the new one before it is read back.
+        if self.pending_save {
+            self.flush_pending_save()?;
+            let _ = self.send_attached_request(&IpcRequest::ReloadConfig)?;
+        }
+        let IpcResponse::Config(config) = self.send_attached_request(&IpcRequest::GetConfig)?
+        else {
+            return Err(EngineError::Ipc(
+                "unexpected IPC response to GetConfig".to_string(),
+            ));
+        };
+        let IpcResponse::Status(status) = self.send_attached_request(&IpcRequest::Status)? else {
+            return Err(EngineError::Ipc(
+                "unexpected IPC response to Status".to_string(),
+            ));
+        };
+        self.config = config.normalized();
+        self.config_revision = status.config_revision;
+        let telemetry_shm_name = self
+            .attached_ipc_client
+            .as_ref()
+            .and_then(|client| client.lock().ok())
+            .and_then(|client| client.negotiated_telemetry_shm_name().map(str::to_string));
+        let running = crate::tray::DaemonLifecycleState::Running {
+            pid: read_daemon_lock_pid(&self.runtime_dir),
+        };
+        let same_process = self.daemon_lifecycle_state == running;
+        self.open_telemetry(telemetry_shm_name.as_deref(), same_process);
+        self.daemon_lifecycle_state = running;
+        if let Ok(mut guard) = self.last_attached_status.lock() {
+            *guard = Some(status);
+        }
+        let _ = self.refresh_io_diagnostics();
+        Ok(())
+    }
+
+    /// Opens the telemetry of the daemon, or polls it over IPC when it cannot be opened
+    /// (ADR 0174). With `same_process`, an unchanged segment keeps its reader and its position, so
+    /// that the waveforms are not drawn twice.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_telemetry(&mut self, spec: Option<&str>, same_process: bool) {
+        let reader = spec.and_then(|s| voxid::engine::TelemetryShmReader::open_from_spec(s).ok());
+        self.attached_telemetry_poll_enabled = reader.is_none();
+        self.last_telemetry_poll_at = None;
+        match (&self.telemetry_reader, reader) {
+            (Some(current), Some(next))
+                if same_process && current.last_epoch() == next.last_epoch() => {}
+            (_, next) => {
+                self.attached_telemetry_epoch = next
+                    .as_ref()
+                    .map_or(0, voxid::engine::TelemetryShmReader::last_epoch);
+                self.attached_telemetry_seq = 0;
+                self.telemetry_reader = next;
+            }
+        }
+    }
+
+    /// Returns how often the persistent IPC client had to connect again, or `None` while it has
+    /// no connection. A new value means that another daemon process may answer now.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn daemon_reconnect_count(&self) -> Option<u64> {
+        let client = self.attached_ipc_client.as_ref()?.lock().ok()?;
+        client.is_connected().then(|| client.reconnect_count())
+    }
+
+    /// Returns the last `Status` answer of the attached daemon.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn last_attached_status(&self) -> Option<AudioEngineStatus> {
+        self.last_attached_status.lock().ok()?.clone()
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -459,21 +547,7 @@ impl GuiEngineBridge {
                     if let Some(client) = completion.client {
                         self.attached_ipc_client = Some(std::sync::Mutex::new(client));
                     }
-                    let reader = info.telemetry_shm_name.as_deref().and_then(|spec| {
-                        voxid::engine::TelemetryShmReader::open_from_spec(spec).ok()
-                    });
-                    if let Some(r) = reader {
-                        self.attached_telemetry_epoch = r.last_epoch();
-                        self.attached_telemetry_seq = 0;
-                        self.attached_telemetry_poll_enabled = false;
-                        self.telemetry_reader = Some(r);
-                    } else {
-                        self.telemetry_reader = None;
-                        self.attached_telemetry_epoch = 0;
-                        self.attached_telemetry_seq = 0;
-                        self.attached_telemetry_poll_enabled = true;
-                    }
-                    self.last_telemetry_poll_at = None;
+                    self.open_telemetry(info.telemetry_shm_name.as_deref(), false);
                     if let Some(cfg) = completion.config {
                         self.config = cfg;
                     }

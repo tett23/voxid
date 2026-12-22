@@ -129,6 +129,57 @@ impl VoxidApp {
         }
     }
 
+    /// Shows a daemon that stopped or came back without the GUI asking for it, and returns `true`
+    /// when it did (ADR 0174). Sends nothing while the daemon stays the same.
+    pub(crate) fn follow_daemon(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(bridge) = self.bridge.as_mut() else {
+                return false;
+            };
+            let Some(change) = self.bridge_link.observe_daemon(
+                bridge.daemon_lifecycle_state(),
+                bridge.daemon_reconnect_count(),
+            ) else {
+                return false;
+            };
+            match change {
+                DaemonChange::Lost => {
+                    let status = &mut self.state.audio_status;
+                    status.running = false;
+                    status.recording_active = false;
+                    status.howling_tripped = false;
+                    status.current_attenuation_db = 0.0;
+                    self.deck_playback.clear();
+                    // The next daemon reads `config.toml` when it starts.
+                    let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
+                    return true;
+                }
+                DaemonChange::Returned => {}
+                DaemonChange::Reconnected => {
+                    if bridge.attach_again().is_err() {
+                        return false;
+                    }
+                }
+            }
+            if let Some(status) = bridge.last_attached_status() {
+                self.state.audio_status = status;
+            }
+            self.sync_desired_from_bridge();
+            self.invalidate_playback_state();
+            // Left by an operation that found no daemon; it would keep the state `DEGRADED`.
+            let not_running = voxid::engine::EngineError::NotRunning.to_string();
+            if self.last_error.as_ref() == Some(&not_running) {
+                self.last_error = None;
+            }
+            true
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
     /// Replaces the fallback daemon log opener used when `self.bridge` is `None` (ADR 0182).
     pub fn set_daemon_log_opener_for_test(
         &mut self,

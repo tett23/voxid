@@ -18,6 +18,18 @@ pub(crate) struct BridgeReinitCompletion {
     pub result: Result<PreparedBridgeReinit, String>,
 }
 
+/// Change of the daemon behind a bridge that the GUI did not ask for (ADR 0174).
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DaemonChange {
+    /// The daemon stopped answering, or refused the connection.
+    Lost,
+    /// A lost daemon is attached again.
+    Returned,
+    /// The connection broke and was made again before the daemon was seen as lost.
+    Reconnected,
+}
+
 /// Connection target of the engine bridge, and the state shown while no bridge is connected.
 pub struct BridgeLink {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -34,6 +46,10 @@ pub struct BridgeLink {
     bridge_reinit_spawner: Option<DaemonSpawnerFn>,
     disconnected_daemon_lifecycle: DaemonLifecycleState,
     daemon_log_opener_override: Option<Box<dyn DaemonLogOpener>>,
+    #[cfg(not(target_family = "wasm"))]
+    daemon_lost: bool,
+    #[cfg(not(target_family = "wasm"))]
+    daemon_reconnect_count: u64,
 }
 
 impl BridgeLink {
@@ -57,6 +73,10 @@ impl BridgeLink {
             bridge_reinit_spawner: spawner,
             disconnected_daemon_lifecycle: disconnected_lifecycle,
             daemon_log_opener_override: None,
+            #[cfg(not(target_family = "wasm"))]
+            daemon_lost: false,
+            #[cfg(not(target_family = "wasm"))]
+            daemon_reconnect_count: 0,
         }
     }
 
@@ -142,6 +162,29 @@ impl BridgeLink {
             });
     }
 
+    /// Compares the daemon behind the bridge with the one seen last. A restart that the GUI asked
+    /// for is no change until it ends. `reconnect_count` is `None` while there is no connection.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn observe_daemon(
+        &mut self,
+        lifecycle: &DaemonLifecycleState,
+        reconnect_count: Option<u64>,
+    ) -> Option<DaemonChange> {
+        if matches!(lifecycle, DaemonLifecycleState::Restarting) {
+            return None;
+        }
+        let was_lost = std::mem::replace(&mut self.daemon_lost, !lifecycle.is_connected());
+        let reconnected = reconnect_count.is_some_and(|count| {
+            std::mem::replace(&mut self.daemon_reconnect_count, count) != count
+        });
+        match (was_lost, self.daemon_lost) {
+            (false, true) => Some(DaemonChange::Lost),
+            (true, false) => Some(DaemonChange::Returned),
+            (false, false) if reconnected => Some(DaemonChange::Reconnected),
+            _ => None,
+        }
+    }
+
     /// Opens the daemon log without a bridge (ADR 0182).
     pub fn open_logs(&mut self, paths: &voxid::diagnostics::DaemonLogPaths) -> Result<(), String> {
         match &mut self.daemon_log_opener_override {
@@ -215,6 +258,35 @@ mod tests {
         let error = link.poll_reinit().unwrap().result.err().unwrap();
         assert!(error.contains("disconnected unexpectedly"), "{error}");
         assert!(!link.is_reinit_in_progress());
+    }
+
+    #[test]
+    fn adr0174_observe_daemon_reports_each_change_once() {
+        let running = DaemonLifecycleState::Running { pid: Some(1) };
+        let lost = DaemonLifecycleState::Disconnected;
+        let error = DaemonLifecycleState::Error {
+            message: "refused".to_string(),
+        };
+        let mut link = link();
+        for (lifecycle, reconnects, expected) in [
+            (&running, Some(0), None),
+            (&running, None, None),
+            (&running, Some(1), Some(DaemonChange::Reconnected)),
+            (&running, Some(1), None),
+            (&lost, None, Some(DaemonChange::Lost)),
+            (&error, None, None),
+            (&DaemonLifecycleState::Restarting, None, None),
+            (&running, Some(2), Some(DaemonChange::Returned)),
+            (&running, Some(2), None),
+            (&DaemonLifecycleState::Restarting, None, None),
+            (&error, None, Some(DaemonChange::Lost)),
+        ] {
+            assert_eq!(
+                link.observe_daemon(lifecycle, reconnects),
+                expected,
+                "{lifecycle:?} {reconnects:?}"
+            );
+        }
     }
 
     #[test]

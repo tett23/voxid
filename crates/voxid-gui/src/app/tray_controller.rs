@@ -121,6 +121,9 @@ impl VoxidApp {
                         });
                 }
             }
+        } else if let crate::bridge::DaemonRestartOutcome::Failed { message } = &outcome {
+            // The next `Status` poll replaces the lifecycle state that carries the message.
+            self.last_error = Some(message.clone());
         }
         true
     }
@@ -513,9 +516,11 @@ impl VoxidApp {
         let now_ms = self.now_ms();
         if self.resident.begin_hidden_status_poll(now_ms)
             && let Some(bridge) = &mut self.bridge
-            && let Some(status) = bridge.refresh_tray_status_lightweight()
         {
-            self.state.audio_status = status;
+            if let Some(status) = bridge.refresh_tray_status_lightweight() {
+                self.state.audio_status = status;
+            }
+            let _ = self.follow_daemon();
         }
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes

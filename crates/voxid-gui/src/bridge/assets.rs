@@ -779,11 +779,14 @@ impl GuiEngineBridge {
     /// Returns [`IpcRecordingUpdate::Changed`] once when another IPC client changed the recording
     /// state or output path (ADR 0070), and [`IpcRecordingUpdate::Elapsed`] while a recording
     /// runs. Polls the attached daemon at most every [`RECORDING_STATE_POLL_INTERVAL`]
-    /// (root ADR 0226).
+    /// (root ADR 0226), which also notices a daemon that stopped or came back (ADR 0174).
     pub fn take_ipc_recording_update(&mut self) -> Option<IpcRecordingUpdate> {
         #[cfg(not(target_family = "wasm"))]
         {
-            if self.mode != RuntimeMode::AttachedClient || self.shut_down {
+            if self.mode != RuntimeMode::AttachedClient
+                || self.shut_down
+                || self.daemon_lifecycle_state == crate::tray::DaemonLifecycleState::Restarting
+            {
                 return None;
             }
             let now = Instant::now();
@@ -794,10 +797,15 @@ impl GuiEngineBridge {
                 return None;
             }
             self.last_recording_poll = Some(now);
-            let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
-            else {
-                return None;
+            let status = match self.send_attached_request(&IpcRequest::Status) {
+                Ok(IpcResponse::Status(status)) => status,
+                Ok(_) => return None,
+                Err(err) => {
+                    self.observe_ipc_error(&err);
+                    return None;
+                }
             };
+            self.observe_ipc_answer(&status);
             if self.observe_recording_status(&status) {
                 Some(IpcRecordingUpdate::Changed(status))
             } else {
