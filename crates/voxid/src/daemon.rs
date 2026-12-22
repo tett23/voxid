@@ -472,12 +472,17 @@ pub enum DaemonRestartStep {
     SpawnDetached {
         voxid_bin: PathBuf,
         config_path: PathBuf,
+        /// Pass `--allow-missing-config` (root ADR 0244).
+        allow_missing_config: bool,
     },
     /// Wait for IPC `Hello` readiness and verify `IPC_PROTOCOL_VERSION`.
     WaitForHello,
 }
 
 /// Builds the platform-specific graceful restart plan for `kind` using an explicit `uid` (ADR 0174).
+///
+/// The service definitions do not start a daemon without `config.toml`, so with `config_missing`
+/// the plan starts a detached one instead of the service (root ADR 0244).
 #[must_use]
 pub fn plan_daemon_restart_for_uid(
     kind: DaemonServiceKind,
@@ -485,13 +490,25 @@ pub fn plan_daemon_restart_for_uid(
     service_path: &Path,
     voxid_bin: &Path,
     config_path: &Path,
+    config_missing: bool,
     uid: u32,
 ) -> Vec<DaemonRestartStep> {
     let mut steps = vec![
         DaemonRestartStep::SendIpcShutdown,
         DaemonRestartStep::WaitForExit,
     ];
-    if service_installed {
+    if service_installed && kind == DaemonServiceKind::WindowsUserTask {
+        steps.push(DaemonRestartStep::RunCommand {
+            program: "schtasks".to_string(),
+            args: vec![
+                "/End".to_string(),
+                "/TN".to_string(),
+                WINDOWS_TASK_NAME.to_string(),
+            ],
+            fallback_command: None,
+        });
+    }
+    if service_installed && !config_missing {
         match kind {
             DaemonServiceKind::MacOsLaunchAgent => {
                 let domain = format!("gui/{uid}");
@@ -524,15 +541,6 @@ pub fn plan_daemon_restart_for_uid(
                 steps.push(DaemonRestartStep::RunCommand {
                     program: "schtasks".to_string(),
                     args: vec![
-                        "/End".to_string(),
-                        "/TN".to_string(),
-                        WINDOWS_TASK_NAME.to_string(),
-                    ],
-                    fallback_command: None,
-                });
-                steps.push(DaemonRestartStep::RunCommand {
-                    program: "schtasks".to_string(),
-                    args: vec![
                         "/Run".to_string(),
                         "/TN".to_string(),
                         WINDOWS_TASK_NAME.to_string(),
@@ -545,6 +553,7 @@ pub fn plan_daemon_restart_for_uid(
         steps.push(DaemonRestartStep::SpawnDetached {
             voxid_bin: voxid_bin.to_path_buf(),
             config_path: config_path.to_path_buf(),
+            allow_missing_config: config_missing,
         });
     }
     steps.push(DaemonRestartStep::WaitForHello);
@@ -559,6 +568,7 @@ pub fn plan_daemon_restart(
     service_path: &Path,
     voxid_bin: &Path,
     config_path: &Path,
+    config_missing: bool,
 ) -> Vec<DaemonRestartStep> {
     #[cfg(all(unix, feature = "fs"))]
     let uid = crate::engine::current_euid();
@@ -573,6 +583,7 @@ pub fn plan_daemon_restart(
         service_path,
         voxid_bin,
         config_path,
+        config_missing,
         uid,
     )
 }

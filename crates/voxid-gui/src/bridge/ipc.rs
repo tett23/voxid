@@ -69,6 +69,19 @@ pub(super) fn voxid_cli_candidates() -> Vec<PathBuf> {
     candidates
 }
 
+/// Arguments of the daemon restart. The CLI alone decides whether `config.toml` is missing, so
+/// the flag is always passed (root ADR 0244).
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn daemon_restart_args(config_path: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        "--config".into(),
+        config_path.as_os_str().to_owned(),
+        "daemon".into(),
+        "restart".into(),
+        "--allow-missing-config".into(),
+    ]
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl DaemonRestartController for CliDaemonRestartController {
     fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
@@ -79,9 +92,7 @@ impl DaemonRestartController for CliDaemonRestartController {
             apply_windows_no_window(&mut cmd);
             let output = cmd
                 .env("VOXID_RUNTIME_DIR", runtime_dir)
-                .arg("--config")
-                .arg(config_path)
-                .args(["daemon", "restart"])
+                .args(daemon_restart_args(config_path))
                 .output();
             match output {
                 Ok(out) if out.status.success() => return Ok(()),

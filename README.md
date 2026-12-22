@@ -37,6 +37,7 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 The resident daemon can run as a user-level OS service (LaunchAgent, `systemd --user`, or a Windows task), installed with `voxid daemon install`.
 Run `voxid daemon install` again after updating Voxid by any means other than the macOS `.pkg`, which does it for you, so that the service definition matches the new version.
 `Stop Engine & Quit` in the tray menu and `voxid daemon stop` stop the service until the next login (`root ADR 0242`).
+`voxid daemon restart` fails without stopping the daemon when `config.toml` does not exist; add `--allow-missing-config` to restart with the defaults in memory, as the desktop GUI does (`root ADR 0244`).
 
 Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HOME/voxid/` (or `~/.local/state/voxid/`) on Linux, and `%LOCALAPPDATA%\voxid\logs\` on Windows.
 You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
