@@ -410,6 +410,7 @@ impl GuiEngineBridge {
             }
             self.flush_pending_save()?;
             self.poll.stop();
+            self.poll.reattach_base = self.config.clone();
             if let Some(ref client) = self.attached_ipc_client
                 && let Ok(mut guard) = client.lock()
             {
@@ -456,7 +457,8 @@ impl GuiEngineBridge {
     /// On success, replaces `attached_ipc_client`, re-opens `TelemetryShmReader`
     /// (resetting `last_seq` to `0` and tracking the new `epoch`), or enables
     /// `PollTelemetry` fallback if SHM cannot be opened, syncs `config` /
-    /// `config_revision`, and transitions to `DaemonLifecycleState::Running`.
+    /// `config_revision`, and transitions to `DaemonLifecycleState::Running`. Edits made
+    /// during the restart stay in `config` and go to the daemon (root ADR 0241).
     /// On `protocol_mismatch` or failure, transitions to `DaemonLifecycleState::Error`
     /// without falling back to an in-process engine (root ADR 0226).
     pub fn poll_daemon_restart(
@@ -488,9 +490,6 @@ impl GuiEngineBridge {
                         self.attached_ipc_client = Some(std::sync::Mutex::new(client));
                     }
                     self.open_telemetry(info.telemetry_shm_name.as_deref(), false);
-                    if let Some(cfg) = completion.config {
-                        self.config = cfg;
-                    }
                     self.config_revision = completion
                         .status
                         .as_ref()
@@ -499,6 +498,9 @@ impl GuiEngineBridge {
                         crate::tray::DaemonLifecycleState::Running { pid: info.pid };
                     if let Ok(mut guard) = self.last_attached_status.lock() {
                         *guard = completion.status.clone();
+                    }
+                    if let Some(cfg) = completion.config {
+                        self.take_in_restarted_daemon(cfg.normalized());
                     }
                     let _ = self.refresh_io_diagnostics();
                 }

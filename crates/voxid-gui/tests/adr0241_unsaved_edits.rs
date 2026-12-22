@@ -9,11 +9,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use voxid::config::{InputDevice, OutputDevice, UiLayoutConfig, VoxidConfig};
-use voxid::engine::{EngineReconciler, IpcRequest, ReconcilePlan};
+use voxid::engine::{
+    EngineReconciler, IpcRequest, IpcResponse, ReconcilePlan, engine_endpoint, send_ipc_request,
+};
 use voxid::fs::{load_config, save_config};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::{
-    CONFIG_WATCH_DEBOUNCE, ConfigReloadOutcome, ConfigWatchEvent, GuiEngineBridge, SAVE_DEBOUNCE,
+    CONFIG_WATCH_DEBOUNCE, ConfigReloadOutcome, ConfigWatchEvent, DaemonRestartController,
+    DaemonRestartOutcome, GuiEngineBridge, SAVE_DEBOUNCE,
 };
 use voxid_gui::tray::DaemonLifecycleState;
 
@@ -114,6 +117,43 @@ impl Drop for Gui {
     fn drop(&mut self) {
         let _ = self.bridge.shutdown();
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Stands in for `voxid daemon restart`. The restart lasts until the test sends the
+/// configuration that the new daemon starts with, or the failure.
+struct RestartUntil(std::sync::Mutex<mpsc::Receiver<Result<VoxidConfig, String>>>);
+
+impl RestartUntil {
+    fn install(bridge: &mut GuiEngineBridge) -> mpsc::Sender<Result<VoxidConfig, String>> {
+        let (finish, finished) = mpsc::channel();
+        bridge.set_daemon_restart_controller_for_test(Self(std::sync::Mutex::new(finished)));
+        finish
+    }
+}
+
+impl DaemonRestartController for RestartUntil {
+    fn restart_and_wait(&self, _config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+        let config = self.0.lock().unwrap().recv().unwrap()?;
+        let commit = IpcRequest::CommitConfig {
+            config: Box::new(config),
+        };
+        match send_ipc_request(engine_endpoint(runtime_dir), &commit) {
+            Ok(IpcResponse::Config(_)) => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    }
+}
+
+/// Polls until the restart that `finish` ended is over.
+fn await_restart<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(outcome) = poll() {
+            return outcome;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -551,6 +591,154 @@ fn adr0241_i6_applying_the_active_profile_again_replaces_the_unsaved_gain() {
     assert_eq!(input(gui.bridge.config(), "mic-1").gain_db, 0.0);
     assert_eq!(input(&gui.daemon(), "mic-1").gain_db, 0.0);
     gui.assert_daemon_agrees();
+}
+
+#[test]
+fn adr0241_i7_edits_made_while_the_daemon_restarts_are_kept_and_sent() {
+    let mut gui = Gui::start("restart-edits");
+    gui.set_gain("mic-1", -6.0);
+    let finish = RestartUntil::install(&mut gui.bridge);
+    assert!(gui.bridge.begin_daemon_restart().unwrap());
+    // The gain is saved before the restart. The new daemon does not know these edits.
+    gui.set_deck_open(false);
+    let _ = gui
+        .bridge
+        .set_monitor_device(Some("Headphones".to_string()));
+    gui.bridge.backdate_dirty_for_test(SAVE_DEBOUNCE);
+    // Another program changes the file before the new daemon reads it.
+    gui.external_edit(|c| {
+        input_mut(c, "mic-2").gain_db = -3.0;
+        c.ui_layout.graph_zoom = 1.5;
+    });
+    finish.send(Ok(gui.file())).unwrap();
+
+    let (outcome, _) = await_restart(|| gui.bridge.poll_daemon_restart());
+    assert!(matches!(outcome, DaemonRestartOutcome::Restarted(_)));
+
+    let config = gui.bridge.config();
+    assert!(!config.ui_layout.show_bottom_deck);
+    assert_eq!(config.monitor_device.as_deref(), Some("Headphones"));
+    assert_eq!(config.ui_layout.graph_zoom, 1.5);
+    assert_eq!(input(config, "mic-1").gain_db, -6.0);
+    assert_eq!(input(config, "mic-2").gain_db, -3.0);
+    assert_eq!(
+        gui.daemon().monitor_device.as_deref(),
+        Some("Headphones"),
+        "the daemon gets the edit without waiting for the save"
+    );
+    gui.assert_daemon_agrees();
+
+    // The save is due at the time that the last edit set.
+    assert!(gui.bridge.pending_save());
+    gui.bridge.flush_debounced_save().unwrap();
+    assert!(!gui.bridge.pending_save());
+    assert_eq!(gui.file(), gui.bridge.config().normalized());
+}
+
+#[test]
+fn adr0241_i3_restart_without_edits_takes_the_configuration_of_the_daemon() {
+    let mut gui = Gui::start("restart-clean");
+    let finish = RestartUntil::install(&mut gui.bridge);
+    assert!(gui.bridge.begin_daemon_restart().unwrap());
+    // As when `config.toml` disappeared (root ADR 0244): nothing of the old configuration stays.
+    let default = VoxidConfig::default().normalized();
+    finish.send(Ok(default.clone())).unwrap();
+    await_restart(|| gui.bridge.poll_daemon_restart());
+    assert_eq!(gui.bridge.config(), &default);
+    assert!(!gui.bridge.pending_save());
+}
+
+#[test]
+fn adr0241_i5_failed_restart_keeps_the_edits() {
+    let mut gui = Gui::start("restart-failed");
+    let finish = RestartUntil::install(&mut gui.bridge);
+    assert!(gui.bridge.begin_daemon_restart().unwrap());
+    gui.set_deck_open(false);
+    let before = gui.bridge.config().clone();
+    finish.send(Err("no daemon".to_string())).unwrap();
+    let (outcome, _) = await_restart(|| gui.bridge.poll_daemon_restart());
+    assert!(matches!(outcome, DaemonRestartOutcome::Failed { .. }));
+    assert_eq!(gui.bridge.config(), &before);
+    assert!(gui.bridge.pending_save());
+}
+
+#[test]
+fn adr0241_i2_edits_that_no_longer_fit_after_a_restart_are_reported() {
+    let mut gui = Gui::start("restart-dropped");
+    let finish = RestartUntil::install(&mut gui.bridge);
+    assert!(gui.bridge.begin_daemon_restart().unwrap());
+    gui.set_deck_open(false);
+    let mut next = gui.bridge.config().clone();
+    next.sends.push(voxid::config::MixerSend {
+        input_id: "mic-1".to_string(),
+        output_id: "main".to_string(),
+        level_db: -6.0,
+        tap: voxid::config::SendTap::PostFader,
+        enabled: true,
+    });
+    gui.bridge.commit(next).unwrap();
+    let _ = gui.bridge.take_warnings();
+    let mut started_with = base_config();
+    started_with.outputs[0].id = "other".to_string();
+    finish.send(Ok(started_with)).unwrap();
+    await_restart(|| gui.bridge.poll_daemon_restart());
+    assert!(!gui.bridge.config().ui_layout.show_bottom_deck);
+    assert_eq!(gui.bridge.config().sends, []);
+    let warnings = gui.bridge.take_warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("no longer fit were dropped: sends")),
+        "{warnings:?}"
+    );
+}
+
+#[gpui::test]
+fn adr0241_i3_app_shows_the_kept_panel_and_the_external_layout_after_a_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::AppContext as _;
+    let dir = PathBuf::from("/tmp").join(format!("vx241-app-r-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    save_config(&path, &base_config()).unwrap();
+    let app = cx.new(|cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, path.clone(), dir.join("run"))
+    });
+
+    app.update(cx, |this, _| {
+        let finish = RestartUntil::install(this.bridge_mut_for_test().unwrap());
+        assert!(
+            this.bridge_mut_for_test()
+                .unwrap()
+                .begin_daemon_restart()
+                .unwrap()
+        );
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_bottom_deck = false);
+        // Puts the whole layout, with the closed panel, into the unsaved configuration.
+        this.set_ui_text_scale(1.25);
+        let mut external = load_file(&path);
+        external.ui_layout.graph_zoom = 1.5;
+        external.ui_layout.right_pane_collapsed = !external.ui_layout.right_pane_collapsed;
+        let right_pane_collapsed = external.ui_layout.right_pane_collapsed;
+        save_config(&path, &external).unwrap();
+        finish.send(Ok(external)).unwrap();
+        await_restart(|| this.poll_daemon_restart().then_some(()));
+
+        assert!(!this.layout().show_bottom_deck());
+        assert_eq!(this.state.right_pane_collapsed, right_pane_collapsed);
+        // The next layout edit writes what the screen shows.
+        this.set_ui_text_scale(1.5);
+        this.flush_pending_save().unwrap();
+        let file = load_file(&path);
+        assert!(!file.ui_layout.show_bottom_deck);
+        assert_eq!(file.ui_layout.graph_zoom, 1.5);
+        assert_eq!(file.ui_layout.right_pane_collapsed, right_pane_collapsed);
+        this.bridge_mut().unwrap().shutdown().unwrap();
+    });
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]
