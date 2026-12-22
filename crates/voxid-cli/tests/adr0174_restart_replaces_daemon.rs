@@ -141,5 +141,8 @@ fn adr0174_restart_fails_when_the_running_engine_does_not_exit() {
         assert!(stderr.contains("did not exit"), "{stderr}");
     }
     assert!(!root.daemon_answers());
+    // On a busy machine the new daemon may start only now. Without the file it exits instead of
+    // taking the released lock and running on after the test.
+    fs::remove_file(root.0.join("config.toml")).unwrap();
     drop(lock);
 }
