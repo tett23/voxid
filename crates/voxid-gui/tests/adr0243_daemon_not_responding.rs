@@ -92,6 +92,7 @@ fn kind(req: &IpcRequest) -> &'static str {
         IpcRequest::PollTelemetry { .. } => "telemetry",
         IpcRequest::GetConfig => "config",
         IpcRequest::Shutdown => "shutdown",
+        IpcRequest::CommitConfig { .. } => "commit",
         _ => "operation",
     }
 }
@@ -573,6 +574,72 @@ fn adr0243_daemon_that_returns_silent_does_not_block(cx: &mut TestAppContext) {
         });
         assert_eq!(app.state.channel(MIC).unwrap().gain_db, -6.0);
     });
+}
+
+/// Edits made while the GUI takes over a returned daemon stay on top of what that daemon answers,
+/// also when the debounced save has already written them (root ADR 0241).
+#[gpui::test]
+fn adr0243_edit_during_reattach_survives(cx: &mut TestAppContext) {
+    for saved_before_answer in [false, true] {
+        let dir = TempDir::new(&config(0.0));
+        let config_path = dir.0.join("config.toml");
+        let daemon = FakeDaemon::start(&dir.0, config(0.0));
+        let (app, cx) = open_app(cx, &dir);
+        app.update(cx, |app, _| {
+            settle_config_watch(app);
+            assert!(app.show_bottom_deck);
+        });
+        drop(daemon);
+        app.update(cx, |app, _| {
+            tick_until(app, 10_000, "daemon lost", |app| {
+                app.audio_status_state_label() == "STOPPED"
+            });
+        });
+        let daemon = FakeDaemon::start(&dir.0, config(-6.0));
+        app.update(cx, |app, _| {
+            // Only a tick takes the answers, so this stops between the question and its answer.
+            let deadline = Instant::now() + PATIENCE;
+            let mut now_ms = 20_000;
+            while daemon.received("config") == 0 {
+                assert!(Instant::now() < deadline, "the configuration is never read");
+                tick_at(app, now_ms);
+                now_ms += 250;
+                sleep(Duration::from_millis(20));
+            }
+            assert_eq!(app.audio_status_state_label(), "STOPPED");
+
+            let bridge = app.bridge_mut_for_test().unwrap();
+            let mut layout = bridge.config().ui_layout.clone();
+            layout.show_bottom_deck = false;
+            bridge.set_ui_layout(layout);
+            if saved_before_answer {
+                bridge.flush_pending_save().unwrap();
+            }
+            app.show_bottom_deck = false;
+            app.sync_desired_from_bridge();
+
+            tick_until(app, now_ms, "attached again", |app| {
+                app.audio_status_state_label() == "ACTIVE"
+            });
+            let shown = app.bridge_for_test().unwrap().config().ui_layout.clone();
+            assert!(!shown.show_bottom_deck, "saved: {saved_before_answer}");
+            assert!(!app.show_bottom_deck, "saved: {saved_before_answer}");
+            assert_eq!(app.state.channel(MIC).unwrap().gain_db, -6.0);
+
+            let bridge = app.bridge_mut_for_test().unwrap();
+            bridge.flush_pending_save().unwrap();
+            assert!(!bridge.pending_save());
+            assert_eq!(
+                daemon.received("commit"),
+                1,
+                "the daemon learns of the edit once"
+            );
+            let file = voxid::fs::load_config(&config_path).unwrap().unwrap();
+            assert!(!file.ui_layout.show_bottom_deck);
+            let mic = file.inputs.iter().find(|input| input.id == "mic").unwrap();
+            assert_eq!(mic.gain_db, -6.0);
+        });
+    }
 }
 
 #[derive(Default)]

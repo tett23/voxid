@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
+use voxid::config_merge::merge_unsaved;
+
 use super::*;
 use crate::tray::DaemonLifecycleState;
 
@@ -122,6 +124,8 @@ pub(super) struct DaemonPoll {
     telemetry_shm_name: Option<String>,
     reattach_needed: bool,
     reattached: bool,
+    /// Configuration of the GUI when it asked for that of the daemon to attach again.
+    reattach_base: VoxidConfig,
 }
 
 impl DaemonPoll {
@@ -378,12 +382,13 @@ impl GuiEngineBridge {
             }
             self.ask_daemon(PollKind::ReattachReload, IpcRequest::ReloadConfig);
         }
+        self.poll.reattach_base = self.config.clone();
         self.ask_daemon(PollKind::ReattachConfig, IpcRequest::GetConfig);
         self.ask_daemon(PollKind::ReattachStatus, IpcRequest::Status);
     }
 
     /// Takes over the daemon when both answers have arrived. Otherwise the next `Status` answer
-    /// starts again.
+    /// starts again. Edits made since the question stay on top of the answer (root ADR 0241).
     fn finish_reattach(&mut self) {
         if !self
             .poll
@@ -401,7 +406,17 @@ impl GuiEngineBridge {
         else {
             return;
         };
-        self.config = config.normalized();
+        let daemon_config = config.normalized();
+        let Ok(merged) = merge_unsaved(&self.poll.reattach_base, &self.config, &daemon_config)
+        else {
+            return;
+        };
+        self.config = merged.config;
+        self.announce_dropped_edits(&merged.dropped_keys);
+        // An edit that is already in the file still has to reach the daemon, which a save does.
+        if self.config != daemon_config && !self.pending_save {
+            self.mark_dirty();
+        }
         self.config_revision = status.config_revision;
         let running = DaemonLifecycleState::Running {
             pid: read_daemon_lock_pid(&self.runtime_dir),
