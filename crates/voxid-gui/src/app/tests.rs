@@ -1216,8 +1216,10 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                 RuntimeMode::AttachedClient
             );
             assert_eq!(app.cached_se_queue_statuses, entries);
-            app.se_panel_collapsed = false;
-            app.sidebar_tab = super::SidebarTab::Devices;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = false);
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Devices);
             app.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
             app.bridge_for_test()
                 .unwrap()
@@ -1418,7 +1420,8 @@ fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppConte
     window
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            app.sidebar_tab = super::SidebarTab::Assets;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Assets);
             app.waveform_track_build_count_for_test.set(0);
             app.channel_row_build_count_for_test.set(0);
             cx.notify();
@@ -1432,7 +1435,8 @@ fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppConte
             assert_eq!(app.channel_row_build_count_for_test.get(), 0);
 
             app.state.center_pane_mode = CenterPaneMode::Waveform2D;
-            app.sidebar_tab = super::SidebarTab::Devices;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Devices);
             app.waveform_track_build_count_for_test.set(0);
             app.channel_row_build_count_for_test.set(0);
             cx.notify();
@@ -2302,7 +2306,10 @@ fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
 
     window
         .update(&mut vcx, |app, _window, cx| {
-            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps30);
+            assert_eq!(
+                app.layout().waveform_refresh_rate(),
+                WaveformRefreshRate::Fps30
+            );
             app.set_settings_tab(super::SettingsTab::Appearance);
             app.open_settings_panel();
             cx.notify();
@@ -2327,7 +2334,10 @@ fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
 
     window
         .update(&mut vcx, |app, _window, _cx| {
-            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps15);
+            assert_eq!(
+                app.layout().waveform_refresh_rate(),
+                WaveformRefreshRate::Fps15
+            );
             let bridge = app.bridge_mut().expect("bridge must exist");
             assert_eq!(
                 bridge.config().ui_layout.waveform_refresh_rate,
@@ -2504,10 +2514,13 @@ fn adr0240_i4_applying_a_layout_keeps_the_height_drag(cx: &mut gpui::TestAppCont
     app.update(cx, |app, _| {
         for layout in adr0240_layouts() {
             app.begin_pane_height_drag(PaneHeightDragTarget::BottomDeckHeight, 500.0);
-            let start = app.deck_height_px;
+            let start = app.layout().deck_height_px();
             app.apply_ui_layout_config(&layout, &[]);
             assert!(app.update_pane_height_drag(490.0));
-            assert_eq!(app.deck_height_px, super::clamp_deck_height(start + 10.0));
+            assert_eq!(
+                app.layout().deck_height_px(),
+                super::clamp_deck_height(start + 10.0)
+            );
             assert!(app.finish_pane_height_drag());
             assert!(!app.finish_pane_height_drag() && !app.update_pane_height_drag(0.0));
         }

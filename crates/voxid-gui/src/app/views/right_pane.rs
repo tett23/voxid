@@ -54,8 +54,8 @@ pub(in crate::app) const RIGHT_PANE_WIDTH_PX: f32 = 280.0;
 impl VoxidApp {
     pub(in crate::app) fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = plan_shell_reflow_layout(
-            self.last_viewport_size.get().0,
-            self.last_viewport_size.get().1,
+            self.layout.last_viewport_size().0,
+            self.layout.last_viewport_size().1,
         )
         .mode
             == ReflowMode::SinglePane;

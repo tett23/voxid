@@ -246,7 +246,8 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     // 2. Asset search / Recording output directory field
     window
         .update(&mut vcx, |this, window, cx| {
-            this.sidebar_tab = SidebarTab::Assets;
+            this.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
             this.forms_mut_for_test()
                 .start_editing(AssetTextField::SearchQuery);
             this.asset_filter.query = "bgm".to_string();
@@ -282,7 +283,8 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     // 3. Inline rename field
     window
         .update(&mut vcx, |this, window, cx| {
-            this.sidebar_tab = SidebarTab::Devices;
+            this.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Devices);
             let cid = this.state.channels.first().expect("channel must exist").id;
             this.begin_inline_rename(SelectionTarget::Channel(cid), window, cx);
             cx.notify();

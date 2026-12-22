@@ -76,8 +76,8 @@ use voxid::config::{
     EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
     GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
     MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
-    UiLayoutConfig, VoxidConfig, WAVEFORM_TIME_ZOOM_DEFAULT, WAVEFORM_ZOOM_DEFAULT,
-    eligible_recording_targets, normalize_eq_slope, resolve_effective_recording_target,
+    UiLayoutConfig, VoxidConfig, eligible_recording_targets, normalize_eq_slope,
+    resolve_effective_recording_target,
 };
 use voxid::driver::{
     Compatibility, DriverInstallState, GuiDriverInstallOutcome, GuiDriverUninstallOutcome,
@@ -144,6 +144,8 @@ mod config_profile_form;
 mod driver_assets;
 mod driver_setup_adapter;
 mod form_drafts;
+mod layout_state;
+mod layout_state_adapter;
 mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
@@ -160,6 +162,11 @@ use self::bridge_link::{BridgeReinitCompletion, DaemonChange};
 pub use self::config_profile_form::ConfigProfileForm;
 pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::form_drafts::{AssetTextField, FolderPickerCompletion, FormDrafts, SettingsTab};
+pub use self::layout_state::{
+    LayoutState, PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag,
+    clamp_deck_height, clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio,
+    effective_panel_height, step_pane_height_value,
+};
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
@@ -182,11 +189,6 @@ pub use self::views::eq::{
     plan_eq_freq_axis_labels, plan_eq_freq_axis_labels_scaled,
 };
 pub use self::views::inspector::resolve_channel_inspector_role;
-pub use self::views::inspector::{
-    PaneHeightDragState, PaneHeightDragTarget, apply_pane_height_drag, clamp_deck_height,
-    clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio, effective_panel_height,
-    step_pane_height_value,
-};
 pub use self::views::right_pane::{
     resolve_active_voice_conversion_node, right_pane_toggle_presentation,
 };
@@ -354,13 +356,7 @@ pub struct VoxidApp {
     pub(crate) bridge: Option<GuiEngineBridge>,
     bridge_link: BridgeLink,
     pub last_error: Option<String>,
-    pub graph_pan: (f32, f32),
-    pub graph_zoom: f32,
-    pub waveform_zoom: f32,
-    pub waveform_time_zoom: f32,
-    pub ui_text_scale: f32,
-    pub narrow_reflow_pane: NarrowReflowPane,
-    pub(crate) last_viewport_size: Cell<(f32, f32)>,
+    layout: LayoutState,
     pub(crate) graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     pub(crate) canvas_bounds: Rc<Cell<(f32, f32)>>,
     pub(crate) dragging_endpoint: Option<(crate::node_editor::EndpointDragTarget, f32, f32)>,
@@ -401,7 +397,6 @@ pub struct VoxidApp {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sync_buffer_switch: bool,
     now_ms_override: Option<u64>,
-    pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
     pub asset_filter: AssetBrowserFilter,
     pub asset_scan_op_id: Option<OperationId>,
@@ -450,9 +445,6 @@ pub struct VoxidApp {
     pub(crate) binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) inline_binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) binaural_elev_dragging_node: Option<(String, bool)>,
-    pub show_eq_panel: bool,
-    /// Whether the three-pane layout shows the bottom deck (root ADR 0232).
-    pub show_bottom_deck: bool,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
     /// Playback state of the BGM deck and the foley loops (root ADR 0238). The playing BGM track
@@ -461,11 +453,9 @@ pub struct VoxidApp {
     pub bgm_selected_track_id: Option<String>,
     pub bgm_transition_mode: voxid::config::BgmTransitionMode,
     pub bgm_fade_seconds: f32,
-    pub se_selected_queue_id: Option<String>,
     pub se_search_query: String,
     pub se_search_focused: bool,
     pub se_page_index: usize,
-    pub se_panel_collapsed: bool,
     pub stage_rename: Option<StageRenameState>,
     pub drag_preview_graph: Option<AudioGraphConfig>,
     pub session_audio: SessionAudioState,
@@ -482,15 +472,6 @@ pub struct VoxidApp {
     /// Set when the pump changes preview state; the next `tick_ui` redraws (root ADR 0230).
     pub(crate) preview_ui_dirty: bool,
     last_recording_elapsed_sec: Option<u64>,
-    pub split_ratio: f32,
-    pub eq_panel_height_px: f32,
-    pub deck_height_px: f32,
-    pub inspector_height_px: f32,
-    pub pane_height_drag: Option<PaneHeightDragState>,
-    split_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    center_pane_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    window_root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    sidebar_body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub channel_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
     pub tooltip_state: crate::tooltip::TooltipState,
     pub(crate) tooltip_text_bounds_map: Rc<RefCell<HashMap<String, f32>>>,
@@ -529,8 +510,6 @@ pub struct VoxidApp {
     pub(crate) regions: Option<AppRegions>,
     /// `true` when the last `render` embedded the `WaveformTracks` region as a cached view (root ADR 0222).
     waveform_region_embedded: bool,
-    /// Waveform redraw rate persisted in `[ui_layout]` (root ADR 0222).
-    pub waveform_refresh_rate: voxid::config::WaveformRefreshRate,
     waveform_frame_gate: WaveformFrameGate,
     /// Recording shown by the recording row: the outer `None` means not recording, the inner
     /// `None` means the output path is unknown (root ADR 0237).
@@ -558,7 +537,7 @@ impl Render for VoxidApp {
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_FRAME);
         self.attach_window(window, cx);
         self.sync_modal_focus_transition(window, cx);
-        let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
+        let rem_px = crate::ui::rem_size_px_for_scale(self.layout.ui_text_scale());
         window.set_rem_size(px(rem_px));
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
@@ -573,7 +552,7 @@ impl Render for VoxidApp {
         } else {
             860.0
         };
-        self.last_viewport_size.set((safe_vp_w, safe_vp_h));
+        self.layout.record_viewport_size(safe_vp_w, safe_vp_h);
         let reflow = plan_shell_reflow_layout(safe_vp_w, safe_vp_h);
         if self.regions.is_none() {
             let app = cx.entity();
@@ -830,7 +809,7 @@ impl Render for VoxidApp {
                     }
                 }),
             )
-            .child(bounds_tracker(Rc::clone(&self.window_root_bounds)))
+            .child(bounds_tracker(Rc::clone(self.layout.window_root_bounds())))
             .child(self.render_top_bar(cx));
 
         let inline_toast = self.render_chain_toast(cx);
@@ -851,7 +830,7 @@ impl Render for VoxidApp {
                 if let Some(toast) = inline_toast {
                     next = next.child(toast);
                 }
-                if self.show_bottom_deck {
+                if self.layout.show_bottom_deck() {
                     next = next
                         .child(self.render_pane_height_divider(
                             "deck-height-divider",
@@ -863,7 +842,7 @@ impl Render for VoxidApp {
                 next
             }
             ReflowMode::SinglePane => {
-                let active_pane = self.narrow_reflow_pane;
+                let active_pane = self.layout.narrow_reflow_pane();
                 let tabs = div()
                     .id("narrow-pane-tabs")
                     .debug_selector(|| "narrow-pane-tabs".to_string())
@@ -898,7 +877,7 @@ impl Render for VoxidApp {
                             pill_button(id, label, active_pane == pane)
                                 .debug_selector(move || dbg_id.to_string())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.narrow_reflow_pane = pane;
+                                    this.layout.select_narrow_pane(pane);
                                     cx.notify();
                                 }))
                         }),
@@ -1452,13 +1431,7 @@ impl VoxidApp {
             bridge,
             bridge_link,
             last_error,
-            graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
-            graph_zoom: ui_layout.graph_zoom,
-            waveform_zoom: ui_layout.waveform_zoom,
-            waveform_time_zoom: ui_layout.waveform_time_zoom,
-            ui_text_scale: ui_layout.ui_text_scale,
-            narrow_reflow_pane: NarrowReflowPane::default(),
-            last_viewport_size: Cell::new((1360.0, 860.0)),
+            layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
             graph_canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_endpoint: None,
@@ -1497,7 +1470,6 @@ impl VoxidApp {
             buffer_switch_target_frames: None,
             sync_buffer_switch: false,
             now_ms_override: None,
-            sidebar_tab: ui_layout.sidebar_tab,
             asset_catalog,
             asset_filter: AssetBrowserFilter::default(),
             asset_scan_op_id: None,
@@ -1544,19 +1516,15 @@ impl VoxidApp {
             binaural_elev_bounds: Rc::new(RefCell::new(None)),
             inline_binaural_elev_bounds: Rc::new(RefCell::new(None)),
             binaural_elev_dragging_node: None,
-            show_eq_panel: ui_layout.show_eq_panel,
-            show_bottom_deck: ui_layout.show_bottom_deck,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             deck_playback: DeckPlaybackView::default(),
             bgm_selected_track_id,
             bgm_transition_mode,
             bgm_fade_seconds,
-            se_selected_queue_id: None,
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
-            se_panel_collapsed: ui_layout.se_panel_collapsed,
             stage_rename: None,
             drag_preview_graph: None,
             session_audio,
@@ -1571,15 +1539,6 @@ impl VoxidApp {
             engine_io_pump_count: 0,
             preview_ui_dirty: false,
             last_recording_elapsed_sec,
-            split_ratio: ui_layout.split_ratio,
-            eq_panel_height_px: ui_layout.eq_panel_height_px,
-            deck_height_px: ui_layout.deck_height_px,
-            inspector_height_px: ui_layout.inspector_height_px,
-            pane_height_drag: None,
-            split_body_bounds: Rc::new(RefCell::new(None)),
-            center_pane_bounds: Rc::new(RefCell::new(None)),
-            window_root_bounds: Rc::new(RefCell::new(None)),
-            sidebar_body_bounds: Rc::new(RefCell::new(None)),
             channel_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             tooltip_state: crate::tooltip::TooltipState::default(),
             tooltip_text_bounds_map: Rc::new(RefCell::new(HashMap::new())),
@@ -1609,7 +1568,6 @@ impl VoxidApp {
             waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
             regions: None,
             waveform_region_embedded: false,
-            waveform_refresh_rate: ui_layout.waveform_refresh_rate,
             waveform_frame_gate: WaveformFrameGate::new(),
             recording_waveform_source: None,
             #[cfg(test)]
@@ -1733,39 +1691,23 @@ impl VoxidApp {
         self.state.right_pane_collapsed = clamped.right_pane_collapsed;
         self.state.waveform_scope = clamped.waveform_scope;
         self.state.timebase = clamped.timebase;
-        self.sidebar_tab = clamped.sidebar_tab;
-        self.show_eq_panel = clamped.show_eq_panel;
-        self.set_bottom_deck_visible(clamped.show_bottom_deck);
-        self.se_panel_collapsed = clamped.se_panel_collapsed;
-        self.se_selected_queue_id = clamped
-            .se_selected_queue_id
-            .as_ref()
-            .filter(|id| !id.trim().is_empty() && se_queues.iter().any(|q| q.id == **id))
-            .cloned();
-        self.split_ratio = clamped.split_ratio;
-        self.eq_panel_height_px = clamped.eq_panel_height_px;
-        self.deck_height_px = clamped.deck_height_px;
-        self.inspector_height_px = clamped.inspector_height_px;
-        self.graph_zoom = clamped.graph_zoom;
-        self.graph_pan = (clamped.graph_pan_x, clamped.graph_pan_y);
-        self.waveform_zoom = clamped.waveform_zoom;
-        self.waveform_time_zoom = clamped.waveform_time_zoom;
-        self.ui_text_scale = clamped.ui_text_scale;
-        self.waveform_refresh_rate = clamped.waveform_refresh_rate;
+        let deck_was_shown = self.layout.show_bottom_deck();
+        self.layout.apply_config(&clamped, se_queues);
+        if deck_was_shown && !self.layout.show_bottom_deck() {
+            self.release_bottom_deck_input();
+        }
     }
 
     /// Sets `ui_text_scale`, clamping to `[1.0, 2.0]`, and persists `ui_layout` (root ADR 0199).
     pub fn set_ui_text_scale(&mut self, scale: f32) {
-        let clamped = crate::ui::normalize_text_scale(scale);
-        if (self.ui_text_scale - clamped).abs() > 1e-5 {
-            self.ui_text_scale = clamped;
+        if self.layout.set_text_scale(scale) {
             self.persist_ui_layout();
         }
     }
 
     /// Steps `ui_text_scale` by `direction * UI_TEXT_SCALE_STEP`, rounded to one decimal (root ADR 0199).
     pub fn step_ui_text_scale(&mut self, direction: f32) {
-        let raw = self.ui_text_scale + direction * voxid::config::UI_TEXT_SCALE_STEP;
+        let raw = self.layout.ui_text_scale() + direction * voxid::config::UI_TEXT_SCALE_STEP;
         let rounded = (raw * 10.0).round() / 10.0;
         self.set_ui_text_scale(rounded);
     }
@@ -2045,9 +1987,11 @@ impl VoxidApp {
         } else {
             dirty |= self.tooltip_state.tick(now_ms);
         }
-        let waveform_dirty =
-            self.waveform_frame_gate
-                .on_tick(waveform_updated, dirty, self.waveform_refresh_rate);
+        let waveform_dirty = self.waveform_frame_gate.on_tick(
+            waveform_updated,
+            dirty,
+            self.layout.waveform_refresh_rate(),
+        );
         UiTickOutcome {
             app_dirty: dirty,
             waveform_dirty,
@@ -2075,8 +2019,7 @@ impl VoxidApp {
 
     /// Sets the waveform refresh rate and persists `ui_layout` (root ADR 0222).
     pub fn set_waveform_refresh_rate(&mut self, rate: voxid::config::WaveformRefreshRate) {
-        if self.waveform_refresh_rate != rate {
-            self.waveform_refresh_rate = rate;
+        if self.layout.set_waveform_refresh_rate(rate) {
             self.persist_ui_layout();
         }
     }

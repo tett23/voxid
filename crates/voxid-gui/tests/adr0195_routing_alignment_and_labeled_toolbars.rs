@@ -533,7 +533,8 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     for z in [0.25_f32, 0.75, 1.0, 8.0] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::Waveform2D;
-            this.waveform_time_zoom = z;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = z);
             let _ = this.open_context_menu(voxid_gui::app::ContextMenuState::Overflow {
                 menu_id: "waveform-view-menu",
                 x: 200.0,
@@ -569,14 +570,15 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     );
     click_selector(&mut vcx, "waveform-time-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - 1.0).abs() < 1e-6);
+        assert!((this.layout().waveform_time_zoom() - 1.0).abs() < 1e-6);
     });
 
     let mut amp_label_ws = Vec::new();
     let mut amp_reset_xs = Vec::new();
     for z in [0.25_f32, 0.75, 1.0, 4.0] {
         app.update(cx, |this, cx| {
-            this.waveform_zoom = z;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = z);
             cx.notify();
         });
         vcx.run_until_parked();
@@ -597,7 +599,7 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     );
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.0).abs() < 1e-6);
+        assert!((this.layout().waveform_zoom() - 1.0).abs() < 1e-6);
     });
 
     // Node editor zoom (50%..=200%) label width & reset X stability + pan reset.
@@ -606,8 +608,10 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     for z in [0.5_f32, 0.73, 1.0, 2.0] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.graph_zoom = z;
-            this.graph_pan = (42.0, -18.0);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = z);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (42.0, -18.0));
             cx.notify();
         });
         vcx.run_until_parked();
@@ -626,8 +630,8 @@ fn adr0195_i4_a4_zoom_reset_button_uses_explicit_reset_100_label(cx: &mut gpui::
     );
     click_selector(&mut vcx, "zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 1.0).abs() < 1e-6);
-        assert_eq!(this.graph_pan, (0.0, 0.0));
+        assert!((this.layout().graph_zoom() - 1.0).abs() < 1e-6);
+        assert_eq!(this.layout().graph_pan(), (0.0, 0.0));
     });
 
     shutdown_app(&app, cx, &dir);

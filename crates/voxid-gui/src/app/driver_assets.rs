@@ -1361,7 +1361,7 @@ impl VoxidApp {
 
     /// Registers an `SFX` or `Recorded` audio asset as a bottom SE pad button (ADR 0076).
     pub fn add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
-        let preferred = self.se_selected_queue_id.clone();
+        let preferred = self.layout.se_selected_queue_id().map(str::to_string);
         self.add_asset_as_se_button_in_queue(entry, preferred.as_deref());
     }
 
@@ -1424,7 +1424,7 @@ impl VoxidApp {
 
     /// Starts adding an audio asset as an SE pad button without blocking the UI thread (ADR 0210).
     pub fn start_add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
-        let preferred = self.se_selected_queue_id.clone();
+        let preferred = self.layout.se_selected_queue_id().map(str::to_string);
         self.start_add_asset_as_se_button_in_queue(entry, preferred);
     }
 

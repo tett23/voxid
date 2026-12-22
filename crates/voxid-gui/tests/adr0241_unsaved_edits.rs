@@ -515,7 +515,8 @@ fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::T
     });
 
     app.update(cx, |this, _| {
-        this.show_bottom_deck = false;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_bottom_deck = false);
         // Puts the whole layout, with the closed panel, into the unsaved configuration.
         this.set_ui_text_scale(1.25);
         let mut external = load_file(&path);
@@ -532,8 +533,8 @@ fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::T
             }
         );
 
-        assert!(!this.show_bottom_deck);
-        assert_eq!(this.graph_zoom, 1.5);
+        assert!(!this.layout().show_bottom_deck());
+        assert_eq!(this.layout().graph_zoom(), 1.5);
         this.flush_pending_save().unwrap();
         let file = load_file(&path);
         assert!(!file.ui_layout.show_bottom_deck);

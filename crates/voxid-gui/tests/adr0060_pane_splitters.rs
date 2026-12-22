@@ -174,10 +174,10 @@ buffer_frames = 256
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
     app.update(cx, |this, _cx| {
-        assert_eq!(this.split_ratio, SPLIT_RATIO_MAX);
-        assert_eq!(this.eq_panel_height_px, EQ_PANEL_HEIGHT_MIN_PX);
-        assert_eq!(this.deck_height_px, DECK_HEIGHT_MAX_PX);
-        assert!(this.pane_height_drag.is_none());
+        assert_eq!(this.layout().split_ratio(), SPLIT_RATIO_MAX);
+        assert_eq!(this.layout().eq_panel_height_px(), EQ_PANEL_HEIGHT_MIN_PX);
+        assert_eq!(this.layout().deck_height_px(), DECK_HEIGHT_MAX_PX);
+        assert!(this.layout().pane_height_drag().is_none());
     });
 
     // 3. GuiEngineBridge::set_ui_layout clamps values, updates config, and sets pending_save.

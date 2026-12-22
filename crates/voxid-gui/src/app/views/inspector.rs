@@ -9,152 +9,6 @@ pub const MAIN_PANE_MIN_HEIGHT_PX: f32 = 120.0;
 /// Hit-target thickness of horizontal pane height splitters in logical pixels (ADR 0060, root ADR 0199).
 pub const PANE_DIVIDER_HEIGHT_PX: f32 = crate::ui::tokens::PANE_DIVIDER_HIT_HEIGHT_PX;
 
-/// Active splitter target during a vertical pane-height drag (ADR 0060, ADR 0084).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneHeightDragTarget {
-    SplitRatio,
-    EqPanelHeight,
-    BottomDeckHeight,
-    InspectorHeight,
-}
-
-/// Snapshot of pointer and container state at the start of a splitter drag (ADR 0060).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PaneHeightDragState {
-    pub target: PaneHeightDragTarget,
-    pub start_mouse_y: f32,
-    pub start_value: f32,
-    pub container_height_px: f32,
-}
-
-/// Clamps `split_ratio` into `[0.2, 0.8]` (ADR 0060).
-#[must_use]
-pub fn clamp_split_ratio(ratio: f32) -> f32 {
-    UiLayoutConfig::clamp_split_ratio(ratio)
-}
-
-/// Clamps `eq_panel_height_px` into `[160.0, 420.0]` (ADR 0060).
-#[must_use]
-pub fn clamp_eq_panel_height(height_px: f32) -> f32 {
-    UiLayoutConfig::clamp_eq_panel_height_px(height_px)
-}
-
-/// Clamps `deck_height_px` into `[96.0, 320.0]` (ADR 0060).
-#[must_use]
-pub fn clamp_deck_height(height_px: f32) -> f32 {
-    UiLayoutConfig::clamp_deck_height_px(height_px)
-}
-
-/// Clamps `inspector_height_px` into `[280.0, 720.0]` (ADR 0084).
-#[must_use]
-pub fn clamp_inspector_height(height_px: f32) -> f32 {
-    UiLayoutConfig::clamp_inspector_height_px(height_px)
-}
-
-/// Steps or resets a pane splitter value and clamps it to the domain range (root ADR 0200, SC 2.5.7).
-#[must_use]
-pub fn step_pane_height_value(
-    target: PaneHeightDragTarget,
-    current: f32,
-    delta_steps: i32,
-    reset: bool,
-) -> f32 {
-    let steps = delta_steps as f32;
-    match target {
-        PaneHeightDragTarget::SplitRatio => {
-            if reset {
-                voxid::config::SPLIT_RATIO_DEFAULT
-            } else {
-                clamp_split_ratio(current + steps * 0.10)
-            }
-        }
-        PaneHeightDragTarget::EqPanelHeight => {
-            if reset {
-                voxid::config::EQ_PANEL_HEIGHT_DEFAULT_PX
-            } else {
-                clamp_eq_panel_height(current + steps * 32.0)
-            }
-        }
-        PaneHeightDragTarget::BottomDeckHeight => {
-            if reset {
-                voxid::config::DECK_HEIGHT_DEFAULT_PX
-            } else {
-                clamp_deck_height(current + steps * 32.0)
-            }
-        }
-        PaneHeightDragTarget::InspectorHeight => {
-            if reset {
-                voxid::config::INSPECTOR_HEIGHT_DEFAULT_PX
-            } else {
-                clamp_inspector_height(current + steps * 40.0)
-            }
-        }
-    }
-}
-
-/// Computes the next clamped splitter value from a drag state and pointer Y coordinate (ADR 0060).
-#[must_use]
-pub fn apply_pane_height_drag(drag: PaneHeightDragState, current_mouse_y: f32) -> f32 {
-    if !current_mouse_y.is_finite()
-        || !drag.start_mouse_y.is_finite()
-        || !drag.start_value.is_finite()
-    {
-        return match drag.target {
-            PaneHeightDragTarget::SplitRatio => clamp_split_ratio(drag.start_value),
-            PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value),
-            PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value),
-            PaneHeightDragTarget::InspectorHeight => clamp_inspector_height(drag.start_value),
-        };
-    }
-    let dy = current_mouse_y - drag.start_mouse_y;
-    match drag.target {
-        PaneHeightDragTarget::SplitRatio => {
-            if !drag.container_height_px.is_finite() || drag.container_height_px <= 0.0 {
-                return clamp_split_ratio(drag.start_value);
-            }
-            clamp_split_ratio(drag.start_value + dy / drag.container_height_px)
-        }
-        PaneHeightDragTarget::EqPanelHeight => clamp_eq_panel_height(drag.start_value - dy),
-        PaneHeightDragTarget::BottomDeckHeight => clamp_deck_height(drag.start_value - dy),
-        PaneHeightDragTarget::InspectorHeight => {
-            let raw = clamp_inspector_height(drag.start_value - dy);
-            if drag.container_height_px.is_finite() && drag.container_height_px > 0.0 {
-                let container_cap = (drag.container_height_px - SIDEBAR_LIST_MIN_HEIGHT_PX)
-                    .max(INSPECTOR_HEIGHT_MIN_PX);
-                raw.min(container_cap)
-            } else {
-                raw
-            }
-        }
-    }
-}
-
-/// Constrains a collapsible/resizable panel's effective height so the main region retains at least
-/// `min_main_px` within `available_px` (ADR 0060).
-#[must_use]
-pub fn effective_panel_height(
-    desired_px: f32,
-    min_px: f32,
-    available_px: f32,
-    min_main_px: f32,
-) -> f32 {
-    if !desired_px.is_finite() || !available_px.is_finite() || available_px <= 0.0 {
-        return 0.0;
-    }
-    let safe_min_main = if min_main_px.is_finite() {
-        min_main_px.max(0.0)
-    } else {
-        0.0
-    };
-    let safe_min = if min_px.is_finite() {
-        min_px.max(0.0)
-    } else {
-        0.0
-    };
-    let max_allowed = (available_px - safe_min_main).max(0.0);
-    desired_px.max(safe_min).min(max_allowed)
-}
-
 /// Returns the text spacing override currently applied to `VoxidApp` routing rows (root ADR 0216).
 ///
 /// Neither native nor single-`<canvas>` WASM `VoxidApp` currently holds a live `1.4.12`
@@ -240,18 +94,19 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = plan_shell_reflow_layout(
-            self.last_viewport_size.get().0,
-            self.last_viewport_size.get().1,
+            self.layout.last_viewport_size().0,
+            self.layout.last_viewport_size().1,
         )
         .mode
             == ReflowMode::SinglePane;
-        let rem_px = crate::ui::rem_size_px_for_scale(self.ui_text_scale);
+        let rem_px = crate::ui::rem_size_px_for_scale(self.layout.ui_text_scale());
         let route_widths = route_column_widths_px(rem_px, effective_route_text_spacing());
         let insp_avail_w = if narrow {
-            let (vp_w, _) = self.last_viewport_size.get();
+            let (vp_w, _) = self.layout.last_viewport_size();
             Some((vp_w - 16.0).max(0.0))
         } else {
-            self.sidebar_body_bounds
+            self.layout
+                .sidebar_body_bounds()
                 .borrow()
                 .map(|b| (f32::from(b.size.width) - 16.0).max(0.0))
         };
@@ -1608,8 +1463,8 @@ impl VoxidApp {
             },
         }
 
-        let desired_h = clamp_inspector_height(self.inspector_height_px);
-        let effective_h = match *self.sidebar_body_bounds.borrow() {
+        let desired_h = clamp_inspector_height(self.layout.inspector_height_px());
+        let effective_h = match *self.layout.sidebar_body_bounds().borrow() {
             Some(b) => {
                 let available_px = (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0);
                 effective_panel_height(
@@ -1637,140 +1492,6 @@ impl VoxidApp {
         } else {
             insp.h(px(effective_h))
         }
-    }
-
-    pub(in crate::app) fn begin_pane_height_drag(
-        &mut self,
-        target: PaneHeightDragTarget,
-        start_mouse_y: f32,
-    ) {
-        let (start_value, container_height_px) = match target {
-            PaneHeightDragTarget::SplitRatio => (
-                self.split_ratio,
-                self.split_body_bounds
-                    .borrow()
-                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
-                    .unwrap_or(0.0),
-            ),
-            PaneHeightDragTarget::EqPanelHeight => (
-                self.eq_panel_height_px,
-                self.center_pane_bounds
-                    .borrow()
-                    .map(|b| f32::from(b.size.height))
-                    .unwrap_or(0.0),
-            ),
-            PaneHeightDragTarget::BottomDeckHeight => (
-                self.deck_height_px,
-                self.window_root_bounds
-                    .borrow()
-                    .map(|b| f32::from(b.size.height))
-                    .unwrap_or(0.0),
-            ),
-            PaneHeightDragTarget::InspectorHeight => {
-                let container_height_px = self
-                    .sidebar_body_bounds
-                    .borrow()
-                    .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
-                    .unwrap_or(0.0);
-                let start_value = if container_height_px > 0.0 {
-                    effective_panel_height(
-                        self.inspector_height_px,
-                        INSPECTOR_HEIGHT_MIN_PX,
-                        container_height_px,
-                        SIDEBAR_LIST_MIN_HEIGHT_PX,
-                    )
-                    .max(INSPECTOR_HEIGHT_MIN_PX)
-                } else {
-                    clamp_inspector_height(self.inspector_height_px)
-                };
-                (start_value, container_height_px)
-            }
-        };
-        self.pane_height_drag = Some(PaneHeightDragState {
-            target,
-            start_mouse_y,
-            start_value,
-            container_height_px,
-        });
-    }
-
-    pub(in crate::app) fn update_pane_height_drag(&mut self, current_mouse_y: f32) -> bool {
-        let Some(drag) = self.pane_height_drag else {
-            return false;
-        };
-        let next = apply_pane_height_drag(drag, current_mouse_y);
-        match drag.target {
-            PaneHeightDragTarget::SplitRatio => self.split_ratio = next,
-            PaneHeightDragTarget::EqPanelHeight => self.eq_panel_height_px = next,
-            PaneHeightDragTarget::BottomDeckHeight => self.deck_height_px = next,
-            PaneHeightDragTarget::InspectorHeight => self.inspector_height_px = next,
-        }
-        true
-    }
-
-    pub(crate) fn persist_ui_layout(&mut self) {
-        let layout = UiLayoutConfig {
-            split_ratio: self.split_ratio,
-            eq_panel_height_px: self.eq_panel_height_px,
-            deck_height_px: self.deck_height_px,
-            inspector_height_px: self.inspector_height_px,
-            center_pane_mode: self.state.center_pane_mode,
-            right_pane_collapsed: self.state.right_pane_collapsed,
-            sidebar_tab: self.sidebar_tab,
-            show_eq_panel: self.show_eq_panel,
-            show_bottom_deck: self.show_bottom_deck,
-            se_panel_collapsed: self.se_panel_collapsed,
-            se_selected_queue_id: self.se_selected_queue_id.clone(),
-            waveform_scope: self.state.waveform_scope,
-            timebase: self.state.timebase,
-            graph_zoom: self.graph_zoom,
-            graph_pan_x: self.graph_pan.0,
-            graph_pan_y: self.graph_pan.1,
-            waveform_zoom: self.waveform_zoom,
-            waveform_time_zoom: self.waveform_time_zoom,
-            ui_text_scale: self.ui_text_scale,
-            waveform_refresh_rate: self.waveform_refresh_rate,
-        };
-        if let Some(bridge) = &mut self.bridge {
-            bridge.set_ui_layout(layout);
-            self.sync_desired_from_bridge();
-        }
-    }
-
-    pub(in crate::app) fn finish_pane_height_drag(&mut self) -> bool {
-        let Some(_) = self.pane_height_drag.take() else {
-            return false;
-        };
-        self.persist_ui_layout();
-        true
-    }
-
-    /// Steps or resets a pane splitter height/ratio and persists layout (root ADR 0200, SC 2.5.7).
-    pub(crate) fn step_pane_height(
-        &mut self,
-        target: PaneHeightDragTarget,
-        delta_steps: i32,
-        reset: bool,
-    ) {
-        match target {
-            PaneHeightDragTarget::SplitRatio => {
-                self.split_ratio =
-                    step_pane_height_value(target, self.split_ratio, delta_steps, reset);
-            }
-            PaneHeightDragTarget::EqPanelHeight => {
-                self.eq_panel_height_px =
-                    step_pane_height_value(target, self.eq_panel_height_px, delta_steps, reset);
-            }
-            PaneHeightDragTarget::BottomDeckHeight => {
-                self.deck_height_px =
-                    step_pane_height_value(target, self.deck_height_px, delta_steps, reset);
-            }
-            PaneHeightDragTarget::InspectorHeight => {
-                self.inspector_height_px =
-                    step_pane_height_value(target, self.inspector_height_px, delta_steps, reset);
-            }
-        }
-        self.persist_ui_layout();
     }
 
     /// Renders pane split step/reset menu rows inside `View ▾` popovers (root ADR 0200, ADR 0201).
@@ -1957,7 +1678,7 @@ impl VoxidApp {
         (
             self.state.center_pane_mode.is_waveform_visible(),
             self.state.center_pane_mode.is_node_editor_visible(),
-            self.show_eq_panel,
+            self.layout.show_eq_panel(),
             matches!(self.state.center_pane_mode, CenterPaneMode::Split),
         )
     }

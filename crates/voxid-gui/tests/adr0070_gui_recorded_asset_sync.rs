@@ -98,7 +98,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
 
     window
         .update(&mut vcx, |this, _, _| {
-            assert_eq!(this.sidebar_tab, SidebarTab::Devices);
+            assert_eq!(this.layout().sidebar_tab(), SidebarTab::Devices);
             assert_eq!(this.asset_filter.category, None);
             this.asset_filter.query = "stale-search".to_string();
         })
@@ -119,7 +119,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
     let recorded_entry = window
         .update(&mut vcx, |this, _, _| {
             assert!(!this.state.audio_status.recording_active);
-            assert_eq!(this.sidebar_tab, SidebarTab::Assets);
+            assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
             assert_eq!(
                 this.asset_filter.category,
                 Some(AudioAssetCategory::Recorded)
@@ -352,7 +352,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!this.state.audio_status.recording_active);
-        assert_eq!(this.sidebar_tab, SidebarTab::Assets);
+        assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
         assert_eq!(
             this.asset_filter.category,
             Some(AudioAssetCategory::Recorded)

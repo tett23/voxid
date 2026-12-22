@@ -341,7 +341,8 @@ fn check_screen(
     for text_scale in [1.0, 2.0] {
         window
             .update(vcx, |this, _, cx| {
-                this.ui_text_scale = text_scale;
+                this.layout_mut_for_test()
+                    .edit_for_test(|c| c.ui_text_scale = text_scale);
                 cx.notify();
             })
             .unwrap();
@@ -396,7 +397,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         .collect();
     check_screen(&window, &mut vcx, "sidebar", &sidebar_ids, |this, _, _| {
         this.close_group_sync_conflict_modal();
-        this.sidebar_tab = SidebarTab::Devices;
+        this.layout_mut_for_test()
+            .select_sidebar_tab(SidebarTab::Devices);
     });
 
     let clip = format!("clip-{}", input.0);
@@ -459,7 +461,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         ],
         |this, _, _| {
             this.select_target(SelectionTarget::Channel(input));
-            this.show_eq_panel = true;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = true);
             this.add_active_eq_band();
             this.eq_selected_band = 0;
         },
@@ -524,7 +527,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         |this, window, cx| {
             this.profile_rename = None;
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.graph_zoom = 1.0;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = 1.0);
             this.begin_group_rename("grp-out", window, cx);
         },
     );
@@ -553,7 +557,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
                 is_manual: true,
             }];
             this.previewing_asset_input = Some("a1".to_string());
-            this.sidebar_tab = SidebarTab::Assets;
+            this.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
             this.forms_mut_for_test().show_manual_asset_form();
             // Placeholders wrap in this narrow pane; the check is about one line of text.
             this.forms_mut_for_test()
@@ -606,7 +611,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         &["picker-search-bar", "pick-bgm-deck"],
         |this, _, _| {
             this.close_settings_panel();
-            this.sidebar_tab = SidebarTab::Devices;
+            this.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Devices);
             this.open_picker(PickerKind::InputSource);
             this.picker_search_query = "m".to_string();
         },

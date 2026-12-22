@@ -187,7 +187,8 @@ fn adr0151_i2_a3_zoom_label_width_stable_across_percentages(cx: &mut gpui::TestA
     let mut wf_reset_xs = Vec::new();
     for zoom in [0.75_f32, 1.0, 4.0, 0.25] {
         app.update(cx, |this, cx| {
-            this.waveform_zoom = zoom;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = zoom);
             cx.notify();
         });
         vcx.run_until_parked();
@@ -220,7 +221,8 @@ fn adr0151_i2_a3_zoom_label_width_stable_across_percentages(cx: &mut gpui::TestA
     let mut ne_reset_xs = Vec::new();
     for zoom in [0.75_f32, 1.0, 2.0, 0.5] {
         app.update(cx, |this, cx| {
-            this.graph_zoom = zoom;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = zoom);
             cx.notify();
         });
         vcx.run_until_parked();
@@ -288,39 +290,40 @@ fn adr0151_i3_a4_zoom_buttons_click_and_stop_propagation(cx: &mut gpui::TestAppC
     vcx.run_until_parked();
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.25).abs() < 1e-4);
     });
     click_selector(&mut vcx, "waveform-zoom-out");
     click_selector(&mut vcx, "waveform-zoom-out");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 0.75).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 0.75).abs() < 1e-4);
     });
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
     // NodeEditor mode clicks (A4)
     app.update(cx, |this, cx| {
         this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-        this.graph_pan = (80.0, -30.0);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (80.0, -30.0));
         cx.notify();
     });
     vcx.run_until_parked();
 
     click_selector(&mut vcx, "zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 1.1).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.1).abs() < 1e-4);
     });
     click_selector(&mut vcx, "zoom-out");
     click_selector(&mut vcx, "zoom-out");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 0.9).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 0.9).abs() < 1e-4);
     });
     click_selector(&mut vcx, "zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 1.0).abs() < 1e-4);
-        assert_eq!(this.graph_pan, (0.0, 0.0));
+        assert!((this.layout().graph_zoom() - 1.0).abs() < 1e-4);
+        assert_eq!(this.layout().graph_pan(), (0.0, 0.0));
     });
 
     shutdown_app(&app, cx, &dir);

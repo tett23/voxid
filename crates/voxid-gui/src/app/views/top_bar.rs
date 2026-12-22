@@ -851,7 +851,7 @@ impl VoxidApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    if this.pane_height_drag.is_some() {
+                    if this.layout.pane_height_drag().is_some() {
                         return;
                     }
                     if event.click_count >= 2 {

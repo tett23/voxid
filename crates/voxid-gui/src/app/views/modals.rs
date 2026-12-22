@@ -425,7 +425,7 @@ impl VoxidApp {
             );
         }
 
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "config-profile-manage-backdrop",
             card_id: "config-profile-manage-modal",
@@ -560,7 +560,7 @@ impl VoxidApp {
         let elapsed_sec = confirm.recording_elapsed_ms / 1000;
         let mins = elapsed_sec / 60;
         let secs = elapsed_sec % 60;
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "restart-confirm-backdrop",
@@ -611,7 +611,7 @@ impl VoxidApp {
         plan: crate::quit_guard::GuiRestartConfirmationPlan,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "gui-restart-confirm-backdrop",
@@ -677,7 +677,7 @@ impl VoxidApp {
             .lines()
             .map(std::string::ToString::to_string)
             .collect();
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let mut dialog = ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "quit-confirm-backdrop",
@@ -754,7 +754,7 @@ impl VoxidApp {
         prompt: &ConsentPromptState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let mut dialog = ConfirmDialogFrame::new(
             ModalFrameSpec {
                 backdrop_id: "consent-modal-backdrop",
@@ -848,7 +848,7 @@ impl VoxidApp {
         wizard: &OnboardingWizardState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let (title, body_text, next_label) = match wizard.step {
             OnboardingStep::WelcomeAndDriver => (
                 "Welcome to Voxid",

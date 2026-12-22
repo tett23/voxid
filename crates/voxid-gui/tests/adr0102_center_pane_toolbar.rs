@@ -97,7 +97,7 @@ fn adr0102_i1_i2_i3_i4_a1_a2_a3_toolbar_order_toggle_and_persist(cx: &mut gpui::
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert_eq!(app.state.center_pane_mode, CenterPaneMode::Waveform2D);
-            assert!(app.show_eq_panel);
+            assert!(app.layout().show_eq_panel());
             assert_eq!(
                 app.center_toolbar_active_states(),
                 (true, false, true, false)
@@ -212,7 +212,7 @@ fn adr0102_i1_i2_i3_i4_a1_a2_a3_toolbar_order_toggle_and_persist(cx: &mut gpui::
     window
         .update(&mut vcx, |app, _window, _cx| {
             assert_eq!(app.state.center_pane_mode, CenterPaneMode::NodeEditor);
-            assert!(!app.show_eq_panel);
+            assert!(!app.layout().show_eq_panel());
             assert_eq!(
                 app.center_toolbar_active_states(),
                 (false, true, false, false)
@@ -229,7 +229,7 @@ fn adr0102_i1_i2_i3_i4_a1_a2_a3_toolbar_order_toggle_and_persist(cx: &mut gpui::
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app2.update(cx, |app, _cx| {
         assert_eq!(app.state.center_pane_mode, CenterPaneMode::NodeEditor);
-        assert!(!app.show_eq_panel);
+        assert!(!app.layout().show_eq_panel());
         if let Some(bridge) = app.bridge_mut() {
             let _ = bridge.shutdown();
         }

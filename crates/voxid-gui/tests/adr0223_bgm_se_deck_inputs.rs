@@ -128,7 +128,7 @@ fn drag_asset(
 fn show_tab(vcx: &mut VisualTestContext, window: WindowHandle<VoxidApp>, tab: SidebarTab) {
     window
         .update(vcx, |app, _, cx| {
-            app.sidebar_tab = tab;
+            app.layout_mut_for_test().select_sidebar_tab(tab);
             cx.notify();
         })
         .unwrap();
@@ -174,8 +174,10 @@ fn adr0223_i5_a2_asset_add_paths_do_not_create_file_inputs(cx: &mut gpui::TestAp
     window
         .update(&mut vcx, |app, _, cx| {
             app.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             app.asset_catalog.entries = vec![
                 asset("bgm", &wav, AudioAssetCategory::Bgm),
                 asset("sfx", &wav, AudioAssetCategory::Sfx),
@@ -299,7 +301,8 @@ fn adr0223_track_menu_moves_and_removes_tracks_with_undo(cx: &mut gpui::TestAppC
     let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
     window
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             cx.notify();
         })
         .unwrap();

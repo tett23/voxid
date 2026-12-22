@@ -484,7 +484,7 @@ impl VoxidApp {
         let sel_start_input_val = session.range_start_input.clone();
         let sel_end_input_val = session.range_end_input.clone();
         let active_range_field = session.active_range_field;
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "foley-editor-overlay",
             card_id: "foley-editor-modal",

@@ -1836,7 +1836,7 @@ impl VoxidApp {
             self.state.loading_tracker.finish(prev_op);
         }
         self.start_asset_scan();
-        self.sidebar_tab = SidebarTab::Assets;
+        self.layout.select_sidebar_tab(SidebarTab::Assets);
         self.asset_filter.category = Some(AudioAssetCategory::Recorded);
         self.asset_filter.query.clear();
         self.persist_ui_layout();

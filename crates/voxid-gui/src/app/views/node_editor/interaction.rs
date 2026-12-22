@@ -5,7 +5,11 @@ use super::*;
 impl crate::app::VoxidApp {
     /// The node editor view as it is drawn now (root ADR 0239).
     pub(crate) fn graph_view(&self) -> GraphView {
-        GraphView::new(self.graph_pan, self.graph_zoom, self.ui_text_scale)
+        GraphView::new(
+            self.layout.graph_pan(),
+            self.layout.graph_zoom(),
+            self.layout.ui_text_scale(),
+        )
     }
 
     pub fn is_dragging_endpoint(&self) -> bool {
@@ -163,7 +167,7 @@ impl crate::app::VoxidApp {
         ev: &gpui::MouseUpEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.pane_height_drag.is_some() || self.dragging_dsp_param.is_some() {
+        if self.layout.pane_height_drag().is_some() || self.dragging_dsp_param.is_some() {
             return;
         }
         if let Some(((sx, sy), (ex, ey))) = self.marquee_select.take() {
@@ -986,14 +990,7 @@ impl crate::app::VoxidApp {
 
     /// Pans the node editor canvas by `(dx, dy)` world px (or resets to `(0, 0)`), clamped and persisted (root ADR 0200, SC 2.5.7).
     pub fn pan_graph_step(&mut self, dx: f32, dy: f32, reset: bool) {
-        if reset {
-            self.graph_pan = (0.0, 0.0);
-        } else {
-            self.graph_pan = (
-                voxid::config::UiLayoutConfig::clamp_graph_pan(self.graph_pan.0 + dx),
-                voxid::config::UiLayoutConfig::clamp_graph_pan(self.graph_pan.1 + dy),
-            );
-        }
+        self.layout.step_graph_pan(dx, dy, reset);
         self.persist_ui_layout();
     }
 

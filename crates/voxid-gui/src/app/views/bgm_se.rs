@@ -800,8 +800,8 @@ impl VoxidApp {
             .se_buttons
             .iter()
             .filter(|b| {
-                self.se_selected_queue_id
-                    .as_deref()
+                self.layout
+                    .se_selected_queue_id()
                     .is_none_or(|qid| b.queue_id == qid)
             })
             .filter(|b| {
@@ -1403,16 +1403,16 @@ impl VoxidApp {
                     .child(
                         small_toggle(
                             "se-panel-collapse",
-                            if self.se_panel_collapsed {
+                            if self.layout.se_panel_collapsed() {
                                 "Expand"
                             } else {
                                 "Collapse"
                             },
-                            self.se_panel_collapsed,
+                            self.layout.se_panel_collapsed(),
                         )
                         .debug_selector(|| "se-panel-collapse".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.se_panel_collapsed = !this.se_panel_collapsed;
+                            this.layout.toggle_se_panel();
                             this.persist_ui_layout();
                             cx.notify();
                         })),
@@ -1468,7 +1468,7 @@ impl VoxidApp {
             );
         }
 
-        if !self.se_panel_collapsed {
+        if !self.layout.se_panel_collapsed() {
             if !queues.is_empty() {
                 let mut status_row = div()
                     .id("se-queues-status-row")
@@ -1592,11 +1592,11 @@ impl VoxidApp {
                     small_toggle(
                         "se-filter-all",
                         format!("All ({total_se_count})"),
-                        self.se_selected_queue_id.is_none(),
+                        self.layout.se_selected_queue_id().is_none(),
                     )
                     .debug_selector(|| "se-filter-all".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.se_selected_queue_id = None;
+                        this.layout.select_se_queue(None);
                         this.se_page_index = 0;
                         this.persist_ui_layout();
                         cx.notify();
@@ -1605,12 +1605,12 @@ impl VoxidApp {
             for q in queues {
                 let qid_sel = q.queue_id.clone();
                 let qid_dbg = q.queue_id.clone();
-                let is_sel = self.se_selected_queue_id.as_deref() == Some(q.queue_id.as_str());
+                let is_sel = self.layout.se_selected_queue_id() == Some(q.queue_id.as_str());
                 left_toolbar = left_toolbar.child(
                     small_toggle(format!("se-q-{}", q.queue_id), q.name.clone(), is_sel)
                         .debug_selector(move || format!("se-q-{qid_dbg}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.se_selected_queue_id = Some(qid_sel.clone());
+                            this.layout.select_se_queue(Some(qid_sel.clone()));
                             this.se_page_index = 0;
                             this.persist_ui_layout();
                             cx.notify();
@@ -1754,7 +1754,7 @@ impl VoxidApp {
                                 small_toggle("se-empty-open-assets", "Open Assets", false)
                                     .debug_selector(|| "se-empty-open-assets".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sidebar_tab = SidebarTab::Assets;
+                                        this.layout.select_sidebar_tab(SidebarTab::Assets);
                                         this.persist_ui_layout();
                                         cx.notify();
                                     })),
@@ -1781,7 +1781,7 @@ impl VoxidApp {
                                 small_toggle("se-empty-open-assets", "Open Assets", false)
                                     .debug_selector(|| "se-empty-open-assets".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sidebar_tab = SidebarTab::Assets;
+                                        this.layout.select_sidebar_tab(SidebarTab::Assets);
                                         this.persist_ui_layout();
                                         cx.notify();
                                     })),
@@ -1807,7 +1807,7 @@ impl VoxidApp {
                                 small_toggle("se-filter-reset", "Reset Filter", false)
                                     .debug_selector(|| "se-filter-reset".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.se_selected_queue_id = None;
+                                        this.layout.select_se_queue(None);
                                         this.se_search_query.clear();
                                         this.se_page_index = 0;
                                         this.persist_ui_layout();
@@ -1983,20 +1983,24 @@ impl VoxidApp {
     /// SE search input and closes context menus, whose anchors disappear with the deck. The caller
     /// saves with `persist_ui_layout()` (root ADR 0232).
     pub(crate) fn set_bottom_deck_visible(&mut self, visible: bool) -> bool {
-        if self.show_bottom_deck == visible {
+        if !self.layout.set_bottom_deck_visible(visible) {
             return false;
         }
-        self.show_bottom_deck = visible;
         if !visible {
-            self.se_search_focused = false;
-            self.close_all_context_menus();
+            self.release_bottom_deck_input();
         }
         true
     }
 
+    /// Ends the SE search and closes context menus after the deck was hidden (root ADR 0232).
+    pub(in crate::app) fn release_bottom_deck_input(&mut self) {
+        self.se_search_focused = false;
+        self.close_all_context_menus();
+    }
+
     /// Opens the bottom deck with the SE card expanded, and saves the layout (root ADR 0232).
     pub(in crate::app) fn reveal_se_deck(&mut self) {
-        self.se_panel_collapsed = false;
+        self.layout.expand_se_panel();
         self.set_bottom_deck_visible(true);
         self.persist_ui_layout();
     }
@@ -2015,8 +2019,8 @@ impl VoxidApp {
 
     /// Height of the three-pane bottom deck after clamping to the window (root ADR 0222 cached region style).
     pub(in crate::app) fn bottom_deck_effective_height_px(&self) -> f32 {
-        let desired_h = clamp_deck_height(self.deck_height_px);
-        match *self.window_root_bounds.borrow() {
+        let desired_h = clamp_deck_height(self.layout.deck_height_px());
+        match *self.layout.window_root_bounds().borrow() {
             Some(b) => effective_panel_height(
                 desired_h,
                 DECK_HEIGHT_MIN_PX,
@@ -2047,7 +2051,7 @@ impl VoxidApp {
             if vp_w.is_finite() && vp_w > 0.0 {
                 vp_w
             } else {
-                match *self.window_root_bounds.borrow() {
+                match *self.layout.window_root_bounds().borrow() {
                     Some(b) => f32::from(b.size.width),
                     None => 1280.0,
                 }

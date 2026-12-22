@@ -179,28 +179,29 @@ waveform_time_zoom = "bad-value"
     // Clicking time zoom controls changes only waveform_time_zoom (step 0.25 < 2.0, 0.5 >= 2.0).
     click_selector(&mut vcx, "waveform-time-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - 1.25).abs() < 1e-4);
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
     });
     app.update(cx, |this, cx| {
-        this.waveform_time_zoom = 2.0;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_time_zoom = 2.0);
         cx.notify();
     });
     vcx.run_until_parked();
     click_selector(&mut vcx, "waveform-time-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - 2.5).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - 2.5).abs() < 1e-4);
     });
     click_selector(&mut vcx, "waveform-time-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
     // Clicking amplitude zoom controls changes only waveform_zoom.
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
-        assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
     });
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.update(cx, |this, cx| {
@@ -214,8 +215,10 @@ waveform_time_zoom = "bad-value"
     for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
-            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(0.0)));
             cx.notify();
@@ -237,8 +240,8 @@ waveform_time_zoom = "bad-value"
 
         let (amp0, time0, off0) = app.read_with(cx, |this, _| {
             (
-                this.waveform_zoom,
-                this.waveform_time_zoom,
+                this.layout().waveform_zoom(),
+                this.layout().waveform_time_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -251,8 +254,8 @@ waveform_time_zoom = "bad-value"
         simulate_scroll_y(&mut vcx, canvas_pos, 24.0, cmd_mod);
         let (amp1, time1, off1) = app.read_with(cx, |this, _| {
             (
-                this.waveform_zoom,
-                this.waveform_time_zoom,
+                this.layout().waveform_zoom(),
+                this.layout().waveform_time_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -277,8 +280,8 @@ waveform_time_zoom = "bad-value"
         simulate_scroll_y(&mut vcx, canvas_pos, 24.0, shift_mod);
         let (amp2, time2, off2) = app.read_with(cx, |this, _| {
             (
-                this.waveform_zoom,
-                this.waveform_time_zoom,
+                this.layout().waveform_zoom(),
+                this.layout().waveform_time_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -299,8 +302,8 @@ waveform_time_zoom = "bad-value"
         simulate_scroll_y(&mut vcx, header_pos, -120.0, Modifiers::default());
         let (amp3, time3, off3) = app.read_with(cx, |this, _| {
             (
-                this.waveform_zoom,
-                this.waveform_time_zoom,
+                this.layout().waveform_zoom(),
+                this.layout().waveform_time_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -314,8 +317,10 @@ waveform_time_zoom = "bad-value"
 
     // 3. Persistence across restart.
     app.update(cx, |this, _| {
-        this.waveform_time_zoom = 3.5;
-        this.waveform_zoom = 1.75;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_time_zoom = 3.5);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_zoom = 1.75);
         let bridge = this.bridge_mut().expect("bridge must exist");
         let mut layout = bridge.config().ui_layout.clone();
         layout.waveform_time_zoom = 3.5;
@@ -326,8 +331,8 @@ waveform_time_zoom = "bad-value"
     let app2 =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app2.update(cx, |this, _| {
-        assert!((this.waveform_time_zoom - 3.5).abs() < 1e-4);
-        assert!((this.waveform_zoom - 1.75).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - 3.5).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.75).abs() < 1e-4);
         if let Some(bridge) = this.bridge_mut() {
             let _ = bridge.shutdown();
         }
