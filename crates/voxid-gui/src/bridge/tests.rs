@@ -95,26 +95,26 @@ fn adr0129_a4_daemon_ipc_mute_and_group_enabled_use_live_commands() {
             IpcResponse::Ok
         ));
     }
-    // The daemon applies these as live engine commands and keeps its config equal to
-    // config.toml (`voxid::host` dispatch), so the GUI config stays as on disk.
+    // The daemon applies these as live engine commands. The file does not have the values, so
+    // they are unsaved edits, and the config says what the engine plays (root ADR 0241).
     bridge.sync_remote_config_if_stale().unwrap();
-    assert!(!bridge.config().inputs[0].mute);
-    assert!(!bridge.config().outputs[0].mute);
-    assert!(bridge.config().groups[0].enabled);
+    assert!(bridge.config().inputs[0].mute);
+    assert!(bridge.config().outputs[0].mute);
+    assert!(!bridge.config().groups[0].enabled);
     assert!(matches!(
         bridge.send_ipc_request_for_test(IpcRequest::Status),
         IpcResponse::Status(_)
     ));
 
-    // ReloadConfig reconciles the daemon with the disk state.
+    // ReloadConfig keeps them.
     assert!(matches!(
         bridge.send_ipc_request_for_test(IpcRequest::ReloadConfig),
         IpcResponse::Ok
     ));
     bridge.sync_remote_config_if_stale().unwrap();
-    assert!(!bridge.config().inputs[0].mute);
-    assert!(!bridge.config().outputs[0].mute);
-    assert!(bridge.config().groups[0].enabled);
+    assert!(bridge.config().inputs[0].mute);
+    assert!(bridge.config().outputs[0].mute);
+    assert!(!bridge.config().groups[0].enabled);
 
     bridge.shutdown().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

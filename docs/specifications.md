@@ -116,6 +116,18 @@ BGM を `Fade` で停止すると、そのとき鳴っている音量から、�
 さらに、起動時・停止時・グラフ差し替え時・グループ遷移時・キャプチャプライミング時のポップおよびクリックノイズを防ぐため、`DirectCallbackProcessor` と `CaptureProducer` は起動時に `SmoothedParam` で 20 ms（48 kHz で 960 サンプル）のフェードインを行い（`AudioGraph` 単体の 1 ブロック決定論的処理は初期減衰なしで維持）、`CompiledStep::Group`（`CompiledNodeGroup`）はメンバーおよびグループのバイパス（`!group.enabled || group.bypass` での入力素通りを含む、[ADR 0104](adr/0104-node-group-off-bypasses-remove-byp-button.md)）遷移を `SmoothedParam` でクロスフェードする。`VoiceConversionProcessor` は `bypass: true -> false` または `enabled: false -> true` 時に `fft_size` サンプルのウォームアップ充填後にランプを開始し、STFT 合成出力へソフトクリップのピークガードを適用する。また、`switch_snapshot` の同一スナップショット no-op、グラフまたはダッキングのみの変更時のストリーム維持 `SwapCompiledGraph`（10 ms フェード付き）、ドライバ `stop()` 前の 10 ms フェードアウト、ならびに `CaptureBridgePool`（`asrc.enabled == true` の実機 ASRC スロット限定）と `MacOsOutputStream` の 512 フレームバースト対応ウォーターマークとプライミング待機後の 10 ms フェードインを実施する（[ADR 0134](adr/0134-startup-master-and-bus-fade-in-ramp.md)、[ADR 0140](adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md)）。さらに、`PrimedOutputRingReader::read_interleaved` はプライミング完了後のアンダーラン時に `SharedRing::read_frames` の契約を変更せず、`RING_BOUNDARY_FADE_MS`（`3.0 ms`、`48,000 Hz` で `144` フレーム、`ring_boundary_fade_frames_for_rate` で算出）かけて半余弦フェードアウトし（完了後は厳密な `[0.0, 0.0]`）、復帰時は減衰後フレームから新データへ半余弦フェードインする（[ADR 0188](adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md)）。
 
 ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。監視するファイルの更新時刻は IPC 要求を適用する直前にも確かめる。ファイルの内容が稼働中の設定と同じか、エンジンの変更を要しない差だけであれば、50 ms を待たずに取り込んで読み直しを予約しない。これにより、GUI が保存した編集の読み直しが、その直後に IPC で届いた編集を取り消すことを防ぐ（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、[ADR 0162](adr/0162-resident-daemon-lifecycle-and-headless-persistence.md)）。
+
+デーモンは、IPC で受けてまだ `config.toml` に無い編集（未保存の編集）を、読み直しで残す（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
+読んだファイルの設定をそのまま使わず、`voxid::config_merge::merge_unsaved` で未保存の編集を重ねた結果を適用する。
+
+- 基準は、最後に読んだファイルの設定である。ファイルを取り込むたびに替わる。
+- 残すのは、最後に `LiveCommit`、`CommitConfig`、下の値の要求で編集を受けてから 60 秒以内（60 秒ちょうどを含む）の読み直しだけである。60 秒を過ぎたらファイルの設定を使う。保存せずに落ちた GUI の編集が、後の手編集を打ち消さないためである。`SendCommand` で届いた変更は設定に入らないので、残す対象ではない。
+- OBS の場面の切り替えと、切断時の `fallback_snapshot` の適用は、未保存の編集として残さない。次の読み直しで、場面の値はファイルの値に戻り、未保存の編集は残る。
+- 検証に通らずに捨てた最上位のキーは、診断ログに `hot_reload` の警告として書く。
+
+音量、パン、ミュート、ソロ、位相、遅延、バイパス、グループの音量・有効・ソロ、出力とモニターを変える IPC の要求は、先にファイルを読み直す。
+要求の値がファイルにあれば、それで終わる。同じ項目の未保存の編集があれば、その値が残る。
+要求の値がファイルに無ければ（ファイルを読めないときも）、値を未保存の編集として設定に入れる。どちらでも、設定とエンジンの値は一致する。
 構文エラーや未定義の参照を含む不正な設定が検出された場合は、エラーを報告して直前の有効なエンジン状態を維持する。
 
 ## ミキサーとルーティング
@@ -359,10 +371,10 @@ Windows の CLI はデーモンの状態を問い合わせないので、この�
 
 取り込みは、次の順に進む。目標は、保存待ちがあれば重ねた結果、無ければ外の設定である。
 
-1. 目標が今の GUI の設定とも外の設定とも音声の差を持たなければ、GUI の設定を目標に替えて終わる。外の設定とも比べるのは、デーモンがファイルを自分で読み直し、GUI の保存前の値を失っているためである。
+1. 目標が今の GUI の設定とも外の設定とも音声の差を持たなければ、GUI の設定を目標に替えて終わる。外の設定とも比べるのは、デーモンがファイルを自分で読み直すためである。デーモンも未保存の編集を残すが、基準と 60 秒の期限が GUI と違うので、結果が食い違うことがある。
 2. 差があれば、`ReloadConfig` を送り、`GetConfig` と `Status` でデーモンの設定と版を受け取る。保存待ちがあれば目標との差を `commit` で送り、無ければ受け取った設定を GUI の設定にする。
 
-デーモンは外のファイルの値を先に読むので、保存前の音量は一度戻り、手順 2 で GUI の値になる。
+保存待ちがある GUI では GUI の結果を、無い GUI ではデーモンの結果を正とする。デーモンが未保存の編集を残すので、保存前の音量は、取り込みの間も古い値に戻らない。
 取り込みの後、保存待ちは設定が外の文面と違うときだけ残り、期限（最後の操作から 5 秒後）は延びない。
 デーモンへの反映に失敗したときは、設定、画面、保存待ち、`last_written_toml` を変えない。
 デーモンの再起動中（`Restarting`）は、終わるまで取り込みを待つ。
@@ -375,7 +387,7 @@ GUI は、保存の直前に読んだファイルの文面によって、次の�
 | 違うが有効 | GUI の設定を重ねた結果。150 ms 後の取り込みを予約する。結果がファイルと同じなら書かない |
 | 不正 | 5 秒後の保存は書かずに 5 秒延ばす。終了時などのすぐに書く保存は上書きする |
 
-GUI の設定をそのまま書くときは、書く前に `GetConfig` でデーモンの設定と比べ、違えば `CommitConfig` で送る。配置や並び順など、ほかの要求では届かない変更を、デーモンにも持たせるためである。送信に失敗しても保存は行う。直後に `ReloadConfig` を送る構造変更の保存と、構成プロファイルの切り替えでは、この送信を省く。
+GUI の設定をそのまま書くときは、書く前に `GetConfig` でデーモンの設定と比べ、違えば `CommitConfig` で送る。配置や並び順など、ほかの要求では届かない変更を、デーモンにも持たせるためである。送信に失敗しても保存は行う。構造の変更の保存と構成プロファイルの切り替えでは、書く前の送信を省き、書いた後にファイルと同じ内容を `CommitConfig` で送る。`ReloadConfig` では、デーモンが GUI の新しい値を外の変更とみなし、自分の未保存の値を残しうるためである。
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行う。
 右ペインの `Voice Profiles` ヘッダ直下にはビルトインプリセット行（`right-pane-profile-presets`、`prof-preset-moe-voice`、`prof-preset-ikemen-voice`、`prof-preset-ikemen-sampled`）を常時表示する。起動時に `profiles/<preset_id>.toml` を自動生成せず既存の並び順と `active_profile` を維持し、未作成時は 1 クリックで作成・適用、既存時は既存設定を上書きせず切り替えのみを行う（[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0083](adr/0083-voice-profile-ikemen-preset.md)）。
 右ペインおよびノードエディタ内インラインパネルの `VoiceConversion` コントロールが備える `Calibrate 3s` 操作（`start_voice_calibration`）は、非 `wasm` 環境では 3 秒分のサンプル生成と YIN 基本周波数（F0）解析（`calibrate_speaker_baseline`）をバックグラウンドスレッドで非同期実行し、進行中は `LoadingTracker`（500 ms しきい値）へ登録して双方のボタンを `"Calibrating..."` 無効状態に保って多重起動を防ぎつつ、33 ms 周期の `tick_loading()`（`poll_voice_calibration`）で結果を回収して `SetGraphNodeParam` 経由のライブパラメータ更新とアクティブプロファイル保存を行う（[ADR 0046](adr/0046-right-pane-voice-conversion-panel.md)、[ADR 0067](adr/0067-async-voice-calibration-nonblocking-ui.md)）。

@@ -6,23 +6,30 @@
 //! therefore looks at the file before every request: a save that says what the engine
 //! already runs settles there, and cannot undo the edit that the request carries.
 //!
-//! Two cases still reload an older file over a newer edit: an edit that arrives within
-//! [`RELOAD_DEBOUNCE`] after another program changed the file, and a save that contains a
-//! change the engine got only as `SendCommand`, which `runtime.config()` does not record.
+//! When another program changes the file, [`UnsavedEdits`] lays the edits that are not in the
+//! file yet over it, so that they do not fall back to the older value (root ADR 0241).
+//!
+//! One case still reloads an older file over a newer edit: a change the engine got only as
+//! `SendCommand`, which `runtime.config()` does not record.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::VoxidConfig;
+use crate::config_merge::{MergeOutcome, merge_unsaved};
 use crate::engine::{
-    AudioEngineRuntime, EngineReconciler, ReconcilePlan, commit_config_on_runtime,
+    AudioEngineRuntime, EngineError, EngineReconciler, ReconcilePlan, commit_config_on_runtime,
 };
 
 use super::DaemonLogger;
 
 /// How long a changed file must rest before it is reloaded (ADR 0005 section 4).
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// How long edits that no save has followed are kept. A front end that crashed before its save
+/// must not override later edits of the file (root ADR 0241 section 4).
+const UNSAVED_EDIT_LIFETIME: Duration = Duration::from_secs(60);
 
 /// Modification times of the watched files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,17 +89,100 @@ impl ConfigWatch {
     }
 }
 
+/// What the running configuration has and `config.toml` does not: the edits that arrived over IPC
+/// since the file was read (root ADR 0241 section 4). The caller supplies the time.
+#[derive(Debug)]
+pub(super) struct UnsavedEdits {
+    /// The configuration in the file when it was last read.
+    base: VoxidConfig,
+    /// The active profile in that file. An OBS scene can change the one in `base`.
+    file_profile: Option<String>,
+    last_client_edit_at: Option<Instant>,
+}
+
+impl UnsavedEdits {
+    pub(super) fn new(file: VoxidConfig) -> Self {
+        Self {
+            file_profile: file.active_config_profile.clone(),
+            base: file,
+            last_client_edit_at: None,
+        }
+    }
+
+    pub(super) const fn note_client_edit(&mut self, now: Instant) {
+        self.last_client_edit_at = Some(now);
+    }
+
+    /// Keeps what an OBS scene changed from `before` to `after` out of the unsaved edits, so that
+    /// the next change of the file brings its values back.
+    pub(super) fn exclude_scene_change(
+        &mut self,
+        before: &VoxidConfig,
+        after: &VoxidConfig,
+    ) -> Result<(), EngineError> {
+        self.base = merge_unsaved(before, after, &self.base)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?
+            .config;
+        Ok(())
+    }
+
+    /// Lays the unsaved edits in `running` over `file`.
+    pub(super) fn merge_into(
+        &self,
+        file: &VoxidConfig,
+        running: &VoxidConfig,
+        now: Instant,
+    ) -> Result<MergeOutcome, EngineError> {
+        let are_recent = self
+            .last_client_edit_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= UNSAVED_EDIT_LIFETIME);
+        if !are_recent {
+            return Ok(MergeOutcome {
+                config: file.clone(),
+                dropped_keys: Vec::new(),
+            });
+        }
+        // Returning from the profile that a scene selected is not a switch in the file, which
+        // would replace the unsaved edits too.
+        let is_scene_profile = file.active_config_profile == self.file_profile
+            && running.active_config_profile == self.base.active_config_profile;
+        let with_profile = |cfg: &VoxidConfig| {
+            let mut cfg = cfg.clone();
+            if is_scene_profile {
+                cfg.active_config_profile.clone_from(&self.file_profile);
+            }
+            cfg
+        };
+        merge_unsaved(&with_profile(&self.base), &with_profile(running), file)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))
+    }
+
+    /// Records that the running configuration now contains `file`.
+    pub(super) fn file_taken_in(&mut self, file: VoxidConfig) {
+        self.file_profile.clone_from(&file.active_config_profile);
+        self.base = file;
+    }
+
+    /// The configuration in the file. Only a scene since the last read makes it differ.
+    pub(super) const fn file(&self) -> &VoxidConfig {
+        &self.base
+    }
+}
+
 /// Checks the watched files, and takes over a file that needs no engine change.
 /// Returns whether it did. Call it before each request is applied.
 pub(super) fn observe_config_files(
     path: &Path,
     watch: &mut ConfigWatch,
     runtime: &mut AudioEngineRuntime,
+    edits: &mut UnsavedEdits,
     logger: &mut DaemonLogger,
     now: Instant,
 ) -> bool {
     let stamps = FileStamps::read(path, runtime.config());
-    watch.observe(stamps, now, || adopt_equivalent_file(path, runtime, logger))
+    watch.observe(stamps, now, || {
+        adopt_equivalent_file(path, runtime, edits, logger, now)
+    })
 }
 
 /// Takes over fields that the engine does not act on (UI layout, logging). Leaves the
@@ -100,23 +190,42 @@ pub(super) fn observe_config_files(
 fn adopt_equivalent_file(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
+    edits: &mut UnsavedEdits,
     logger: &mut DaemonLogger,
+    now: Instant,
 ) -> bool {
-    let Some(next) = fs::read_to_string(path)
+    let Some(file) = fs::read_to_string(path)
         .ok()
         .and_then(|text| VoxidConfig::from_toml_str(&text).ok())
     else {
         return false;
     };
+    let Ok(merged) = edits.merge_into(&file, runtime.config(), now) else {
+        return false;
+    };
     if !matches!(
-        EngineReconciler::diff(runtime.config(), &next),
+        EngineReconciler::diff(runtime.config(), &merged.config),
         Ok(ReconcilePlan::NoOp)
-    ) || commit_config_on_runtime(runtime, next, None).is_err()
+    ) || commit_config_on_runtime(runtime, merged.config, None).is_err()
     {
         return false;
     }
+    edits.file_taken_in(file);
+    log_dropped_edits(logger, &merged.dropped_keys);
     logger.sync_from_config(runtime.config());
     true
+}
+
+pub(super) fn log_dropped_edits(logger: &mut DaemonLogger, dropped_keys: &[String]) {
+    if !dropped_keys.is_empty() {
+        logger.warn(
+            "hot_reload",
+            &format!(
+                "config.toml was changed by another program; unsaved edits that no longer fit were dropped: {}",
+                dropped_keys.join(", ")
+            ),
+        );
+    }
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
@@ -133,9 +242,19 @@ fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<Path
 mod tests {
     use std::collections::VecDeque;
 
+    use std::sync::atomic::AtomicBool;
+
+    use super::super::dispatch::{
+        DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request,
+    };
+    use super::super::preview::PreviewHost;
     use super::*;
-    use crate::config::{InputDevice, OutputDevice};
-    use crate::engine::RuntimeMode;
+    use crate::config::{InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap};
+    use crate::engine::{
+        EngineCommand, IpcRequest, IpcResponse, LiveCommitPayload, ObsInboundEvent, RuntimeMode,
+        TelemetryHistoryBuffer,
+    };
+    use crate::mixer::InputId;
 
     /// A daemon without its loop: the test decides what happens and when.
     struct Host {
@@ -143,6 +262,7 @@ mod tests {
         path: PathBuf,
         watch: ConfigWatch,
         runtime: AudioEngineRuntime,
+        edits: UnsavedEdits,
         logger: DaemonLogger,
         saves: u64,
         now: Instant,
@@ -150,23 +270,34 @@ mod tests {
 
     impl Host {
         fn new(label: &str) -> Self {
+            let mut cfg = VoxidConfig::default();
+            cfg.inputs.push(InputDevice::new("mic", "Mic"));
+            cfg.outputs.push(OutputDevice::new("main", "Main"));
+            Self::with_config(label, cfg)
+        }
+
+        /// Two inputs that both sound on `main`.
+        fn with_two_inputs(label: &str) -> Self {
+            Self::with_config(label, two_inputs())
+        }
+
+        fn with_config(label: &str, cfg: VoxidConfig) -> Self {
             let dir = std::env::temp_dir().join(format!("vx-watch-{label}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join("config.toml");
-            let mut cfg = VoxidConfig::default();
-            cfg.inputs.push(InputDevice::new("mic", "Mic"));
-            cfg.outputs.push(OutputDevice::new("main", "Main"));
             crate::fs::save_config(&path, &cfg).unwrap();
             let runtime =
                 AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
                     .unwrap();
             let logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
             let watch = ConfigWatch::new(FileStamps::read(&path, runtime.config()));
+            let edits = UnsavedEdits::new(runtime.config().clone());
             Self {
                 dir,
                 path,
                 watch,
+                edits,
                 runtime,
                 logger,
                 saves: 0,
@@ -201,6 +332,7 @@ mod tests {
                 &self.path,
                 &mut self.watch,
                 &mut self.runtime,
+                &mut self.edits,
                 &mut self.logger,
                 self.now,
             )
@@ -221,6 +353,8 @@ mod tests {
                     &self.path,
                     &mut self.runtime,
                     None,
+                    &mut self.edits,
+                    self.now,
                     &mut VecDeque::new(),
                     &mut self.logger,
                 );
@@ -230,6 +364,134 @@ mod tests {
         fn gain(&self) -> f32 {
             self.runtime.config().inputs[0].gain_db
         }
+
+        /// One IPC request as the loop of the daemon handles it.
+        fn request(&mut self, req: IpcRequest) -> IpcResponse {
+            self.observe();
+            let history = TelemetryHistoryBuffer::new(1, 1);
+            handle_ipc_request(
+                &self.path,
+                &mut self.runtime,
+                None,
+                req,
+                &AtomicBool::new(false),
+                &DaemonTelemetryContext {
+                    shm_name: None,
+                    history: &history,
+                },
+                &mut self.edits,
+                self.now,
+                &mut self.logger,
+                &mut VecDeque::new(),
+                &mut PreviewHost::new(),
+            )
+        }
+
+        /// A request that the daemon accepts.
+        fn accept(&mut self, req: IpcRequest) {
+            let answer = self.request(req);
+            assert!(
+                !matches!(
+                    answer,
+                    IpcResponse::Error { .. } | IpcResponse::RevisionMismatch(_)
+                ),
+                "{answer:?}"
+            );
+        }
+
+        /// The GUI moves the gain of `mic`: it reaches the daemon but not the file.
+        fn live_gain(&mut self, gain_db: f32) {
+            let id = InputId(self.index("mic") as u32);
+            self.accept(IpcRequest::LiveCommit(LiveCommitPayload {
+                expected_revision: self.runtime.config_revision(),
+                commands: vec![EngineCommand::SetInputGainDb { id, gain_db }],
+                input_driver_toggles: Vec::new(),
+                output_driver_toggles: Vec::new(),
+            }));
+        }
+
+        fn index(&self, id: &str) -> usize {
+            let inputs = &self.runtime.config().inputs;
+            inputs.iter().position(|input| input.id == id).unwrap()
+        }
+
+        fn input(&self, id: &str) -> &InputDevice {
+            &self.runtime.config().inputs[self.index(id)]
+        }
+
+        /// Changes the file as another program does: read, edit, save.
+        fn external_edit(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
+            let mut cfg = self.file();
+            edit(&mut cfg);
+            self.save(&cfg);
+        }
+
+        fn file(&self) -> VoxidConfig {
+            VoxidConfig::from_toml_str(&fs::read_to_string(&self.path).unwrap()).unwrap()
+        }
+
+        fn obs_event(&mut self, event: ObsInboundEvent) {
+            handle_daemon_obs_event(
+                &self.path,
+                &mut self.runtime,
+                None,
+                event,
+                &mut self.edits,
+                &mut self.logger,
+            );
+        }
+
+        /// The gain that the engine applies to `id` now, in dB, relative to a gain of 0 dB.
+        fn heard_db(&mut self, id: &str) -> f32 {
+            const FRAMES: usize = 128;
+            let index = self.index(id);
+            let mut inputs = vec![vec![[0.0_f32; 2]; FRAMES]; self.runtime.config().inputs.len()];
+            inputs[index] = vec![[0.25; 2]; FRAMES];
+            let inputs: Vec<&[[f32; 2]]> = inputs.iter().map(Vec::as_slice).collect();
+            let mut output = [[0.0_f32; 2]; FRAMES];
+            let mut monitor = [[0.0_f32; 2]; FRAMES];
+            // Long enough for the gain ramps to end.
+            for _ in 0..400 {
+                self.runtime
+                    .process_block(&inputs, &mut [&mut output], &mut monitor, FRAMES);
+            }
+            20.0 * (output[FRAMES - 1][0].abs() / 0.25).log10()
+        }
+
+        /// Runs loop turns past the reload deadline. `mic` has to keep `gain_db` in every one.
+        fn turns_keep_gain(&mut self, gain_db: f32) {
+            for ms in [0, 10, 39, 1, 50] {
+                self.turn_after(ms);
+                self.assert_gain(gain_db);
+            }
+        }
+
+        /// The configuration and the sound of `mic` agree on `gain_db`.
+        fn assert_gain(&mut self, gain_db: f32) {
+            assert_eq!(self.input("mic").gain_db, gain_db);
+            let heard = self.heard_db("mic");
+            assert!((heard - gain_db).abs() < 0.1, "heard {heard} dB");
+        }
+    }
+
+    fn two_inputs() -> VoxidConfig {
+        let mut cfg = VoxidConfig::default();
+        for id in ["mic", "line"] {
+            cfg.inputs.push(InputDevice::new(id, id));
+            cfg.sends.push(MixerSend {
+                input_id: id.to_string(),
+                output_id: "main".to_string(),
+                level_db: 0.0,
+                tap: SendTap::PostFader,
+                enabled: true,
+            });
+        }
+        cfg.outputs.push(OutputDevice::new("main", "Main"));
+        cfg.normalized()
+    }
+
+    fn input_mut<'a>(cfg: &'a mut VoxidConfig, id: &str) -> &'a mut InputDevice {
+        cfg.inputs.iter_mut().find(|input| input.id == id).unwrap()
     }
 
     impl Drop for Host {
@@ -312,5 +574,410 @@ mod tests {
         let mut watch = ConfigWatch::new(stamps);
         assert!(!watch.observe(stamps, host.now, || panic!("read an unchanged file")));
         assert_eq!(watch.reload_at(), None);
+    }
+
+    #[test]
+    fn adr0241_i6_live_gain_stays_when_another_item_changes_in_the_file() {
+        let mut host = Host::with_two_inputs("other-item");
+        host.assert_gain(0.0);
+        host.live_gain(-12.0);
+        host.assert_gain(-12.0);
+
+        host.external_edit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.input("line").gain_db, -3.0);
+        assert!((host.heard_db("line") + 3.0).abs() < 0.1);
+
+        // A second change still knows which value is not in the file.
+        host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
+        host.turns_keep_gain(-12.0);
+        assert!(host.input("line").mute);
+    }
+
+    #[test]
+    fn adr0241_i6_committed_config_stays_when_another_item_changes_in_the_file() {
+        let mut host = Host::with_two_inputs("commit");
+        let mut edited = host.runtime.config().clone();
+        input_mut(&mut edited, "mic").gain_db = -12.0;
+        edited.ui_layout.show_bottom_deck = !edited.ui_layout.show_bottom_deck;
+        host.accept(IpcRequest::CommitConfig {
+            config: Box::new(edited.clone()),
+        });
+
+        host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.runtime.config().ui_layout, edited.ui_layout);
+        assert!(host.input("line").mute);
+    }
+
+    #[test]
+    fn adr0241_i6_live_gain_stays_when_the_stream_is_rebuilt() {
+        let mut host = Host::with_two_inputs("rebuild");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| cfg.audio.sample_rate = 44_100);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.runtime.config().audio.sample_rate, 44_100);
+    }
+
+    #[test]
+    fn adr0241_i6_reload_requests_keep_the_live_gain() {
+        let mut host = Host::with_two_inputs("reload-request");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+        host.accept(IpcRequest::ReloadConfig);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.input("line").gain_db, -3.0);
+    }
+
+    #[test]
+    fn adr0241_i6_both_sides_changed_the_gain_and_the_client_wins() {
+        let mut host = Host::with_two_inputs("same-item");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        host.turns_keep_gain(-12.0);
+    }
+
+    #[test]
+    fn adr0241_i6_saved_gain_gives_way_to_a_later_external_gain() {
+        let mut host = Host::with_two_inputs("saved");
+        host.live_gain(-12.0);
+        let saved = host.runtime.config().clone();
+        host.save(&saved);
+        host.turns_keep_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        host.turn_after(0);
+        host.turn_after(50);
+        host.assert_gain(-3.0);
+    }
+
+    #[test]
+    fn adr0241_i6_unsaved_edits_last_exactly_60_seconds() {
+        for (waited_ms, expected) in [(60_000, -12.0), (60_001, 0.0)] {
+            let mut host = Host::with_two_inputs(&format!("age-{waited_ms}"));
+            host.live_gain(-12.0);
+            host.external_edit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+            host.now += Duration::from_millis(waited_ms);
+            host.accept(IpcRequest::ReloadConfig);
+            host.assert_gain(expected);
+            assert_eq!(host.input("line").gain_db, -3.0);
+        }
+    }
+
+    #[test]
+    fn adr0241_i6_invalid_file_leaves_the_live_gain_and_the_next_one_is_merged() {
+        let mut host = Host::with_two_inputs("invalid-file");
+        let valid = host.file();
+        host.live_gain(-12.0);
+        host.write("inputs = [");
+        host.turns_keep_gain(-12.0);
+        let mut next = valid;
+        input_mut(&mut next, "line").gain_db = -3.0;
+        host.save(&next);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.input("line").gain_db, -3.0);
+    }
+
+    #[test]
+    fn adr0241_i6_scene_values_return_to_the_file_and_the_live_gain_stays() {
+        let mut cfg = two_inputs();
+        cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+            scene_name: "Live".to_string(),
+            config_profile_id: Some("live".to_string()),
+            snapshot_id: None,
+            profile_id: None,
+        });
+        let mut host = Host::with_config("scene", cfg);
+        host.live_gain(-12.0);
+        let mut scene = host.runtime.config().clone();
+        input_mut(&mut scene, "line").gain_db = -20.0;
+        crate::fs::save_config_profile(
+            &host.path,
+            &crate::config::ConfigProfile::from_config("live", "Live", None, false, &scene),
+        )
+        .unwrap();
+
+        host.obs_event(ObsInboundEvent::ProgramSceneChanged {
+            scene_name: "Live".to_string(),
+        });
+        assert_eq!(host.input("line").gain_db, -20.0);
+        host.assert_gain(-12.0);
+
+        host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.input("line").gain_db, 0.0);
+        assert!(host.input("line").mute);
+    }
+
+    #[test]
+    fn adr0241_i6_external_profile_switch_replaces_the_live_gain() {
+        let mut host = Host::with_two_inputs("profile");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| {
+            cfg.active_config_profile = Some("live".to_string());
+            input_mut(cfg, "line").gain_db = -3.0;
+        });
+        host.turn_after(0);
+        host.turn_after(50);
+        host.assert_gain(0.0);
+        assert_eq!(host.input("line").gain_db, -3.0);
+    }
+
+    #[test]
+    fn adr0241_i6_cli_mute_of_another_input_keeps_the_live_gain() {
+        let mut host = Host::with_two_inputs("cli-mute");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
+        host.accept(IpcRequest::DevicesMute {
+            id: "line".to_string(),
+            kind: Some("input".to_string()),
+            muted: true,
+        });
+        host.assert_gain(-12.0);
+        host.turns_keep_gain(-12.0);
+        assert!(host.input("line").mute);
+        assert!(host.heard_db("line") < -100.0);
+    }
+
+    #[test]
+    fn adr0241_i6_cli_gain_of_the_same_input_leaves_config_and_engine_on_one_value() {
+        let mut host = Host::with_two_inputs("cli-same");
+        host.live_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        host.accept(IpcRequest::DevicesGain {
+            id: "mic".to_string(),
+            db: -3.0,
+        });
+        host.assert_gain(-12.0);
+        host.turns_keep_gain(-12.0);
+    }
+
+    #[test]
+    fn adr0241_i6_requested_value_that_is_not_in_the_file_is_an_unsaved_edit() {
+        let mut host = Host::with_two_inputs("cli-unsaved");
+        host.accept(IpcRequest::DevicesGain {
+            id: "mic".to_string(),
+            db: -12.0,
+        });
+        host.assert_gain(-12.0);
+        host.external_edit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+        host.turns_keep_gain(-12.0);
+    }
+
+    #[test]
+    fn adr0241_i6_requested_value_applies_without_a_valid_file() {
+        let mut host = Host::with_two_inputs("cli-no-file");
+        fs::remove_file(&host.path).unwrap();
+        host.accept(IpcRequest::DevicesGain {
+            id: "mic".to_string(),
+            db: -12.0,
+        });
+        host.turns_keep_gain(-12.0);
+    }
+
+    #[test]
+    fn adr0241_i6_every_requested_value_reaches_the_config() {
+        type Holds = fn(&VoxidConfig) -> bool;
+        fn mic_of(cfg: &VoxidConfig) -> &InputDevice {
+            cfg.inputs.iter().find(|input| input.id == "mic").unwrap()
+        }
+        let (mic, main) = (|| "mic".to_string(), || "main".to_string());
+        let cases: Vec<(IpcRequest, Holds)> = vec![
+            (
+                IpcRequest::DevicesGain {
+                    id: main(),
+                    db: -4.0,
+                },
+                |c| c.outputs[0].gain_db == -4.0,
+            ),
+            (
+                IpcRequest::DevicesPan {
+                    id: mic(),
+                    pan: 0.5,
+                },
+                |c| mic_of(c).pan == 0.5,
+            ),
+            (
+                IpcRequest::DevicesMute {
+                    id: main(),
+                    kind: None,
+                    muted: true,
+                },
+                |c| c.outputs[0].mute,
+            ),
+            (
+                IpcRequest::DevicesSolo {
+                    id: mic(),
+                    solo: crate::config::InputSoloMode::Afl,
+                },
+                |c| mic_of(c).solo == crate::config::InputSoloMode::Afl,
+            ),
+            (
+                IpcRequest::DevicesPhase {
+                    id: mic(),
+                    phase_invert: true,
+                },
+                |c| mic_of(c).phase_invert,
+            ),
+            (
+                IpcRequest::DevicesDelay {
+                    id: mic(),
+                    ms: 12.0,
+                },
+                |c| mic_of(c).delay_ms == 12.0,
+            ),
+            (
+                IpcRequest::DevicesBypass {
+                    id: mic(),
+                    bypass: true,
+                },
+                |c| mic_of(c).bypass,
+            ),
+            (
+                IpcRequest::GroupGain {
+                    id: "voice".to_string(),
+                    db: -4.0,
+                },
+                |c| c.groups[0].gain_db == -4.0,
+            ),
+            (
+                IpcRequest::GroupEnabled {
+                    id: "voice".to_string(),
+                    enabled: false,
+                },
+                |c| !c.groups[0].enabled,
+            ),
+            (
+                IpcRequest::GroupSolo {
+                    id: "voice".to_string(),
+                    solo: true,
+                },
+                |c| c.groups[0].solo,
+            ),
+            (
+                IpcRequest::BusGain {
+                    id: main(),
+                    db: -4.0,
+                },
+                |c| c.outputs[0].gain_db == -4.0,
+            ),
+            (
+                IpcRequest::BusMute {
+                    id: main(),
+                    muted: true,
+                },
+                |c| c.outputs[0].mute,
+            ),
+            (
+                IpcRequest::BusMonitor {
+                    id: main(),
+                    enabled: true,
+                },
+                |c| c.outputs[0].monitor,
+            ),
+            (
+                IpcRequest::MonitorSet {
+                    device: Some("Headphones".to_string()),
+                },
+                |c| c.monitor_device.as_deref() == Some("Headphones"),
+            ),
+        ];
+        for (index, (req, holds)) in cases.into_iter().enumerate() {
+            let mut cfg = two_inputs();
+            cfg.groups.push(crate::config::ChannelGroup::new(
+                "voice",
+                "Voice",
+                crate::config::GroupKind::Dca,
+            ));
+            let mut host = Host::with_config(&format!("value-{index}"), cfg);
+            assert!(!holds(host.runtime.config()), "{req:?}");
+            host.accept(req.clone());
+            assert!(holds(host.runtime.config()), "{req:?}");
+            host.turn_after(0);
+            host.turn_after(50);
+            assert!(holds(host.runtime.config()), "{req:?}");
+        }
+    }
+
+    #[test]
+    fn adr0241_i6_request_for_an_unknown_device_changes_nothing() {
+        let mut host = Host::with_two_inputs("unknown");
+        let before = host.runtime.config().clone();
+        for (req, expected) in [
+            (
+                IpcRequest::DevicesPan {
+                    id: "none".to_string(),
+                    pan: 0.5,
+                },
+                "input_not_found",
+            ),
+            (
+                IpcRequest::BusGain {
+                    id: "none".to_string(),
+                    db: -1.0,
+                },
+                "bus_not_found",
+            ),
+            (
+                IpcRequest::DevicesGain {
+                    id: "mic".to_string(),
+                    db: f32::NAN,
+                },
+                "invalid_gain",
+            ),
+        ] {
+            assert!(
+                matches!(host.request(req), IpcResponse::Error { code, .. } if code == expected)
+            );
+        }
+        assert_eq!(host.runtime.config(), &before);
+    }
+
+    #[test]
+    fn adr0241_i6_dropped_keys_are_logged() {
+        let mut cfg = two_inputs();
+        cfg.outputs.push(OutputDevice::new("aux", "Aux"));
+        let mut host = Host::with_config("dropped", cfg);
+        let mut edited = host.runtime.config().clone();
+        input_mut(&mut edited, "mic").gain_db = -12.0;
+        let to_aux = MixerSend {
+            output_id: "aux".to_string(),
+            ..edited.sends[0].clone()
+        };
+        edited.sends.push(to_aux);
+        host.accept(IpcRequest::CommitConfig {
+            config: Box::new(edited),
+        });
+        host.external_edit(|cfg| cfg.outputs.retain(|output| output.id != "aux"));
+        host.turn_after(0);
+        host.turn_after(50);
+        host.assert_gain(-12.0);
+        assert_eq!(host.runtime.config().sends, host.file().sends);
+        let logs: String = fs::read_dir(host.dir.join("logs"))
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(logs.contains("unsaved edits that no longer fit were dropped: sends"));
+    }
+
+    #[test]
+    fn adr0241_i6_disconnect_fallback_returns_to_the_file_and_the_live_gain_stays() {
+        let mut cfg = two_inputs();
+        cfg.obs_websocket.on_disconnect = crate::config::ObsDisconnectPolicy::FallbackSnapshot;
+        cfg.obs_websocket.fallback_snapshot = Some("safe".to_string());
+        let mut host = Host::with_config("fallback", cfg);
+        host.live_gain(-12.0);
+        let mut safe = host.runtime.config().clone();
+        input_mut(&mut safe, "line").gain_db = -20.0;
+        let safe = crate::edit::capture_snapshot(&safe, "safe", "Safe").unwrap();
+        crate::fs::save_snapshot(&host.path, &safe).unwrap();
+
+        host.obs_event(ObsInboundEvent::Disconnected {
+            reason: "closed".to_string(),
+        });
+        assert_eq!(host.input("line").gain_db, -20.0);
+
+        host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
+        host.turns_keep_gain(-12.0);
+        assert_eq!(host.input("line").gain_db, 0.0);
     }
 }

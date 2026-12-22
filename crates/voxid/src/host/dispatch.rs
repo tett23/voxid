@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::config::InputSoloMode;
+use crate::config::{ChannelGroup, InputDevice, OutputDevice, VoxidConfig};
 use crate::engine::{AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse};
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
-use crate::mixer::SoloMode;
 
+use super::config_watch::UnsavedEdits;
 use super::io_health::{
     build_io_diagnostics_snapshot, drain_io_driver_warnings,
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
@@ -33,12 +33,29 @@ pub(super) fn handle_ipc_request(
     req: IpcRequest,
     stop_flag: &AtomicBool,
     telemetry: &DaemonTelemetryContext<'_>,
+    edits: &mut UnsavedEdits,
+    now: Instant,
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
     preview: &mut PreviewHost,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
+    }
+    if let Some(refusal) = refuse_invalid_value(&req) {
+        return refusal;
+    }
+    if let Some(value) = requested_value(&req) {
+        return apply_requested_value(
+            config_path,
+            runtime,
+            io_driver,
+            value,
+            edits,
+            now,
+            logger,
+            recent_io_warnings,
+        );
     }
     match req {
         IpcRequest::Hello { protocol_version } => crate::engine::negotiate_hello_response(
@@ -64,218 +81,6 @@ pub(super) fn handle_ipc_request(
             io_driver.as_ref().map(|d| (d.stats(), d.is_running())),
         )),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
-        IpcRequest::DevicesGain { id, db } => {
-            if !db.is_finite() {
-                return IpcResponse::Error {
-                    code: "invalid_gain".to_string(),
-                    message: format!("gain must be finite, got {db}"),
-                };
-            }
-            if let Some(input_id) = runtime.input_id(&id) {
-                if let Err(err) = runtime.send_command(EngineCommand::SetInputGainDb {
-                    id: input_id,
-                    gain_db: db,
-                }) {
-                    return engine_err_response(err);
-                }
-            } else if let Some(bus_id) = runtime.bus_id(&id)
-                && let Err(err) = runtime.send_command(EngineCommand::SetBusGainDb {
-                    id: bus_id,
-                    gain_db: db,
-                })
-            {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesPan { id, pan } => {
-            if !pan.is_finite() || !(-1.0..=1.0).contains(&pan) {
-                return IpcResponse::Error {
-                    code: "invalid_pan".to_string(),
-                    message: format!("pan must be finite and within -1.0..=1.0, got {pan}"),
-                };
-            }
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "input_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetInputPan {
-                id: input_id,
-                pan: pan * 100.0,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesMute { id, kind, muted } => {
-            let cmd = match kind.as_deref() {
-                Some("input") => {
-                    runtime
-                        .input_id(&id)
-                        .map(|input_id| EngineCommand::SetInputMute {
-                            id: input_id,
-                            muted,
-                        })
-                }
-                Some("output") => runtime
-                    .bus_id(&id)
-                    .map(|bus_id| EngineCommand::SetBusMute { id: bus_id, muted }),
-                _ => runtime
-                    .input_id(&id)
-                    .map(|input_id| EngineCommand::SetInputMute {
-                        id: input_id,
-                        muted,
-                    })
-                    .or_else(|| {
-                        runtime
-                            .bus_id(&id)
-                            .map(|bus_id| EngineCommand::SetBusMute { id: bus_id, muted })
-                    }),
-            };
-            let Some(cmd) = cmd else {
-                return IpcResponse::Error {
-                    code: "device_not_found".to_string(),
-                    message: format!("no device with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(cmd) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesSolo { id, solo } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "input_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            let mode = match solo {
-                InputSoloMode::Off => SoloMode::Off,
-                InputSoloMode::Pfl => SoloMode::Pfl,
-                InputSoloMode::Afl => SoloMode::Afl,
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetInputSolo {
-                id: input_id,
-                solo: mode,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesPhase { id, phase_invert } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "input_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetInputPhaseInvert {
-                id: input_id,
-                phase_invert,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesDelay { id, ms } => {
-            if !ms.is_finite() || !(0.0..=500.0).contains(&ms) {
-                return IpcResponse::Error {
-                    code: "invalid_delay_ms".to_string(),
-                    message: format!("delay_ms must be finite and within 0.0..=500.0, got {ms}"),
-                };
-            }
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "input_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetInputDelayMs {
-                id: input_id,
-                delay_ms: ms,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::DevicesBypass { id, bypass } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "input_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetInputBypass {
-                id: input_id,
-                bypass,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::GroupGain { id, db } => {
-            if !db.is_finite() {
-                return IpcResponse::Error {
-                    code: "invalid_gain".to_string(),
-                    message: format!("gain must be finite, got {db}"),
-                };
-            }
-            let Some(group_id) = runtime.group_id(&id) else {
-                return IpcResponse::Error {
-                    code: "group_not_found".to_string(),
-                    message: format!("no group with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetGroupGainDb {
-                id: group_id,
-                gain_db: db,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::GroupEnabled { id, enabled } => {
-            let Some(group_id) = runtime.group_id(&id) else {
-                return IpcResponse::Error {
-                    code: "group_not_found".to_string(),
-                    message: format!("no group with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetGroupEnabled {
-                id: group_id,
-                enabled,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::GroupSolo { id, solo } => {
-            let Some(group_id) = runtime.group_id(&id) else {
-                return IpcResponse::Error {
-                    code: "group_not_found".to_string(),
-                    message: format!("no group with id `{id}`"),
-                };
-            };
-            if let Err(err) =
-                runtime.send_command(EngineCommand::SetGroupSolo { id: group_id, solo })
-            {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
         IpcRequest::SendSet {
             input_id,
             output_id,
@@ -298,6 +103,8 @@ pub(super) fn handle_ipc_request(
                 config_path,
                 runtime,
                 io_driver.as_deref_mut(),
+                edits,
+                now,
                 recent_io_warnings,
                 logger,
             ) {
@@ -308,42 +115,6 @@ pub(super) fn handle_ipc_request(
                 },
             }
         }
-        IpcRequest::BusGain { id, db } => {
-            if !db.is_finite() {
-                return IpcResponse::Error {
-                    code: "invalid_gain".to_string(),
-                    message: format!("gain must be finite, got {db}"),
-                };
-            }
-            let Some(bus_id) = runtime.bus_id(&id) else {
-                return IpcResponse::Error {
-                    code: "bus_not_found".to_string(),
-                    message: format!("no output bus with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetBusGainDb {
-                id: bus_id,
-                gain_db: db,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::BusMute { id, muted } => {
-            let Some(bus_id) = runtime.bus_id(&id) else {
-                return IpcResponse::Error {
-                    code: "bus_not_found".to_string(),
-                    message: format!("no output bus with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetBusMute { id: bus_id, muted })
-            {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
         | IpcRequest::ReloadConfig => {
@@ -351,6 +122,8 @@ pub(super) fn handle_ipc_request(
                 config_path,
                 runtime,
                 io_driver.as_deref_mut(),
+                edits,
+                now,
                 recent_io_warnings,
                 logger,
             ) {
@@ -368,6 +141,7 @@ pub(super) fn handle_ipc_request(
                 io_driver.as_deref_mut(),
             ) {
                 Ok(_plan) => {
+                    edits.note_client_edit(now);
                     logger.sync_from_config(runtime.config());
                     maybe_clear_recent_io_warnings_after_commit(
                         runtime,
@@ -387,6 +161,7 @@ pub(super) fn handle_ipc_request(
                 io_driver.as_deref_mut(),
             ) {
                 Ok(Ok(ack)) => {
+                    edits.note_client_edit(now);
                     logger.sync_from_config(runtime.config());
                     for warning in runtime.take_backend_warnings() {
                         logger.warn("backend", &warning);
@@ -397,29 +172,6 @@ pub(super) fn handle_ipc_request(
                 Ok(Err(mismatch)) => IpcResponse::RevisionMismatch(mismatch),
                 Err(err) => engine_err_response(err),
             }
-        }
-        IpcRequest::MonitorSet { device } => {
-            if let Err(err) = runtime.send_command(EngineCommand::SetMonitorDevice(device)) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
-        }
-        IpcRequest::BusMonitor { id, enabled } => {
-            let Some(bus_id) = runtime.bus_id(&id) else {
-                return IpcResponse::Error {
-                    code: "bus_not_found".to_string(),
-                    message: format!("no output bus with id `{id}`"),
-                };
-            };
-            if let Err(err) = runtime.send_command(EngineCommand::SetBusMonitor {
-                id: bus_id,
-                monitor: enabled,
-            }) {
-                return engine_err_response(err);
-            }
-            let _ = reload_from_disk(config_path, runtime, io_driver, recent_io_warnings, logger);
-            IpcResponse::Ok
         }
         IpcRequest::Shutdown => {
             stop_flag.store(true, Ordering::SeqCst);
@@ -502,7 +254,21 @@ pub(super) fn handle_ipc_request(
             monitor_audible(runtime, io_driver.as_deref()),
             Instant::now(),
         ),
-        IpcRequest::BgmPlay { .. }
+        IpcRequest::DevicesGain { .. }
+        | IpcRequest::DevicesPan { .. }
+        | IpcRequest::DevicesMute { .. }
+        | IpcRequest::DevicesSolo { .. }
+        | IpcRequest::DevicesPhase { .. }
+        | IpcRequest::DevicesDelay { .. }
+        | IpcRequest::DevicesBypass { .. }
+        | IpcRequest::GroupGain { .. }
+        | IpcRequest::GroupEnabled { .. }
+        | IpcRequest::GroupSolo { .. }
+        | IpcRequest::BusGain { .. }
+        | IpcRequest::BusMute { .. }
+        | IpcRequest::BusMonitor { .. }
+        | IpcRequest::MonitorSet { .. }
+        | IpcRequest::BgmPlay { .. }
         | IpcRequest::BgmStop { .. }
         | IpcRequest::BgmSwitch { .. }
         | IpcRequest::BgmSetFade { .. }
@@ -511,6 +277,178 @@ pub(super) fn handle_ipc_request(
         | IpcRequest::SeClearQueue { .. }
         | IpcRequest::SeQueueStatus { .. }
         | IpcRequest::PlaybackStatus => unreachable!("handled above"),
+    }
+}
+
+/// The one configuration value that a mixer request sets.
+#[cfg(not(target_arch = "wasm32"))]
+struct RequestedValue<'a> {
+    /// Writes the value, or returns `false` when the configuration has no such device.
+    set: Box<dyn Fn(&mut VoxidConfig) -> bool + 'a>,
+    /// The answer when the device does not exist.
+    not_found: IpcResponse,
+}
+
+/// Returns the refusal of a value out of range.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_invalid_value(req: &IpcRequest) -> Option<IpcResponse> {
+    match req {
+        IpcRequest::DevicesGain { db, .. }
+        | IpcRequest::GroupGain { db, .. }
+        | IpcRequest::BusGain { db, .. }
+            if !db.is_finite() =>
+        {
+            Some(error_response(
+                "invalid_gain",
+                format!("gain must be finite, got {db}"),
+            ))
+        }
+        IpcRequest::DevicesPan { pan, .. } if !(-1.0..=1.0).contains(pan) => Some(error_response(
+            "invalid_pan",
+            format!("pan must be finite and within -1.0..=1.0, got {pan}"),
+        )),
+        IpcRequest::DevicesDelay { ms, .. } if !(0.0..=500.0).contains(ms) => Some(error_response(
+            "invalid_delay_ms",
+            format!("delay_ms must be finite and within 0.0..=500.0, got {ms}"),
+        )),
+        _ => None,
+    }
+}
+
+/// Returns the value that `req` sets, or `None` for other requests.
+#[cfg(not(target_arch = "wasm32"))]
+fn requested_value(req: &IpcRequest) -> Option<RequestedValue<'_>> {
+    Some(match req {
+        IpcRequest::DevicesGain { id, db } => RequestedValue {
+            set: Box::new(move |cfg| {
+                set_input(cfg, id, |input| input.gain_db = *db)
+                    || set_output(cfg, id, |output| output.gain_db = *db)
+            }),
+            not_found: IpcResponse::Ok,
+        },
+        IpcRequest::DevicesPan { id, pan } => input_value(id, |input| input.pan = *pan),
+        IpcRequest::DevicesMute { id, kind, muted } => {
+            let kind = kind.as_deref();
+            RequestedValue {
+                set: Box::new(move |cfg| {
+                    (kind != Some("output") && set_input(cfg, id, |input| input.mute = *muted))
+                        || (kind != Some("input")
+                            && set_output(cfg, id, |output| output.mute = *muted))
+                }),
+                not_found: error_response("device_not_found", format!("no device with id `{id}`")),
+            }
+        }
+        IpcRequest::DevicesSolo { id, solo } => input_value(id, |input| input.solo = *solo),
+        IpcRequest::DevicesPhase { id, phase_invert } => {
+            input_value(id, |input| input.phase_invert = *phase_invert)
+        }
+        IpcRequest::DevicesDelay { id, ms } => input_value(id, |input| input.delay_ms = *ms),
+        IpcRequest::DevicesBypass { id, bypass } => input_value(id, |input| input.bypass = *bypass),
+        IpcRequest::GroupGain { id, db } => group_value(id, |group| group.gain_db = *db),
+        IpcRequest::GroupEnabled { id, enabled } => {
+            group_value(id, |group| group.enabled = *enabled)
+        }
+        IpcRequest::GroupSolo { id, solo } => group_value(id, |group| group.solo = *solo),
+        IpcRequest::BusGain { id, db } => output_value(id, |output| output.gain_db = *db),
+        IpcRequest::BusMute { id, muted } => output_value(id, |output| output.mute = *muted),
+        IpcRequest::BusMonitor { id, enabled } => {
+            output_value(id, |output| output.monitor = *enabled)
+        }
+        IpcRequest::MonitorSet { device } => RequestedValue {
+            set: Box::new(|cfg| {
+                cfg.monitor_device.clone_from(device);
+                true
+            }),
+            not_found: IpcResponse::Ok,
+        },
+        _ => return None,
+    })
+}
+
+/// Takes in the file, to which the CLI has usually saved the value before it asks. A value that
+/// the file does not have becomes an unsaved edit, so that the configuration and the engine stay
+/// on one value (root ADR 0241 section 4).
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn apply_requested_value(
+    config_path: &Path,
+    runtime: &mut AudioEngineRuntime,
+    mut io_driver: Option<&mut PlatformAudioIoDriver>,
+    value: RequestedValue<'_>,
+    edits: &mut UnsavedEdits,
+    now: Instant,
+    logger: &mut DaemonLogger,
+    recent_io_warnings: &mut VecDeque<String>,
+) -> IpcResponse {
+    let file_is_current = reload_from_disk(
+        config_path,
+        runtime,
+        io_driver.as_deref_mut(),
+        edits,
+        now,
+        recent_io_warnings,
+        logger,
+    )
+    .is_ok();
+    let mut next = runtime.config().clone();
+    if !(value.set)(&mut next) {
+        return value.not_found;
+    }
+    let mut file = edits.file().clone();
+    if file_is_current && (value.set)(&mut file) && file == *edits.file() {
+        return IpcResponse::Ok;
+    }
+    if let Err(err) = crate::engine::commit_config_on_runtime(runtime, next, io_driver) {
+        return engine_err_response(err);
+    }
+    edits.note_client_edit(now);
+    IpcResponse::Ok
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_input(cfg: &mut VoxidConfig, id: &str, set: impl Fn(&mut InputDevice)) -> bool {
+    let input = cfg.inputs.iter_mut().find(|input| input.id == id);
+    input.map(set).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_output(cfg: &mut VoxidConfig, id: &str, set: impl Fn(&mut OutputDevice)) -> bool {
+    let output = cfg.outputs.iter_mut().find(|output| output.id == id);
+    output.map(set).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn input_value<'a>(id: &'a str, set: impl Fn(&mut InputDevice) + 'a) -> RequestedValue<'a> {
+    RequestedValue {
+        set: Box::new(move |cfg| set_input(cfg, id, &set)),
+        not_found: error_response("input_not_found", format!("no input device with id `{id}`")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn output_value<'a>(id: &'a str, set: impl Fn(&mut OutputDevice) + 'a) -> RequestedValue<'a> {
+    RequestedValue {
+        set: Box::new(move |cfg| set_output(cfg, id, &set)),
+        not_found: error_response("bus_not_found", format!("no output bus with id `{id}`")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn group_value<'a>(id: &'a str, set: impl Fn(&mut ChannelGroup) + 'a) -> RequestedValue<'a> {
+    RequestedValue {
+        set: Box::new(move |cfg| {
+            let group = cfg.groups.iter_mut().find(|group| group.id == id);
+            group.map(&set).is_some()
+        }),
+        not_found: error_response("group_not_found", format!("no group with id `{id}`")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn error_response(code: &str, message: String) -> IpcResponse {
+    IpcResponse::Error {
+        code: code.to_string(),
+        message,
     }
 }
 
@@ -528,6 +466,7 @@ pub(super) fn handle_daemon_obs_event(
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
     event: crate::engine::ObsInboundEvent,
+    edits: &mut UnsavedEdits,
     logger: &mut DaemonLogger,
 ) {
     match event {
@@ -555,12 +494,9 @@ pub(super) fn handle_daemon_obs_event(
                 match crate::engine::apply_obs_disconnect_policy(runtime.config(), Some(&fb_snap)) {
                     Ok(Some(desired)) => {
                         let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                        if let Err(err) = crate::engine::commit_config_on_runtime_with_crossfade(
-                            runtime,
-                            desired,
-                            io_driver,
-                            Some(crossfade_ms),
-                        ) {
+                        if let Err(err) =
+                            commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
+                        {
                             logger.warn(
                                 "obs_ws",
                                 &format!("OBS disconnect fallback ({reason}) failed: {err}"),
@@ -636,12 +572,8 @@ pub(super) fn handle_daemon_obs_event(
             ) {
                 Ok(Some(desired)) => {
                     let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                    if let Err(err) = crate::engine::commit_config_on_runtime_with_crossfade(
-                        runtime,
-                        desired,
-                        io_driver,
-                        Some(crossfade_ms),
-                    ) {
+                    if let Err(err) = commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
+                    {
                         logger.warn(
                             "obs_ws",
                             &format!("failed to apply OBS scene `{scene_name}`: {err}"),
@@ -658,4 +590,23 @@ pub(super) fn handle_daemon_obs_event(
             }
         }
     }
+}
+
+/// Commits what an OBS event selected. It does not count as an unsaved edit (root ADR 0241).
+#[cfg(not(target_arch = "wasm32"))]
+fn commit_scene(
+    runtime: &mut AudioEngineRuntime,
+    desired: VoxidConfig,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    crossfade_ms: f32,
+    edits: &mut UnsavedEdits,
+) -> Result<(), EngineError> {
+    let before = runtime.config().clone();
+    crate::engine::commit_config_on_runtime_with_crossfade(
+        runtime,
+        desired,
+        io_driver,
+        Some(crossfade_ms),
+    )?;
+    edits.exclude_scene_change(&before, runtime.config())
 }

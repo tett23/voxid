@@ -502,6 +502,57 @@ fn adr0241_i5_reload_waits_while_the_daemon_restarts() {
     assert_eq!(input(gui.bridge.config(), "mic-1").gain_db, -3.0);
 }
 
+#[test]
+fn adr0241_i6_daemon_keeps_the_unsaved_gain_before_the_gui_sends_it_again() {
+    let mut gui = Gui::start("i6-daemon");
+    gui.set_gain("mic-1", -6.0);
+    gui.external_edit(|c| input_mut(c, "mic-2").gain_db = -3.0);
+
+    // The GUI has not taken in the file yet: every value comes from the daemon alone.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let daemon = gui.daemon();
+        assert_eq!(input(&daemon, "mic-1").gain_db, -6.0);
+        if input(&daemon, "mic-2").gain_db == -3.0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    gui.take_in();
+    gui.assert_daemon_agrees();
+}
+
+#[test]
+fn adr0241_i6_structural_save_replaces_the_value_that_the_daemon_had_unsaved() {
+    let mut gui = Gui::start("i6-structural");
+    gui.set_gain("mic-1", -6.0);
+    let mut next = gui.bridge.config().clone();
+    input_mut(&mut next, "mic-1").gain_db = -9.0;
+    next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+    gui.bridge.apply_structural_config_for_test(next).unwrap();
+
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(input(&gui.daemon(), "mic-1").gain_db, -9.0);
+    gui.assert_daemon_agrees();
+}
+
+#[test]
+fn adr0241_i6_applying_the_active_profile_again_replaces_the_unsaved_gain() {
+    let mut gui = Gui::start("i6-profile");
+    gui.bridge
+        .save_config_profile_as("live", "Live", None, false, true, false)
+        .unwrap();
+    gui.set_gain("mic-1", -6.0);
+    gui.bridge.switch_config_profile("live", None).unwrap();
+
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(input(gui.bridge.config(), "mic-1").gain_db, 0.0);
+    assert_eq!(input(&gui.daemon(), "mic-1").gain_db, 0.0);
+    gui.assert_daemon_agrees();
+}
+
 #[gpui::test]
 fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
