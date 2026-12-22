@@ -34,6 +34,10 @@ cargo run -p voxid-cli -- run
 cargo run -p voxid-cli -- daemon logs --lines 50
 ```
 
+The resident daemon can run as a user-level OS service (LaunchAgent, `systemd --user`, or a Windows task), installed with `voxid daemon install`.
+Run `voxid daemon install` again after updating Voxid by any means other than the macOS `.pkg`, which does it for you, so that the service definition matches the new version.
+`Stop Engine & Quit` in the tray menu and `voxid daemon stop` stop the service until the next login (`root ADR 0242`).
+
 Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HOME/voxid/` (or `~/.local/state/voxid/`) on Linux, and `%LOCALAPPDATA%\voxid\logs\` on Windows.
 You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
 In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, or `STOPPED`) meets the 24 px minimum target height and adds a warning icon with a `Fix >` cue when attention is needed. Clicking it opens a plain-language diagnosis and recovery modal with per-device actions (`Turn Off`, `Choose Another Device`, `Choose Audio File`, `Use Safer Buffer (512)` when below 512 frames, and OS-aware permission actions), plus a collapsible `Details / Advanced` section containing redacted technical diagnostics, driver settings, logs, and summary copy.
