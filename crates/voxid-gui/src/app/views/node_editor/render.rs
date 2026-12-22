@@ -293,8 +293,8 @@ impl crate::app::VoxidApp {
             .or_else(|| self.bridge.as_ref().and_then(|b| b.config().graph.clone()))
             .unwrap_or_default();
 
-        let zoom = self.graph_zoom;
-        let pan = self.graph_pan;
+        let view = self.graph_view();
+        let zoom = view.zoom();
         let selected = self.state.graph_selection.clone();
         let pending_from = self.pending_wire_from.clone();
 
@@ -505,7 +505,7 @@ impl crate::app::VoxidApp {
             .child(toolbar_row);
 
         // Reuse cached node screen rects, obstacles, exclusions, and routed edges (ADR 0181).
-        let render_cache = self.get_or_build_graph_render_cache(&graph, pan, zoom);
+        let render_cache = self.get_or_build_graph_render_cache(&graph, view);
         let edges_shared: Rc<Vec<GraphEdgeConfig>> = Rc::new(graph.edges.clone());
         let edges_for_canvas = Rc::clone(&edges_shared);
         let render_cache_for_canvas = Rc::clone(&render_cache);
@@ -526,7 +526,7 @@ impl crate::app::VoxidApp {
                 let bw: f32 = bounds.size.width.into();
                 let bh: f32 = bounds.size.height.into();
                 canvas_bounds_cell.set((bw, bh));
-                let step = compute_canvas_grid_step(bw, bh, zoom);
+                let step = compute_canvas_grid_step(bw, bh, view.scale());
                 let mut gx = ox;
                 let mut gx_count = 0_usize;
                 while gx < ox + bw && gx_count < CANVAS_GRID_MAX_LINES_PER_AXIS {
@@ -564,7 +564,7 @@ impl crate::app::VoxidApp {
 
                 // Draw alignment snap guide lines when dragging a node
                 if let Some(gx_world) = snap_guides.0 {
-                    let gx_screen = ox + (gx_world + pan.0) * zoom;
+                    let gx_screen = ox + view.point_to_canvas((gx_world, 0.0)).0;
                     window.paint_quad(quad(
                         gpui::Bounds {
                             origin: point(px(gx_screen), bounds.origin.y),
@@ -578,7 +578,7 @@ impl crate::app::VoxidApp {
                     ));
                 }
                 if let Some(gy_world) = snap_guides.1 {
-                    let gy_screen = oy + (gy_world + pan.1) * zoom;
+                    let gy_screen = oy + view.point_to_canvas((0.0, gy_world)).1;
                     window.paint_quad(quad(
                         gpui::Bounds {
                             origin: point(bounds.origin.x, px(gy_screen)),
@@ -801,13 +801,11 @@ impl crate::app::VoxidApp {
             let (ox, oy) = this.graph_canvas_origin.get();
             let cursor_x: f32 = ev.position.x.into();
             let cursor_y: f32 = ev.position.y.into();
-            let world_x = (cursor_x - ox) / old_zoom - this.graph_pan.0;
-            let world_y = (cursor_y - oy) / old_zoom - this.graph_pan.1;
-            this.graph_zoom = new_zoom;
-            this.graph_pan = (
-                (cursor_x - ox) / new_zoom - world_x,
-                (cursor_y - oy) / new_zoom - world_y,
-            );
+            let next = this
+                .graph_view()
+                .zoomed_at((cursor_x - ox, cursor_y - oy), new_zoom);
+            this.graph_zoom = next.zoom();
+            this.graph_pan = next.pan();
             this.persist_ui_layout();
             cx.notify();
         }))
@@ -824,8 +822,11 @@ impl crate::app::VoxidApp {
                 this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
                 cx.notify();
             } else if let Some((last_x, last_y)) = this.panning_canvas {
-                this.graph_pan.0 += (cur_x - last_x) / this.graph_zoom;
-                this.graph_pan.1 += (cur_y - last_y) / this.graph_zoom;
+                let (dx, dy) = this
+                    .graph_view()
+                    .delta_to_world((cur_x - last_x, cur_y - last_y));
+                this.graph_pan.0 += dx;
+                this.graph_pan.1 += dy;
                 this.panning_canvas = Some((cur_x, cur_y));
                 cx.notify();
             }
@@ -852,16 +853,12 @@ impl crate::app::VoxidApp {
         .child(bg_and_edges_canvas);
 
         // Render group frames behind node cards
-        let group_chrome = group_chrome_metrics(zoom, self.ui_text_scale);
+        let group_chrome = group_chrome_metrics(zoom, view.text_scale());
         let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
         let drop_target_eval = match &self.dragging_endpoint {
             Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
-                let pointer_world = screen_to_world_point(
-                    (*cur_x, *cur_y),
-                    self.graph_canvas_origin.get(),
-                    pan,
-                    zoom,
-                );
+                let pointer_world =
+                    view.window_to_world((*cur_x, *cur_y), self.graph_canvas_origin.get());
                 evaluate_drop_target_group_at_with_groups(
                     &graph,
                     self.drag_start_config_snapshot
@@ -869,7 +866,7 @@ impl crate::app::VoxidApp {
                         .and_then(|c| c.graph.as_ref()),
                     nid,
                     Some(pointer_world),
-                    zoom,
+                    view.scale(),
                     &self.desired_config.groups,
                 )
             }
@@ -890,7 +887,7 @@ impl crate::app::VoxidApp {
             ) else {
                 continue;
             };
-            let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, pan, zoom, self.ui_text_scale);
+            let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, view);
             let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
             let frame_border = endpoint_frame_border(
                 group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
@@ -1050,8 +1047,7 @@ impl crate::app::VoxidApp {
 
         // Render interactive node cards on top of the canvas
         for node in &graph.nodes {
-            let nx = (node.position.x + pan.0) * zoom;
-            let ny = (node.position.y + pan.1) * zoom;
+            let (nx, ny) = view.point_to_canvas((node.position.x, node.position.y));
             let is_selected = matches!(
                 &selected,
                 Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
@@ -1132,7 +1128,7 @@ impl crate::app::VoxidApp {
                 .absolute()
                 .left(px(nx))
                 .top(px(ny))
-                .w(px(NODE_WIDTH * zoom))
+                .w(px(NODE_WIDTH * view.scale()))
                 .overflow_hidden()
                 .rounded_md()
                 .border(px(frame_border.width_px))

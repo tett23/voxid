@@ -51,9 +51,8 @@ pub use self::params::{
 
 pub(crate) use self::geometry::EDGE_AVOID_MARGIN_PX;
 pub(crate) use self::geometry::RectF32;
-pub(crate) use self::geometry::screen_to_world_point;
 pub(crate) use self::geometry::{
-    GraphRenderCache, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
+    GraphRenderCache, GraphView, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
 };
 #[cfg(test)]
 pub(crate) use self::layout::evaluate_drop_target_group_at;

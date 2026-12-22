@@ -5,13 +5,13 @@ use super::*;
 /// Computes a grid spacing that keeps rendered grid lines at or below
 /// [`CANVAS_GRID_MAX_LINES_PER_AXIS`] on each axis (ADR 0181).
 #[must_use]
-pub fn compute_canvas_grid_step(bw: f32, bh: f32, zoom: f32) -> f32 {
-    let safe_zoom = if zoom.is_finite() && zoom > 0.0 {
-        zoom
+pub fn compute_canvas_grid_step(bw: f32, bh: f32, scale: f32) -> f32 {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
     } else {
         1.0
     };
-    let mut step = (CANVAS_GRID_STEP_PX * safe_zoom).max(12.0);
+    let mut step = (CANVAS_GRID_STEP_PX * safe_scale).max(12.0);
     let max_span = bw.max(bh);
     if !max_span.is_finite() || max_span <= 0.0 {
         return step;
@@ -93,6 +93,7 @@ pub(crate) fn group_chrome_metrics(zoom: f32, text_scale: f32) -> GroupChromeMet
     // GPUI's default line height.
     const LINE_HEIGHT_RATIO: f32 = std::f32::consts::GOLDEN_RATIO;
     let layout = EndpointZoomLayout::from_zoom(zoom);
+    let scale = GraphView::new((0.0, 0.0), zoom, text_scale).scale();
     let header_h = (control_height_px(layout.scale, text_scale) + 2.0 * layout.header_pad_y).ceil();
     let line =
         (layout.port_chip_font_size * normalize_text_scale(text_scale) * LINE_HEIGHT_RATIO).round();
@@ -104,27 +105,17 @@ pub(crate) fn group_chrome_metrics(zoom: f32, text_scale: f32) -> GroupChromeMet
         header_h,
         port_h,
         port_center_y: BORDER_MID_PX + header_h + port_h / 2.0,
-        extra_top: (BORDER_MAX_PX + header_h + port_h - GROUP_PAD_TOP * zoom).max(0.0),
+        extra_top: (BORDER_MAX_PX + header_h + port_h - GROUP_PAD_TOP * scale).max(0.0),
     }
 }
 
 /// Maps `compute_group_bounds` output to the screen and grows its top by `extra_top`
-/// (root ADR 0235).
+/// (root ADR 0235, root ADR 0239).
 #[must_use]
-pub(crate) fn group_frame_rect_px(
-    bounds_world: RectF32,
-    pan: (f32, f32),
-    zoom: f32,
-    text_scale: f32,
-) -> RectF32 {
-    let (x, y, w, h) = bounds_world;
-    let extra_top = group_chrome_metrics(zoom, text_scale).extra_top;
-    (
-        (x + pan.0) * zoom,
-        (y + pan.1) * zoom - extra_top,
-        w * zoom,
-        h * zoom + extra_top,
-    )
+pub(crate) fn group_frame_rect_px(bounds_world: RectF32, view: GraphView) -> RectF32 {
+    let (x, y, w, h) = view.rect_to_canvas(bounds_world);
+    let extra_top = group_chrome_metrics(view.zoom(), view.text_scale()).extra_top;
+    (x, y - extra_top, w, h + extra_top)
 }
 
 /// Builds the next `AudioGraphConfig` after deleting `node_id`.
@@ -573,7 +564,7 @@ pub(crate) fn evaluate_drop_target_group_at_with_groups(
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
     pointer_world: Option<(f32, f32)>,
-    zoom: f32,
+    scale: f32,
     channel_groups: &[voxid::config::ChannelGroup],
 ) -> Option<DropTargetEvaluation> {
     let node = graph.nodes.iter().find(|n| n.id == node_id)?;
@@ -585,7 +576,7 @@ pub(crate) fn evaluate_drop_target_group_at_with_groups(
         .map(|g| g.id.as_str());
 
     let target_group = if let Some((px_w, py_w)) = pointer_world {
-        let tol = GROUP_DROP_EDGE_TOLERANCE_PX / zoom.max(0.1);
+        let tol = GROUP_DROP_EDGE_TOLERANCE_PX / scale.max(0.1);
         let mut best: Option<(f32, &NodeGroupConfig)> = None;
         for group in &graph.node_groups {
             if existing_group_id == Some(group.id.as_str()) {
@@ -678,9 +669,9 @@ pub(crate) fn evaluate_drop_target_group_at(
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
     pointer_world: Option<(f32, f32)>,
-    zoom: f32,
+    scale: f32,
 ) -> Option<DropTargetEvaluation> {
-    evaluate_drop_target_group_at_with_groups(graph, prev_graph, node_id, pointer_world, zoom, &[])
+    evaluate_drop_target_group_at_with_groups(graph, prev_graph, node_id, pointer_world, scale, &[])
 }
 
 #[cfg(test)]
@@ -689,9 +680,9 @@ pub(crate) fn find_drop_target_group_id_at(
     prev_graph: Option<&AudioGraphConfig>,
     node_id: &str,
     pointer_world: Option<(f32, f32)>,
-    zoom: f32,
+    scale: f32,
 ) -> Option<String> {
-    match evaluate_drop_target_group_at(graph, prev_graph, node_id, pointer_world, zoom) {
+    match evaluate_drop_target_group_at(graph, prev_graph, node_id, pointer_world, scale) {
         Some(DropTargetEvaluation::Compatible(id)) => Some(id),
         Some(DropTargetEvaluation::Incompatible { .. }) | None => None,
     }

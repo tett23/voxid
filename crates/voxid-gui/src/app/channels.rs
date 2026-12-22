@@ -1092,14 +1092,13 @@ impl VoxidApp {
     pub(crate) fn get_or_build_graph_render_cache(
         &self,
         graph: &AudioGraphConfig,
-        pan: (f32, f32),
-        zoom: f32,
+        view: crate::node_editor::GraphView,
     ) -> Rc<crate::node_editor::GraphRenderCache> {
         let key = crate::node_editor::NodeGraphCacheKey::new(
             self.graph_revision,
-            zoom,
-            pan,
-            self.ui_text_scale,
+            view.zoom(),
+            view.pan(),
+            view.text_scale(),
         );
         let mut slot = self.graph_render_cache.borrow_mut();
         if let Some((cached_key, cached)) = slot.as_ref()
@@ -1107,12 +1106,7 @@ impl VoxidApp {
         {
             return Rc::clone(cached);
         }
-        let built = Rc::new(crate::node_editor::GraphRenderCache::build(
-            graph,
-            pan,
-            zoom,
-            self.ui_text_scale,
-        ));
+        let built = Rc::new(crate::node_editor::GraphRenderCache::build(graph, view));
         *slot = Some((key, Rc::clone(&built)));
         #[cfg(test)]
         self.graph_cache_rebuild_count_for_test.set(

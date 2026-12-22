@@ -2,17 +2,83 @@
 
 use super::*;
 
-pub(crate) fn screen_to_world_point(
-    screen_pos: (f32, f32),
-    canvas_origin: (f32, f32),
+/// The node editor view. Only this type converts between world coordinates (saved positions) and
+/// canvas coordinates (screen px from the canvas top left) (root ADR 0239).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GraphView {
     pan: (f32, f32),
     zoom: f32,
-) -> (f32, f32) {
-    let z = zoom.max(0.1);
-    (
-        (screen_pos.0 - canvas_origin.0) / z - pan.0,
-        (screen_pos.1 - canvas_origin.1) / z - pan.1,
-    )
+    text_scale: f32,
+}
+
+impl GraphView {
+    /// Keeps `zoom` at `0.1` or more and `text_scale` in `[1.0, 2.0]`.
+    pub(crate) fn new(pan: (f32, f32), zoom: f32, text_scale: f32) -> Self {
+        Self {
+            pan,
+            zoom: zoom.max(0.1),
+            text_scale: normalize_text_scale(text_scale),
+        }
+    }
+
+    pub(crate) fn pan(&self) -> (f32, f32) {
+        self.pan
+    }
+
+    /// Sizes the contents of a card. Coordinates use [`Self::scale`] instead.
+    pub(crate) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub(crate) fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    /// Canvas px per world unit.
+    pub(crate) fn scale(&self) -> f32 {
+        self.zoom * self.text_scale
+    }
+
+    pub(crate) fn point_to_canvas(&self, world: (f32, f32)) -> (f32, f32) {
+        let scale = self.scale();
+        (
+            (world.0 + self.pan.0) * scale,
+            (world.1 + self.pan.1) * scale,
+        )
+    }
+
+    pub(crate) fn rect_to_canvas(&self, world: RectF32) -> RectF32 {
+        let scale = self.scale();
+        let (x, y) = self.point_to_canvas((world.0, world.1));
+        (x, y, world.2 * scale, world.3 * scale)
+    }
+
+    pub(crate) fn point_to_world(&self, canvas: (f32, f32)) -> (f32, f32) {
+        let (x, y) = self.delta_to_world(canvas);
+        (x - self.pan.0, y - self.pan.1)
+    }
+
+    /// `origin` is the canvas top left in window coordinates.
+    pub(crate) fn window_to_world(&self, window: (f32, f32), origin: (f32, f32)) -> (f32, f32) {
+        self.point_to_world((window.0 - origin.0, window.1 - origin.1))
+    }
+
+    /// Converts a distance, which does not depend on the pan.
+    pub(crate) fn delta_to_world(&self, canvas: (f32, f32)) -> (f32, f32) {
+        let scale = self.scale();
+        (canvas.0 / scale, canvas.1 / scale)
+    }
+
+    /// Changes the zoom and keeps the world point under `cursor` (canvas coordinates) in place.
+    pub(crate) fn zoomed_at(&self, cursor: (f32, f32), zoom: f32) -> Self {
+        let world = self.point_to_world(cursor);
+        let next = Self::new((0.0, 0.0), zoom, self.text_scale);
+        let from_origin = next.delta_to_world(cursor);
+        Self {
+            pan: (from_origin.0 - world.0, from_origin.1 - world.1),
+            ..next
+        }
+    }
 }
 
 pub(crate) fn is_canvas_empty_click(start: (f32, f32), end: (f32, f32)) -> bool {
@@ -67,40 +133,29 @@ pub(crate) struct GraphRenderCache {
 }
 
 impl GraphRenderCache {
-    pub(crate) fn build(
-        graph: &AudioGraphConfig,
-        pan: (f32, f32),
-        zoom: f32,
-        text_scale: f32,
-    ) -> Self {
-        let group_port_y = group_chrome_metrics(zoom, text_scale).port_center_y;
+    pub(crate) fn build(graph: &AudioGraphConfig, view: GraphView) -> Self {
+        let scale = view.scale();
+        let group_port_y = group_chrome_metrics(view.zoom(), view.text_scale()).port_center_y;
         let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = graph
             .nodes
             .iter()
             .map(|n| {
-                (
-                    n.id.clone(),
-                    (
-                        (n.position.x + pan.0) * zoom,
-                        (n.position.y + pan.1) * zoom,
-                        NODE_WIDTH * zoom,
-                    ),
-                )
+                let (x, y) = view.point_to_canvas((n.position.x, n.position.y));
+                (n.id.clone(), (x, y, NODE_WIDTH * scale))
             })
             .collect();
         for group in &graph.node_groups {
             if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
-                let (gx, gy, gw, _) = group_frame_rect_px(bounds, pan, zoom, text_scale);
+                let (gx, gy, gw, _) = group_frame_rect_px(bounds, view);
                 endpoint_rects.insert(group.id.clone(), (gx, gy, gw));
             }
         }
-        let (edge_obstacles, edge_exclusions) =
-            build_edge_obstacles_and_exclusions(graph, pan, zoom, text_scale);
+        let (edge_obstacles, edge_exclusions) = build_edge_obstacles_and_exclusions(graph, view);
         let port_y = |id: &str| {
             if graph.node_groups.iter().any(|g| g.id == id) {
                 group_port_y
             } else {
-                node_port_offset_y(zoom)
+                node_port_offset_y(scale)
             }
         };
         let mut routed_edges = BTreeMap::new();
@@ -121,7 +176,7 @@ impl GraphRenderCache {
                 fw,
                 (tx, ty),
                 (port_y(&edge.from.node_id), port_y(&edge.to.node_id)),
-                zoom,
+                scale,
                 &edge_obstacles,
                 &excluded_refs,
             );
@@ -181,8 +236,8 @@ pub(crate) fn hit_test_edge_with_cache(
 }
 
 /// Distance from a node card top to the ends of its edges, in screen px.
-pub(crate) fn node_port_offset_y(zoom: f32) -> f32 {
-    (NODE_HEADER_HEIGHT + 12.0) * zoom
+pub(crate) fn node_port_offset_y(scale: f32) -> f32 {
+    (NODE_HEADER_HEIGHT + 12.0) * scale
 }
 
 /// Computes the default curve between two endpoints whose tops are `from` and `to`.
@@ -193,20 +248,20 @@ pub fn edge_bezier_geometry_with_width(
     from_width_screen: f32,
     to: (f32, f32),
     port_offsets_y: (f32, f32),
-    zoom: f32,
+    scale: f32,
 ) -> BezierQuad {
     let start = (from.0 + from_width_screen, from.1 + port_offsets_y.0);
     let end = (to.0, to.1 + port_offsets_y.1);
-    let dx = ((end.0 - start.0).abs() * 0.5).max(40.0 * zoom);
+    let dx = ((end.0 - start.0).abs() * 0.5).max(40.0 * scale);
     let ctrl1 = (start.0 + dx, start.1);
     let ctrl2 = (end.0 - dx, end.1);
     (start, ctrl1, ctrl2, end)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), zoom: f32) -> BezierQuad {
-    let port_y = node_port_offset_y(zoom);
-    edge_bezier_geometry_with_width(from, NODE_WIDTH * zoom, to, (port_y, port_y), zoom)
+pub(crate) fn edge_bezier_geometry(from: (f32, f32), to: (f32, f32), scale: f32) -> BezierQuad {
+    let port_y = node_port_offset_y(scale);
+    edge_bezier_geometry_with_width(from, NODE_WIDTH * scale, to, (port_y, port_y), scale)
 }
 
 pub(crate) fn eval_cubic_bezier(
@@ -306,13 +361,13 @@ pub fn edge_routed_segments(
     from_width_screen: f32,
     to: (f32, f32),
     port_offsets_y: (f32, f32),
-    zoom: f32,
+    scale: f32,
     obstacles: &[EdgeObstacleRect],
     excluded_ids: &[&str],
 ) -> Vec<BezierQuad> {
     let default_quad =
-        edge_bezier_geometry_with_width(from, from_width_screen, to, port_offsets_y, zoom);
-    let margin = EDGE_AVOID_MARGIN_PX * zoom;
+        edge_bezier_geometry_with_width(from, from_width_screen, to, port_offsets_y, scale);
+    let margin = EDGE_AVOID_MARGIN_PX * scale;
     let active: Vec<(RectF32, RectF32)> = obstacles
         .iter()
         .filter(|obs| !excluded_ids.contains(&obs.id.as_str()))
@@ -346,7 +401,7 @@ pub fn edge_routed_segments(
 
     let (sx, sy) = default_quad.0;
     let (ex, ey) = default_quad.3;
-    let min_offset = 40.0 * zoom;
+    let min_offset = 40.0 * scale;
     let mut segments = Vec::new();
 
     for _ in 0..active.len() {
@@ -455,13 +510,13 @@ pub fn hit_test_edge(
     cursor: (f32, f32),
     edges: &[GraphEdgeConfig],
     node_positions: &BTreeMap<String, (f32, f32, usize, usize)>,
-    zoom: f32,
+    scale: f32,
 ) -> Option<(GraphEdgeConfig, (f32, f32))> {
     let widths: BTreeMap<String, (f32, f32, f32)> = node_positions
         .iter()
-        .map(|(id, &(x, y, _, _))| (id.clone(), (x, y, NODE_WIDTH * zoom)))
+        .map(|(id, &(x, y, _, _))| (id.clone(), (x, y, NODE_WIDTH * scale)))
         .collect();
-    hit_test_edge_with_widths(cursor, edges, &widths, zoom)
+    hit_test_edge_with_widths(cursor, edges, &widths, scale)
 }
 
 pub fn hit_test_edge_with_obstacles(
@@ -470,7 +525,7 @@ pub fn hit_test_edge_with_obstacles(
     endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
     obstacles: &[EdgeObstacleRect],
     excluded_by_edge: &BTreeMap<(String, String), Vec<String>>,
-    zoom: f32,
+    scale: f32,
 ) -> Option<(GraphEdgeConfig, (f32, f32))> {
     let mut best_dist_sq = EDGE_HIT_THRESHOLD_PX * EDGE_HIT_THRESHOLD_PX;
     let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
@@ -487,13 +542,13 @@ pub fn hit_test_edge_with_obstacles(
             .get(&key)
             .map(|ids| ids.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        let port_y = node_port_offset_y(zoom);
+        let port_y = node_port_offset_y(scale);
         let segments = edge_routed_segments(
             (fx, fy),
             fw,
             (tx, ty),
             (port_y, port_y),
-            zoom,
+            scale,
             obstacles,
             &excluded_refs,
         );
@@ -533,28 +588,21 @@ pub fn hit_test_edge_with_widths(
     cursor: (f32, f32),
     edges: &[GraphEdgeConfig],
     endpoint_rects: &BTreeMap<String, (f32, f32, f32)>,
-    zoom: f32,
+    scale: f32,
 ) -> Option<(GraphEdgeConfig, (f32, f32))> {
-    hit_test_edge_with_obstacles(cursor, edges, endpoint_rects, &[], &BTreeMap::new(), zoom)
+    hit_test_edge_with_obstacles(cursor, edges, endpoint_rects, &[], &BTreeMap::new(), scale)
 }
 
 pub(crate) fn build_edge_obstacles_and_exclusions(
     graph: &AudioGraphConfig,
-    pan: (f32, f32),
-    zoom: f32,
-    text_scale: f32,
+    view: GraphView,
 ) -> (Vec<EdgeObstacleRect>, EdgeExclusionMap) {
     let mut obstacles = Vec::new();
     for node in &graph.nodes {
         if !is_node_in_any_group(&node.id, &graph.node_groups) {
             obstacles.push(EdgeObstacleRect {
                 id: node.id.clone(),
-                rect: (
-                    (node.position.x + pan.0) * zoom,
-                    (node.position.y + pan.1) * zoom,
-                    NODE_WIDTH * zoom,
-                    node_card_height(node) * zoom,
-                ),
+                rect: view.rect_to_canvas(node_world_rect(node, false)),
             });
         }
     }
@@ -564,7 +612,7 @@ pub(crate) fn build_edge_obstacles_and_exclusions(
         if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
             obstacles.push(EdgeObstacleRect {
                 id: group.id.clone(),
-                rect: group_frame_rect_px(bounds, pan, zoom, text_scale),
+                rect: group_frame_rect_px(bounds, view),
             });
         }
     }
