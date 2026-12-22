@@ -1,6 +1,6 @@
 # ADR 0236: Windows の Rust キャッシュを通常 CI の 5 分の外で保存する
 
-Status: accepted
+Status: superseded [{"part":"不変条件 / I4","by":["docs/adr/0245-shard-slow-ci-test-jobs.md"],"kind":"replace"}]
 
 ## 文脈
 
