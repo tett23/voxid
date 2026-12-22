@@ -15,6 +15,7 @@ pub mod capture;
 pub mod catalog;
 pub mod chain;
 pub mod config;
+pub mod config_merge;
 pub mod config_migration;
 pub mod daemon;
 pub mod diagnostics;
