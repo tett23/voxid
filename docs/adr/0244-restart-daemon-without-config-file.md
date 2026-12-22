@@ -1,6 +1,6 @@
 # ADR 0244: 設定ファイルが無くてもデーモンを起動し直せるようにする
 
-Status: proposed {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0242-service-daemon-waits-for-engine-lock.md"]}
+Status: accepted-pending {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0242-service-daemon-waits-for-engine-lock.md"]}
 
 ## 文脈
 
