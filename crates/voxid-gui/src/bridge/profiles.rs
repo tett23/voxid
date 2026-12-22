@@ -523,13 +523,15 @@ impl GuiEngineBridge {
             .as_ref()
             .map_or_else(|| candidate.normalized(), |rt| rt.config().clone());
         #[cfg(not(target_family = "wasm"))]
-        match vfs::save_config(&self.config_path, &norm) {
-            Ok(()) => {
-                if let Ok(toml_str) = norm.to_toml_string() {
-                    self.last_written_toml = Some(toml_str);
-                }
-                self.config_save_count = self.config_save_count.saturating_add(1);
-            }
+        match self.plan_save(&norm).and_then(|plan| {
+            write_save_plan(
+                &self.config_path,
+                plan,
+                &mut self.last_written_toml,
+                &mut self.config_save_count,
+            )
+        }) {
+            Ok(saved) => self.schedule_reload_after_merge(&saved),
             Err(err) => {
                 if let Some(rt) = self.runtime.as_mut() {
                     let _ = commit_config_on_runtime_with_crossfade(
@@ -540,7 +542,7 @@ impl GuiEngineBridge {
                     );
                 }
                 self.structural_graph_swap_count = prev_swap_count;
-                return Err(EngineError::InvalidConfig(err.to_string()));
+                return Err(err);
             }
         }
         self.config = norm;

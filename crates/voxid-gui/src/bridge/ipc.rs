@@ -715,17 +715,16 @@ impl GuiEngineBridge {
         }
     }
 
+    /// Reads the configuration of the attached daemon and its revision.
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn resync_and_retry_commit(
-        &mut self,
-        desired: VoxidConfig,
-    ) -> Result<(), EngineError> {
+    pub(super) fn fetch_daemon_config(&self) -> Result<(VoxidConfig, u64), EngineError> {
         let remote = match self.send_attached_request(&IpcRequest::GetConfig)? {
             IpcResponse::Config(cfg) => cfg.normalized(),
             IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
             _ => {
                 return Err(EngineError::Ipc(
-                    "unexpected response to GetConfig during revision resync".to_string(),
+                    "unexpected response to GetConfig while reading the daemon configuration"
+                        .to_string(),
                 ));
             }
         };
@@ -734,12 +733,20 @@ impl GuiEngineBridge {
             IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
             _ => {
                 return Err(EngineError::Ipc(
-                    "unexpected response to Status during revision resync".to_string(),
+                    "unexpected response to Status while reading the daemon configuration"
+                        .to_string(),
                 ));
             }
         };
-        self.config = remote;
-        self.config_revision = status_rev;
+        Ok((remote, status_rev))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn resync_and_retry_commit(
+        &mut self,
+        desired: VoxidConfig,
+    ) -> Result<(), EngineError> {
+        (self.config, self.config_revision) = self.fetch_daemon_config()?;
 
         let retry_plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
         let norm = desired.normalized();

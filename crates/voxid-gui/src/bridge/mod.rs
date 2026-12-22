@@ -100,7 +100,7 @@ pub use self::config_store::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::config_store::{
-    save_config_and_record_parts, start_config_watcher,
+    SavePlan, plan_save, save_plan_and_record_parts, start_config_watcher, write_save_plan,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use self::ipc::CliDaemonRestartController;
@@ -654,6 +654,8 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
+            // The final save must not wait for an answer of the stopping daemon.
+            self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         }
         self.shutdown()
     }
@@ -673,6 +675,11 @@ impl GuiEngineBridge {
             self.config_watcher.take();
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;
+            if self.pending_save
+                && let Ok(SavePlan::Own(cfg)) = self.plan_save(&self.config)
+            {
+                self.send_unsent_edits(&cfg);
+            }
         }
         let mut core = self.take_core();
         #[cfg(not(target_family = "wasm"))]
@@ -689,10 +696,14 @@ impl GuiEngineBridge {
                 })
                 .with_flush_hook(|core| {
                     if core.pending_save {
-                        let cfg = core.config.clone();
-                        save_config_and_record_parts(
+                        let plan = plan_save(
                             &core.config_path,
-                            &cfg,
+                            &core.config,
+                            core.last_written_toml.as_deref(),
+                        )?;
+                        save_plan_and_record_parts(
+                            &core.config_path,
+                            plan,
                             &mut config_profiles,
                             &mut core.last_written_toml,
                             &mut core.config_save_count,

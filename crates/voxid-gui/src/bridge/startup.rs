@@ -37,6 +37,8 @@ pub(crate) struct PreparedBridgeReinit {
     config_path: PathBuf,
     runtime_dir: PathBuf,
     info: Box<AttachedDaemonInfo>,
+    /// Text of `config.toml` before the daemon was asked for its configuration (root ADR 0241).
+    config_text: Option<String>,
     /// Set when loading `config.toml` moved file inputs to decks (root ADR 0223).
     migration: Option<voxid::config::MigrationReport>,
     test_daemon: Option<TestDaemon>,
@@ -357,10 +359,12 @@ impl GuiEngineBridge {
             config_path,
             runtime_dir,
             info,
+            config_text,
             migration,
             test_daemon,
         } = prepared;
         let mut bridge = Self::new_attached(config_path, runtime_dir, *info, test_daemon);
+        bridge.last_written_toml = config_text;
         if let Some(report) = migration {
             bridge.announce_migration(&report);
         }
@@ -374,6 +378,7 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: impl FnOnce(&Path, &Path, bool) -> Result<(), EngineError>,
     ) -> Result<PreparedBridgeReinit, EngineError> {
+        let config_text = std::fs::read_to_string(&config_path).ok();
         let loaded = vfs::load_config_with_report(&config_path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let config_exists = loaded.is_some();
@@ -389,6 +394,7 @@ impl GuiEngineBridge {
                 config_path,
                 runtime_dir,
                 info: Box::new(info),
+                config_text: config_text.clone(),
                 migration: migration.clone(),
                 test_daemon: None,
             }
