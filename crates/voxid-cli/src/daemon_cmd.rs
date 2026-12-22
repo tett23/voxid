@@ -383,6 +383,19 @@ pub fn run_daemon_command(
     }
 }
 
+/// Waits until no engine holds the lock of `runtime_dir`, and returns whether that happened.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_lock_release(runtime_dir: &Path, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while voxid::engine::is_runtime_lock_held(runtime_dir) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    true
+}
+
 /// Sends `IpcRequest::Shutdown` and returns whether an engine accepted it.
 ///
 /// On Windows it also gives the engine time to exit, because `schtasks /End` may follow.
@@ -399,12 +412,7 @@ fn shut_engine_down(kind: DaemonServiceKind) -> bool {
         Ok(voxid::engine::IpcResponse::Ok)
     );
     if accepted && kind == DaemonServiceKind::WindowsUserTask {
-        let deadline = std::time::Instant::now() + EXIT_WAIT_TIMEOUT;
-        while voxid::engine::is_runtime_lock_held(&runtime_dir)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        wait_for_lock_release(&runtime_dir, EXIT_WAIT_TIMEOUT);
     }
     accepted
 }
@@ -422,29 +430,43 @@ fn execute_restart_plan(
     const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-    #[cfg(unix)]
     let rt = runtime_dir
         .map(std::path::PathBuf::from)
         .unwrap_or_else(voxid::engine::default_runtime_dir);
-    #[cfg(unix)]
-    let sock = voxid::engine::socket_file_path(&rt);
-    #[cfg(unix)]
-    let lock_path = voxid::engine::lock_file_path(&rt);
+    let endpoint = voxid::engine::engine_endpoint(&rt);
 
     for step in steps {
+        let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
+            && matches!(step, DaemonRestartStep::RunCommand { args, .. }
+                if args.first().map(String::as_str) == Some("/End"));
+        // A daemon that did not exit would answer the `Hello` below in place of the new one.
+        // `/End` may still stop it, so this check comes after that step.
+        let starts_daemon = matches!(
+            step,
+            DaemonRestartStep::RunCommand { .. } | DaemonRestartStep::SpawnDetached { .. }
+        ) && !is_windows_end;
+        if kind == DaemonServiceKind::WindowsUserTask
+            && starts_daemon
+            && voxid::engine::is_runtime_lock_held(&rt)
+        {
+            eprintln!("error: the running daemon did not exit");
+            return ExitCode::from(EXIT_IOERR);
+        }
         match step {
             DaemonRestartStep::SendIpcShutdown => {
-                #[cfg(unix)]
-                {
-                    let _ = voxid::engine::send_ipc_request(
-                        &sock,
-                        &voxid::engine::IpcRequest::Shutdown,
-                    );
-                }
+                let _ = voxid::engine::send_ipc_request(
+                    &endpoint,
+                    &voxid::engine::IpcRequest::Shutdown,
+                );
             }
             DaemonRestartStep::WaitForExit => {
+                // The PID in the lock file is not readable on Windows while the lock is held.
+                #[cfg(not(unix))]
+                wait_for_lock_release(&rt, EXIT_WAIT_TIMEOUT);
                 #[cfg(unix)]
                 {
+                    let sock = voxid::engine::socket_file_path(&rt);
+                    let lock_path = voxid::engine::lock_file_path(&rt);
                     let old_pid = std::fs::read_to_string(&lock_path)
                         .ok()
                         .and_then(|s| s.trim().parse::<i32>().ok());
@@ -472,8 +494,6 @@ fn execute_restart_plan(
                 args,
                 fallback_command,
             } => {
-                let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
-                    && args.first().map(String::as_str) == Some("/End");
                 let primary_ok = match service_command_ok(mode, program, args) {
                     Ok(ok) => ok,
                     Err(code) => return code,
@@ -496,6 +516,9 @@ fn execute_restart_plan(
                         return ExitCode::from(EXIT_IOERR);
                     }
                 }
+                if is_windows_end {
+                    wait_for_lock_release(&rt, EXIT_WAIT_TIMEOUT);
+                }
             }
             DaemonRestartStep::SpawnDetached {
                 voxid_bin,
@@ -515,46 +538,43 @@ fn execute_restart_plan(
                 }
             }
             DaemonRestartStep::WaitForHello => {
-                #[cfg(unix)]
-                {
-                    let deadline = std::time::Instant::now() + HELLO_WAIT_TIMEOUT;
-                    let mut ready = false;
-                    while std::time::Instant::now() < deadline {
-                        match voxid::engine::send_ipc_request(
-                            &sock,
-                            &voxid::engine::IpcRequest::Hello {
-                                protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
-                            },
-                        ) {
-                            Ok(voxid::engine::IpcResponse::Hello {
-                                protocol_version, ..
-                            }) => {
-                                if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
-                                    eprintln!(
-                                        "error: protocol_mismatch: expected {}, got {protocol_version}",
-                                        voxid::engine::IPC_PROTOCOL_VERSION
-                                    );
-                                    return ExitCode::from(EXIT_PROTOCOL);
-                                }
-                                ready = true;
-                                break;
-                            }
-                            Ok(voxid::engine::IpcResponse::Error { code, message })
-                                if code == "protocol_mismatch" =>
-                            {
-                                eprintln!("error: protocol_mismatch: {message}");
+                let deadline = std::time::Instant::now() + HELLO_WAIT_TIMEOUT;
+                let mut ready = false;
+                while std::time::Instant::now() < deadline {
+                    match voxid::engine::send_ipc_request(
+                        &endpoint,
+                        &voxid::engine::IpcRequest::Hello {
+                            protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
+                        },
+                    ) {
+                        Ok(voxid::engine::IpcResponse::Hello {
+                            protocol_version, ..
+                        }) => {
+                            if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
+                                eprintln!(
+                                    "error: protocol_mismatch: expected {}, got {protocol_version}",
+                                    voxid::engine::IPC_PROTOCOL_VERSION
+                                );
                                 return ExitCode::from(EXIT_PROTOCOL);
                             }
-                            _ => std::thread::sleep(POLL_INTERVAL),
+                            ready = true;
+                            break;
                         }
+                        Ok(voxid::engine::IpcResponse::Error { code, message })
+                            if code == "protocol_mismatch" =>
+                        {
+                            eprintln!("error: protocol_mismatch: {message}");
+                            return ExitCode::from(EXIT_PROTOCOL);
+                        }
+                        _ => std::thread::sleep(POLL_INTERVAL),
                     }
-                    if !ready {
-                        eprintln!(
-                            "error: daemon did not respond to IPC Hello within {}s",
-                            HELLO_WAIT_TIMEOUT.as_secs()
-                        );
-                        return ExitCode::from(EXIT_IOERR);
-                    }
+                }
+                if !ready {
+                    eprintln!(
+                        "error: daemon did not respond to IPC Hello within {}s",
+                        HELLO_WAIT_TIMEOUT.as_secs()
+                    );
+                    return ExitCode::from(EXIT_IOERR);
                 }
             }
         }
@@ -1225,9 +1245,33 @@ fn spawn_detached_daemon(
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        keep_std_handles_from_children();
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     Ok(child.id())
+}
+
+/// Stops children from inheriting the standard handles of this process.
+///
+/// `CreateProcessW` passes on every inheritable handle, not only the ones chosen for the child.
+/// A detached daemon would keep the output pipe of this process open, and a caller that reads
+/// it to the end, as the GUI does, would wait until the daemon exits.
+#[cfg(target_os = "windows")]
+fn keep_std_handles_from_children() {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(object: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: The call only clears a flag; a missing or console handle makes it fail harmlessly.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

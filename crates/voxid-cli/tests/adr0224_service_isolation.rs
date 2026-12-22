@@ -253,10 +253,11 @@ fn adr0224_i1_i5_a2_isolated_daemon_lifecycle_spawns_no_service_manager() {
     assert_success(&["stop"]);
     wait_until("the daemon to exit", || !is_runtime_lock_held(&rt));
 
+    // The restart waits for `Hello`, which only the detached daemon on macOS answers.
     let restart = daemon(&["restart"]);
     assert_eq!(
         restart.status.success(),
-        kind != DaemonServiceKind::LinuxSystemdUser,
+        macos,
         "stderr: {}",
         stderr(&restart)
     );
