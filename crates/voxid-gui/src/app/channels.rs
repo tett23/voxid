@@ -1087,14 +1087,20 @@ impl VoxidApp {
         self.graph_revision = self.graph_revision.wrapping_add(1);
     }
 
-    /// Returns a shared [`GraphRenderCache`] for `(graph_revision, zoom, pan)`, rebuilding only on key change (ADR 0181).
+    /// Returns a shared [`GraphRenderCache`] for `(graph_revision, zoom, pan, ui_text_scale)`,
+    /// rebuilding only on key change (ADR 0181, root ADR 0235).
     pub(crate) fn get_or_build_graph_render_cache(
         &self,
         graph: &AudioGraphConfig,
         pan: (f32, f32),
         zoom: f32,
     ) -> Rc<crate::node_editor::GraphRenderCache> {
-        let key = crate::node_editor::NodeGraphCacheKey::new(self.graph_revision, zoom, pan);
+        let key = crate::node_editor::NodeGraphCacheKey::new(
+            self.graph_revision,
+            zoom,
+            pan,
+            self.ui_text_scale,
+        );
         let mut slot = self.graph_render_cache.borrow_mut();
         if let Some((cached_key, cached)) = slot.as_ref()
             && *cached_key == key
@@ -1102,7 +1108,10 @@ impl VoxidApp {
             return Rc::clone(cached);
         }
         let built = Rc::new(crate::node_editor::GraphRenderCache::build(
-            graph, pan, zoom,
+            graph,
+            pan,
+            zoom,
+            self.ui_text_scale,
         ));
         *slot = Some((key, Rc::clone(&built)));
         #[cfg(test)]

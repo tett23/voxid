@@ -1875,8 +1875,10 @@ impl VoxidApp {
             PaneHeightDragTarget::BottomDeckHeight => "Resize Bottom Deck",
             PaneHeightDragTarget::InspectorHeight => "Resize Inspector Panel",
         };
+        // `CONTROL_HEIGHT_EXCEPTIONS` finds the divider by this name.
+        let divider_id = id;
         let mut container = div()
-            .id(id)
+            .id(divider_id)
             .debug_selector(move || id.to_string())
             .role(gpui::Role::Splitter)
             .accessibility_id(id)

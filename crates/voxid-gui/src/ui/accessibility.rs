@@ -2,9 +2,10 @@
 //! (root ADR 0056, root ADR 0116, root ADR 0178).
 
 use crate::ui::tokens::{
-    BASE_REM_SIZE_PX, FONT_SIZE_MD_PX, LINE_HEIGHT_MIN_RATIO, PRIMARY_ACTION_MIN_HEIGHT_PX,
-    SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX, TEXT_SPACING_LETTER_EM, TEXT_SPACING_PARA_RATIO,
-    TEXT_SPACING_WORD_EM, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
+    BASE_REM_SIZE_PX, CONTROL_HEIGHT_BASE_PX, CONTROL_PAD_Y_PX, FONT_SIZE_MD_PX,
+    LINE_HEIGHT_MIN_RATIO, PRIMARY_ACTION_MIN_HEIGHT_PX, SPACE_MD_PX, SPACE_SM_PX, SPACE_XS_PX,
+    TEXT_SPACING_LETTER_EM, TEXT_SPACING_PARA_RATIO, TEXT_SPACING_WORD_EM,
+    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
 };
 use voxid::config::{UI_TEXT_SCALE_DEFAULT, UI_TEXT_SCALE_MAX, UI_TEXT_SCALE_MIN};
 
@@ -95,6 +96,15 @@ pub fn rem_from_base_px(px_at_1x: f32) -> gpui::Rems {
     gpui::rems(px_at_1x / BASE_REM_SIZE_PX)
 }
 
+/// On-screen height of a control (root ADR 0235).
+///
+/// `scale` is the node editor `zoom`, and `1.0` everywhere else.
+#[must_use]
+pub fn control_height_px(scale: f32, text_scale: f32) -> f32 {
+    (CONTROL_HEIGHT_BASE_PX * normalize_layout_scale(scale) * normalize_text_scale(text_scale))
+        .max(WCAG_TARGET_MIN_PX)
+}
+
 /// WCAG 2.2 `1.4.12` text spacing minimums and expansion multiplier (root ADR 0199).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextSpacingSpec {
@@ -129,20 +139,20 @@ impl TextSpacingSpec {
 pub fn scaled_button_metrics(kind: InteractiveButtonKind, scale: f32) -> ScaledButtonMetrics {
     let s = normalize_layout_scale(scale);
     let spec = button_target_spec(kind);
-    let (base_px, base_py) = match kind {
-        InteractiveButtonKind::PillButton => (SPACE_MD_PX, SPACE_XS_PX),
+    let base_px = match kind {
+        InteractiveButtonKind::PillButton => SPACE_MD_PX,
         InteractiveButtonKind::SmallToggle
         | InteractiveButtonKind::SmallIconToggle
         | InteractiveButtonKind::SePadButton
-        | InteractiveButtonKind::NodeCardToggle => (SPACE_SM_PX, 3.0),
+        | InteractiveButtonKind::NodeCardToggle => SPACE_SM_PX,
     };
     let font_size_px = FONT_SIZE_MD_PX * s;
     ScaledButtonMetrics {
         scale: s,
         min_width_px: (spec.min_width_px * s).max(WCAG_TARGET_MIN_PX),
-        min_height_px: (spec.min_height_px * s).max(WCAG_TARGET_MIN_PX),
+        min_height_px: control_height_px(s, UI_TEXT_SCALE_DEFAULT),
         pad_x_px: base_px * s,
-        pad_y_px: base_py * s,
+        pad_y_px: CONTROL_PAD_Y_PX * s,
         gap_px: SPACE_XS_PX * s,
         font_size_px,
         font_size_rem: font_size_px / BASE_REM_SIZE_PX,

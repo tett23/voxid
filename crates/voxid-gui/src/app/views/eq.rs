@@ -844,14 +844,17 @@ impl VoxidApp {
                 self.eq_freq_input
                 && edit_idx == selected_band
             {
-                div()
+                apply_control_height(div(), 1.0)
                     .id("eq-freq-input")
+                    .debug_selector(|| "eq-freq-input".to_string())
                     .role(gpui::Role::TextInput)
                     .accessibility_id("eq-freq-input")
                     .aria_label("EQ Frequency Hz")
                     .aria_value(buf.clone())
                     .px_2()
-                    .py(px(2.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
                     .rounded_sm()
                     .bg(rgb(BG_TRACK))
                     .border_1()
@@ -870,11 +873,10 @@ impl VoxidApp {
                     .child(format!("{buf}|"))
                     .into_any_element()
             } else {
-                div()
+                apply_control_height(div(), 1.0)
                     .id("eq-freq-edit-btn")
                     .debug_selector(|| "eq-freq-edit-btn".to_string())
                     .min_w(px(WCAG_TARGET_MIN_PX))
-                    .min_h(px(WCAG_TARGET_MIN_PX))
                     .flex()
                     .items_center()
                     .justify_center()

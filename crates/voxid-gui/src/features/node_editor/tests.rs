@@ -25,6 +25,11 @@ use crate::ui::tokens::{
     WCAG_TARGET_MIN_PX,
 };
 
+fn node_ports_y(zoom: f32) -> (f32, f32) {
+    let y = (NODE_HEADER_HEIGHT + 12.0) * zoom;
+    (y, y)
+}
+
 fn test_node(id: &str, x: f32, y: f32) -> GraphNodeConfig {
     GraphNodeConfig {
         id: id.to_string(),
@@ -424,16 +429,24 @@ fn adr0127_i1_i2_edge_routed_segments_keeps_single_bezier_without_obstacles() {
     let from_w = NODE_WIDTH;
     let to = (500.0, 32.0);
     let zoom = 1.0;
-    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, node_ports_y(zoom), zoom);
 
-    let empty_res = edge_routed_segments(from, from_w, to, zoom, &[], &[]);
+    let empty_res = edge_routed_segments(from, from_w, to, node_ports_y(zoom), zoom, &[], &[]);
     assert_eq!(empty_res, vec![default_quad]);
 
     let far_obstacle = EdgeObstacleRect {
         id: "far-node".to_string(),
         rect: (260.0, 260.0, 176.0, 96.0),
     };
-    let far_res = edge_routed_segments(from, from_w, to, zoom, &[far_obstacle], &[]);
+    let far_res = edge_routed_segments(
+        from,
+        from_w,
+        to,
+        node_ports_y(zoom),
+        zoom,
+        &[far_obstacle],
+        &[],
+    );
     assert_eq!(far_res, vec![default_quad]);
     assert_eq!(far_res[0].0, default_quad.0);
     assert_eq!(far_res[0].3, default_quad.3);
@@ -445,7 +458,7 @@ fn adr0127_i3_edge_routed_segments_excludes_endpoints_and_group_members() {
     let from_w = 260.0;
     let to = (560.0, 32.0);
     let zoom = 1.0;
-    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, node_ports_y(zoom), zoom);
 
     let obstacles = vec![
         EdgeObstacleRect {
@@ -465,6 +478,7 @@ fn adr0127_i3_edge_routed_segments_excludes_endpoints_and_group_members() {
         from,
         from_w,
         to,
+        node_ports_y(zoom),
         zoom,
         &obstacles,
         &["grp-from", "member-1", "node-to"],
@@ -478,7 +492,7 @@ fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties(
     let from_w = NODE_WIDTH;
     let to = (700.0, 160.0);
     let zoom = 1.0;
-    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, zoom);
+    let default_quad = edge_bezier_geometry_with_width(from, from_w, to, node_ports_y(zoom), zoom);
     let port_y = default_quad.0.1; // 160 + 40 = 200.0
 
     // Obstacle centered slightly below port_y -> above_y is shorter
@@ -487,6 +501,7 @@ fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties(
         from,
         from_w,
         to,
+        node_ports_y(zoom),
         zoom,
         &[EdgeObstacleRect {
             id: "grp-1".to_string(),
@@ -523,7 +538,15 @@ fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties(
         id: "tie-above".to_string(),
         rect: (300.0, port_y - 60.0, 220.0, 120.0),
     };
-    let res_tie_above = edge_routed_segments(from, from_w, to, zoom, &[obs_tie_above], &[]);
+    let res_tie_above = edge_routed_segments(
+        from,
+        from_w,
+        to,
+        node_ports_y(zoom),
+        zoom,
+        &[obs_tie_above],
+        &[],
+    );
     assert!((res_tie_above[0].3.1 - (port_y - 60.0 - EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
 
     // Tie-break with above_y < 4.0 -> prefers below_y
@@ -535,7 +558,15 @@ fn adr0127_i4_edge_routed_segments_avoids_intermediate_obstacle_and_breaks_ties(
         id: "tie-below".to_string(),
         rect: (300.0, top_port_y - 44.0, 220.0, 88.0),
     };
-    let res_tie_below = edge_routed_segments(from_top, from_w, to_top, zoom, &[obs_tie_below], &[]);
+    let res_tie_below = edge_routed_segments(
+        from_top,
+        from_w,
+        to_top,
+        node_ports_y(zoom),
+        zoom,
+        &[obs_tie_below],
+        &[],
+    );
     assert!((res_tie_below[0].3.1 - (top_port_y + 44.0 + EDGE_AVOID_MARGIN_PX)).abs() < 1e-3);
 }
 
@@ -554,6 +585,7 @@ fn adr0127_i5_hit_test_edge_with_obstacles_matches_detour_curve() {
         (32.0, 160.0),
         NODE_WIDTH,
         (700.0, 160.0),
+        node_ports_y(1.0),
         1.0,
         &obstacles,
         &["in-1", "out-1"],
@@ -3866,24 +3898,24 @@ fn adr0206_i1_a1_clamp_context_menu_flips_above_and_left_on_overflow() {
 #[test]
 fn adr0206_i2_a2_dynamic_context_menu_heights_match_item_counts() {
     assert_eq!(context_menu_height_for_items(0), 10.0);
-    assert_eq!(context_menu_height_for_items(1), 40.0);
-    assert_eq!(context_menu_height_for_items(8), 278.0);
+    assert_eq!(context_menu_height_for_items(1), 42.0);
+    assert_eq!(context_menu_height_for_items(8), 294.0);
     for n in 1..=10 {
         let diff = context_menu_height_for_items(n + 1) - context_menu_height_for_items(n);
-        assert_eq!(diff, 34.0, "expected +34.0px step for n={n}");
+        assert_eq!(diff, 36.0, "expected +36.0px step for n={n}");
     }
 
     assert_eq!(node_context_menu_item_count(false, false, 0), 8);
-    assert_eq!(node_context_menu_height(false, false, 0), 278.0);
+    assert_eq!(node_context_menu_height(false, false, 0), 294.0);
     assert_eq!(node_context_menu_item_count(false, true, 3), 12);
-    assert_eq!(node_context_menu_height(false, true, 3), 414.0);
+    assert_eq!(node_context_menu_height(false, true, 3), 438.0);
     assert_eq!(node_context_menu_item_count(true, false, 0), 8);
     assert_eq!(node_context_menu_item_count(true, true, 2), 11);
-    assert_eq!(node_context_menu_height(true, true, 2), 380.0);
+    assert_eq!(node_context_menu_height(true, true, 2), 402.0);
 
     const {
-        assert!(GROUP_CONTEXT_MENU_HEIGHT == 278.0);
-        assert!(EDGE_CONTEXT_MENU_HEIGHT == 301.0);
+        assert!(GROUP_CONTEXT_MENU_HEIGHT == 294.0);
+        assert!(EDGE_CONTEXT_MENU_HEIGHT == 303.0);
         assert!(EDGE_CONTEXT_MENU_WIDTH == 180.0);
     }
 
@@ -4317,4 +4349,253 @@ fn adr0231_i6_a1_frame_colors_meet_non_text_contrast() {
             );
         }
     }
+}
+
+#[test]
+fn adr0235_i2_i3_a1_group_chrome_metrics_boundaries() {
+    // (zoom, text_scale, header_h, port_h, extra_top)
+    for (zoom, text_scale, header_h, port_h, extra_top) in [
+        (1.0, 1.0, 40.0, 29.0, 5.0),
+        (1.0 / 1.08, 1.0, 38.0, 27.0, 2.0 + 38.0 + 27.0 - 66.0 / 1.08),
+        (0.5, 1.0, 28.0, 24.0, 21.0),
+        (0.5, 2.0, 36.0, 27.0, 32.0),
+        (2.0, 1.0, 40.0, 29.0, 0.0),
+    ] {
+        let m = group_chrome_metrics(zoom, text_scale);
+        let label = format!("zoom={zoom}, text_scale={text_scale}: {m:?}");
+        assert_eq!(m.header_h, header_h, "{label}");
+        assert_eq!(m.port_h, port_h, "{label}");
+        assert_eq!(m.port_center_y, 1.5 + header_h + port_h / 2.0, "{label}");
+        assert!((m.extra_top - extra_top).abs() < 1e-3, "{label}");
+
+        let rect = group_frame_rect_px((100.0, 80.0, 260.0, 110.0), (10.0, 20.0), zoom, text_scale);
+        assert_eq!(rect.0, 110.0 * zoom, "{label}");
+        assert_eq!(rect.1, 100.0 * zoom - m.extra_top, "{label}");
+        assert_eq!(rect.2, 260.0 * zoom, "{label}");
+        // The bottom edge does not move.
+        assert!((rect.1 + rect.3 - 210.0 * zoom).abs() < 1e-3, "{label}");
+    }
+    assert_eq!(group_chrome_metrics(1.0, 1.0).port_center_y, 56.0);
+}
+
+const ADR0235_ZOOMS: [f32; 4] = [0.5, 1.0 / 1.08, 1.0, 2.0];
+const ADR0235_TEXT_SCALES: [f32; 2] = [1.0, 2.0];
+
+/// A series group with two members and an empty group, both wired.
+fn adr0235_setup(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (
+    std::path::PathBuf,
+    gpui::WindowHandle<crate::app::VoxidApp>,
+    gpui::VisualTestContext,
+) {
+    let group = |id: &str, node_ids: Vec<String>, x: f32, y: f32| voxid::graph::NodeGroupConfig {
+        id: id.to_string(),
+        name: "A Very Long Group Name For Layout".to_string(),
+        node_ids,
+        enabled: false,
+        bypass: false,
+        position: NodePosition { x, y },
+    };
+    let mut cfg = adr0119_test_app_config();
+    cfg.graph = Some(AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-in", GraphNodeKind::Input, 20.0, 120.0),
+            test_node_with_kind("n-m1", GraphNodeKind::GainPan, 278.0, 146.0),
+            test_node_with_kind("n-m2", GraphNodeKind::GainPan, 278.0, 260.0),
+            test_node_with_kind("n-out", GraphNodeKind::Output, 900.0, 120.0),
+        ],
+        edges: vec![
+            test_edge("n-in", "out", "grp-s", "in"),
+            test_edge("grp-s", "out", "grp-e", "in"),
+            test_edge("grp-e", "out", "n-out", "in"),
+        ],
+        node_groups: vec![
+            group(
+                "grp-s",
+                vec!["n-m1".to_string(), "n-m2".to_string()],
+                260.0,
+                80.0,
+            ),
+            group("grp-e", Vec::new(), 580.0, 80.0),
+        ],
+    });
+    let dir = adr0119_temp_dir(label);
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+    let window = cx.open_window(gpui::size(px(1280.0), px(1000.0)), |_, cx| {
+        crate::app::VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            cfg_path.clone(),
+            dir.clone(),
+        )
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
+            this.state.right_pane_collapsed = true;
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    (dir, window, vcx)
+}
+
+fn adr0235_set_view(
+    window: &gpui::WindowHandle<crate::app::VoxidApp>,
+    vcx: &mut gpui::VisualTestContext,
+    zoom: f32,
+    text_scale: f32,
+    selected_group: Option<&str>,
+) {
+    window
+        .update(vcx, |this, _, cx| {
+            this.graph_zoom = zoom;
+            this.graph_pan = (0.0, 0.0);
+            this.ui_text_scale = text_scale;
+            this.selected_graph_group = selected_group.map(str::to_string);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+}
+
+fn adr0235_bounds(vcx: &mut gpui::VisualTestContext, id: &str) -> gpui::Bounds<Pixels> {
+    // `debug_bounds` wants a `'static` selector.
+    vcx.debug_bounds(Box::leak(id.to_string().into_boxed_str()))
+        .unwrap_or_else(|| panic!("missing debug_bounds for `{id}`"))
+}
+
+fn adr0235_overlap(a: gpui::Bounds<Pixels>, b: gpui::Bounds<Pixels>) -> (f32, f32) {
+    (
+        f32::from(a.right().min(b.right()) - a.left().max(b.left())),
+        f32::from(a.bottom().min(b.bottom()) - a.top().max(b.top())),
+    )
+}
+
+#[gpui::test]
+fn adr0235_i1_i2_a1_group_ports_clear_header_and_cards(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0235_setup(cx, "adr0235-ports");
+    for zoom in ADR0235_ZOOMS {
+        for text_scale in ADR0235_TEXT_SCALES {
+            for selected in [None, Some("grp-s"), Some("grp-e")] {
+                adr0235_set_view(&window, &mut vcx, zoom, text_scale, selected);
+                for (gid, members) in [("grp-s", &["n-m1", "n-m2"][..]), ("grp-e", &[][..])] {
+                    let at = format!("{gid} zoom={zoom} text={text_scale} selected={selected:?}");
+                    let frame = adr0235_bounds(&mut vcx, &format!("node-group-frame-{gid}"));
+                    let ports = ["in", "out"]
+                        .map(|p| adr0235_bounds(&mut vcx, &format!("port-group-{p}-{gid}")));
+                    let buttons = ["en", "ungroup"]
+                        .map(|b| adr0235_bounds(&mut vcx, &format!("group-{b}-{gid}")));
+                    assert_eq!(ports[0].top(), ports[1].top(), "{at}");
+                    for port in ports {
+                        for button in buttons {
+                            let (w, h) = adr0235_overlap(port, button);
+                            assert!(
+                                w <= 0.0 || h <= 0.0,
+                                "{at}: port {port:?} overlaps header button {button:?}"
+                            );
+                        }
+                        for member in members {
+                            let card = adr0235_bounds(&mut vcx, &format!("graph-node-{member}"));
+                            let (w, h) = adr0235_overlap(port, card);
+                            assert!(
+                                w <= 1.0 || h <= 1.0,
+                                "{at}: port {port:?} overlaps card {card:?}"
+                            );
+                        }
+                    }
+                    for inner in ports.into_iter().chain(buttons) {
+                        assert!(
+                            inner.left() >= frame.left()
+                                && inner.right() <= frame.right()
+                                && inner.top() >= frame.top()
+                                && inner.bottom() <= frame.bottom(),
+                            "{at}: {inner:?} leaves frame {frame:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0235_i3_a1_group_edge_ends_at_port_center(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0235_setup(cx, "adr0235-edge-ends");
+    for zoom in ADR0235_ZOOMS {
+        for text_scale in ADR0235_TEXT_SCALES {
+            for selected in [None, Some("grp-s"), Some("grp-e")] {
+                adr0235_set_view(&window, &mut vcx, zoom, text_scale, selected);
+                let origin_y = f32::from(adr0235_bounds(&mut vcx, "node-editor-canvas").top());
+                let edges = window
+                    .update(&mut vcx, |this, _, _| {
+                        let cache = this.graph_render_cache.borrow();
+                        cache.as_ref().expect("render cache").1.routed_edges.clone()
+                    })
+                    .unwrap();
+                let ends = |from: &str, to: &str| {
+                    let segments = &edges[&(from.to_string(), to.to_string())];
+                    (segments[0].0.1, segments[segments.len() - 1].3.1)
+                };
+                for (port, end_y) in [
+                    ("port-group-in-grp-s", ends("n-in", "grp-s").1),
+                    ("port-group-out-grp-s", ends("grp-s", "grp-e").0),
+                    ("port-group-in-grp-e", ends("grp-s", "grp-e").1),
+                    ("port-group-out-grp-e", ends("grp-e", "n-out").0),
+                ] {
+                    let center = f32::from(adr0235_bounds(&mut vcx, port).center().y);
+                    assert!(
+                        (origin_y + end_y - center).abs() <= 1.5,
+                        "{port} zoom={zoom} text={text_scale} selected={selected:?}: \
+                         edge ends at {}, port center is {center}",
+                        origin_y + end_y
+                    );
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0235_i3_i5_a1_text_scale_rebuilds_edges_without_moving_nodes(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0235_setup(cx, "adr0235-text-scale");
+    adr0235_set_view(&window, &mut vcx, 1.0, 1.0, None);
+    let snapshot = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |this, _, _| {
+                let graph = this.desired_config.graph.clone().expect("graph");
+                let bounds: Vec<_> = graph
+                    .node_groups
+                    .iter()
+                    .map(|g| compute_group_bounds(g, &graph.nodes))
+                    .collect();
+                let cache = this.graph_render_cache.borrow();
+                let edges = cache.as_ref().expect("render cache").1.routed_edges.clone();
+                (
+                    this.graph_cache_rebuild_count_for_test.get(),
+                    edges,
+                    graph,
+                    bounds,
+                )
+            })
+            .unwrap()
+    };
+    let before = snapshot(&mut vcx);
+    // Rendering again with the same key reuses the cache.
+    adr0235_set_view(&window, &mut vcx, 1.0, 1.0, None);
+    assert_eq!(snapshot(&mut vcx).0, before.0);
+
+    adr0235_set_view(&window, &mut vcx, 1.0, 2.0, None);
+    let after = snapshot(&mut vcx);
+    assert_eq!(after.0, before.0 + 1, "text scale must rebuild the cache");
+    assert_ne!(after.1, before.1, "group edge ends must move");
+    assert_eq!(after.2, before.2, "saved positions must not change");
+    assert_eq!(after.3, before.3, "group bounds must not change");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -13,8 +13,8 @@ use voxid::config::{EQ_MAX_FREQ_HZ, EQ_MAX_Q, EQ_MIN_FREQ_HZ, EQ_MIN_Q, Parametr
 use voxid::engine::audio_edit::{FoleyEqPreset, FrameRange};
 
 use crate::ui::controls::{
-    ControlVisualKind, apply_interactive_feedback, control_visual_palette, small_icon_toggle,
-    small_toggle, small_toggle_with_icon,
+    ControlVisualKind, apply_control_height, apply_interactive_feedback, control_visual_palette,
+    small_icon_toggle, small_toggle, small_toggle_with_icon,
 };
 use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, IconKind, render_close_icon, render_svg_icon,
@@ -882,7 +882,7 @@ impl VoxidApp {
                         })),
                 )
                 .child(crate::ui::apply_focus_ring(
-                    div()
+                    apply_control_height(div(), 1.0)
                         .id("foley-sel-start-input")
                         .debug_selector(|| "foley-sel-start-input".to_string())
                         .role(gpui::Role::TextInput)
@@ -890,7 +890,6 @@ impl VoxidApp {
                         .aria_label("Selection Start Seconds")
                         .aria_value(sel_start_input_val.clone())
                         .min_w(px(64.0))
-                        .min_h(px(crate::ui::tokens::WCAG_TARGET_MIN_PX))
                         .px_2()
                         .rounded_sm()
                         .border_1()
@@ -958,7 +957,7 @@ impl VoxidApp {
                         })),
                 )
                 .child(crate::ui::apply_focus_ring(
-                    div()
+                    apply_control_height(div(), 1.0)
                         .id("foley-sel-end-input")
                         .debug_selector(|| "foley-sel-end-input".to_string())
                         .role(gpui::Role::TextInput)
@@ -966,7 +965,6 @@ impl VoxidApp {
                         .aria_label("Selection End Seconds")
                         .aria_value(sel_end_input_val.clone())
                         .min_w(px(64.0))
-                        .min_h(px(crate::ui::tokens::WCAG_TARGET_MIN_PX))
                         .px_2()
                         .rounded_sm()
                         .border_1()

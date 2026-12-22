@@ -131,7 +131,7 @@ impl crate::app::VoxidApp {
 
         let mut controls = div()
             .flex()
-            .flex_wrap()
+            .when(!is_group, |el| el.flex_wrap())
             .flex_shrink_0()
             .max_w_full()
             .items_center()
@@ -185,15 +185,26 @@ impl crate::app::VoxidApp {
         let mut header = div()
             .px(px(layout.header_pad_x))
             .py(px(layout.header_pad_y));
-        if !is_group {
-            header = header.border_b_1().border_color(rgb(BORDER_SUBTLE));
+        if is_group {
+            header = header
+                .h(px(group_chrome_metrics(
+                    self.graph_zoom,
+                    self.ui_text_scale,
+                )
+                .header_h))
+                .flex_shrink_0();
+        } else {
+            header = header
+                .flex_wrap()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE));
         }
         let title_dbg = title_id.clone();
         let title_el = if is_group
             && let Some((ren_id, buf, focus_handle)) = &self.group_rename_input
             && ren_id == &id
         {
-            div()
+            apply_control_height(div(), layout.scale)
                 .id(SharedString::from(title_id.clone()))
                 .debug_selector(move || title_dbg.clone())
                 .flex_1()
@@ -212,7 +223,17 @@ impl crate::app::VoxidApp {
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     this.handle_group_rename_key_down(event, cx);
                 }))
-                .child(format!("{buf}|"))
+                .flex()
+                .flex_col()
+                .justify_center()
+                // The header is one line high, so keep the end being typed visible.
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .child(format!("{buf}|")),
+                )
         } else {
             let mut title_div = div()
                 .id(SharedString::from(title_id.clone()))
@@ -251,7 +272,6 @@ impl crate::app::VoxidApp {
         };
         header
             .flex()
-            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(layout.header_gap))
@@ -832,6 +852,7 @@ impl crate::app::VoxidApp {
         .child(bg_and_edges_canvas);
 
         // Render group frames behind node cards
+        let group_chrome = group_chrome_metrics(zoom, self.ui_text_scale);
         let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
         let drop_target_eval = match &self.dragging_endpoint {
             Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
@@ -859,7 +880,7 @@ impl crate::app::VoxidApp {
             _ => None,
         };
         for group in &graph.node_groups {
-            let Some((gx_w, gy_w, gw_w, gh_w)) = rendered_group_bounds(
+            let Some(group_bounds) = rendered_group_bounds(
                 group,
                 &graph,
                 self.drag_start_config_snapshot
@@ -869,10 +890,7 @@ impl crate::app::VoxidApp {
             ) else {
                 continue;
             };
-            let gx = (gx_w + pan.0) * zoom;
-            let gy = (gy_w + pan.1) * zoom;
-            let gw = gw_w * zoom;
-            let gh = gh_w * zoom;
+            let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, pan, zoom, self.ui_text_scale);
             let is_group_selected = self.selected_graph_group.as_deref() == Some(group.id.as_str());
             let frame_border = endpoint_frame_border(
                 group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
@@ -1006,7 +1024,8 @@ impl crate::app::VoxidApp {
                             )
                             .absolute()
                             .left(px(endpoint_layout.group_port_offset_x))
-                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
+                            .top(px(group_chrome.header_h))
+                            .h(px(group_chrome.port_h)),
                         )
                     })
                     .when(show_group_out, |el| {
@@ -1022,7 +1041,8 @@ impl crate::app::VoxidApp {
                             )
                             .absolute()
                             .right(px(endpoint_layout.group_port_offset_x))
-                            .top(px((NODE_HEADER_HEIGHT + 2.0) * zoom)),
+                            .top(px(group_chrome.header_h))
+                            .h(px(group_chrome.port_h)),
                         )
                     }),
             );

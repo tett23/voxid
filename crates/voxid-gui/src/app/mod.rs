@@ -32,7 +32,8 @@ pub(in crate::app) use crate::ui::accessibility::{InteractiveButtonKind, button_
 pub(in crate::app) use crate::ui::controls::on_off_toggle_presentation;
 pub(in crate::app) use crate::ui::controls::{
     ControlVisualKind, ControlVisualPalette, ControlVisualStyle, OverflowMenuSpec, ZoomControlIds,
-    audio_status_pill_palette, control_visual_palette, on_off_toggle_label, overflow_menu_trigger,
+    apply_control_height, audio_status_pill_palette, control_visual_palette, on_off_toggle_label,
+    overflow_menu_trigger,
 };
 pub(in crate::app) use crate::ui::icons::{
     ICON_SIZE_SM_PX, ICON_SIZE_XS_PX, render_chevron_icon, render_close_icon,
@@ -50,10 +51,10 @@ pub(in crate::app) use crate::ui::tokens::{
     BG_DROP_BLUE, BG_DROP_GREEN, BG_PANEL, BG_REC_ACTIVE_HOVER, BG_REC_IDLE_ACTIVE,
     BG_REC_IDLE_HOVER, BG_ROW_SELECTED, BG_TRACK, BG_WARN_SURFACE, BG_WINDOW, BORDER_DANGER_HOVER,
     BORDER_REC_DEMO, BORDER_SUBTLE, EQ_CURVE_ACTIVE, EQ_CURVE_ACTIVE_FILL, EQ_CURVE_BYPASS,
-    EQ_CURVE_BYPASS_FILL, EQ_GRID_MINOR, PRIMARY_ACTION_MIN_HEIGHT_PX, SE_SEARCH_BOX_MIN_WIDTH_PX,
-    TEXT_DANGER, TEXT_INFO, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_ON_BRIGHT, TEXT_PRIMARY,
-    TEXT_REC_DEMO, TEXT_REC_IDLE, TEXT_WARN, WAVE_PEAK_ALPHA, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L,
-    WAVE_RMS_R, WCAG_TARGET_MIN_PX,
+    EQ_CURVE_BYPASS_FILL, EQ_GRID_MINOR, SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_DANGER, TEXT_INFO,
+    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_ON_BRIGHT, TEXT_PRIMARY, TEXT_REC_DEMO, TEXT_REC_IDLE,
+    TEXT_WARN, WAVE_PEAK_ALPHA, WAVE_PEAK_L, WAVE_PEAK_R, WAVE_RMS_L, WAVE_RMS_R,
+    WCAG_TARGET_MIN_PX,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -564,7 +565,7 @@ pub struct VoxidApp {
     last_se_queue_poll_ms: Option<u64>,
     eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     graph_revision: u64,
-    graph_render_cache: RefCell<
+    pub(crate) graph_render_cache: RefCell<
         Option<(
             crate::node_editor::NodeGraphCacheKey,
             Rc<crate::node_editor::GraphRenderCache>,
@@ -589,7 +590,7 @@ pub struct VoxidApp {
     #[cfg(test)]
     channel_row_build_count_for_test: Cell<usize>,
     #[cfg(test)]
-    graph_cache_rebuild_count_for_test: Cell<usize>,
+    pub(crate) graph_cache_rebuild_count_for_test: Cell<usize>,
     #[cfg(test)]
     pub(crate) node_editor_build_count_for_test: Cell<usize>,
 }

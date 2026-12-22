@@ -113,6 +113,7 @@ impl VoxidApp {
         let gid = group.id;
         let group_dir = group.direction;
         let is_selected = self.state.selected_target == Some(SelectionTarget::Group(gid));
+        let is_renaming = self.is_renaming_inline(SelectionTarget::Group(gid));
         let mut group_box = div()
             .id(SharedString::from(format!("group-drop-{}", gid.0)))
             .debug_selector(move || format!("group-drop-{}", gid.0))
@@ -161,6 +162,7 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(is_renaming, |header| header.flex_1().min_w_0())
                         .child(
                             small_icon_toggle(
                                 format!("grp-collapse-{}", gid.0),
@@ -248,6 +250,8 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        // Leaves the width to the name field, Save, and Cancel.
+                        .when(is_renaming, |controls| controls.hidden())
                         .child(with_abbreviated_tooltip(
                             on_off_toggle(format!("grp-en-{}", gid.0), group.enabled).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -940,6 +944,7 @@ impl VoxidApp {
                 }),
             );
 
+        let is_renaming = self.is_renaming_inline(SelectionTarget::Channel(cid));
         row.child(
             div()
                 .flex()
@@ -952,6 +957,7 @@ impl VoxidApp {
                         .items_center()
                         .gap_2()
                         .min_w_0()
+                        .when(is_renaming, |header| header.flex_1())
                         .child(with_abbreviated_tooltip(
                             on_off_toggle(format!("ch-en-{}", cid.0), ch.enabled).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -1018,6 +1024,8 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        // Leaves the width to the name field, Save, and Cancel.
+                        .when(is_renaming, |controls| controls.hidden())
                         .when_some(source_info, |row, (str_id, kind)| match kind {
                             InputSourceKind::SeQueue => {
                                 let status = self
@@ -1158,6 +1166,12 @@ impl VoxidApp {
         )
     }
 
+    fn is_renaming_inline(&self, target: SelectionTarget) -> bool {
+        self.inline_rename
+            .as_ref()
+            .is_some_and(|rename| rename.target == target)
+    }
+
     pub(in crate::app) fn render_inline_rename_row(
         &self,
         rename: &InlineRenameState,
@@ -1175,17 +1189,25 @@ impl VoxidApp {
         let rename_input_id = format!("{id_prefix}-rename-input");
         let rename_input_dbg = rename_input_id.clone();
         div()
+            .w_full()
+            .min_w_0()
             .flex()
+            .flex_wrap()
             .items_center()
-            .justify_between()
+            .justify_end()
             .gap_1()
             .child(
-                div()
+                apply_control_height(div(), 1.0)
                     .id(SharedString::from(rename_input_id))
                     .debug_selector(move || rename_input_dbg.clone())
                     .flex_1()
+                    // Large text moves Save and Cancel to a second line instead of squeezing this.
+                    .min_w_20()
                     .px_2()
-                    .py_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .overflow_hidden()
                     .rounded_sm()
                     .bg(rgb(BG_TRACK))
                     .border_1()
@@ -1201,12 +1223,22 @@ impl VoxidApp {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.handle_inline_rename_key_down(event, cx);
                     }))
-                    .child(format!("{}|", rename.buffer)),
+                    // Fills the field, so a short name starts at the left edge; a longer one
+                    // overflows to the left and keeps the cursor visible.
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w_full()
+                            .whitespace_nowrap()
+                            .child(format!("{}|", rename.buffer)),
+                    ),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap_1()
                     .child(
                         small_toggle(format!("{id_prefix}-rename-save"), "Save", true).on_click(
@@ -1255,7 +1287,8 @@ impl VoxidApp {
         let menu_w = 188.0_f32;
         let item_count =
             5usize + usize::from(is_output) + usize::from(has_group) + same_dir_groups.len();
-        let menu_h = (item_count as f32 * 34.0 + 16.0).min((vh - 8.0).max(64.0));
+        let menu_h = crate::features::node_editor::context_menu_height_for_items(item_count)
+            .min((vh - 8.0).max(64.0));
         let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
         let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
 

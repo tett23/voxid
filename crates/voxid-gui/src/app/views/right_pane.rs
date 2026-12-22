@@ -142,10 +142,16 @@ impl VoxidApp {
                             .flex_col()
                             .gap_1()
                             .child(
-                                div()
+                                apply_control_height(div(), 1.0)
                                     .id(SharedString::from(format!("prof-ren-input-{}", prof.id)))
+                                    .debug_selector({
+                                        let dbg = format!("prof-ren-input-{}", prof.id);
+                                        move || dbg.clone()
+                                    })
                                     .px_2()
-                                    .py_1()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
                                     .rounded_sm()
                                     .bg(rgb(BG_TRACK))
                                     .border_1()

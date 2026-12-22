@@ -514,7 +514,7 @@ impl VoxidApp {
             } else {
                 with_abbreviated_tooltip(
                     {
-                        let rec_btn = div()
+                        let rec_btn = apply_control_height(div(), 1.0)
                             .id("recording-toggle")
                             .debug_selector(|| "recording-toggle".to_string())
                             .role(gpui::Role::Button)
@@ -522,9 +522,7 @@ impl VoxidApp {
                             .aria_label(rec_presentation.label.clone())
                             .flex_shrink_0()
                             .min_w(px(WCAG_TARGET_MIN_PX))
-                            .min_h(px(PRIMARY_ACTION_MIN_HEIGHT_PX))
                             .px_3()
-                            .py(px(5.0))
                             .rounded_md()
                             .border_1()
                             .border_color(rgb(rec_presentation.border_color))
@@ -574,7 +572,7 @@ impl VoxidApp {
                 .into_any_element()
             })
             .child(apply_interactive_feedback(
-                div()
+                apply_control_height(div(), 1.0)
                     .id("recording-target-link")
                     .debug_selector(|| "recording-target-link".to_string())
                     .role(gpui::Role::Link)
@@ -582,9 +580,7 @@ impl VoxidApp {
                     .aria_label(target_summary.clone())
                     .flex_shrink_0()
                     .min_w(px(WCAG_TARGET_MIN_PX))
-                    .min_h(px(WCAG_TARGET_MIN_PX))
                     .px_2()
-                    .py_1()
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(link_palette
@@ -700,20 +696,18 @@ impl VoxidApp {
                             )
                         };
                         let tooltip_body_with_details = format!("{tooltip_body}\n{status_details}");
-                        let pill = div()
+                        let pill = apply_control_height(div(), 1.0)
                             .id("audio-status-label")
                             .debug_selector(|| "audio-status-label".to_string())
                             .role(gpui::Role::Button)
                             .accessibility_id("audio-status-label")
                             .aria_label(status_label.clone())
-                            .min_h(px(WCAG_TARGET_MIN_PX))
                             .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap_1()
                             .px_1p5()
-                            .py_0p5()
                             .rounded_sm()
                             .border_1()
                             .border_color(rgb(pill_palette
@@ -782,15 +776,13 @@ impl VoxidApp {
                     .when(self.group_sync_conflict_count() > 0, |row| {
                         let count = self.group_sync_conflict_count();
                         row.child(
-                            div()
+                            apply_control_height(div(), 1.0)
                                 .id("group-sync-conflict-badge")
                                 .debug_selector(|| "group-sync-conflict-badge".to_string())
-                                .min_h(px(WCAG_TARGET_MIN_PX))
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .px_1p5()
-                                .py_0p5()
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .border_1()

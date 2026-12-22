@@ -827,10 +827,9 @@ impl VoxidApp {
                 .border_t_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .child(
-                    div()
+                    apply_control_height(div(), 1.0)
                         .id("degraded-details-toggle")
                         .debug_selector(|| "degraded-details-toggle".to_string())
-                        .min_h(px(WCAG_TARGET_MIN_PX))
                         .flex()
                         .items_center()
                         .gap_1()

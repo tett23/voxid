@@ -18,12 +18,12 @@ use voxid::engine::EngineError;
 use voxid::ui_state::ChannelId;
 
 use crate::bridge::GuiEngineBridge;
-use crate::ui::accessibility::normalize_layout_scale;
+use crate::ui::accessibility::{control_height_px, normalize_layout_scale, normalize_text_scale};
 use crate::ui::icons::ICON_SIZE_XS_PX;
 use crate::ui::primitives::BadgeTone;
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BINAURAL_GUIDE_COLOR, BINAURAL_RING_COLOR,
-    BORDER_SUBTLE, TEXT_MUTED, WCAG_TARGET_MIN_PX,
+    BORDER_SUBTLE, CONTROL_HEIGHT_BASE_PX, TEXT_MUTED, WCAG_TARGET_MIN_PX,
 };
 
 mod geometry;
@@ -50,6 +50,7 @@ pub use self::params::{
 };
 
 pub(crate) use self::geometry::EDGE_AVOID_MARGIN_PX;
+pub(crate) use self::geometry::RectF32;
 pub(crate) use self::geometry::screen_to_world_point;
 pub(crate) use self::geometry::{
     GraphRenderCache, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
@@ -61,9 +62,9 @@ pub(crate) use self::layout::{
     DropTargetEvaluation, EndpointZoomLayout, compatible_groups_for_node_menu,
     context_menu_height_for_items, derive_group_kind, endpoint_frame_border, endpoint_position,
     evaluate_drop_target_group_at_with_groups, evaluate_group_drop_compatibility_with_groups,
-    group_frame_drop_state, group_frame_state_badge, insert_node_into_group,
-    make_intermediate_node, node_context_menu_height, node_world_rect, rects_intersect,
-    rendered_group_bounds, reorder_group_members_by_y,
+    group_chrome_metrics, group_frame_drop_state, group_frame_rect_px, group_frame_state_badge,
+    insert_node_into_group, make_intermediate_node, node_context_menu_height, node_world_rect,
+    rects_intersect, rendered_group_bounds, reorder_group_members_by_y,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
 pub(crate) use self::params::{
@@ -156,7 +157,7 @@ pub(crate) const EDGE_HIT_THRESHOLD_PX: f32 = 10.0;
 
 pub(crate) const CONTEXT_MENU_CHROME_Y_PX: f32 = 10.0;
 
-pub(crate) const CONTEXT_MENU_ITEM_HEIGHT_PX: f32 = 30.0;
+pub(crate) const CONTEXT_MENU_ITEM_HEIGHT_PX: f32 = CONTROL_HEIGHT_BASE_PX;
 
 pub(crate) const CONTEXT_MENU_ITEM_GAP_PX: f32 = 4.0;
 

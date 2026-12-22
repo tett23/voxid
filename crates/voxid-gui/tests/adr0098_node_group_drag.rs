@@ -297,7 +297,7 @@ fn adr0098_i4_a4_group_header_fits_within_min_width(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
-fn adr0098_i5_a5_group_ports_do_not_overlap_first_member(cx: &mut gpui::TestAppContext) {
+fn adr0235_i2_a1_group_ports_do_not_overlap_first_member(cx: &mut gpui::TestAppContext) {
     let (_window, mut vcx, _cfg_path, dir) = setup_app(
         cx,
         "i5-ports-nonoverlap",

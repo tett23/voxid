@@ -1069,8 +1069,6 @@ impl crate::app::VoxidApp {
                         let full_id = format!("{id_prefix}{btn_id}");
                         let dbg_id = full_id.clone();
                         pill_button(full_id, label, active)
-                            .min_h(px(24.0))
-                            .py_0()
                             .px_2()
                             .text_xs()
                             .debug_selector(move || dbg_id.clone())
@@ -1149,8 +1147,6 @@ impl crate::app::VoxidApp {
                 )
                 .child(
                     pill_button(set_front_id, "Set Mic Front", false)
-                        .min_h(px(24.0))
-                        .py_0()
                         .px_2()
                         .text_xs()
                         .debug_selector(move || set_front_dbg.clone())
@@ -1197,8 +1193,6 @@ impl crate::app::VoxidApp {
                         pill_button(full_id.clone(), label, active)
                             .flex_1()
                             .min_w(px(WCAG_TARGET_MIN_PX))
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .py(px(2.0))
                             .px_1()
                             .text_xs()
                             .debug_selector(move || dbg_id.clone())
@@ -1223,8 +1217,6 @@ impl crate::app::VoxidApp {
                         pill_button(full_id.clone(), "Mic 0°", yaw_deg.abs() < 0.5)
                             .flex_1()
                             .min_w(px(WCAG_TARGET_MIN_PX))
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .py(px(2.0))
                             .px_1()
                             .text_xs()
                             .debug_selector(move || dbg_id.clone())

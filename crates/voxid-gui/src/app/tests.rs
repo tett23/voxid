@@ -1,9 +1,10 @@
 use super::{
-    BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, PRIMARY_ACTION_MIN_HEIGHT_PX,
-    SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED, WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX,
-    button_target_spec, gain_bar_ratio, gain_db_from_bar_x, is_settings_shortcut,
-    plan_se_header_layout, resolve_trusted_binary_path, vox_monogram_color_at, wcag_contrast_ratio,
+    BG_CARD, BG_PANEL, BG_WINDOW, InteractiveButtonKind, SE_SEARCH_BOX_MIN_WIDTH_PX, TEXT_MUTED,
+    WCAG_AA_MIN_CONTRAST_RATIO, WCAG_TARGET_MIN_PX, button_target_spec, gain_bar_ratio,
+    gain_db_from_bar_x, is_settings_shortcut, plan_se_header_layout, resolve_trusted_binary_path,
+    vox_monogram_color_at, wcag_contrast_ratio,
 };
+use crate::ui::tokens::PRIMARY_ACTION_MIN_HEIGHT_PX;
 use voxid::ui_state::{MAX_GAIN_DB, MIN_GAIN_DB};
 
 #[test]

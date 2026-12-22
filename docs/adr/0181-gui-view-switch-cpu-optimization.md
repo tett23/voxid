@@ -1,6 +1,6 @@
 # ADR 0181: GUI 表示切替時の CPU スパイク解消と描画ホットパス最適化
 
-Status: accepted-pending {"depends":["docs/adr/0033-gui-conditional-redraw-and-30fps-throttle.md","docs/adr/0034-metering-silence-skip-and-waveform-quad-rendering.md","docs/adr/0035-waveform-column-decimation-and-true-peak-threshold.md","docs/adr/0141-obs-style-cpu-usage-display.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / P2 (NodeGraphCacheKey の項目)、型とデータ構造 (NodeGraphCacheKey)","by":["docs/adr/0235-unify-control-height-and-group-port-row.md"],"kind":"supplement"}],"depends":["docs/adr/0033-gui-conditional-redraw-and-30fps-throttle.md","docs/adr/0034-metering-silence-skip-and-waveform-quad-rendering.md","docs/adr/0035-waveform-column-decimation-and-true-peak-threshold.md","docs/adr/0141-obs-style-cpu-usage-display.md","docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0165-high-resolution-waveform-zoom-and-detail.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md"]}
 
 ## 文脈
 

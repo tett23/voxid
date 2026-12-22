@@ -133,11 +133,11 @@ impl VoxidApp {
                 .items_center()
                 .gap_1()
                 .child(
-                    div()
+                    apply_control_height(div(), 1.0)
                         .id("asset-search-input")
+                        .debug_selector(|| "asset-search-input".to_string())
                         .flex_1()
                         .px_2()
-                        .py_1()
                         .rounded_sm()
                         .bg(rgb(BG_TRACK))
                         .border_1()
@@ -245,26 +245,17 @@ impl VoxidApp {
                             .child(status.clone()),
                     )
                     .child(
-                        div()
-                            .id("asset-import-status-dismiss")
-                            .debug_selector(|| "asset-import-status-dismiss".to_string())
-                            .min_w(px(WCAG_TARGET_MIN_PX))
-                            .min_h(px(WCAG_TARGET_MIN_PX))
-                            .flex_shrink_0()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .bg(rgb(BG_CARD))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(render_close_icon(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.asset_import_status = None;
-                                cx.notify();
-                            })),
+                        crate::ui::controls::icon_button(
+                            "asset-import-status-dismiss",
+                            render_close_icon(TEXT_PRIMARY),
+                            "Dismiss Import Status",
+                            crate::ui::controls::ButtonVariant::Secondary,
+                        )
+                        .debug_selector(|| "asset-import-status-dismiss".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.asset_import_status = None;
+                            cx.notify();
+                        })),
                     ),
             );
         }
@@ -290,10 +281,13 @@ impl VoxidApp {
                             .child("Register Manual Audio Asset"),
                     )
                     .child(
-                        div()
+                        apply_control_height(div(), 1.0)
                             .id("manual-asset-name")
+                            .debug_selector(|| "manual-asset-name".to_string())
                             .px_2()
-                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
                             .rounded_sm()
                             .bg(rgb(BG_TRACK))
                             .border_1()
@@ -320,10 +314,13 @@ impl VoxidApp {
                             })),
                     )
                     .child(
-                        div()
+                        apply_control_height(div(), 1.0)
                             .id("manual-asset-path")
+                            .debug_selector(|| "manual-asset-path".to_string())
                             .px_2()
-                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
                             .rounded_sm()
                             .bg(rgb(BG_TRACK))
                             .border_1()
@@ -645,11 +642,10 @@ impl VoxidApp {
             query.is_empty() || label.to_ascii_lowercase().contains(&query)
         };
 
-        let search_bar = div()
+        let search_bar = apply_control_height(div(), 1.0)
             .id("picker-search-bar")
             .debug_selector(|| "picker-search-bar".to_string())
             .px_2()
-            .py_1()
             .rounded_sm()
             .bg(rgb(BG_WINDOW))
             .border_1()
@@ -693,6 +689,10 @@ impl VoxidApp {
                         "Clear Picker Search",
                         false,
                     )
+                    .debug_selector(|| "picker-search-clear".to_string())
+                    .h(px(WCAG_TARGET_MIN_PX))
+                    .min_h(px(WCAG_TARGET_MIN_PX))
+                    .py_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picker_search_query.clear();
                         cx.notify();

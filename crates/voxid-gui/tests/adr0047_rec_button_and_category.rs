@@ -171,13 +171,8 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
         .debug_bounds("profile-cycle")
         .expect("profile-cycle must be rendered");
 
-    // recording-toggle is more prominent than standard pill_button
-    assert!(
-        rec_bounds.size.height > pill_bounds.size.height,
-        "recording-toggle height ({:?}) should exceed standard pill_button ({:?})",
-        rec_bounds.size.height,
-        pill_bounds.size.height
-    );
+    // recording-toggle has the same height as every other control (root ADR 0235).
+    assert_eq!(rec_bounds.size.height, pill_bounds.size.height);
     assert!(transport_bounds.contains(&rec_bounds.center()));
 
     // recording-target-link is always visible inside recording-transport (root ADR 0204).
