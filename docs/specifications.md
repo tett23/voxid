@@ -575,6 +575,19 @@ CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray
 再起動の正本は共通 CLI サブコマンド `voxid daemon restart`（Unix では `Privilege::Root` を `EXIT_NOPERM` で拒否し、純粋関数 `plan_daemon_restart` の OS 別計画に従って `IpcRequest::Shutdown`、ロック／ソケット解放待機、サービスマネージャまたはデタッチ起動、`IPC_PROTOCOL_VERSION` を検証する `Hello` 待機を順に実行する）とし、GUI は `DaemonRestartController` を経由してバックグラウンドで非ブロッキング実行する。例外として `self.bridge == None` 時は不要な `IpcRequest::Shutdown` 送信と起動競合を避けるため `voxid daemon restart` CLI ではなく共通の `start_bridge_reinit` による再接続優先フローを用い（`engine.lock` 保持中は重複 `spawn_daemon` を呼ばず待機し、ロック保持のままタイムアウトした場合は `EngineError::AlreadyRunning`、解放時は `EngineError::NotRunning` を返す）、完了は `tick_loading`、`poll_tray_backend`、および非表示時 `tick_ui` の `poll_bridge_reinit()` で回収する（診断モーダル閉鎖中かつ `active_action == None` のときはモーダルの `feedback` を上書きしない、[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
 再起動開始前には `flush_pending_save()` で保留中の `config.toml` 保存をフラッシュして旧 `PersistentIpcClient` を閉じ、`os_output_mute_guard` を維持したまま、`Restarting` 中の二重実行を抑止する。
 再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は GUI 内のエンジンへフォールバックせず `DaemonLifecycleState::Error` へ遷移する。起動の時点で接続に失敗したときは、`protocol_mismatch` なら `BridgeLink` の `disconnected_daemon_lifecycle` を `Error { message }` として診断の理由に `ProtocolMismatch` を出し、自動起動の失敗や待ちの時間切れ（`NotRunning`）とロックだけが握られている場合（`AlreadyRunning`）は `Disconnected` として理由を `DaemonDisconnected` とする（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。接続中の GUI は、他の IPC クライアントによる録音の開始と停止を、デーモンの `Status` を最短 250 ms（`RECORDING_STATE_POLL_INTERVAL`）ごとに問い合わせて知る。デーモンが起動時や I/O の切り替えで出したドライバーの警告は `IoDiagnostics.recent_warnings` に入り、GUI はそのうち未表示のものをエラーバナーへ出す（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。
+
+#### 接続していたデーモンが止まったときと戻ったとき
+
+GUI は、操作が無くても、定期の `Status` の問い合わせの結果で、接続していたデーモンが止まったことと戻ったことを知る（[ADR 0174](adr/0174-tray-daemon-status-and-restart.md)、[ADR 0185](adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md)）。
+ウィンドウが見える間は、録音の状態を知るための問い合わせ（最短 250 ms ごと）を使い、トレイに常駐してウィンドウが見えない間は、1,000 ms ごとの問い合わせを使う。
+このために増える要求は無い。
+
+- 止まったと扱う条件: エンジンの端点が無いか、接続を拒むとき（`EngineError::NotRunning`）は `Disconnected` とする。つなぎ直した相手の版が違うとき（`ProtocolMismatch`）は `Error { message }` とする。応答が時間切れになっただけのときは、止まったと扱わない。
+- 止まったときの表示: `audio-status-label` は `STOPPED`、トレイは `DISCONNECTED` と `Daemon: Disconnected`、診断の理由は `DaemonDisconnected`、BGM Deck とフォーリーループは不明になる。録音中の表示は消える。保存を待っている編集は、`config.toml` へすぐに書く。GUI はデーモンを自分では起動せず、診断の `Reconnect Audio Service` とトレイの `Restart Daemon` を案内する。
+- 止まっている間の編集: 受け取るデーモンが無いので失敗として `last_error` に出し、値は変えない。
+- 戻ったとき: 次の問い合わせに応答があると、`GetConfig` と `Status` を読み、テレメトリを開き直し、`engine.lock` の PID で `Running { pid }` に戻す。表示する設定は、戻ったデーモンのものに置き換える。`last_error` は、内容が `NotRunning` のときだけ消す。
+- 問い合わせの合間に別のデーモンへ替わったとき: 止まったとは表示せず、接続のやり直しの回数（`PersistentIpcClient::reconnect_count`）が変わったことで気づき、戻ったときと同じ同期をする。保存を待っている編集があれば、先に `config.toml` へ書いて `ReloadConfig` を送る。
+- GUI が頼んだ再起動: `Restarting` の間は `Status` を問い合わせず、止まったと扱わない。再起動が失敗したときは `STOPPED` にし、診断モーダルを開いていなければ理由を `last_error` に出す。
 録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
 `request_daemon_restart` は評価の初めに `cancel_gui_restart` で開いている GUI の再起動の確認を閉じる（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
 CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
@@ -667,7 +680,7 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | 状態の型 | 欄の名前 | 置き場所 | 責務 |
 | --- | --- | --- | --- |
 | `OsOutputMute` | `os_mute` | `app/os_output_mute.rs` | OS の出力のミュートと、終了時の復帰に要る記録 |
-| `BridgeLink` | `bridge_link` | `app/bridge_link.rs` | 接続先のパスと、再接続の進行 |
+| `BridgeLink` | `bridge_link` | `app/bridge_link.rs` | 接続先のパスと、再接続の進行と、接続していたデーモンが止まったか替わったか |
 | `ResidentWindow` | `resident` | `app/resident_window.rs` | ウィンドウの表示、トレイ常駐、終了の確定 |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。

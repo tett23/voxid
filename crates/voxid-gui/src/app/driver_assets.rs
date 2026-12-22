@@ -1607,6 +1607,18 @@ impl VoxidApp {
             || (self.state.audio_status.running && self.last_error.is_some())
     }
 
+    /// Returns the engine state named by the top-bar status indicator.
+    #[must_use]
+    pub fn audio_status_state_label(&self) -> &'static str {
+        if !self.state.audio_status.running {
+            "STOPPED"
+        } else if self.is_top_bar_degraded() {
+            "DEGRADED"
+        } else {
+            "ACTIVE"
+        }
+    }
+
     pub(super) fn has_active_system_audio_input(&self) -> bool {
         self.bridge.as_ref().is_some_and(|b| {
             b.config()

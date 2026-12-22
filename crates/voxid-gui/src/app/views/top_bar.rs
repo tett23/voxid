@@ -262,13 +262,7 @@ impl VoxidApp {
         let lm = status.latency_metrics;
         let is_degraded = self.is_top_bar_degraded();
         let (os_mute_label, os_mute_active) = self.os_output_mute_presentation();
-        let status_state_label = if !status.running {
-            "STOPPED"
-        } else if is_degraded {
-            "DEGRADED"
-        } else {
-            "ACTIVE"
-        };
+        let status_state_label = self.audio_status_state_label();
         let status_label = crate::cpu_usage::format_compact_audio_status_label(
             status_state_label,
             status,
