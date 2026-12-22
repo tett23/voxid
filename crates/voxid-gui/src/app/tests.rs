@@ -1367,6 +1367,152 @@ fn adr0238_new_connection_is_unknown_until_the_next_tick(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn adr0240_new_engine_resets_the_bgm_settings_and_keeps_the_se_view(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::config::BgmTransitionMode;
+
+    let dir = adr0181_temp_dir("adr0240-reinit");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        let configured = this.desired_config.bgm_deck.clone();
+        this.bgm_selected_track_id = Some("gone".to_string());
+        this.bgm_transition_mode = match configured.transition_mode {
+            BgmTransitionMode::Fade => BgmTransitionMode::Instant,
+            BgmTransitionMode::Instant => BgmTransitionMode::Fade,
+        };
+        this.bgm_fade_seconds = configured.fade_seconds + 1.0;
+        this.se_search_query = "kick".to_string();
+        this.se_search_focused = true;
+        this.se_page_index = 3;
+        this.asset_catalog.entries.clear();
+        this.asset_filter.query = "kick".to_string();
+        this.asset_import_status = Some("Imported".to_string());
+
+        let bridge = this.bridge.take().unwrap();
+        this.apply_reinitialized_bridge(bridge);
+
+        assert_eq!(this.bgm_selected_track_id, None);
+        assert_eq!(this.bgm_transition_mode, configured.transition_mode);
+        assert_eq!(this.bgm_fade_seconds, configured.fade_seconds);
+        assert_eq!(this.se_search_query, "kick");
+        assert!(this.se_search_focused);
+        assert_eq!(this.se_page_index, 3);
+        assert_eq!(
+            this.asset_catalog,
+            this.bridge.as_ref().unwrap().scan_audio_assets()
+        );
+        assert_eq!(this.asset_filter.query, "kick");
+        assert_eq!(this.asset_import_status.as_deref(), Some("Imported"));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_ended_preview_redraws_once(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+
+    let dir = adr0181_temp_dir("adr0240-preview");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        this.detach_bridge_for_test();
+        this.set_now_ms_override_for_test(Some(0));
+        let _ = this.tick_ui_outcome();
+        this.previewing_asset_input = Some("a".to_string());
+        assert!(!this.tick_ui_outcome().app_dirty);
+        this.clear_preview_state();
+        assert_eq!(this.previewing_asset_input, None);
+        assert!(this.tick_ui_outcome().app_dirty);
+        assert!(!this.tick_ui_outcome().app_dirty);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_se_decoder_that_disappears_lets_the_next_addition_run(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::asset_catalog::AudioAssetEntry;
+    use voxid::config::AudioAssetCategory;
+
+    let dir = adr0181_temp_dir("adr0240-se-worker");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    let entry = |name: &str| AudioAssetEntry {
+        id: name.to_string(),
+        name: name.to_string(),
+        path: dir.join(name).display().to_string(),
+        category: AudioAssetCategory::Sfx,
+        is_manual: true,
+    };
+    app.update(cx, |this, _cx| {
+        this.start_add_asset_as_se_button(&entry("first.wav"));
+        this.start_add_asset_as_se_button(&entry("second.wav"));
+        let op_id = this.se_add_op_id;
+        this.se_add_rx = Some(std::sync::mpsc::channel().1);
+        assert!(this.poll_se_add());
+        assert_eq!(
+            this.last_error.as_deref(),
+            Some("background SE pad decoder disconnected unexpectedly")
+        );
+        let running = this.se_add_in_flight.as_ref().unwrap();
+        assert_eq!(running.asset.name, "second.wav");
+        assert_eq!(this.se_add_op_id, op_id, "one operation covers the queue");
+
+        this.se_add_rx = Some(std::sync::mpsc::channel().1);
+        assert!(this.poll_se_add());
+        assert!(!this.is_se_add_in_progress());
+        assert_eq!(this.se_add_op_id, None);
+        assert!(!this.poll_se_add());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_scan_worker_that_disappears_keeps_the_operation(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+
+    let dir = adr0181_temp_dir("adr0240-scan-worker");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        this.start_asset_scan();
+        this.asset_scan_rx = Some(std::sync::mpsc::channel().1);
+        assert!(!this.poll_asset_scan());
+        assert!(this.asset_scan_op_id.is_some() && this.asset_scan_rx.is_some());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_recorded_files_are_kept_up_to_the_limit(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use std::path::PathBuf;
+
+    let dir = adr0181_temp_dir("adr0240-recorded");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        let path = |n: usize| PathBuf::from(format!("/recorded/{n}.wav"));
+        for n in 0..=super::PENDING_RECORDED_PATHS_LIMIT {
+            this.push_pending_recorded_path(path(n));
+            this.push_pending_recorded_path(path(n));
+        }
+        assert_eq!(
+            this.pending_recorded_paths.len(),
+            super::PENDING_RECORDED_PATHS_LIMIT
+        );
+        assert_eq!(this.pending_recorded_paths[0], path(1), "the oldest goes");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn adr0238_playing_summary_follows_the_deck_state(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     use voxid::engine::{BgmPlaybackPhase, PlaybackSnapshot};
