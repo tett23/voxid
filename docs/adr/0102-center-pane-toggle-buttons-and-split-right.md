@@ -1,6 +1,6 @@
 # ADR 0102: センターペイン上部ボタンのトグル一貫性と Split の右端配置
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 1.、I1、A1（ボタンを 4 つとする並び）","by":["docs/adr/0232-toggle-bottom-deck-from-center-toolbar.md"],"kind":"replace"}]
 
 ## 文脈
 

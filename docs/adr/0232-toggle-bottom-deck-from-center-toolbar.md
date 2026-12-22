@@ -1,6 +1,6 @@
 # ADR 0232: 下部の BGM / SE デッキを中央ツールバーのボタンで開閉する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

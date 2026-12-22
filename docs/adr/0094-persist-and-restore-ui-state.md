@@ -1,6 +1,6 @@
 # ADR 0094: UI レイアウトと表示状態の永続化および復元
 
-Status: accepted
+Status: superseded [{"part":"実装すること / 1.（UiLayoutConfig への show_bottom_deck の追加）","by":["docs/adr/0232-toggle-bottom-deck-from-center-toolbar.md"],"kind":"supplement"}]
 
 ## 文脈
 
