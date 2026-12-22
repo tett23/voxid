@@ -5577,3 +5577,302 @@ fn adr0239_i10_a1_only_graph_view_converts_coordinates() {
     ];
     assert_eq!(found, allowed);
 }
+
+// ---------------------------------------------------------------------------
+// root ADR 0240: behavior that moving the node editor state must keep
+// ---------------------------------------------------------------------------
+
+/// Window position at a distance from the top left of a drawn element.
+fn adr0240_at(
+    vcx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+    offset: (f32, f32),
+) -> gpui::Point<gpui::Pixels> {
+    let origin = adr0235_bounds(vcx, selector).origin;
+    point(origin.x + px(offset.0), origin.y + px(offset.1))
+}
+
+fn adr0240_click(
+    vcx: &mut gpui::VisualTestContext,
+    pos: gpui::Point<gpui::Pixels>,
+    modifiers: gpui::Modifiers,
+) {
+    vcx.simulate_mouse_move(pos, None, modifiers);
+    vcx.simulate_mouse_down(pos, MouseButton::Left, modifiers);
+    vcx.simulate_mouse_up(pos, MouseButton::Left, modifiers);
+    vcx.run_until_parked();
+}
+
+/// Inspector target, selected nodes, and selected group.
+type Adr0240Selection = (Option<GraphSelectionTarget>, Vec<String>, Option<String>);
+
+fn adr0240_selection(
+    window: &Adr0239Window,
+    vcx: &mut gpui::VisualTestContext,
+) -> Adr0240Selection {
+    window
+        .update(vcx, |this, _, _| {
+            (
+                this.state.graph_selection.clone(),
+                this.selected_graph_nodes.iter().cloned().collect(),
+                this.selected_graph_group.clone(),
+            )
+        })
+        .unwrap()
+}
+
+fn adr0240_expected(node: Option<&str>, nodes: &[&str], group: Option<&str>) -> Adr0240Selection {
+    (
+        node.map(|id| GraphSelectionTarget::GraphNode(id.to_string())),
+        nodes.iter().map(ToString::to_string).collect(),
+        group.map(str::to_string),
+    )
+}
+
+#[gpui::test]
+fn adr0240_node_drag_shows_guides_until_release(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-guides");
+    let none = gpui::Modifiers::default();
+    let start = adr0240_at(&mut vcx, "graph-node-n-in", (3.0, 3.0));
+    vcx.simulate_mouse_move(start, None, none);
+    vcx.simulate_mouse_down(start, MouseButton::Left, none);
+    let end = point(start.x + px(101.0), start.y + px(2.0));
+    vcx.simulate_mouse_move(end, MouseButton::Left, none);
+    window
+        .update(&mut vcx, |this, _, _| {
+            assert!(this.is_dragging_endpoint());
+            assert_eq!(this.active_snap_guides, (None, Some(120.0)));
+            let preview = this.drag_preview_graph.as_ref().expect("preview");
+            // 121 snaps to the grid, and 122 to the other card.
+            assert_eq!(
+                preview.nodes[0].position,
+                NodePosition { x: 128.0, y: 120.0 }
+            );
+        })
+        .unwrap();
+    vcx.simulate_mouse_up(end, MouseButton::Left, none);
+    window
+        .update(&mut vcx, |this, _, _| {
+            assert!(!this.is_dragging_endpoint());
+            assert_eq!(this.active_snap_guides, (None, None));
+            assert!(this.drag_preview_graph.is_none());
+            assert_eq!(this.undo_stack.len(), 1);
+            let graph = this.current_graph_snapshot().expect("graph");
+            assert_eq!(graph.nodes[0].position, NodePosition { x: 128.0, y: 120.0 });
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_clicks_select_nodes_and_groups(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-clicks");
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers::shift();
+    let n_in = adr0240_at(&mut vcx, "graph-node-n-in", (3.0, 3.0));
+    let n_out = adr0240_at(&mut vcx, "graph-node-n-out", (3.0, 3.0));
+    let group = adr0240_at(&mut vcx, "node-group-frame-grp-e", (3.0, 3.0));
+    let steps = [
+        (n_in, none, adr0240_expected(Some("n-in"), &["n-in"], None)),
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-out"), &["n-in", "n-out"], None),
+        ),
+        // Taking a node away leaves the inspector on one that stays selected.
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-in"), &["n-in"], None),
+        ),
+        (n_in, shift, adr0240_expected(None, &[], None)),
+        (group, none, adr0240_expected(None, &[], Some("grp-e"))),
+        (
+            n_out,
+            shift,
+            adr0240_expected(Some("n-out"), &["n-out"], None),
+        ),
+        (group, none, adr0240_expected(None, &[], Some("grp-e"))),
+        (n_in, none, adr0240_expected(Some("n-in"), &["n-in"], None)),
+    ];
+    for (step, (pos, modifiers, expected)) in steps.into_iter().enumerate() {
+        adr0240_click(&mut vcx, pos, modifiers);
+        assert_eq!(
+            adr0240_selection(&window, &mut vcx),
+            expected,
+            "step {step}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_canvas_drags_pan_or_select(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-canvas");
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers::shift();
+    let drag = |vcx: &mut gpui::VisualTestContext, from, to, button, modifiers| {
+        vcx.simulate_mouse_move(from, None, modifiers);
+        vcx.simulate_mouse_down(from, button, modifiers);
+        vcx.simulate_mouse_move(to, button, modifiers);
+        vcx.simulate_mouse_up(to, button, modifiers);
+        vcx.run_until_parked();
+    };
+    let pans = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .update(vcx, |this, _, _| {
+                assert!(!this.is_panning_canvas());
+                let saved = &this.desired_config.ui_layout;
+                (
+                    this.layout().graph_pan(),
+                    (saved.graph_pan_x, saved.graph_pan_y),
+                )
+            })
+            .unwrap()
+    };
+    let (start_pan, start_saved) = pans(&mut vcx);
+
+    // Shift and drag: every node that the frame touches, without moving the canvas.
+    let canvas = adr0235_bounds(&mut vcx, "node-editor-canvas");
+    let card = adr0235_bounds(&mut vcx, "graph-node-n-out");
+    let below = point(canvas.left() + px(5.0), card.bottom() + px(200.0));
+    let above = point(card.left() + px(10.0), card.bottom() - px(5.0));
+    drag(&mut vcx, below, above, MouseButton::Left, shift);
+    let both = adr0240_expected(None, &["n-in", "n-out"], None);
+    assert_eq!(adr0240_selection(&window, &mut vcx), both);
+    assert_eq!(pans(&mut vcx), (start_pan, start_saved));
+
+    // Dragging the empty canvas moves it, keeps the selection, and saves the position.
+    let moved_to = point(below.x + px(40.0), below.y - px(30.0));
+    drag(&mut vcx, below, moved_to, MouseButton::Left, none);
+    let left_pan = (start_pan.0 + 40.0, start_pan.1 - 30.0);
+    assert_eq!(pans(&mut vcx), (left_pan, left_pan));
+    assert_eq!(adr0240_selection(&window, &mut vcx), both);
+
+    // The middle button moves it too, and does not save the position.
+    drag(&mut vcx, below, moved_to, MouseButton::Middle, none);
+    let middle_pan = (left_pan.0 + 40.0, left_pan.1 - 30.0);
+    assert_eq!(pans(&mut vcx), (middle_pan, left_pan));
+    adr0240_click(&mut vcx, below, none);
+    assert_eq!(
+        adr0240_selection(&window, &mut vcx),
+        adr0240_expected(None, &[], None)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_node_numbers_advance_with_new_nodes(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-numbers");
+    window
+        .update(&mut vcx, |this, _, _| {
+            let last_id = |this: &crate::app::VoxidApp| {
+                let graph = this.current_graph_snapshot().expect("graph");
+                graph.nodes.last().expect("node").id.clone()
+            };
+            this.add_intermediate_node(GraphNodeKind::GainPan);
+            let first = last_id(this);
+            let (stem, number) = first.rsplit_once('-').expect("numbered id");
+            assert_eq!(number, "1");
+
+            // An edge that does not exist takes no number.
+            let port = |node_id: &str, port: &str| GraphPortRef {
+                node_id: node_id.to_string(),
+                port: port.to_string(),
+            };
+            let (from, to) = (port("n-in", "out"), port("n-out", "in"));
+            assert!(!this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
+            assert!(this.last_error.take().is_some());
+
+            this.pending_wire_from = Some(from.clone());
+            this.complete_wire_to(to.clone());
+            assert!(this.pending_wire_from.is_none());
+            assert_eq!(
+                this.state.graph_selection,
+                Some(GraphSelectionTarget::GraphEdge {
+                    from: from.clone(),
+                    to: to.clone()
+                })
+            );
+            assert!(this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
+            assert_eq!(last_id(this), format!("{stem}-2"));
+            // A group takes a number for its position.
+            assert!(this.add_empty_group());
+            this.add_intermediate_node(GraphNodeKind::GainPan);
+            assert_eq!(last_id(this), format!("{stem}-4"));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_group_that_cannot_be_removed_stays_selected(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0240-ungroup");
+    window
+        .update(&mut vcx, |this, _, _| {
+            for (group_id, left) in [("missing", Some("missing")), ("grp-e", None)] {
+                this.select_graph_group_on_left_click(group_id);
+                this.delete_selected_graph_target();
+                assert_eq!(this.selected_graph_group.as_deref(), left);
+                assert_eq!(this.last_error.take().is_some(), left.is_some());
+            }
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_binaural_drags_follow_the_pressed_button(cx: &mut gpui::TestAppContext) {
+    let graph = AudioGraphConfig {
+        nodes: vec![test_node_with_kind(
+            "n-bin",
+            GraphNodeKind::BinauralPanner,
+            20.0,
+            1200.0,
+        )],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    };
+    let (dir, window, mut vcx) = adr0239_setup(cx, "adr0240-binaural", graph);
+    window
+        .update(&mut vcx, |this, _, cx| {
+            this.select_graph_node_on_left_click("n-bin", false);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    let none = gpui::Modifiers::default();
+    let mut undo = 0;
+    for (selector, key) in [
+        ("inline-bin-spatial-pad", "azimuth_deg"),
+        ("inline-bin-elev-bar", "elevation_deg"),
+    ] {
+        let value = |vcx: &mut gpui::VisualTestContext| {
+            window
+                .update(vcx, |this, _, _| {
+                    let graph = this.current_graph_snapshot().expect("graph");
+                    (
+                        node_param_f64(&graph.nodes[0], key, 0.0),
+                        this.undo_stack.len(),
+                    )
+                })
+                .unwrap()
+        };
+        let from = adr0240_at(&mut vcx, selector, (10.0, 40.0));
+        let to = adr0240_at(&mut vcx, selector, (14.0, 110.0));
+        vcx.simulate_mouse_move(from, None, none);
+        vcx.simulate_mouse_down(from, MouseButton::Left, none);
+        let pressed = value(&mut vcx);
+        vcx.simulate_mouse_move(to, MouseButton::Left, none);
+        let dragged = value(&mut vcx);
+        assert_ne!(dragged.0, pressed.0, "{selector}");
+        assert_eq!((pressed.1, dragged.1), (undo, undo), "{selector}");
+        // A move without the button ends the drag as one undo step.
+        vcx.simulate_mouse_move(from, None, none);
+        undo += 1;
+        assert_eq!(value(&mut vcx), (dragged.0, undo), "{selector}");
+        vcx.simulate_mouse_move(from, MouseButton::Left, none);
+        assert_eq!(value(&mut vcx), (dragged.0, undo), "{selector}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
