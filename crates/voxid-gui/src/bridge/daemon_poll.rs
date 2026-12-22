@@ -124,8 +124,9 @@ pub(super) struct DaemonPoll {
     telemetry_shm_name: Option<String>,
     reattach_needed: bool,
     reattached: bool,
-    /// Configuration of the GUI when it asked for that of the daemon to attach again.
-    reattach_base: VoxidConfig,
+    /// Configuration of the GUI when it asked for that of the daemon to attach again, or for a
+    /// restart of the daemon.
+    pub(super) reattach_base: VoxidConfig,
 }
 
 impl DaemonPoll {
@@ -407,12 +408,10 @@ impl GuiEngineBridge {
             return;
         };
         let daemon_config = config.normalized();
-        let Ok(merged) = merge_unsaved(&self.poll.reattach_base, &self.config, &daemon_config)
-        else {
+        let Some(merged) = self.merge_edits_since_reattach(&daemon_config) else {
             return;
         };
-        self.config = merged.config;
-        self.announce_dropped_edits(&merged.dropped_keys);
+        self.config = merged;
         // An edit that is already in the file still has to reach the daemon, which a save does.
         if self.config != daemon_config && !self.pending_save {
             self.mark_dirty();
@@ -429,6 +428,35 @@ impl GuiEngineBridge {
         self.ask_daemon(PollKind::IoDiagnostics, IpcRequest::IoDiagnostics);
         self.poll.reattach_needed = false;
         self.poll.reattached = true;
+    }
+
+    /// Lays the edits made since `reattach_base` over the configuration of the daemon.
+    fn merge_edits_since_reattach(&mut self, daemon_config: &VoxidConfig) -> Option<VoxidConfig> {
+        let merged = merge_unsaved(&self.poll.reattach_base, &self.config, daemon_config).ok()?;
+        self.announce_dropped_edits(&merged.dropped_keys);
+        Some(merged.config)
+    }
+
+    /// Takes over the configuration of the daemon that a restart started, and sends it the edits
+    /// made during the restart. The deadline of their save does not move (root ADR 0241).
+    pub(super) fn take_in_restarted_daemon(&mut self, daemon_config: VoxidConfig) {
+        let target = self
+            .merge_edits_since_reattach(&daemon_config)
+            .unwrap_or_else(|| self.config.clone());
+        if target == daemon_config {
+            self.config = daemon_config;
+            return;
+        }
+        let dirty_at = self.last_dirty_at.filter(|_| self.pending_save);
+        self.config = daemon_config;
+        if self.commit(target.clone()).is_err() {
+            // The save sends the edits again.
+            self.config = target;
+            self.mark_dirty();
+        }
+        if dirty_at.is_some() {
+            self.last_dirty_at = dirty_at;
+        }
     }
 
     /// Returns `true` once after [`Self::begin_reattach`] has succeeded.

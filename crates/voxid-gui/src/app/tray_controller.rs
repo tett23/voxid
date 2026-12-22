@@ -99,6 +99,11 @@ impl VoxidApp {
             self.state.audio_status = status;
         }
         if matches!(outcome, crate::bridge::DaemonRestartOutcome::Restarted(_)) {
+            // The file that the daemon started with can carry an external layout change, which the
+            // next layout edit would undo if the screen did not show it (root ADR 0241).
+            let layout = bridge.config().ui_layout.clone();
+            let se_queues = bridge.config().se_queues.clone();
+            self.apply_ui_layout_config(&layout, &se_queues);
             self.sync_desired_from_bridge();
             self.invalidate_playback_state();
         }
