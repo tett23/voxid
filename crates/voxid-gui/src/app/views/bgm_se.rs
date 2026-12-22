@@ -1,9 +1,17 @@
 //! `views/bgm_se` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use voxid::engine::{BgmPlaybackPhase, IpcResponse};
 
 /// Polling interval for cached SE queue status snapshots in `tick_ui` (ADR 0181).
 pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
+
+/// Interval between `PlaybackStatus` requests in `tick_ui` (root ADR 0238).
+pub const PLAYBACK_POLL_INTERVAL_MS: u64 = 250;
+
+/// Shown on the decks when the daemon does not report the playback state (root ADR 0238).
+pub const PLAYBACK_UNAVAILABLE_NOTICE: &str =
+    "Playback state is unavailable. Restart the daemon from the tray menu.";
 
 /// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
 pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
@@ -334,8 +342,8 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.bgm_playing = true;
-                    self.bgm_playing_track_id = track_id;
+                    self.deck_playback.request_bgm_play(track_id);
+                    self.last_playback_poll_ms = None;
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -358,8 +366,10 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.bgm_playing = false;
-                    self.bgm_playing_track_id = None;
+                    self.deck_playback.request_bgm_stop(
+                        self.bgm_transition_mode == voxid::config::BgmTransitionMode::Fade,
+                    );
+                    self.last_playback_poll_ms = None;
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -383,8 +393,9 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.bgm_playing = true;
-                    self.bgm_playing_track_id = Some(track_id.to_string());
+                    self.deck_playback
+                        .request_bgm_play(Some(track_id.to_string()));
+                    self.last_playback_poll_ms = None;
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -584,6 +595,136 @@ impl VoxidApp {
         self.refresh_se_queue_statuses()
     }
 
+    /// Returns the playback state shown by the BGM deck and the foley loops (root ADR 0238).
+    #[must_use]
+    pub const fn deck_playback(&self) -> &DeckPlaybackView {
+        &self.deck_playback
+    }
+
+    /// Reads the playback state from the engine at most every [`PLAYBACK_POLL_INTERVAL_MS`],
+    /// returning `true` when the shown contents changed (root ADR 0238).
+    pub(crate) fn poll_playback_state(&mut self, now_ms: u64) -> bool {
+        if self
+            .last_playback_poll_ms
+            .is_some_and(|last_ms| now_ms.saturating_sub(last_ms) < PLAYBACK_POLL_INTERVAL_MS)
+        {
+            return false;
+        }
+        let Some(bridge) = self.bridge.as_ref() else {
+            return false;
+        };
+        if *bridge.daemon_lifecycle_state() == crate::tray::DaemonLifecycleState::Restarting {
+            return false;
+        }
+        let answer = bridge.playback_status();
+        self.last_playback_poll_ms = Some(now_ms);
+        let snapshot = match answer {
+            Ok(IpcResponse::Playback(snapshot)) => snapshot,
+            Ok(_) => return self.deck_playback.apply_unsupported(),
+            Err(_) => return self.deck_playback.clear(),
+        };
+        let update = self.deck_playback.apply_snapshot(snapshot);
+        // Another client may have started the track; the deck names the selected one.
+        if let Some(id) = update
+            .bgm_now_playing
+            .filter(|id| self.desired_config.bgm_deck.has_track(id))
+        {
+            self.bgm_selected_track_id = Some(id);
+        }
+        for id in &update.not_started {
+            let name = [TrackDeck::Bgm, TrackDeck::Foley]
+                .into_iter()
+                .flat_map(|deck| deck.tracks(&self.desired_config))
+                .find(|track| track.id == *id)
+                .map_or(id.as_str(), |track| track.name.as_str());
+            self.last_error = Some(format!(
+                "Could not start `{name}`. Its audio file may be missing or unreadable."
+            ));
+        }
+        update.changed
+    }
+
+    /// Shows the playback state as unknown and reads it on the next tick, for a new connection
+    /// (root ADR 0238).
+    pub(crate) fn invalidate_playback_state(&mut self) {
+        self.deck_playback.clear();
+        self.last_playback_poll_ms = None;
+    }
+
+    /// Returns the state shown at the right of the BGM deck header (root ADR 0238).
+    #[must_use]
+    pub fn bgm_deck_status_label(&self) -> &'static str {
+        if !self.is_bgm_deck_enabled() {
+            return "STOPPED";
+        }
+        match self.deck_playback.bgm_phase() {
+            Some(BgmPlaybackPhase::Playing) => "PLAYING",
+            Some(BgmPlaybackPhase::FadingOut) => "FADING OUT",
+            Some(BgmPlaybackPhase::Stopped) => "STOPPED",
+            None => "UNKNOWN",
+        }
+    }
+
+    /// Returns the label of the BGM deck's play button (root ADR 0238).
+    #[must_use]
+    pub fn bgm_deck_play_label(&self) -> &'static str {
+        if self.is_bgm_deck_enabled() && self.deck_playback.is_bgm_playing() {
+            "Stop"
+        } else {
+            "Play"
+        }
+    }
+
+    /// Returns the state shown at the right of the Foley Loops header (root ADR 0238).
+    #[must_use]
+    pub fn foley_loops_status_label(&self) -> String {
+        let playing = self.deck_playback.foley_playing_count();
+        if !self.is_foley_deck_enabled() {
+            "STOPPED".to_string()
+        } else if playing > 0 {
+            format!("{playing} PLAYING")
+        } else if self.has_unknown_foley_loop() {
+            "UNKNOWN".to_string()
+        } else {
+            "STOPPED".to_string()
+        }
+    }
+
+    /// Returns the state shown in the row of one foley loop (root ADR 0238).
+    #[must_use]
+    pub fn foley_loop_status_label(&self, track_id: &str) -> &'static str {
+        if !self.is_foley_deck_enabled() {
+            return "STOPPED LOOP";
+        }
+        match self.deck_playback.foley(track_id) {
+            Some(true) => "PLAYING LOOP",
+            Some(false) => "STOPPED LOOP",
+            None => "UNKNOWN",
+        }
+    }
+
+    fn has_unknown_foley_loop(&self) -> bool {
+        self.foley_loop_tracks()
+            .iter()
+            .any(|(id, _)| self.deck_playback.foley(id).is_none())
+    }
+
+    /// Returns the notice for a daemon that does not report the playback state (root ADR 0238).
+    #[must_use]
+    pub fn playback_unavailable_notice(&self) -> Option<&'static str> {
+        (!self.deck_playback.is_from_daemon()).then_some(PLAYBACK_UNAVAILABLE_NOTICE)
+    }
+
+    fn render_playback_notice(id: &'static str, notice: &'static str) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .w_full()
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED))
+            .child(notice)
+    }
+
     /// Returns live SE queue status entries (ADR 0041).
     #[must_use]
     pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
@@ -723,7 +864,11 @@ impl VoxidApp {
             .as_deref()
             .and_then(|aid| tracks.iter().find(|(tid, _)| tid == aid))
             .map(|(_, name)| name.clone());
-        let is_playing = self.bgm_playing;
+        let is_playing = bgm_enabled && self.deck_playback.is_bgm_playing();
+        let status_label = self.bgm_deck_status_label();
+        let play_label = self.bgm_deck_play_label();
+        let sounding = matches!(status_label, "PLAYING" | "FADING OUT");
+        let playback_notice = self.playback_unavailable_notice().filter(|_| bgm_enabled);
         let mode = self.bgm_transition_mode;
         let fade_sec = self.bgm_fade_seconds;
 
@@ -795,16 +940,8 @@ impl VoxidApp {
                 div()
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if is_playing && bgm_enabled {
-                        TEXT_INFO
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(if is_playing && bgm_enabled {
-                        "PLAYING"
-                    } else {
-                        "STOPPED"
-                    }),
+                    .text_color(rgb(if sounding { TEXT_INFO } else { TEXT_MUTED }))
+                    .child(status_label),
             );
 
         let bgm_controls = if bgm_enabled {
@@ -815,20 +952,16 @@ impl VoxidApp {
                 .items_center()
                 .gap_1()
                 .child(
-                    small_toggle(
-                        "bgm-deck-play",
-                        if is_playing { "Stop" } else { "Play" },
-                        is_playing,
-                    )
-                    .debug_selector(|| "bgm-deck-play".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.bgm_playing {
-                            this.bgm_stop();
-                        } else {
-                            this.bgm_play();
-                        }
-                        cx.notify();
-                    })),
+                    small_toggle("bgm-deck-play", play_label, is_playing)
+                        .debug_selector(|| "bgm-deck-play".to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.deck_playback.is_bgm_playing() {
+                                this.bgm_stop();
+                            } else {
+                                this.bgm_play();
+                            }
+                            cx.notify();
+                        })),
                 )
                 .child(
                     small_toggle(
@@ -973,7 +1106,13 @@ impl VoxidApp {
             .child(header_row)
             .child(track_row)
             .child(bgm_controls)
-            .child(status_row);
+            .child(status_row)
+            .when_some(playback_notice, |card, notice| {
+                card.child(Self::render_playback_notice(
+                    "bgm-deck-playback-unavailable",
+                    notice,
+                ))
+            });
 
         if two_columns {
             card.w(px(left_card_width_px)).flex_shrink_0()
@@ -990,7 +1129,11 @@ impl VoxidApp {
     ) -> impl IntoElement + use<> {
         let tracks = self.foley_loop_tracks();
         let foley_enabled = self.is_foley_deck_enabled();
-        let playing_count = self.foley_playing.len();
+        let status_label = self.foley_loops_status_label();
+        let any_playing = foley_enabled && self.deck_playback.foley_playing_count() > 0;
+        let playback_notice = self
+            .playback_unavailable_notice()
+            .filter(|_| foley_enabled && !tracks.is_empty());
         // The mixer input that carries every foley loop, so that its strip is one click away.
         let deck_cid = self
             .desired_config
@@ -1022,16 +1165,8 @@ impl VoxidApp {
                 div()
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if playing_count > 0 {
-                        TEXT_INFO
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(if playing_count > 0 {
-                        format!("{playing_count} PLAYING")
-                    } else {
-                        "STOPPED".to_string()
-                    }),
+                    .text_color(rgb(if any_playing { TEXT_INFO } else { TEXT_MUTED }))
+                    .child(status_label),
             );
 
         let mut list = div()
@@ -1053,7 +1188,8 @@ impl VoxidApp {
             );
         } else {
             for (id, name) in tracks {
-                let playing = self.foley_playing.contains(&id);
+                let playing = foley_enabled && self.deck_playback.is_foley_playing(&id);
+                let row_label = self.foley_loop_status_label(&id);
                 let row_dbg = id.clone();
                 let select_dbg = id.clone();
                 let play_dbg = id.clone();
@@ -1132,11 +1268,7 @@ impl VoxidApp {
                                         } else {
                                             TEXT_MUTED
                                         }))
-                                        .child(if playing {
-                                            "PLAYING LOOP"
-                                        } else {
-                                            "STOPPED LOOP"
-                                        }),
+                                        .child(row_label),
                                 )
                                 .child(play_btn),
                         ),
@@ -1171,6 +1303,12 @@ impl VoxidApp {
                         .text_color(rgb(TEXT_MUTED))
                         .child(reason),
                 )
+            })
+            .when_some(playback_notice, |card, notice| {
+                card.child(Self::render_playback_notice(
+                    "foley-loops-playback-unavailable",
+                    notice,
+                ))
             });
 
         if let Some(width_px) = fixed_width_px {

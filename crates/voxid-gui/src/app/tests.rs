@@ -1333,6 +1333,38 @@ fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn adr0238_new_connection_is_unknown_until_the_next_tick(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::engine::{BgmPlaybackPhase, PlaybackSnapshot};
+
+    let dir = adr0181_temp_dir("adr0238");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        this.set_now_ms_override_for_test(Some(10_000));
+        let _ = this.tick_ui_outcome();
+        this.deck_playback.apply_snapshot(PlaybackSnapshot {
+            settled: true,
+            bgm_phase: BgmPlaybackPhase::Playing,
+            bgm_track_id: Some("old".to_string()),
+            foley_playing: Vec::new(),
+        });
+
+        let bridge = this.bridge.take().unwrap();
+        this.apply_reinitialized_bridge(bridge);
+        assert_eq!(this.deck_playback.bgm_phase(), None);
+        let _ = this.tick_ui_outcome();
+        assert_eq!(
+            this.deck_playback.bgm_phase(),
+            Some(BgmPlaybackPhase::Stopped),
+            "read without waiting for the interval"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppContext) {
     use gpui::{VisualTestContext, px, size};
     use voxid::config::{InputDevice, OutputDevice, VoxidConfig};

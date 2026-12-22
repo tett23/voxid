@@ -133,10 +133,10 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
         let initial_fade = this.bgm_fade_seconds;
 
         this.bgm_play();
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
 
         this.bgm_switch_track("bgm-1");
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
         assert_eq!(this.bgm_selected_track_id, None);
 
         let other_mode = match initial_mode {
@@ -150,7 +150,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
         assert!((this.bgm_fade_seconds - initial_fade).abs() < 1e-6);
 
         this.bgm_stop();
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
     });
 
     // 2. Disabled BgmDeck input: still disabled.
@@ -173,9 +173,9 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
             Some("Add a BGM Deck input to enable BGM Deck")
         );
         this.bgm_play();
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
         this.bgm_switch_track("bgm-1");
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
     });
 
     // 3. Enabled BgmDeck input: BGM deck enabled and operations succeed.
@@ -196,7 +196,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
         assert_eq!(this.bgm_deck_disabled_reason(), None);
 
         this.bgm_switch_track("bgm-1");
-        assert!(this.bgm_playing);
+        assert!(this.deck_playback().is_bgm_playing());
         assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-1"));
 
         this.bgm_set_transition_mode(BgmTransitionMode::Instant);
@@ -206,7 +206,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
         assert!((this.bgm_fade_seconds - 0.5).abs() < 1e-6);
 
         this.bgm_stop();
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
         this.flush_pending_save().unwrap();
     });
 

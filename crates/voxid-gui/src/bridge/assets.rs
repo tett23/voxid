@@ -704,6 +704,19 @@ impl GuiEngineBridge {
             .collect())
     }
 
+    /// Asks for the playback state of the decks. An older daemon answers something other than
+    /// `IpcResponse::Playback` (root ADR 0238).
+    pub fn playback_status(&self) -> Result<IpcResponse, EngineError> {
+        if let Some(rt) = &self.runtime {
+            return Ok(IpcResponse::Playback(rt.playback_snapshot()));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return self.send_attached_request(&IpcRequest::PlaybackStatus);
+        }
+        Err(EngineError::NotRunning)
+    }
+
     /// Starts or stops one foley loop track (ADR 0223).
     pub fn foley_play(&mut self, track_id: &str, playing: bool) -> Result<(), EngineError> {
         if !self.config.has_enabled_foley_loops_input() {

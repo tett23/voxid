@@ -71,7 +71,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
 
         // BGM deck operations
         this.bgm_switch_track("bgm-2");
-        assert!(this.bgm_playing);
+        assert!(this.deck_playback().is_bgm_playing());
         assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
 
         this.bgm_set_transition_mode(BgmTransitionMode::Instant);
@@ -81,10 +81,10 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
         assert!((this.bgm_fade_seconds - 0.1).abs() < 1e-6);
 
         this.bgm_stop();
-        assert!(!this.bgm_playing);
+        assert!(!this.deck_playback().is_bgm_playing());
 
         this.bgm_play();
-        assert!(this.bgm_playing);
+        assert!(this.deck_playback().is_bgm_playing());
 
         // SE button & shortcut dispatch
         assert!(this.trigger_se_button("se-001"));

@@ -1814,17 +1814,14 @@ impl VoxidApp {
 
     /// Starts or stops one foley loop track (ADR 0213, ADR 0223).
     pub fn toggle_foley_loop(&mut self, track_id: &str) {
-        let playing = !self.foley_playing.contains(track_id);
+        let playing = !self.deck_playback.is_foley_playing(track_id);
         let Some(bridge) = &mut self.bridge else {
             return;
         };
         match bridge.foley_play(track_id, playing) {
             Ok(()) => {
-                if playing {
-                    self.foley_playing.insert(track_id.to_string());
-                } else {
-                    self.foley_playing.remove(track_id);
-                }
+                self.deck_playback.request_foley(track_id, playing);
+                self.last_playback_poll_ms = None;
                 self.last_error = None;
             }
             Err(err) => self.last_error = Some(err.to_string()),

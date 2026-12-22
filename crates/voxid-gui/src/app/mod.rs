@@ -20,7 +20,7 @@ pub use self::state::{
 use crate::degraded::redact_diagnostic_text;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -105,6 +105,7 @@ pub(in crate::app) use crate::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DiagnosisSeverity,
     diagnose_degraded_status,
 };
+use crate::features::deck_playback::DeckPlaybackView;
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
     EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
@@ -410,8 +411,6 @@ pub struct VoxidApp {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sync_buffer_switch: bool,
     now_ms_override: Option<u64>,
-    /// Ids of the foley loop tracks that are playing.
-    pub foley_playing: BTreeSet<String>,
     pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
     pub asset_filter: AssetBrowserFilter,
@@ -498,9 +497,9 @@ pub struct VoxidApp {
     pub show_bottom_deck: bool,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
-    pub bgm_playing: bool,
-    /// Track started last; may differ from the selection after a drop (ADR 0209).
-    pub(crate) bgm_playing_track_id: Option<String>,
+    /// Playback state of the BGM deck and the foley loops (root ADR 0238). The playing BGM track
+    /// may differ from the selection after a drop (ADR 0209).
+    pub(crate) deck_playback: DeckPlaybackView,
     pub bgm_selected_track_id: Option<String>,
     pub bgm_transition_mode: voxid::config::BgmTransitionMode,
     pub bgm_fade_seconds: f32,
@@ -566,6 +565,8 @@ pub struct VoxidApp {
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
     cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
+    /// `None` makes the next tick read the playback state without waiting for the interval.
+    last_playback_poll_ms: Option<u64>,
     eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     graph_revision: u64,
     pub(crate) graph_render_cache: RefCell<
@@ -1582,7 +1583,6 @@ impl VoxidApp {
             buffer_switch_target_frames: None,
             sync_buffer_switch: false,
             now_ms_override: None,
-            foley_playing: BTreeSet::new(),
             sidebar_tab: ui_layout.sidebar_tab,
             asset_catalog,
             asset_filter: AssetBrowserFilter::default(),
@@ -1662,8 +1662,7 @@ impl VoxidApp {
             show_bottom_deck: ui_layout.show_bottom_deck,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
-            bgm_playing: false,
-            bgm_playing_track_id: None,
+            deck_playback: DeckPlaybackView::default(),
             bgm_selected_track_id,
             bgm_transition_mode,
             bgm_fade_seconds,
@@ -1726,6 +1725,7 @@ impl VoxidApp {
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
+            last_playback_poll_ms: None,
             eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
             graph_revision: 0,
             graph_render_cache: RefCell::new(None),
@@ -1750,6 +1750,8 @@ impl VoxidApp {
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app.project_selected_monitor_device_idx();
         let _ = app.refresh_se_queue_statuses();
+        // Before the first frame, so a deck that already plays never shows as stopped (root ADR 0238).
+        let _ = app.poll_playback_state(app.now_ms());
         app.refresh_group_sync_conflicts_on_load();
         app
     }
@@ -2059,6 +2061,7 @@ impl VoxidApp {
             self.bgm_fade_seconds = bgm_fade_seconds;
             self.apply_ui_layout_config(&ui_layout, &se_queues);
         }
+        self.invalidate_playback_state();
     }
 
     /// Returns the expected [`voxid::engine::RuntimeMode`] when `self.bridge` is `None`:
@@ -2306,6 +2309,7 @@ impl VoxidApp {
         }
         let now_ms = self.now_ms();
         dirty |= self.poll_se_queue_statuses(now_ms);
+        dirty |= self.poll_playback_state(now_ms);
         dirty |= self.poll_attached_io_diagnostics(now_ms);
         if let Some(pct) = self.cpu_sampler.sample(now_ms) {
             let prev_tenths = cpu_pct_tenths(self.state.cpu_usage_pct);
@@ -2504,7 +2508,8 @@ pub(in crate::app) use self::driver_assets::pick_directory_via_system_dialog;
 pub(in crate::app) use self::driver_assets::resolve_trusted_binary_path;
 pub use self::views::bgm_se::{
     DECK_COLUMN_GAP_PX, DECK_LEFT_COLUMN_WEIGHT, DECK_OUTER_PADDING_X_PX, DECK_OUTER_PADDING_Y_PX,
-    DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, SE_QUEUE_POLL_INTERVAL_MS,
+    DECK_RIGHT_COLUMN_WEIGHT, DECK_TWO_COLUMN_MIN_WIDTH_PX, PLAYBACK_POLL_INTERVAL_MS,
+    SE_QUEUE_POLL_INTERVAL_MS,
 };
 pub use self::views::eq::{
     EQ_AXIS_CHAR_WIDTH_PX, EQ_AXIS_LABEL_MIN_GAP_PX, EQ_CURVE_MIN_HEIGHT_PX,
