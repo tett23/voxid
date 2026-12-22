@@ -143,6 +143,9 @@ jobs:
     env:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
+      - name: Fail shard 2 only (ADR 0245 A3 trial, do not merge)
+        if: strategy.job-index == 1
+        run: exit 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
