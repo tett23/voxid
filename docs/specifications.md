@@ -79,6 +79,23 @@ macOS では `SystemMicrophonePermissionProvider`（`AVCaptureDevice` FFI）と 
 - 今の試聴に `PreviewPlay` か `PreviewStatus` が 5 秒（`PREVIEW_LEASE`）を超えて来なければ止める。
 - `monitor_audible` は、ドライバーが動いていて、`clock_mode` が `TimerFallback` でなく、`monitor_device` が空でないときに真である。偽でも再生は進める。
 
+デッキの再生状態は `LegacyJsonReq` の `PlaybackStatus` で尋ね、応答は `Playback(PlaybackSnapshot)`（`settled`、`bgm_phase`、`bgm_track_id`、`foley_playing`）である（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+`IPC_PROTOCOL_VERSION` は `1` のままで、これを知らない古いデーモンは `invalid_request` を返す。
+「再生中」は、音のデータを持つトラックを音声グラフが読み進めていることをいい、入力のミュートと音量は含めない。
+`bgm_phase` と `bgm_track_id` は、次の表の上の行から順に当てはめて決める。
+
+| `BgmDeckProcessor` の状態 | `bgm_phase` | `bgm_track_id` |
+| --- | --- | --- |
+| フェードアウトの途中 | `FadingOut` | 消えていくトラック |
+| 切り替えのフェードの途中で、切り替え先の音のデータが空でない | `Playing` | 切り替え先のトラック |
+| 今のスロットが再生中で、音のデータが空でない | `Playing` | 今のトラック |
+| そのほか（音のデータが無いときを含む） | `Stopped` | `None` |
+
+`foley_playing` は、再生中のフォーリーループの id を設定の順に並べたものである。
+音声スレッドは、毎ブロック、デッキの音を作った直後に状態を `DeckPlaybackTelemetry` のアトミックな値へ書き、`AudioEngineRuntime::playback_snapshot()` がそれを読む。
+グラフを作り直すときは、再生状態を引き継いだ直後にも書く。
+`settled` は、`send_command` がキューに積んだデッキの再生の指令（`EngineCommand::is_deck_playback()` が真の `BgmPlay`、`BgmStop`、`BgmSwitch`、`FoleyLoopPlay`）の数と、音声スレッドが処理した数が等しいときに真になる。
+
 ローカル IPC とファイル監視は `ipc` および `fs` フィーチャーに分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` では `RuntimeMode::WasmInProcess` としてインプロセスで動作する。
 
 オーディオスレッドの `AudioGraph::process_block` は、動的メモリ確保とブロッキングロックを行わずに 6 段階の固定順序で処理する。
@@ -353,6 +370,29 @@ Windows の CLI はデーモンの状態を問い合わせないので、この�
 `PlatformAudioIoDriver` は構成に応じて駆動モード `IoClockMode`（`FullDuplexCallback`、`OutputCallbackDirect`、`TimerFallback`）を切り替え、物理出力が存在する構成では `std::thread::sleep` 中間スレッドを起動せず出力ハードウェアコールバックから直接 `AudioGraph::process_block` を駆動する（[ADR 0022](adr/0022-callback-driven-low-latency-audio-io.md)）。また `config.audio.buffer_frames` をハードウェアへ適用して実適用フレーム数・出力デバイス遅延・セーフティオフセット・有効グラフ遅延（`graph_latency_frames`）・入力デバイス遅延（`input_device_latency_frames`）・非ダイレクト入力 ASRC 目標バッファ量（`asrc_buffer_frames`）を `DeviceLatencyMetrics` へ収集し、`DirectCallbackProcessor::process_single_chunk` 経路でもブロック処理時間を `ProfilerAggregator::record_block_duration` へ記録し、GUI からのバッファサイズ変更時はリアルタイムスレッド外でストリーム停止・`AudioGraph` 回収・再起動を行う（[ADR 0023](adr/0023-hardware-buffer-size-and-latency-metrics.md)、[ADR 0108](adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md)）。`AudioGraph` と `CompiledAudioGraph` は構築時に `MAX_BUFFER_FRAMES`（`4096`）フレーム分の作業バッファを事前確保し、`set_max_block_frames` および `EngineCommand::SetMaxBlockFrames` は再割り当てを行わず事前確保範囲内で稼働上限を更新する。さらに `PlatformAudioIoDriver::start_with_config_recoverable` はデバイス未接続などの起動失敗時に所有していた `AudioGraph` を返却し、前設定へのロールバックまたは `start_timer_fallback` による `TimerFallback` 継続駆動で回復し、`GuiEngineBridge` の全ドライバ起動および再起動経路（`startup`、`update_buffer_frames`、`spawn_monitor_driver_restart`、`apply_structural_config_impl`）は `start_with_config_recoverable` 失敗時に `AudioGraph` を破棄せず `start_timer_fallback` または `AudioEngineRuntime::restore_graph` へ引き渡して `take_warnings()`（`open_macos_capture_stream` の `Result` 失敗理由および `PlatformAudioIoDriver::take_warnings()` を含む）から `VoxidApp` の `last_error`・`DEGRADED` 状態表示・`top-bar-error-banner` へ失敗理由を通知する（[ADR 0087](adr/0087-nonblocking-buffer-frame-switch.md)、[ADR 0111](adr/0111-fix-physical-device-waveform-capture-and-recovery.md)）。また、macOS 上での `coreaudiod` 再起動や AUHAL コールバック停滞に対しては、`kAudioHardwarePropertyServiceRestarted`（`'srst'`）リスナーの世代カウンタ（`coreaudio_service_restart_generation`）および `IoStallMonitor` による 500 ms コールバック停滞検知を `GuiEngineBridge::poll_ipc` と `voxid-cli` メインループで評価し、バックグラウンドスレッドで `AudioIoDriver::stop` 後に `default_device_uid(false)` を最大 50 回（100 ms 間隔）待機してハードウェア再起動または `TimerFallback` へ非ブロッキングに回復する（[ADR 0124](adr/0124-coreaudiod-restart-io-recovery.md)）。
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 あわせて `CaptureBridgePool::process_graph_block_with_direct` は消費フレーム数を `graph.max_block_frames()` で制限し、`DirectCallbackProcessor::process_callback` および `process_callback_interleaved` は `chunk_limit = self.max_block_frames.min(self.graph.max_block_frames())` でチャンク分割（`chunk_limit == 0` 時は対象範囲をゼロ埋めして打ち切り）し、`process_single_chunk` は `processed < frames` の末尾をフェードおよび共有メモリ・追加出力リング転送前にゼロ埋めすることで、残留サンプル混入・入力リング過剰消費・無限ループを多層に防ぐ（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
+
+BGM Deck と Foley Loops は、デーモンの再生状態を `DeckPlaybackView`（`features/deck_playback.rs`）に写して表示し、「不明」を「停止」と区別する（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+
+| 状態 | 見出しの右 | ボタン |
+| --- | --- | --- |
+| BGM が `Playing` | `PLAYING` | `Stop` |
+| BGM が `FadingOut` | `FADING OUT` | `Play` |
+| BGM が `Stopped` | `STOPPED` | `Play` |
+| BGM が不明 | `UNKNOWN` | `Play` |
+| フォーリーループが n 件（1 件以上）再生中 | `n PLAYING` | 行ごとに、再生中なら `Stop`、違えば `Play` |
+| フォーリーループが 0 件で、不明の行が無い | `STOPPED` | `Play` |
+| フォーリーループが 0 件で、不明の行がある | `UNKNOWN` | `Play` |
+
+フォーリーループの行の文字は `PLAYING LOOP`、`STOPPED LOOP`、`UNKNOWN` のどれかである。
+有効な入力が無いデッキは、見出しを `STOPPED` とし、操作できない `Play` と理由を出す。
+
+- 読む時点: `poll_playback_state` が、起動して接続したときは最初の描画の前に、その後はティックの中で `PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` を送る。GUI の再生の操作が成功した後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
+- 描き直し: 表示の中身が変わったときだけ `app_dirty` を真にする。描画の中では要求を送らない。
+- 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、デーモンの状態に合わせる。
+- 選択: BGM が別のトラックの `Playing` に変わると、`bgm_selected_track_id` をそのトラックに合わせる。設定には書かない。
+- 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. Restart the daemon from the tray menu.` を出す。
+
+ブラウザの試用版は、同じ規則で `playback_snapshot()` を直接読む。
 
 `voxid::recording` モジュールは、事前確保済みのロックフリー SPSC リングバッファ `RecordingRing`（既定 192,000 ステレオフレーム）とバックグラウンドライター `RecordingWriter` により、オーディオスレッドでのヒープ確保・解放・ロック・ファイル I/O を 0 回に保ったまま 32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）へ録音し、停止時に `RIFF` / `data` チャンクサイズを確定する（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)）。管理画面 `Settings` モーダル（`settings-panel-overlay`、幅 `700.0` px）は左サイドバー（`settings-nav-recording` / `settings-nav-assets`）と右コンテンツペインの 2 ペイン構成であり、`Recording` タブ（`SettingsTab::Recording`）の録音ターゲット選択では、`eligible_recording_targets` により `config.inputs` と `config.outputs` に存在し、`config.graph` 存在時は有効エッジが 1 本以上接続されたエンドポイントノードを持つ入出力を抽出し、`Input: {display_name}` / `Bus: {display_name}`（空白のみの場合は内部 ID、選択可能候補内で同名重複時のみ末尾に `({id})` を併記）で表示し、出力先入力欄（`recording-dir-input`）・`"Browse..."` ボタン（`recording-choose-folder`）・`Reset Default`・`Save` を備える（[ADR 0074](adr/0074-recording-target-filter-and-display-names.md)、[ADR 0090](adr/0090-off-device-mutes-only-not-removed.md)、[ADR 0128](adr/0128-settings-modal-sidebar-and-asset-directories.md)）。`Assets` タブ（`SettingsTab::Assets`）では `BGM` / `SFX` / `Recorded` カテゴリごとに `VoxidConfig::assets.asset_dirs` の複数ディレクトリを一覧表示・削除（`Remove`）・追加（テキスト入力 `settings-assets-dir-input` + `Add` または `+ Add Folder` ピッカー）でき、前後空白・非ルート末尾スラッシュ除去・`\`→`/` 正規化と空・NUL・`..` 拒否および重複排除を行った上で `GuiEngineBridge::save_asset_dirs` により `config.toml` へ即時永続化し、`AudioAssetCatalog` を再スキャンして反映する（[ADR 0128](adr/0128-settings-modal-sidebar-and-asset-directories.md)）。また、`Settings` モーダルはサイドバーおよび各操作ボタンを `flex_shrink_0()` で保護し、右ペイン・入力欄・パス表示行へ `min_w(px(0.0))` と `overflow_hidden()`（エラー表示行へ `w_full().min_w(px(0.0))`）を適用して幅 `700.0` px 枠内へ収めるとともに、`Assets` タブの `settings-assets-dir-input` が空または空白のみのときは `Add` ボタン（`settings-assets-add-path`）を `pill_button_disabled` で無効化し Enter キー押下も no-op とする（[ADR 0137](adr/0137-fix-settings-assets-layout-and-empty-add.md)）。`OFF`（`enabled == false` および `node.enabled == false`）は削除や切断ではなく一時的なミュートとして扱い、接続済みである限り候補除外・`MonitorOutput` フォールバック・録音拒否の対象にせず通常ラベルのまま保持して無音から録音を開始し、削除済みまたはグラフ未接続のターゲットのみ設定パネル表示・保存・`resolve_effective_recording_target`・`edit::remove_device` で `MonitorOutput` へフォールバックし、`AudioEngineRuntime::resolve_recording_tap` は `EngineError::InvalidConfig` で拒否する（[ADR 0090](adr/0090-off-device-mutes-only-not-removed.md)）。GUI では録音停止と同時に `AudioEngineStatus.recording_output_path` を `AudioAssetCatalog::upsert_recorded_path` で即時登録し、`asset_scan_generation` と `pending_recorded_paths` により古い非同期スキャン結果の上書きを防ぎながら左サイドバーを `Assets` タブの `Recorded` フィルタへ自動切り替えするほか、外部ドロップ取り込み時も `GuiEngineBridge::asset_scan_spec` を共有し、IPC 経由の録音停止も `take_ipc_recording_update` と `tick_ui` で即座に反映する（[ADR 0070](adr/0070-register-recorded-audio-into-assets.md)）。既定保存先は macOS で `$HOME/Downloads`、Windows で `%USERPROFILE%\Downloads`、Linux で `$XDG_DOWNLOAD_DIR` または `$HOME/Downloads`、その他は `recordings` とし、`wasm32` では非致命エラーまたは GUI 案内で安全に縮退する。
 
