@@ -2721,3 +2721,269 @@ fn adr0240_applying_a_hidden_deck_releases_its_search_input(cx: &mut gpui::TestA
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// root ADR 0240: behavior that moving the waveform and EQ state must keep
+// ---------------------------------------------------------------------------
+
+fn adr0240_detached_app(
+    cx: &mut gpui::TestAppContext,
+    dir: &std::path::Path,
+) -> gpui::Entity<super::VoxidApp> {
+    use gpui::AppContext;
+    use voxid::config::{InputDevice, VoxidConfig};
+
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    cfg.inputs.push(InputDevice::new("mic-2", "Mic 2"));
+    voxid::fs::save_config(&cfg_path, &cfg).unwrap();
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |app, _| {
+        app.detach_bridge_for_test();
+        app.set_now_ms_override_for_test(Some(0));
+        let _ = app.tick_ui_outcome();
+        app.state.histories.clear();
+    });
+    app
+}
+
+#[gpui::test]
+fn adr0240_browser_demo_draws_simulated_waveforms(cx: &mut gpui::TestAppContext) {
+    use voxid::ui_state::ChannelId;
+
+    let dir = adr0222_temp_dir("adr0240-demo");
+    let app = adr0240_detached_app(cx, &dir);
+    app.update(cx, |app, _| {
+        assert!(!app.tick_waveform(), "only the browser demo simulates");
+        app.trial_banner.target = super::RuntimeTarget::BrowserDemo;
+        app.state.channels[1].enabled = false;
+        let disabled = app.state.channels[1].id;
+        let seqs = |app: &super::VoxidApp, id: ChannelId| -> Vec<u64> {
+            app.state
+                .histories
+                .get(&id)
+                .map(|history| history.buckets.iter().map(|b| b.seq).collect())
+                .unwrap_or_default()
+        };
+        assert!(app.tick_waveform() && app.tick_waveform());
+        assert_eq!(seqs(app, ChannelId(0)), [1, 2]);
+        assert_eq!(seqs(app, disabled), [0_u64; 0]);
+        let bucket = *app.state.histories[&ChannelId(0)].buckets.front().unwrap();
+        let amp = (0.12_f32.sin() * 0.5 + 0.5) * 0.55 + 0.05;
+        assert!((bucket.peak_l_linear - amp).abs() < 1e-6);
+        assert!((bucket.rms_l_linear - amp * 0.65).abs() < 1e-6);
+
+        app.state.set_frozen(true);
+        assert!(!app.tick_waveform());
+        app.state.set_frozen(false);
+        assert!(app.tick_waveform());
+        assert_eq!(seqs(app, ChannelId(0)), [1, 2, 4], "time goes on");
+
+        // A received bucket takes the place of the simulation.
+        assert!(app.push_waveform_bucket_for_test(adr0222_bucket(ChannelId(0), 100)));
+        assert!(app.tick_waveform());
+        assert_eq!(seqs(app, ChannelId(0)), [1, 2, 4, 100]);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_ticks_are_thinned_to_the_refresh_rate(cx: &mut gpui::TestAppContext) {
+    use voxid::config::WaveformRefreshRate;
+    use voxid::ui_state::ChannelId;
+
+    let dir = adr0222_temp_dir("adr0240-rate");
+    let app = adr0240_detached_app(cx, &dir);
+    app.update(cx, |app, _| {
+        for (rate, expected) in [
+            (WaveformRefreshRate::Fps30, [true, true, true, true]),
+            (WaveformRefreshRate::Fps15, [true, false, true, false]),
+            (WaveformRefreshRate::Fps10, [true, false, false, true]),
+        ] {
+            app.set_waveform_refresh_rate(rate);
+            for _ in 0..4 {
+                let _ = app.tick_ui_outcome();
+            }
+            let drawn = [0, 1, 2, 3].map(|seq| {
+                assert!(app.push_waveform_bucket_for_test(adr0222_bucket(ChannelId(0), seq)));
+                let outcome = app.tick_ui_outcome();
+                assert!(!outcome.app_dirty);
+                outcome.waveform_dirty
+            });
+            assert_eq!(drawn, expected, "{rate:?}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_eq_band_selection_follows_added_and_removed_bands(cx: &mut gpui::TestAppContext) {
+    let dir = adr0222_temp_dir("adr0240-eq-band");
+    let app = adr0240_detached_app(cx, &dir);
+    app.update(cx, |app, _| {
+        assert_eq!(app.eq_selected_band, 0);
+        assert!(app.add_active_eq_band());
+        assert_eq!(app.eq_selected_band, 0, "the first use fills four bands");
+        assert_eq!(app.active_eq_config().bands.len(), 4);
+        assert!(app.add_active_eq_band());
+        assert_eq!(app.eq_selected_band, 4);
+        assert!(app.remove_active_eq_band(0));
+        assert_eq!(app.eq_selected_band, 3);
+        assert!(!app.remove_active_eq_band(4));
+        app.eq_selected_band = 1;
+        assert!(app.remove_active_eq_band(3));
+        assert_eq!(app.eq_selected_band, 1);
+        while app.remove_active_eq_band(0) {}
+        assert_eq!(app.eq_selected_band, 0);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_eq_frequency_input_takes_digits(cx: &mut gpui::TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, VisualTestContext, px, size};
+
+    let dir = adr0222_temp_dir("adr0240-eq-freq");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(&mut vcx, |app, window, cx| {
+            let press =
+                |app: &mut super::VoxidApp, key: &'static str, cx: &mut gpui::Context<_>| {
+                    let mut keystroke = Keystroke::parse(key).unwrap();
+                    if key.len() == 1 {
+                        keystroke.key_char = Some(key.to_string());
+                    }
+                    let event = KeyDownEvent {
+                        keystroke,
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    app.handle_eq_freq_input_key_down(&event, cx);
+                };
+            let text = |app: &super::VoxidApp| {
+                app.eq_freq_input
+                    .as_ref()
+                    .map(|(band, text, _)| (*band, text.clone()))
+            };
+            app.add_active_eq_band();
+            press(app, "1", cx);
+            assert_eq!(text(app), None);
+            app.begin_eq_freq_input(2, 1234.6, window, cx);
+            assert_eq!(text(app), Some((2, "1235".to_string())));
+            assert_eq!(
+                app.active_text_focus(),
+                Some(super::TextFocusTarget::EqFreqInput)
+            );
+            for key in ["backspace", "backspace", "x", ".", "5", "cmd-5"] {
+                press(app, key, cx);
+            }
+            assert_eq!(text(app), Some((2, "12.5".to_string())));
+            press(app, "backspace", cx);
+            press(app, "backspace", cx);
+            press(app, "0", cx);
+            press(app, "enter", cx);
+            assert_eq!(text(app), None);
+            assert_eq!(app.active_eq_config().bands[2].freq_hz, 120.0);
+
+            app.begin_eq_freq_input(2, 120.0, window, cx);
+            press(app, "9", cx);
+            press(app, "escape", cx);
+            assert_eq!(text(app), None);
+            assert_eq!(app.active_eq_config().bands[2].freq_hz, 120.0);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0240_eq_curve_drag_moves_the_nearest_band(cx: &mut gpui::TestAppContext) {
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, VisualTestContext,
+        point, px, size,
+    };
+
+    let dir = adr0222_temp_dir("adr0240-eq-drag");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
+        let mut app =
+            super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir);
+        app.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = true);
+        app.add_active_eq_band();
+        app
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let start = window
+        .read_with(&vcx, |app, _| {
+            let bounds = app.eq_curve_bounds.borrow().expect("the curve was painted");
+            let (x, y) = super::eq_band_handle_norm_pos(app.active_eq_config().bands[2]);
+            point(
+                bounds.origin.x + bounds.size.width * x,
+                bounds.origin.y + bounds.size.height * y,
+            )
+        })
+        .unwrap();
+    let state = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |app, _| {
+                let freq = app.active_eq_config().bands[2].freq_hz;
+                (app.eq_selected_band, app.eq_dragging_band, freq)
+            })
+            .unwrap()
+    };
+    let press = |vcx: &mut VisualTestContext| {
+        vcx.simulate_event(MouseDownEvent {
+            position: start,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        vcx.run_until_parked();
+    };
+    let drag = |vcx: &mut VisualTestContext, dx: f32, pressed_button| {
+        vcx.simulate_event(MouseMoveEvent {
+            position: point(start.x + px(dx), start.y),
+            modifiers: Modifiers::none(),
+            pressed_button,
+        });
+        vcx.run_until_parked();
+    };
+
+    drag(&mut vcx, 10.0, Some(MouseButton::Left));
+    let (_, dragging, initial) = state(&vcx);
+    assert_eq!(dragging, None);
+
+    press(&mut vcx);
+    let (selected, dragging, _) = state(&vcx);
+    assert_eq!((selected, dragging), (2, Some(2)));
+    drag(&mut vcx, 20.0, Some(MouseButton::Left));
+    let (_, dragging, moved) = state(&vcx);
+    assert_eq!(dragging, Some(2));
+    assert!(moved > initial, "{moved} > {initial}");
+    vcx.simulate_event(MouseUpEvent {
+        position: start,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    vcx.run_until_parked();
+    assert_eq!(state(&vcx), (2, None, moved));
+    drag(&mut vcx, 40.0, Some(MouseButton::Left));
+    assert_eq!(state(&vcx), (2, None, moved));
+
+    // The button was released outside of the window.
+    press(&mut vcx);
+    let (_, _, pressed) = state(&vcx);
+    drag(&mut vcx, 40.0, None);
+    let (_, dragging, after) = state(&vcx);
+    assert_eq!((dragging, after), (None, pressed));
+    let _ = std::fs::remove_dir_all(&dir);
+}
