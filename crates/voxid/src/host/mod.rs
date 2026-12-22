@@ -12,6 +12,7 @@
 //! (the `voxid-pipewire` crate depends on this crate). Service registration
 //! files (launchd plist, systemd unit) stay in [`crate::daemon`].
 
+mod config_watch;
 mod dispatch;
 mod io_health;
 mod logger;
@@ -23,13 +24,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::config::VoxidConfig;
 use crate::engine::{AudioEngineRuntime, RuntimeLock, RuntimeMode, default_runtime_dir};
 use crate::file_source::SymphoniaAudioDecoder;
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
+use config_watch::{ConfigWatch, FileStamps, observe_config_files};
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
     IoRestartOutcome, drain_io_driver_warnings, maybe_clear_recent_io_warnings_after_restart,
@@ -378,10 +380,7 @@ pub fn run_headless_daemon_with(
         let _ = out.flush();
     }
 
-    let mut last_config_mtime = file_mtime(path);
-    let mut last_snap_mtime =
-        active_snapshot_path(path, runtime.config()).and_then(|p| file_mtime(&p));
-    let mut pending_reload_at: Option<Instant> = None;
+    let mut config_watch = ConfigWatch::new(FileStamps::read(path, runtime.config()));
     let mut preview = PreviewHost::new();
 
     while !stop_flag.load(Ordering::SeqCst) {
@@ -502,7 +501,17 @@ pub fn run_headless_daemon_with(
             shm_name: telemetry_shm_name.as_deref(),
             history: &telemetry_history,
         };
+        // The front end saves an edit before it sends the next one, so looking at the files
+        // before each request keeps that save from undoing the next edit later.
+        let mut config_adopted = false;
         let _ = server.poll(|req| {
+            config_adopted |= observe_config_files(
+                path,
+                &mut config_watch,
+                &mut runtime,
+                &mut logger,
+                Instant::now(),
+            );
             handle_ipc_request(
                 path,
                 &mut runtime,
@@ -517,6 +526,13 @@ pub fn run_headless_daemon_with(
         });
         if let Some(ref bridge) = local_bridge {
             let _ = bridge.poll(|req| {
+                config_adopted |= observe_config_files(
+                    path,
+                    &mut config_watch,
+                    &mut runtime,
+                    &mut logger,
+                    Instant::now(),
+                );
                 handle_ipc_request(
                     path,
                     &mut runtime,
@@ -547,43 +563,39 @@ pub fn run_headless_daemon_with(
             }
         }
 
-        let current_config_mtime = file_mtime(path);
-        let current_snap_mtime =
-            active_snapshot_path(path, runtime.config()).and_then(|p| file_mtime(&p));
-        if current_config_mtime != last_config_mtime || current_snap_mtime != last_snap_mtime {
-            last_config_mtime = current_config_mtime;
-            last_snap_mtime = current_snap_mtime;
-            pending_reload_at = Some(Instant::now() + Duration::from_millis(50));
-        }
-
-        if let Some(deadline) = pending_reload_at
-            && Instant::now() >= deadline
-        {
-            pending_reload_at = None;
-            if let Err(err) = reload_from_disk(
+        let now = Instant::now();
+        config_adopted |=
+            observe_config_files(path, &mut config_watch, &mut runtime, &mut logger, now);
+        let config_reloaded = config_watch.take_due(now)
+            && match reload_from_disk(
                 path,
                 &mut runtime,
                 io_driver_opt.as_mut(),
                 &mut recent_io_warnings,
                 &mut logger,
             ) {
-                logger.warn("hot_reload", &format!("ignored: {err}"));
-            } else if runtime.config().obs_websocket != last_obs_config {
-                last_obs_config = runtime.config().obs_websocket.clone();
-                obs_client = match crate::engine::ObsWebSocketClient::start(&last_obs_config) {
-                    Ok(client) => client,
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("OBS WebSocket client reload failed: {err}"),
-                        );
-                        None
-                    }
-                };
-            }
+                Ok(()) => true,
+                Err(err) => {
+                    logger.warn("hot_reload", &format!("ignored: {err}"));
+                    false
+                }
+            };
+        if (config_adopted || config_reloaded) && runtime.config().obs_websocket != last_obs_config
+        {
+            last_obs_config = runtime.config().obs_websocket.clone();
+            obs_client = match crate::engine::ObsWebSocketClient::start(&last_obs_config) {
+                Ok(client) => client,
+                Err(err) => {
+                    logger.warn(
+                        "obs_ws",
+                        &format!("OBS WebSocket client reload failed: {err}"),
+                    );
+                    None
+                }
+            };
         }
 
-        let wait_timeout = compute_daemon_wait_timeout(pending_reload_at, Instant::now());
+        let wait_timeout = compute_daemon_wait_timeout(config_watch.reload_at(), Instant::now());
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
             logger.warn("ipc", &format!("wait failed: {err}"));
             std::thread::sleep(wait_timeout);
@@ -657,16 +669,6 @@ fn reload_from_disk(
         crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
     }
     Ok(())
-}
-
-fn file_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok()?.modified().ok()
-}
-
-fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<PathBuf> {
-    let id = config.active_snapshot.as_deref()?;
-    let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
-    Some(parent.join("snapshots").join(format!("{id}.toml")))
 }
 
 #[cfg(test)]
