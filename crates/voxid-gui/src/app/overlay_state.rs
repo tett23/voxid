@@ -333,8 +333,7 @@ impl VoxidApp {
         }
         if keep != OverlayKind::ConfigProfileManage {
             self.config_profile_manage_open = false;
-            self.config_profile_rename_target = None;
-            self.config_profile_error = None;
+            self.profile_form.close();
         }
         if keep != OverlayKind::ChainExport {
             self.chain_export.open = false;
@@ -441,7 +440,7 @@ impl VoxidApp {
         if self.active_picker.is_some() {
             return Some(TextFocusTarget::PickerSearch);
         }
-        if self.config_profile_manage_open && self.config_profile_rename_target.is_some() {
+        if self.config_profile_manage_open && self.profile_form.rename_target().is_some() {
             return Some(TextFocusTarget::ConfigProfileField);
         }
         if matches!(self.ui.text_focus, Some(TextFocusTarget::ChainDialogField)) {
@@ -498,7 +497,7 @@ impl VoxidApp {
                     self.close_picker();
                 }
                 TextFocusTarget::ConfigProfileField => {
-                    self.config_profile_rename_target = None;
+                    self.profile_form.stop_rename();
                 }
                 TextFocusTarget::ChainDialogField => {}
             }

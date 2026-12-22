@@ -140,6 +140,7 @@ fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> 
 mod bridge_link;
 mod bridge_link_adapter;
 mod channels;
+mod config_profile_form;
 mod driver_assets;
 mod driver_setup_adapter;
 mod form_drafts;
@@ -156,6 +157,7 @@ mod views;
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
 use self::bridge_link::{BridgeReinitCompletion, DaemonChange};
+pub use self::config_profile_form::ConfigProfileForm;
 pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::form_drafts::{AssetTextField, FolderPickerCompletion, FormDrafts, SettingsTab};
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
@@ -430,12 +432,7 @@ pub struct VoxidApp {
     pub monitor_device_switch_op_id: Option<OperationId>,
     pub config_profile_menu_open: bool,
     pub config_profile_manage_open: bool,
-    pub config_profile_id_input: String,
-    pub config_profile_name_input: String,
-    pub config_profile_rename_target: Option<String>,
-    pub config_profile_include_audio: bool,
-    pub config_profile_fallback_inline: bool,
-    pub config_profile_error: Option<String>,
+    profile_form: ConfigProfileForm,
     pub chain_export: crate::chain_ui::ChainExportDialogState,
     pub chain_import: crate::chain_ui::ChainImportDialogState,
     pub chain_toast: Option<crate::chain_ui::ChainToastState>,
@@ -1529,12 +1526,7 @@ impl VoxidApp {
             monitor_device_switch_op_id: None,
             config_profile_menu_open: false,
             config_profile_manage_open: false,
-            config_profile_id_input: String::new(),
-            config_profile_name_input: String::new(),
-            config_profile_rename_target: None,
-            config_profile_include_audio: false,
-            config_profile_fallback_inline: false,
-            config_profile_error: None,
+            profile_form: ConfigProfileForm::default(),
             chain_export: crate::chain_ui::ChainExportDialogState::default(),
             chain_import: crate::chain_ui::ChainImportDialogState::default(),
             chain_toast: None,

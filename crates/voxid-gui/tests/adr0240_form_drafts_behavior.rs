@@ -362,36 +362,36 @@ fn adr0240_config_profile_form_keeps_its_drafts_on_failure(cx: &mut TestAppConte
     let (app, dir) = new_app(cx);
     app.update(cx, |app, _| {
         app.open_config_profile_manage_modal();
-        app.config_profile_id_input = "chat".to_string();
-        app.config_profile_name_input = "Chat".to_string();
+        app.profile_form_mut_for_test()
+            .set_inputs_for_test("chat", "Chat");
         app.save_config_profile_as("no/slash", "Bad", false, false, false)
             .unwrap_err();
-        assert!(app.config_profile_error.is_some());
-        assert_eq!(app.config_profile_error, app.last_error);
-        assert_eq!(app.config_profile_id_input, "chat");
-        assert_eq!(app.config_profile_name_input, "Chat");
+        assert!(app.profile_form().error().is_some());
+        assert_eq!(app.profile_form().error(), app.last_error.as_deref());
+        assert_eq!(app.profile_form().id_input(), "chat");
+        assert_eq!(app.profile_form().name_input(), "Chat");
 
         app.save_config_profile_as("chat", "Chat", false, false, false)
             .unwrap();
-        assert_eq!(app.config_profile_error, None);
+        assert_eq!(app.profile_form().error(), None);
         assert_eq!(app.last_error, None);
-        assert_eq!(app.config_profile_id_input, "");
-        assert_eq!(app.config_profile_name_input, "");
+        assert_eq!(app.profile_form().id_input(), "");
+        assert_eq!(app.profile_form().name_input(), "");
 
-        app.config_profile_rename_target = Some("chat".to_string());
+        app.profile_form_mut_for_test().start_rename("chat");
         app.rename_config_profile("missing", "other", None)
             .unwrap_err();
-        assert_eq!(app.config_profile_rename_target.as_deref(), Some("chat"));
+        assert_eq!(app.profile_form().rename_target(), Some("chat"));
         app.rename_config_profile("chat", "talk", None).unwrap();
-        assert_eq!(app.config_profile_rename_target, None);
-        assert_eq!(app.config_profile_error, None);
+        assert_eq!(app.profile_form().rename_target(), None);
+        assert_eq!(app.profile_form().error(), None);
 
-        app.config_profile_rename_target = Some("talk".to_string());
+        app.profile_form_mut_for_test().start_rename("talk");
         app.delete_config_profile("missing", false).unwrap_err();
-        assert!(app.config_profile_error.is_some());
+        assert!(app.profile_form().error().is_some());
         app.close_config_profile_manage_modal();
-        assert_eq!(app.config_profile_rename_target, None);
-        assert_eq!(app.config_profile_error, None);
+        assert_eq!(app.profile_form().rename_target(), None);
+        assert_eq!(app.profile_form().error(), None);
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);

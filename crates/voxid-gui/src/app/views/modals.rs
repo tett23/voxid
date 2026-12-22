@@ -3,6 +3,17 @@
 use crate::app::*;
 
 impl VoxidApp {
+    /// Returns the drafts of the config profile dialog.
+    #[must_use]
+    pub const fn profile_form(&self) -> &ConfigProfileForm {
+        &self.profile_form
+    }
+
+    /// Returns the drafts of the config profile dialog for integration tests to change.
+    pub const fn profile_form_mut_for_test(&mut self) -> &mut ConfigProfileForm {
+        &mut self.profile_form
+    }
+
     pub fn toggle_config_profile_menu(&mut self) {
         if self.config_profile_menu_open {
             self.config_profile_menu_open = false;
@@ -27,7 +38,7 @@ impl VoxidApp {
             return;
         }
         self.config_profile_manage_open = true;
-        self.config_profile_error = None;
+        self.profile_form.clear_error();
         if let Some(bridge) = &mut self.bridge {
             bridge.refresh_config_profiles();
         }
@@ -35,8 +46,7 @@ impl VoxidApp {
 
     pub fn close_config_profile_manage_modal(&mut self) {
         self.config_profile_manage_open = false;
-        self.config_profile_rename_target = None;
-        self.config_profile_error = None;
+        self.profile_form.close();
         if matches!(self.ui.overlay, OverlayState::ConfigProfileManage) {
             self.ui.close_overlay();
         }
@@ -48,13 +58,13 @@ impl VoxidApp {
         };
         match bridge.save_active_config_profile() {
             Ok(_) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -74,15 +84,14 @@ impl VoxidApp {
         };
         match bridge.save_config_profile_as(id, name, None, include_audio, activate, force) {
             Ok(_) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
-                self.config_profile_id_input.clear();
-                self.config_profile_name_input.clear();
+                self.profile_form.clear_inputs();
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -101,14 +110,14 @@ impl VoxidApp {
             Ok(plan) => {
                 self.sync_desired_from_bridge();
                 self.config_profile_menu_open = false;
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 self.refresh_group_sync_conflicts_on_load();
                 Ok(plan)
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -127,13 +136,13 @@ impl VoxidApp {
         };
         match bridge.duplicate_config_profile(source_id, target_id, new_name, force) {
             Ok(_) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -151,14 +160,14 @@ impl VoxidApp {
         };
         match bridge.rename_config_profile(old_id, new_id, new_name) {
             Ok(_) => {
-                self.config_profile_rename_target = None;
-                self.config_profile_error = None;
+                self.profile_form.stop_rename();
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -171,13 +180,13 @@ impl VoxidApp {
         };
         match bridge.delete_config_profile(id, fallback_inline) {
             Ok(()) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -195,13 +204,13 @@ impl VoxidApp {
         };
         match bridge.export_config_profile(id, output_path) {
             Ok(_) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -221,13 +230,13 @@ impl VoxidApp {
         };
         match bridge.import_config_profile(input_path, id_override, name_override, force) {
             Ok(_) => {
-                self.config_profile_error = None;
+                self.profile_form.clear_error();
                 self.last_error = None;
                 Ok(())
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.config_profile_error = Some(msg.clone());
+                self.profile_form.fail(msg.clone());
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -344,7 +353,7 @@ impl VoxidApp {
             let del_id = pid.clone();
             let ren_id = pid.clone();
             let sw_id = pid.clone();
-            let fallback_inline = self.config_profile_fallback_inline;
+            let fallback_inline = self.profile_form.falls_back_inline();
             let row_id = format!("config-profile-row-{pid}");
             let row_dbg = row_id.clone();
             let sw_btn_id = format!("config-profile-modal-switch-{pid}");
@@ -400,8 +409,7 @@ impl VoxidApp {
                             .child(
                                 pill_button(SharedString::from(ren_btn_id), "Rename", false)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.config_profile_rename_target = Some(ren_id.clone());
-                                        this.config_profile_id_input = ren_id.clone();
+                                        this.profile_form.start_rename(ren_id.clone());
                                         cx.notify();
                                     })),
                             )
@@ -460,16 +468,19 @@ impl VoxidApp {
                         })),
                 ),
         )
-        .when_some(self.config_profile_error.clone(), |card, err| {
-            card.child(
-                div()
-                    .id("config-profile-error")
-                    .debug_selector(|| "config-profile-error".to_string())
-                    .text_xs()
-                    .text_color(rgb(ACCENT_RED))
-                    .child(err),
-            )
-        })
+        .when_some(
+            self.profile_form.error().map(str::to_string),
+            |card, err| {
+                card.child(
+                    div()
+                        .id("config-profile-error")
+                        .debug_selector(|| "config-profile-error".to_string())
+                        .text_xs()
+                        .text_color(rgb(ACCENT_RED))
+                        .child(err),
+                )
+            },
+        )
         .child(list)
         .child(
             div()
@@ -479,30 +490,30 @@ impl VoxidApp {
                 .child(
                     pill_button(
                         "config-profile-toggle-audio",
-                        if self.config_profile_include_audio {
+                        if self.profile_form.includes_audio() {
                             "Include Audio: ON"
                         } else {
                             "Include Audio: OFF"
                         },
-                        self.config_profile_include_audio,
+                        self.profile_form.includes_audio(),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.config_profile_include_audio = !this.config_profile_include_audio;
+                        this.profile_form.toggle_include_audio();
                         cx.notify();
                     })),
                 )
                 .child(
                     pill_button(
                         "config-profile-toggle-fallback",
-                        if self.config_profile_fallback_inline {
+                        if self.profile_form.falls_back_inline() {
                             "Delete Fallback Inline: ON"
                         } else {
                             "Delete Fallback Inline: OFF"
                         },
-                        self.config_profile_fallback_inline,
+                        self.profile_form.falls_back_inline(),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.config_profile_fallback_inline = !this.config_profile_fallback_inline;
+                        this.profile_form.toggle_fallback_inline();
                         cx.notify();
                     })),
                 ),
