@@ -462,7 +462,8 @@ fn adr0238_i9_poll_interval_and_no_ipc_in_render(cx: &mut TestAppContext) {
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
         let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, runtime_dir);
         assert_labels(&app, "PLAYING", "Stop", "1 PLAYING");
-        app.se_panel_collapsed = false;
+        app.layout_mut_for_test()
+            .edit_for_test(|c| c.se_panel_collapsed = false);
         app.set_now_ms_override_for_test(Some(10_000));
         app
     });
@@ -659,7 +660,8 @@ fn adr0238_a4_old_daemon_shows_unknown(cx: &mut TestAppContext) {
     let (cfg_path, runtime_dir) = (dir.join("config.toml"), dir.clone());
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
         let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, runtime_dir);
-        app.se_panel_collapsed = false;
+        app.layout_mut_for_test()
+            .edit_for_test(|c| c.se_panel_collapsed = false);
         app
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);

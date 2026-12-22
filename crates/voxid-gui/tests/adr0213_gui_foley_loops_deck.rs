@@ -135,8 +135,10 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
     let rec_entry = asset_entry("a-rec", "Rain Rec", &rec_wav, AudioAssetCategory::Recorded);
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             app.asset_catalog.entries = vec![
                 asset_entry(
                     "a-zero",
@@ -235,7 +237,8 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             cx.notify();
         })
         .unwrap();
@@ -358,7 +361,8 @@ fn adr0213_i6_a2_three_card_responsive_geometry_and_budget_constraints(
     });
     let mut v4 = VisualTestContext::from_window(w4.into(), cx);
     w4.update(&mut v4, |app, _, cx| {
-        app.narrow_reflow_pane = voxid_gui::app::NarrowReflowPane::Deck;
+        app.layout_mut_for_test()
+            .select_narrow_pane(voxid_gui::app::NarrowReflowPane::Deck);
         cx.notify();
     })
     .unwrap();

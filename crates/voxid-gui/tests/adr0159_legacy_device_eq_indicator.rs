@@ -71,7 +71,8 @@ fn adr0159_active_legacy_device_eq_displays_badges_and_clears_without_rebuild(
     window
         .update(&mut vcx, |this, _, cx| {
             this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
-            this.show_eq_panel = true;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = true);
             cx.notify();
         })
         .unwrap();

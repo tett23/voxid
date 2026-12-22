@@ -555,8 +555,8 @@ impl VoxidApp {
 
     pub(in crate::app) fn render_eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = plan_shell_reflow_layout(
-            self.last_viewport_size.get().0,
-            self.last_viewport_size.get().1,
+            self.layout.last_viewport_size().0,
+            self.layout.last_viewport_size().1,
         )
         .mode
             == ReflowMode::SinglePane;
@@ -662,7 +662,7 @@ impl VoxidApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    if this.pane_height_drag.is_some() {
+                    if this.layout.pane_height_drag().is_some() {
                         return;
                     }
                     let Some(bounds) = *this.eq_curve_bounds.borrow() else {
@@ -714,7 +714,7 @@ impl VoxidApp {
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if this.pane_height_drag.is_some() {
+                    if this.layout.pane_height_drag().is_some() {
                         return;
                     }
                     let Some(band_idx) = this.eq_dragging_band else {
@@ -1045,8 +1045,8 @@ impl VoxidApp {
             div().into_any_element()
         };
 
-        let desired_h = clamp_eq_panel_height(self.eq_panel_height_px);
-        let effective_h = match *self.center_pane_bounds.borrow() {
+        let desired_h = clamp_eq_panel_height(self.layout.eq_panel_height_px());
+        let effective_h = match *self.layout.center_pane_bounds().borrow() {
             Some(b) => effective_panel_height(
                 desired_h,
                 EQ_PANEL_HEIGHT_MIN_PX,
@@ -1058,7 +1058,7 @@ impl VoxidApp {
 
         let axis_width_px = if let Some(bounds) = *self.eq_curve_bounds.borrow() {
             f32::from(bounds.size.width)
-        } else if let Some(center_bounds) = *self.center_pane_bounds.borrow() {
+        } else if let Some(center_bounds) = *self.layout.center_pane_bounds().borrow() {
             (f32::from(center_bounds.size.width) - 18.0).max(0.0)
         } else {
             320.0
@@ -1071,7 +1071,7 @@ impl VoxidApp {
             .min_h(gpui::rems(0.75 * crate::ui::tokens::LINE_HEIGHT_MIN_RATIO));
         for p in plan_eq_freq_axis_labels_scaled(
             axis_width_px,
-            self.ui_text_scale,
+            self.layout.ui_text_scale(),
             Some(crate::ui::TextSpacingSpec::wcag_minimum()),
         ) {
             let label_el = match p.align {

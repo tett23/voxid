@@ -122,7 +122,7 @@ fn adr0097_i1_a1_a5_os_watcher_handles_atomic_rename_without_polling_thread(
         let mut applied = false;
         app.update(cx, |this, _cx| {
             let _ = this.tick_loading();
-            if (this.graph_zoom - 1.45).abs() < 1e-4 {
+            if (this.layout().graph_zoom() - 1.45).abs() < 1e-4 {
                 applied = true;
             }
         });
@@ -149,7 +149,7 @@ fn adr0097_i1_a1_a5_os_watcher_handles_atomic_rename_without_polling_thread(
         let mut applied = false;
         app.update(cx, |this, _cx| {
             let _ = this.tick_loading();
-            if (this.graph_zoom - 1.75).abs() < 1e-4
+            if (this.layout().graph_zoom() - 1.75).abs() < 1e-4
                 && this.state.center_pane_mode == CenterPaneMode::Split
             {
                 applied = true;
@@ -236,20 +236,20 @@ fn adr0097_i3_a3_invalid_toml_preserves_state_and_recovers(cx: &mut gpui::TestAp
             this.last_error
         );
         assert_eq!(this.last_error, None);
-        assert!((this.graph_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.25).abs() < 1e-4);
 
         // Inject broken TOML -> Rejected, last_error is Some, existing config preserved.
         let outcome = this.apply_external_config_str_for_test("schema_version = [broken");
         assert!(matches!(outcome, ConfigReloadOutcome::Rejected(_)));
         assert!(this.last_error.is_some());
-        assert!((this.graph_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.25).abs() < 1e-4);
         assert_eq!(this.state.channels.len(), 2);
 
         // Inject invalid config (validation error: unknown schema_version) -> still Rejected.
         let outcome = this.apply_external_config_str_for_test("schema_version = 999\n");
         assert!(matches!(outcome, ConfigReloadOutcome::Rejected(_)));
         assert!(this.last_error.is_some());
-        assert!((this.graph_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.25).abs() < 1e-4);
 
         // Recover with valid TOML -> Applied, last_error cleared, new state applied.
         let mut recovered = sample_config();
@@ -262,7 +262,7 @@ fn adr0097_i3_a3_invalid_toml_preserves_state_and_recovers(cx: &mut gpui::TestAp
             }
         );
         assert_eq!(this.last_error, None);
-        assert!((this.graph_zoom - 1.55).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.55).abs() < 1e-4);
 
         if let Some(bridge) = this.bridge_mut() {
             let _ = bridge.shutdown();
@@ -306,12 +306,12 @@ fn adr0097_i4_a4_ui_layout_and_legacy_migration_reload(cx: &mut gpui::TestAppCon
                 ui_layout_changed: true
             }
         );
-        assert!((this.graph_zoom - 1.5).abs() < 1e-4);
-        assert!((this.graph_pan.0 - 120.0).abs() < 1e-4);
-        assert!((this.graph_pan.1 - (-45.0)).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.5).abs() < 1e-4);
+        assert!((this.layout().graph_pan().0 - 120.0).abs() < 1e-4);
+        assert!((this.layout().graph_pan().1 - (-45.0)).abs() < 1e-4);
         assert_eq!(this.state.center_pane_mode, CenterPaneMode::NodeEditor);
         assert!(!this.state.right_pane_collapsed);
-        assert_eq!(this.sidebar_tab, SidebarTab::Assets);
+        assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
         assert_eq!(this.state.waveform_scope, WaveformScope::EnabledOnly);
         assert_eq!(this.state.timebase, Timebase::Sec10);
         assert_eq!(

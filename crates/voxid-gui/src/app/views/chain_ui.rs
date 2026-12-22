@@ -397,7 +397,7 @@ impl VoxidApp {
     }
 
     pub(crate) fn render_chain_export_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-export-backdrop",
             card_id: "chain-export-modal",
@@ -556,7 +556,7 @@ impl VoxidApp {
     }
 
     pub(crate) fn render_chain_import_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-import-backdrop",
             card_id: "chain-import-modal",
@@ -831,7 +831,7 @@ impl VoxidApp {
                 },
             );
 
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         ModalFrame::new(ModalFrameSpec {
             backdrop_id: "chain-preview-backdrop",
             card_id: "chain-preview-modal",
@@ -966,7 +966,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let toast = self.chain_toast.as_ref()?;
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let mut banner = ToastBanner::new("chain-toast", toast.message.clone())
             .placement(crate::ui::ToastPlacement::Inline)
             .viewport_size(vp_w, vp_h);

@@ -1049,8 +1049,8 @@ pub(in crate::app) fn render_vertical_stereo_meters(
 impl VoxidApp {
     pub(in crate::app) fn render_center_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = plan_shell_reflow_layout(
-            self.last_viewport_size.get().0,
-            self.last_viewport_size.get().1,
+            self.layout.last_viewport_size().0,
+            self.layout.last_viewport_size().1,
         )
         .mode
             == ReflowMode::SinglePane;
@@ -1058,7 +1058,7 @@ impl VoxidApp {
         let (wf_active, ne_active, eq_active, split_active) = self.center_toolbar_active_states();
 
         // While the deck is closed, the toolbar names what is still sounding (root ADR 0232).
-        let deck_playing_label = (!narrow && !self.show_bottom_deck)
+        let deck_playing_label = (!narrow && !self.layout.show_bottom_deck())
             .then(|| self.deck_playing_summary().label())
             .flatten();
 
@@ -1128,7 +1128,7 @@ impl VoxidApp {
                             .flex_shrink_0()
                             .debug_selector(|| "toggle-eq-panel".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_eq_panel = !this.show_eq_panel;
+                                this.layout.toggle_eq_panel();
                                 this.persist_ui_layout();
                                 cx.notify();
                             })),
@@ -1136,15 +1136,19 @@ impl VoxidApp {
                     // The narrow layout reaches the deck through its own tab.
                     .when(!narrow, |row| {
                         row.child(
-                            pill_button("toggle-bottom-deck", "BGM / SE", self.show_bottom_deck)
-                                .aria_toggled(gpui::Toggled::from(self.show_bottom_deck))
-                                .flex_shrink_0()
-                                .debug_selector(|| "toggle-bottom-deck".to_string())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_bottom_deck_visible(!this.show_bottom_deck);
-                                    this.persist_ui_layout();
-                                    cx.notify();
-                                })),
+                            pill_button(
+                                "toggle-bottom-deck",
+                                "BGM / SE",
+                                self.layout.show_bottom_deck(),
+                            )
+                            .aria_toggled(gpui::Toggled::from(self.layout.show_bottom_deck()))
+                            .flex_shrink_0()
+                            .debug_selector(|| "toggle-bottom-deck".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_bottom_deck_visible(!this.layout.show_bottom_deck());
+                                this.persist_ui_layout();
+                                cx.notify();
+                            })),
                         )
                     })
                     .child(
@@ -1168,9 +1172,9 @@ impl VoxidApp {
         let (tracks, waveform_toolbar) = if mode.is_waveform_visible() {
             let scope = self.state.waveform_scope;
             let timebase = self.state.timebase;
-            let waveform_zoom = UiLayoutConfig::clamp_waveform_zoom(self.waveform_zoom);
+            let waveform_zoom = UiLayoutConfig::clamp_waveform_zoom(self.layout.waveform_zoom());
             let waveform_time_zoom =
-                UiLayoutConfig::clamp_waveform_time_zoom(self.waveform_time_zoom);
+                UiLayoutConfig::clamp_waveform_time_zoom(self.layout.waveform_time_zoom());
             let frozen = self.state.frozen;
 
             let is_browser_demo = self.trial_banner.target == RuntimeTarget::BrowserDemo;
@@ -1329,9 +1333,10 @@ impl VoxidApp {
                 ne_col.into_any_element()
             }
             CenterPaneMode::Split => {
-                let ratio = clamp_split_ratio(self.split_ratio);
+                let ratio = clamp_split_ratio(self.layout.split_ratio());
                 let avail_h = self
-                    .split_body_bounds
+                    .layout
+                    .split_body_bounds()
                     .borrow()
                     .map(|b| (f32::from(b.size.height) - PANE_DIVIDER_HEIGHT_PX).max(0.0))
                     .filter(|&h| h > 0.0);
@@ -1354,7 +1359,7 @@ impl VoxidApp {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(bounds_tracker(Rc::clone(&self.split_body_bounds)))
+                    .child(bounds_tracker(Rc::clone(self.layout.split_body_bounds())))
                     .child(top_pane)
                     .child(self.render_pane_height_divider(
                         "split-divider",
@@ -1385,7 +1390,7 @@ impl VoxidApp {
             .flex()
             .flex_col()
             .bg(rgb(BG_WINDOW))
-            .child(bounds_tracker(Rc::clone(&self.center_pane_bounds)))
+            .child(bounds_tracker(Rc::clone(self.layout.center_pane_bounds())))
             .child(center_toolbar);
         if narrow {
             let mut scroll_col = div()
@@ -1399,13 +1404,13 @@ impl VoxidApp {
                 .flex()
                 .flex_col()
                 .child(body);
-            if self.show_eq_panel {
+            if self.layout.show_eq_panel() {
                 scroll_col = scroll_col.child(self.render_eq_panel(cx));
             }
             root_col = root_col.w_full().child(scroll_col);
         } else {
             root_col = root_col.child(body);
-            if self.show_eq_panel {
+            if self.layout.show_eq_panel() {
                 root_col = root_col
                     .child(self.render_pane_height_divider(
                         "eq-height-divider",
@@ -1505,8 +1510,8 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let timebase = self.state.timebase;
-        let waveform_time_zoom = self.waveform_time_zoom;
-        let waveform_zoom = self.waveform_zoom;
+        let waveform_time_zoom = self.layout.waveform_time_zoom();
+        let waveform_zoom = self.layout.waveform_zoom();
         OverflowMenuFrame::new("waveform-view-menu", x, y)
             .min_width_px(260.0)
             .child(toolbar_group(
@@ -1526,19 +1531,17 @@ impl VoxidApp {
                         waveform_time_zoom,
                         cx,
                         |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, -1.0);
+                            this.layout.step_waveform_time_zoom(-1.0);
                             this.persist_ui_layout();
                             cx.notify();
                         },
                         |this, _, cx| {
-                            this.waveform_time_zoom =
-                                step_waveform_time_zoom(this.waveform_time_zoom, 1.0);
+                            this.layout.step_waveform_time_zoom(1.0);
                             this.persist_ui_layout();
                             cx.notify();
                         },
                         |this, _, cx| {
-                            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+                            this.layout.reset_waveform_time_zoom();
                             this.persist_ui_layout();
                             cx.notify();
                         },
@@ -1566,17 +1569,17 @@ impl VoxidApp {
                     waveform_zoom,
                     cx,
                     |this, _, cx| {
-                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, -0.25);
+                        this.layout.step_waveform_zoom(-0.25);
                         this.persist_ui_layout();
                         cx.notify();
                     },
                     |this, _, cx| {
-                        this.waveform_zoom = step_waveform_zoom(this.waveform_zoom, 0.25);
+                        this.layout.step_waveform_zoom(0.25);
                         this.persist_ui_layout();
                         cx.notify();
                     },
                     |this, _, cx| {
-                        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+                        this.layout.reset_waveform_zoom();
                         this.persist_ui_layout();
                         cx.notify();
                     },
@@ -1629,20 +1632,14 @@ impl VoxidApp {
                 match classify_waveform_scroll(ev.delta.pixel_delta(px(16.0)), ev.modifiers) {
                     WaveformScrollIntent::VerticalScrollPassThrough => {}
                     WaveformScrollIntent::HorizontalTimeZoom { delta_y } => {
-                        if let Some(new_time_zoom) =
-                            scroll_waveform_time_zoom(this.waveform_time_zoom, delta_y)
-                        {
-                            this.waveform_time_zoom = new_time_zoom;
+                        if this.layout.scroll_waveform_time_zoom(delta_y) {
                             this.persist_ui_layout();
                             cx.notify();
                         }
                         cx.stop_propagation();
                     }
                     WaveformScrollIntent::VerticalAmplitudeZoom { delta } => {
-                        if let Some(new_zoom) =
-                            scroll_waveform_zoom(this.waveform_zoom, delta, true)
-                        {
-                            this.waveform_zoom = new_zoom;
+                        if this.layout.scroll_waveform_zoom(delta) {
                             this.persist_ui_layout();
                             cx.notify();
                         }
@@ -1772,8 +1769,8 @@ impl VoxidApp {
                 .saturating_add(1),
         );
         voxid::profile_scope!(voxid::profiler::span::SPAN_GUI_RENDER_WAVEFORM);
-        let waveform_zoom = self.waveform_zoom;
-        let waveform_time_zoom = self.waveform_time_zoom;
+        let waveform_zoom = self.layout.waveform_zoom();
+        let waveform_time_zoom = self.layout.waveform_time_zoom();
         let (true_peak, lufs, clip_latched, bucket_range) = match history {
             Some(h) => {
                 let count = effective_waveform_bucket_count(timebase, waveform_time_zoom);
@@ -1848,7 +1845,9 @@ impl VoxidApp {
             .child(
                 div()
                     .w_full()
-                    .h(px(waveform_meter_row_height_px(self.ui_text_scale)))
+                    .h(px(waveform_meter_row_height_px(
+                        self.layout.ui_text_scale(),
+                    )))
                     .flex()
                     .flex_row()
                     .items_stretch()

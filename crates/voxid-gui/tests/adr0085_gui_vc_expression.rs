@@ -145,7 +145,8 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
         .update(&mut vcx, |app, window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.show_eq_panel = false;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = false);
             app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
             cx.notify();
             window.refresh();

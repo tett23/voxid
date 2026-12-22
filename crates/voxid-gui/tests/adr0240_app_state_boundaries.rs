@@ -14,6 +14,7 @@ const STATE_TYPES: &[(&str, &str)] = &[
     ("DriverSetup", "features/driver_setup.rs"),
     ("FormDrafts", "app/form_drafts.rs"),
     ("ConfigProfileForm", "app/config_profile_form.rs"),
+    ("LayoutState", "app/layout_state.rs"),
 ];
 
 /// `BridgeLink` prepares reconnections, so it may name `GuiEngineBridge` (root ADR 0240 section 2).

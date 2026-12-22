@@ -527,7 +527,8 @@ fn adr0032_rename_controls_stay_clear_of_the_row_controls(cx: &mut gpui::TestApp
             assert!(bounds(format!("{last}-{id}")).is_some(), "{at}: before");
             window
                 .update(&mut vcx, |this, window, cx| {
-                    this.ui_text_scale = text_scale;
+                    this.layout_mut_for_test()
+                        .edit_for_test(|c| c.ui_text_scale = text_scale);
                     this.begin_inline_rename(*target, window, cx);
                     cx.notify();
                 })

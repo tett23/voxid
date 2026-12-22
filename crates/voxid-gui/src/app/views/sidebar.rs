@@ -471,7 +471,7 @@ impl VoxidApp {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_devices_tab = self.sidebar_tab == SidebarTab::Devices;
+        let is_devices_tab = self.layout.sidebar_tab() == SidebarTab::Devices;
         let enabled_only = self.state.sidebar_filter.enabled_only;
         let query = if is_devices_tab {
             self.state.sidebar_filter.query.clone()
@@ -487,10 +487,10 @@ impl VoxidApp {
                 pill_button(
                     "sidebar-tab-devices",
                     "Devices",
-                    self.sidebar_tab == SidebarTab::Devices,
+                    self.layout.sidebar_tab() == SidebarTab::Devices,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_tab = SidebarTab::Devices;
+                    this.layout.select_sidebar_tab(SidebarTab::Devices);
                     this.persist_ui_layout();
                     cx.notify();
                 })),
@@ -499,10 +499,10 @@ impl VoxidApp {
                 pill_button(
                     "sidebar-tab-assets",
                     "Assets",
-                    self.sidebar_tab == SidebarTab::Assets,
+                    self.layout.sidebar_tab() == SidebarTab::Assets,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_tab = SidebarTab::Assets;
+                    this.layout.select_sidebar_tab(SidebarTab::Assets);
                     this.start_asset_scan();
                     this.persist_ui_layout();
                     cx.notify();
@@ -763,7 +763,7 @@ impl VoxidApp {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .child(bounds_tracker(Rc::clone(&self.sidebar_body_bounds)))
+                    .child(bounds_tracker(Rc::clone(self.layout.sidebar_body_bounds())))
                     .child(
                         div()
                             .id("sidebar-scroll")
@@ -791,7 +791,7 @@ impl VoxidApp {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .child(bounds_tracker(Rc::clone(&self.sidebar_body_bounds)))
+                        .child(bounds_tracker(Rc::clone(self.layout.sidebar_body_bounds())))
                         .child(
                             div()
                                 .id("sidebar-scroll")

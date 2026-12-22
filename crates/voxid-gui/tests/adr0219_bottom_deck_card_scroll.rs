@@ -214,8 +214,10 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
         window
             .update(&mut vcx, |app, _, cx| {
-                app.deck_height_px = deck_h;
-                app.sidebar_tab = SidebarTab::Devices;
+                app.layout_mut_for_test()
+                    .edit_for_test(|c| c.deck_height_px = deck_h);
+                app.layout_mut_for_test()
+                    .select_sidebar_tab(SidebarTab::Devices);
                 cx.notify();
             })
             .unwrap();
@@ -263,7 +265,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
         // Verify clicking se-empty-open-assets switches to Assets tab.
         click_selector(&mut vcx, "se-empty-open-assets");
         let tab = window
-            .update(&mut vcx, |app, _, _| app.sidebar_tab)
+            .update(&mut vcx, |app, _, _| app.layout().sidebar_tab())
             .unwrap();
         assert_eq!(tab, SidebarTab::Assets);
 
@@ -295,8 +297,10 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     let mut vcx = VisualTestContext::from_window(w_no_se.into(), cx);
     w_no_se
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_MIN_PX;
-            app.sidebar_tab = SidebarTab::Devices;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Devices);
             cx.notify();
         })
         .unwrap();
@@ -314,7 +318,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     click_selector(&mut vcx, "se-empty-open-assets");
     assert_eq!(
         w_no_se
-            .update(&mut vcx, |app, _, _| app.sidebar_tab)
+            .update(&mut vcx, |app, _, _| app.layout().sidebar_tab())
             .unwrap(),
         SidebarTab::Assets
     );
@@ -339,7 +343,8 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     });
     let mut vcx = VisualTestContext::from_window(w_nm.into(), cx);
     w_nm.update(&mut vcx, |app, _, cx| {
-        app.deck_height_px = DECK_HEIGHT_MIN_PX;
+        app.layout_mut_for_test()
+            .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
         app.se_search_query = "zzz-unmatched".to_string();
         cx.notify();
     })
@@ -420,7 +425,8 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     window
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_MIN_PX;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
             cx.notify();
         })
         .unwrap();
@@ -511,7 +517,8 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let mut vcx = VisualTestContext::from_window(w_mid.into(), cx);
     w_mid
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_MIN_PX;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
             cx.notify();
         })
         .unwrap();
@@ -558,7 +565,8 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let mut vcx = VisualTestContext::from_window(w_single.into(), cx);
     w_single
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_DEFAULT_PX;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_DEFAULT_PX);
             cx.notify();
         })
         .unwrap();
@@ -585,7 +593,8 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let mut vcx = VisualTestContext::from_window(w_narrow.into(), cx);
     w_narrow
         .update(&mut vcx, |app, _, cx| {
-            app.narrow_reflow_pane = NarrowReflowPane::Deck;
+            app.layout_mut_for_test()
+                .select_narrow_pane(NarrowReflowPane::Deck);
             cx.notify();
         })
         .unwrap();
@@ -622,8 +631,10 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let mut vcx = VisualTestContext::from_window(w_drop.into(), cx);
     w_drop
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_DEFAULT_PX;
-            app.sidebar_tab = SidebarTab::Assets;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_DEFAULT_PX);
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
             app.asset_catalog.entries = vec![AudioAssetEntry {
                 id: "a-drop".to_string(),
                 name: "Drop Clip".to_string(),

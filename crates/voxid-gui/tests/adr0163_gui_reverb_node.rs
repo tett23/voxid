@@ -129,7 +129,8 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.show_eq_panel = false;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = false);
             cx.notify();
         })
         .unwrap();

@@ -242,7 +242,8 @@ fn adr0215_i4_a2_bgm_track_context_menu_and_keyboard_delete_preserve_header_budg
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             cx.notify();
         })
         .unwrap();

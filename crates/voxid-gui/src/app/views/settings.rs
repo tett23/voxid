@@ -1794,7 +1794,7 @@ impl VoxidApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let scale = crate::ui::normalize_text_scale(self.ui_text_scale);
+        let scale = crate::ui::normalize_text_scale(self.layout.ui_text_scale());
         let pct_label = format!("{:.0}%", scale * 100.0);
         let presets = [
             (1.0_f32, "100%", "ui-text-scale-100"),
@@ -1920,7 +1920,7 @@ impl VoxidApp {
     /// `Waveform refresh rate` row with 30 / 15 / 10 fps choices (root ADR 0222).
     fn render_waveform_refresh_rate_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use voxid::config::WaveformRefreshRate;
-        let current = self.waveform_refresh_rate;
+        let current = self.layout.waveform_refresh_rate();
         let choices = [
             (
                 WaveformRefreshRate::Fps30,
@@ -2096,7 +2096,7 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.forms.settings_tab();
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
         let mut sidebar = div().flex().gap_1();
         if narrow {

@@ -261,7 +261,7 @@ pub fn wasm_main() {
             move |_, cx| {
                 cx.new(|cx| {
                     let mut app = VoxidApp::new(cx);
-                    app.ui_text_scale = initial_text_scale;
+                    app.start_with_text_scale(initial_text_scale);
                     app
                 })
             },

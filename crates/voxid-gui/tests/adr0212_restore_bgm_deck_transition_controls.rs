@@ -422,7 +422,8 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
     let mut min_vcx = VisualTestContext::from_window(min_h_window.into(), cx);
     min_h_window
         .update(&mut min_vcx, |app, _, cx| {
-            app.deck_height_px = DECK_HEIGHT_MIN_PX;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
             cx.notify();
         })
         .unwrap();

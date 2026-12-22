@@ -97,7 +97,7 @@ impl crate::app::VoxidApp {
         show_bypass: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let layout = EndpointZoomLayout::from_zoom(self.graph_zoom);
+        let layout = EndpointZoomLayout::from_zoom(self.layout.graph_zoom());
         let is_group = matches!(target, EndpointDragTarget::Group(_));
         let (id, title_id, en_id, byp_id) = match target {
             EndpointDragTarget::Node(id) => (
@@ -188,8 +188,8 @@ impl crate::app::VoxidApp {
         if is_group {
             header = header
                 .h(px(group_chrome_metrics(
-                    self.graph_zoom,
-                    self.ui_text_scale,
+                    self.layout.graph_zoom(),
+                    self.layout.ui_text_scale(),
                 )
                 .header_h))
                 .flex_shrink_0();
@@ -473,18 +473,17 @@ impl crate::app::VoxidApp {
                     zoom,
                     cx,
                     |this, _, cx| {
-                        this.graph_zoom = (this.graph_zoom - 0.1).clamp(0.5, 2.0);
+                        this.layout.step_graph_zoom(-0.1);
                         this.persist_ui_layout();
                         cx.notify();
                     },
                     |this, _, cx| {
-                        this.graph_zoom = (this.graph_zoom + 0.1).clamp(0.5, 2.0);
+                        this.layout.step_graph_zoom(0.1);
                         this.persist_ui_layout();
                         cx.notify();
                     },
                     |this, _, cx| {
-                        this.graph_zoom = 1.0;
-                        this.graph_pan = (0.0, 0.0);
+                        this.layout.reset_graph_view();
                         this.persist_ui_layout();
                         cx.notify();
                     },
@@ -792,7 +791,7 @@ impl crate::app::VoxidApp {
             if delta_y.abs() < 0.01 {
                 return;
             }
-            let old_zoom = this.graph_zoom;
+            let old_zoom = this.layout.graph_zoom();
             let factor = if delta_y > 0.0 { 1.08 } else { 1.0 / 1.08 };
             let new_zoom = (old_zoom * factor).clamp(0.5, 2.0);
             if (new_zoom - old_zoom).abs() < 1e-4 {
@@ -804,13 +803,12 @@ impl crate::app::VoxidApp {
             let next = this
                 .graph_view()
                 .zoomed_at((cursor_x - ox, cursor_y - oy), new_zoom);
-            this.graph_zoom = next.zoom();
-            this.graph_pan = next.pan();
+            this.layout.show_graph_at(next.pan(), next.zoom());
             this.persist_ui_layout();
             cx.notify();
         }))
         .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-            if this.pane_height_drag.is_some() || this.dragging_dsp_param.is_some() {
+            if this.layout.pane_height_drag().is_some() || this.dragging_dsp_param.is_some() {
                 return;
             }
             let cur_x: f32 = ev.position.x.into();
@@ -822,11 +820,10 @@ impl crate::app::VoxidApp {
                 this.marquee_select = Some((start, (cur_x - ox, cur_y - oy)));
                 cx.notify();
             } else if let Some((last_x, last_y)) = this.panning_canvas {
-                let (dx, dy) = this
+                let moved = this
                     .graph_view()
                     .delta_to_world((cur_x - last_x, cur_y - last_y));
-                this.graph_pan.0 += dx;
-                this.graph_pan.1 += dy;
+                this.layout.drag_graph(moved);
                 this.panning_canvas = Some((cur_x, cur_y));
                 cx.notify();
             }
@@ -934,7 +931,7 @@ impl crate::app::VoxidApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            if this.pane_height_drag.is_some() {
+                            if this.layout.pane_height_drag().is_some() {
                                 return;
                             }
                             cx.stop_propagation();
@@ -1139,7 +1136,7 @@ impl crate::app::VoxidApp {
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.dismiss_tooltip();
-                        if this.pane_height_drag.is_some() {
+                        if this.layout.pane_height_drag().is_some() {
                             return;
                         }
                         this.node_context_menu = None;

@@ -219,7 +219,8 @@ fn adr0193_a6_gui_voice_isolation_node_and_presets(cx: &mut gpui::TestAppContext
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.show_eq_panel = false;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = false);
             cx.notify();
         })
         .unwrap();

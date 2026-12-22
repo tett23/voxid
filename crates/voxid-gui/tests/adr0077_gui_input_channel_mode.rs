@@ -191,7 +191,8 @@ fn adr0077_i3_a2_bridge_and_gui_inspector_and_node_editor_switch(cx: &mut gpui::
                 Some(GraphSelectionTarget::GraphNode("in-mic".to_string()));
             this.state.right_pane_collapsed = false;
             // The mode buttons sit on the lower edge of the default inspector height.
-            this.inspector_height_px = 400.0;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.inspector_height_px = 400.0);
             cx.notify();
             window.refresh();
         })

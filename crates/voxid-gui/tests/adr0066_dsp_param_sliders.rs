@@ -158,7 +158,8 @@ async fn adr0066_i3_a2_param_rows_render_sliders_and_buttons(cx: &mut gpui::Test
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.show_eq_panel = false;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = false);
             cx.notify();
         })
         .unwrap();
@@ -237,7 +238,8 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.show_eq_panel = false;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = false);
             app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-comp".to_string()));
             cx.notify();
         })

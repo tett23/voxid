@@ -375,7 +375,8 @@ fn adr0216_i2_a2_wcag_text_spacing_and_320px_narrow_resilience(cx: &mut gpui::Te
             this.select_target(SelectionTarget::Channel(cid));
             this.set_ui_text_scale(2.0);
             if is_narrow {
-                this.narrow_reflow_pane = NarrowReflowPane::Channels;
+                this.layout_mut_for_test()
+                    .select_narrow_pane(NarrowReflowPane::Channels);
             }
             cx.notify();
         });
@@ -423,7 +424,8 @@ fn adr0216_i3_a3_divider_preserves_24px_hit_target_without_dark_gap(cx: &mut gpu
 
     app.update(cx, |this, cx| {
         this.state.center_pane_mode = CenterPaneMode::Split;
-        this.show_eq_panel = true;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = true);
         cx.notify();
     });
     vcx.run_until_parked();

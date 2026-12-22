@@ -168,7 +168,7 @@ fn adr0094_i3_a3_invalid_or_missing_se_queue_falls_back_to_none(cx: &mut gpui::T
         let app =
             cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
         app.update(cx, |this, _cx| {
-            assert_eq!(this.se_selected_queue_id, None);
+            assert_eq!(this.layout().se_selected_queue_id(), None);
             if let Some(bridge) = this.bridge_mut() {
                 let _ = bridge.shutdown();
             }
@@ -184,7 +184,7 @@ fn adr0094_i3_a3_invalid_or_missing_se_queue_falls_back_to_none(cx: &mut gpui::T
     let app_ok =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path_ok, dir_ok));
     app_ok.update(cx, |this, _cx| {
-        assert_eq!(this.se_selected_queue_id.as_deref(), Some("se-q-1"));
+        assert_eq!(this.layout().se_selected_queue_id(), Some("se-q-1"));
         if let Some(bridge) = this.bridge_mut() {
             let _ = bridge.shutdown();
         }
@@ -242,36 +242,42 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
     app1.update(cx, |this, _cx| {
         this.state.center_pane_mode = CenterPaneMode::Split;
         this.state.right_pane_collapsed = false;
-        this.sidebar_tab = SidebarTab::Assets;
-        this.show_eq_panel = false;
-        this.se_panel_collapsed = true;
-        this.se_selected_queue_id = Some("se-q-1".to_string());
+        this.layout_mut_for_test()
+            .select_sidebar_tab(SidebarTab::Assets);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = false);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.se_panel_collapsed = true);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.se_selected_queue_id = Some("se-q-1".to_string()));
         this.state.waveform_scope = WaveformScope::SelectedOnly;
         this.state.timebase = Timebase::Sec10;
-        this.graph_zoom = 1.65;
-        this.graph_pan = (-120.5, 48.25);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.graph_zoom = 1.65);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (-120.5, 48.25));
 
         let layout = UiLayoutConfig {
-            split_ratio: this.split_ratio,
-            eq_panel_height_px: this.eq_panel_height_px,
-            deck_height_px: this.deck_height_px,
-            inspector_height_px: this.inspector_height_px,
+            split_ratio: this.layout().split_ratio(),
+            eq_panel_height_px: this.layout().eq_panel_height_px(),
+            deck_height_px: this.layout().deck_height_px(),
+            inspector_height_px: this.layout().inspector_height_px(),
             center_pane_mode: this.state.center_pane_mode,
             right_pane_collapsed: this.state.right_pane_collapsed,
-            sidebar_tab: this.sidebar_tab,
-            show_eq_panel: this.show_eq_panel,
-            show_bottom_deck: this.show_bottom_deck,
-            se_panel_collapsed: this.se_panel_collapsed,
-            se_selected_queue_id: this.se_selected_queue_id.clone(),
+            sidebar_tab: this.layout().sidebar_tab(),
+            show_eq_panel: this.layout().show_eq_panel(),
+            show_bottom_deck: this.layout().show_bottom_deck(),
+            se_panel_collapsed: this.layout().se_panel_collapsed(),
+            se_selected_queue_id: this.layout().se_selected_queue_id().map(str::to_string),
             waveform_scope: this.state.waveform_scope,
             timebase: this.state.timebase,
-            graph_zoom: this.graph_zoom,
-            graph_pan_x: this.graph_pan.0,
-            graph_pan_y: this.graph_pan.1,
-            waveform_zoom: this.waveform_zoom,
-            waveform_time_zoom: this.waveform_time_zoom,
-            ui_text_scale: this.ui_text_scale,
-            waveform_refresh_rate: this.waveform_refresh_rate,
+            graph_zoom: this.layout().graph_zoom(),
+            graph_pan_x: this.layout().graph_pan().0,
+            graph_pan_y: this.layout().graph_pan().1,
+            waveform_zoom: this.layout().waveform_zoom(),
+            waveform_time_zoom: this.layout().waveform_time_zoom(),
+            ui_text_scale: this.layout().ui_text_scale(),
+            waveform_refresh_rate: this.layout().waveform_refresh_rate(),
         };
         let bridge = this.bridge_mut().expect("bridge must exist");
         bridge.set_ui_layout(layout);
@@ -284,15 +290,15 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
     app2.update(cx, |this, _cx| {
         assert_eq!(this.state.center_pane_mode, CenterPaneMode::Split);
         assert!(!this.state.right_pane_collapsed);
-        assert_eq!(this.sidebar_tab, SidebarTab::Assets);
-        assert!(!this.show_eq_panel);
-        assert!(this.se_panel_collapsed);
-        assert_eq!(this.se_selected_queue_id.as_deref(), Some("se-q-1"));
+        assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
+        assert!(!this.layout().show_eq_panel());
+        assert!(this.layout().se_panel_collapsed());
+        assert_eq!(this.layout().se_selected_queue_id(), Some("se-q-1"));
         assert_eq!(this.state.waveform_scope, WaveformScope::SelectedOnly);
         assert_eq!(this.state.timebase, Timebase::Sec10);
-        assert!((this.graph_zoom - 1.65).abs() < 1e-4);
-        assert!((this.graph_pan.0 - (-120.5)).abs() < 1e-4);
-        assert!((this.graph_pan.1 - 48.25).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 1.65).abs() < 1e-4);
+        assert!((this.layout().graph_pan().0 - (-120.5)).abs() < 1e-4);
+        assert!((this.layout().graph_pan().1 - 48.25).abs() < 1e-4);
         assert!(this.state.groups[0].collapsed);
         if let Some(bridge) = this.bridge_mut() {
             let _ = bridge.shutdown();
@@ -414,7 +420,8 @@ waveform_zoom = "not-a-float"
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
     });
     app1.update(cx, |this, _cx| {
-        this.waveform_zoom = 2.25;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_zoom = 2.25);
         let bridge = this.bridge_mut().expect("bridge must exist");
         let mut layout = bridge.config().ui_layout.clone();
         layout.waveform_zoom = 2.25;
@@ -425,7 +432,7 @@ waveform_zoom = "not-a-float"
     let app2 =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app2.update(cx, |this, _cx| {
-        assert!((this.waveform_zoom - 2.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 2.25).abs() < 1e-4);
         if let Some(bridge) = this.bridge_mut() {
             let _ = bridge.shutdown();
         }

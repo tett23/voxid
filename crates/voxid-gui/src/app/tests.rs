@@ -1216,8 +1216,10 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                 RuntimeMode::AttachedClient
             );
             assert_eq!(app.cached_se_queue_statuses, entries);
-            app.se_panel_collapsed = false;
-            app.sidebar_tab = super::SidebarTab::Devices;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = false);
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Devices);
             app.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
             app.bridge_for_test()
                 .unwrap()
@@ -1418,7 +1420,8 @@ fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppConte
     window
         .update(&mut vcx, |app, _window, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            app.sidebar_tab = super::SidebarTab::Assets;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Assets);
             app.waveform_track_build_count_for_test.set(0);
             app.channel_row_build_count_for_test.set(0);
             cx.notify();
@@ -1432,7 +1435,8 @@ fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppConte
             assert_eq!(app.channel_row_build_count_for_test.get(), 0);
 
             app.state.center_pane_mode = CenterPaneMode::Waveform2D;
-            app.sidebar_tab = super::SidebarTab::Devices;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Devices);
             app.waveform_track_build_count_for_test.set(0);
             app.channel_row_build_count_for_test.set(0);
             cx.notify();
@@ -2302,7 +2306,10 @@ fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
 
     window
         .update(&mut vcx, |app, _window, cx| {
-            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps30);
+            assert_eq!(
+                app.layout().waveform_refresh_rate(),
+                WaveformRefreshRate::Fps30
+            );
             app.set_settings_tab(super::SettingsTab::Appearance);
             app.open_settings_panel();
             cx.notify();
@@ -2327,7 +2334,10 @@ fn adr0222_a3_settings_refresh_rate_row(cx: &mut gpui::TestAppContext) {
 
     window
         .update(&mut vcx, |app, _window, _cx| {
-            assert_eq!(app.waveform_refresh_rate, WaveformRefreshRate::Fps15);
+            assert_eq!(
+                app.layout().waveform_refresh_rate(),
+                WaveformRefreshRate::Fps15
+            );
             let bridge = app.bridge_mut().expect("bridge must exist");
             assert_eq!(
                 bridge.config().ui_layout.waveform_refresh_rate,
@@ -2415,4 +2425,119 @@ fn root_adr0237_a3_recording_tick_skips_other_regions(cx: &mut gpui::TestAppCont
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+// ---------------------------------------------------------------------------
+// root ADR 0240: pane sizes, zooms, and visibility convert to and from `UiLayoutConfig`
+// ---------------------------------------------------------------------------
+
+fn adr0240_layouts() -> Vec<voxid::config::UiLayoutConfig> {
+    use voxid::config::{UiLayoutConfig, WaveformRefreshRate};
+    use voxid::ui_state::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
+
+    let extreme = |v: f32| {
+        let layout = UiLayoutConfig {
+            split_ratio: v,
+            eq_panel_height_px: v,
+            deck_height_px: v,
+            inspector_height_px: v,
+            center_pane_mode: CenterPaneMode::Split,
+            sidebar_tab: SidebarTab::Assets,
+            show_eq_panel: false,
+            show_bottom_deck: false,
+            se_panel_collapsed: true,
+            se_selected_queue_id: Some("se-1".to_string()),
+            waveform_scope: WaveformScope::SelectedOnly,
+            timebase: Timebase::Sec10,
+            graph_zoom: v,
+            graph_pan_x: v,
+            graph_pan_y: -v,
+            waveform_zoom: v,
+            waveform_time_zoom: v,
+            ui_text_scale: v,
+            waveform_refresh_rate: WaveformRefreshRate::Fps10,
+            ..UiLayoutConfig::default()
+        };
+        UiLayoutConfig {
+            right_pane_collapsed: false,
+            ..layout
+        }
+        .clamped()
+    };
+    vec![UiLayoutConfig::default(), extreme(-1e9), extreme(1e9)]
+}
+
+fn adr0240_app(cx: &mut gpui::TestAppContext, label: &str) -> gpui::Entity<super::VoxidApp> {
+    use gpui::AppContext as _;
+
+    let dir = adr0222_temp_dir(label);
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &voxid::config::VoxidConfig::default()).unwrap();
+    cx.new(|cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.join("run"))
+    })
+}
+
+fn adr0240_se_queues() -> Vec<voxid::config::SeQueueConfig> {
+    vec![voxid::config::SeQueueConfig {
+        id: "se-1".to_string(),
+        name: "SE 1".to_string(),
+        max_queue_len: 8,
+    }]
+}
+
+#[gpui::test]
+fn adr0240_i3_applied_layout_is_saved_unchanged(cx: &mut gpui::TestAppContext) {
+    let app = adr0240_app(cx, "i3");
+    app.update(cx, |app, _| {
+        for layout in adr0240_layouts() {
+            app.apply_ui_layout_config(&layout, &adr0240_se_queues());
+            app.persist_ui_layout();
+            assert_eq!(app.bridge().unwrap().config().ui_layout, layout);
+
+            app.apply_ui_layout_config(&layout, &[]);
+            app.persist_ui_layout();
+            let expected = voxid::config::UiLayoutConfig {
+                se_selected_queue_id: None,
+                ..layout
+            };
+            assert_eq!(app.bridge().unwrap().config().ui_layout, expected);
+        }
+    });
+}
+
+#[gpui::test]
+fn adr0240_i4_applying_a_layout_keeps_the_height_drag(cx: &mut gpui::TestAppContext) {
+    use super::PaneHeightDragTarget;
+
+    let app = adr0240_app(cx, "i4");
+    app.update(cx, |app, _| {
+        for layout in adr0240_layouts() {
+            app.begin_pane_height_drag(PaneHeightDragTarget::BottomDeckHeight, 500.0);
+            let start = app.layout().deck_height_px();
+            app.apply_ui_layout_config(&layout, &[]);
+            assert!(app.update_pane_height_drag(490.0));
+            assert_eq!(
+                app.layout().deck_height_px(),
+                super::clamp_deck_height(start + 10.0)
+            );
+            assert!(app.finish_pane_height_drag());
+            assert!(!app.finish_pane_height_drag() && !app.update_pane_height_drag(0.0));
+        }
+    });
+}
+
+#[gpui::test]
+fn adr0240_applying_a_hidden_deck_releases_its_search_input(cx: &mut gpui::TestAppContext) {
+    let app = adr0240_app(cx, "deck");
+    app.update(cx, |app, _| {
+        let mut layout = voxid::config::UiLayoutConfig::default();
+        app.apply_ui_layout_config(&layout, &[]);
+        for (shown, focused) in [(true, true), (false, false), (true, true)] {
+            app.se_search_focused = true;
+            layout.show_bottom_deck = shown;
+            app.apply_ui_layout_config(&layout, &[]);
+            assert_eq!(app.se_search_focused, focused);
+        }
+    });
 }

@@ -314,7 +314,8 @@ fn adr0240_manual_asset_form_closes_only_when_registered(cx: &mut TestAppContext
     };
     window
         .update(&mut vcx, |app, window, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
             app.forms_mut_for_test().show_manual_asset_form();
             app.forms_mut_for_test()
                 .set_text_for_test(AssetTextField::ManualName, "Voice".to_string());

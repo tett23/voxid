@@ -162,8 +162,10 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             app.asset_catalog.entries = vec![
                 asset_entry("a-bgm", "Track BGM", &bgm_wav, AudioAssetCategory::Bgm),
                 asset_entry("a-sfx", "Chime SFX", &sfx_wav, AudioAssetCategory::Sfx),
@@ -361,9 +363,12 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
-            app.se_selected_queue_id = Some("q-a".to_string());
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_selected_queue_id = Some("q-a".to_string()));
             app.asset_catalog.entries = vec![asset_entry(
                 "se-ding",
                 "Ding",
@@ -387,7 +392,7 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
                 "dropping on queue pill must not double-drop onto parent card"
             );
             assert_eq!(app.desired_config.se_buttons[0].queue_id, "q-b");
-            assert!(!app.se_panel_collapsed);
+            assert!(!app.layout().se_panel_collapsed());
             assert_eq!(app.undo_stack.len(), 1);
             let q_b_status = app
                 .se_queue_statuses()
@@ -423,9 +428,12 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
-            app.se_panel_collapsed = true;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = true);
             app.asset_catalog.entries = vec![asset_entry(
                 "se-pop",
                 "Pop",
@@ -444,7 +452,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
             assert!(
-                !app.se_panel_collapsed,
+                !app.layout().se_panel_collapsed(),
                 "drop must expand collapsed SE card"
             );
             assert_eq!(app.desired_config.se_buttons.len(), 1);
@@ -492,9 +500,12 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
 
     window2
         .update(&mut vcx2, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
-            app.se_selected_queue_id = Some("q-a".to_string());
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_selected_queue_id = Some("q-a".to_string()));
             app.asset_catalog.entries = vec![asset_entry(
                 "se-hit",
                 "Hit",
@@ -542,10 +553,14 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
 
     window3
         .update(&mut vcx3, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
-            app.se_selected_queue_id = Some("q-b".to_string());
-            app.se_panel_collapsed = true;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_selected_queue_id = Some("q-b".to_string()));
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = true);
             app.asset_catalog.entries = vec![asset_entry(
                 "se-bell",
                 "Bell",
@@ -563,7 +578,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     window3
         .update(&mut vcx3, |app, _, _| {
             assert_eq!(app.last_error, None);
-            assert!(!app.se_panel_collapsed);
+            assert!(!app.layout().se_panel_collapsed());
             assert_eq!(app.desired_config.se_buttons.len(), 1);
             assert_eq!(app.desired_config.se_buttons[0].queue_id, "q-b");
             assert!(
@@ -599,9 +614,12 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.deck_height_px = 260.0;
-            app.se_panel_collapsed = false;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = false);
             app.asset_catalog.entries = vec![
                 asset_entry("a-zero", "Zero", &zero_wav, AudioAssetCategory::Sfx),
                 asset_entry("a-bad", "Corrupt", &corrupt_wav, AudioAssetCategory::Bgm),

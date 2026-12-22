@@ -118,8 +118,10 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
     ] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
-            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(0.0)));
             cx.notify();
@@ -142,8 +144,8 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
         simulate_scroll(&mut vcx, canvas_pos, 0.0, 0.0, Modifiers::default());
         simulate_scroll(&mut vcx, canvas_pos, 24.0, 0.0, Modifiers::default());
         app.read_with(cx, |this, _| {
-            assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
-            assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+            assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
+            assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
         });
 
         // Continuous unmodified negative vertical scroll over canvas reaches bottom track (I1, I4, A1).
@@ -153,8 +155,8 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
 
         let (time_after, amp_after, offset_after) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -195,8 +197,10 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
 
     napp.update(cx, |this, cx| {
         this.state.center_pane_mode = CenterPaneMode::Waveform2D;
-        this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-        this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT);
         cx.notify();
     });
     nvcx.run_until_parked();
@@ -235,8 +239,12 @@ async fn adr0214_i1_i4_a1_unmodified_canvas_scroll_reaches_bottom_track(
         }
     }
 
-    let (narrow_time, narrow_amp) =
-        napp.read_with(cx, |this, _| (this.waveform_time_zoom, this.waveform_zoom));
+    let (narrow_time, narrow_amp) = napp.read_with(cx, |this, _| {
+        (
+            this.layout().waveform_time_zoom(),
+            this.layout().waveform_zoom(),
+        )
+    });
     assert!(
         (narrow_time - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4,
         "narrow unmodified scroll must not change waveform_time_zoom"
@@ -307,8 +315,10 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
 
     for (label, pos) in [("canvas", canvas_pos), ("header", header_pos)] {
         app.update(cx, |this, cx| {
-            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT;
-            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_DEFAULT);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(-40.0)));
             cx.notify();
@@ -317,8 +327,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
 
         let (t0, a0, o0) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -327,8 +337,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, 24.0, cmd);
         let (t1, a1, o1) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -343,8 +353,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, -24.0, ctrl);
         let (t2, a2, o2) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -359,8 +369,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 24.0, 0.0, cmd);
         let (t3, a3, o3) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -378,8 +388,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, 24.0, shift);
         let (t4, a4, o4) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -394,8 +404,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 24.0, 0.0, shift);
         let (t5, a5, o5) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -410,8 +420,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, -24.0, cmd_shift);
         let (t6, a6, o6) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -426,8 +436,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, -24.0, 0.0, ctrl_shift);
         let (t7, a7, o7) = app.read_with(cx, |this, _| {
             (
-                this.waveform_time_zoom,
-                this.waveform_zoom,
+                this.layout().waveform_time_zoom(),
+                this.layout().waveform_zoom(),
                 this.waveform_scroll_handle.offset(),
             )
         });
@@ -440,8 +450,10 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
 
         // At max/min bounds, modifier scrolls must still stop propagation (I2, I3).
         app.update(cx, |this, cx| {
-            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_MAX;
-            this.waveform_zoom = WAVEFORM_ZOOM_MAX;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_MAX);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_MAX);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(-40.0)));
             cx.notify();
@@ -452,8 +464,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, 24.0, cmd);
         simulate_scroll(&mut vcx, pos, 0.0, 24.0, shift);
         app.read_with(cx, |this, _| {
-            assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_MAX).abs() < 1e-4);
-            assert!((this.waveform_zoom - WAVEFORM_ZOOM_MAX).abs() < 1e-4);
+            assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_MAX).abs() < 1e-4);
+            assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_MAX).abs() < 1e-4);
             assert_eq!(
                 this.waveform_scroll_handle.offset(),
                 off_max,
@@ -462,8 +474,10 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         });
 
         app.update(cx, |this, cx| {
-            this.waveform_time_zoom = WAVEFORM_TIME_ZOOM_MIN;
-            this.waveform_zoom = WAVEFORM_ZOOM_MIN;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_time_zoom = WAVEFORM_TIME_ZOOM_MIN);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_MIN);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(-40.0)));
             cx.notify();
@@ -474,8 +488,8 @@ async fn adr0214_i2_i3_a2_modifier_scroll_zooms_and_stops_propagation_at_bounds(
         simulate_scroll(&mut vcx, pos, 0.0, -24.0, ctrl);
         simulate_scroll(&mut vcx, pos, 0.0, -24.0, shift);
         app.read_with(cx, |this, _| {
-            assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_MIN).abs() < 1e-4);
-            assert!((this.waveform_zoom - WAVEFORM_ZOOM_MIN).abs() < 1e-4);
+            assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_MIN).abs() < 1e-4);
+            assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_MIN).abs() < 1e-4);
             assert_eq!(
                 this.waveform_scroll_handle.offset(),
                 off_min,
@@ -517,24 +531,24 @@ async fn adr0214_i5_a3_toolbar_click_zoom_remains_unmodified(cx: &mut gpui::Test
 
     click_selector(&mut vcx, "waveform-time-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - 1.25).abs() < 1e-4);
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
         assert_eq!(this.waveform_scroll_handle.offset(), off0);
     });
     click_selector(&mut vcx, "waveform-time-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
-        assert!((this.waveform_time_zoom - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_time_zoom() - WAVEFORM_TIME_ZOOM_DEFAULT).abs() < 1e-4);
         assert_eq!(this.waveform_scroll_handle.offset(), off0);
     });
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
     app.update(cx, |this, _| {

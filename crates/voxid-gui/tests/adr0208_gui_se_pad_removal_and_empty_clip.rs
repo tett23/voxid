@@ -262,7 +262,8 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
     // Expand the bottom deck within its allowed [96, 320] range so the 2-queue status row and SE pads are both visible.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             cx.notify();
         })
         .unwrap();
@@ -296,7 +297,9 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
         window
             .read_with(&vcx, |a, _| a.active_overlay_kind())
             .unwrap(),
-        window.read_with(&vcx, |a, _| a.deck_height_px).unwrap(),
+        window
+            .read_with(&vcx, |a, _| a.layout().deck_height_px())
+            .unwrap(),
         vcx.debug_bounds("bottom-bgm-se-deck"),
         vcx.debug_bounds("se-queues-card"),
         vcx.debug_bounds("se-pad-list"),
@@ -472,7 +475,8 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
     compact_window
         .update(&mut compact_vcx, |app, w, cx| {
             assert!(app.is_se_compact_mode());
-            app.deck_height_px = 260.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 260.0);
             w.focus(&app.root_focus, cx);
             cx.notify();
         })

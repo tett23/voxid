@@ -117,21 +117,22 @@ fn adr0084_i2_app_drag_leaves_other_splitters_and_fader_untouched(cx: &mut gpui:
 
     let app = cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
     app.update(cx, |this, _cx| {
-        let orig_split = this.split_ratio;
-        let orig_eq = this.eq_panel_height_px;
-        let orig_deck = this.deck_height_px;
+        let orig_split = this.layout().split_ratio();
+        let orig_eq = this.layout().eq_panel_height_px();
+        let orig_deck = this.layout().deck_height_px();
         assert!(this.dragging_fader.is_none());
 
-        this.pane_height_drag = Some(PaneHeightDragState {
-            target: PaneHeightDragTarget::InspectorHeight,
-            start_mouse_y: 500.0,
-            start_value: 280.0,
-            container_height_px: 700.0,
-        });
+        this.layout_mut_for_test()
+            .set_height_drag_for_test(PaneHeightDragState {
+                target: PaneHeightDragTarget::InspectorHeight,
+                start_mouse_y: 500.0,
+                start_value: 280.0,
+                container_height_px: 700.0,
+            });
 
-        assert_eq!(this.split_ratio, orig_split);
-        assert_eq!(this.eq_panel_height_px, orig_eq);
-        assert_eq!(this.deck_height_px, orig_deck);
+        assert_eq!(this.layout().split_ratio(), orig_split);
+        assert_eq!(this.layout().eq_panel_height_px(), orig_eq);
+        assert_eq!(this.layout().deck_height_px(), orig_deck);
         assert!(this.dragging_fader.is_none());
     });
 }
@@ -204,7 +205,7 @@ deck_height_px = 160.0
         let app =
             cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir));
         app.update(cx, |this, _cx| {
-            assert_eq!(this.inspector_height_px, expected);
+            assert_eq!(this.layout().inspector_height_px(), expected);
         });
     }
 
@@ -263,9 +264,9 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
     // Verify other splitters and fader did not change during drag.
     window
         .update(&mut vcx, |app, _window, _cx| {
-            assert!(app.pane_height_drag.is_some());
+            assert!(app.layout().pane_height_drag().is_some());
             assert!(app.dragging_fader.is_none());
-            assert!((app.inspector_height_px - 380.0).abs() < 1.5);
+            assert!((app.layout().inspector_height_px() - 380.0).abs() < 1.5);
         })
         .unwrap();
 
@@ -293,10 +294,10 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
 
     let persisted_height = window
         .update(&mut vcx, |app, _window, _cx| {
-            assert!(app.pane_height_drag.is_none());
+            assert!(app.layout().pane_height_drag().is_none());
             assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();
-            app.inspector_height_px
+            app.layout().inspector_height_px()
         })
         .unwrap();
     assert!((persisted_height - 360.0).abs() < 1.5);
@@ -307,7 +308,7 @@ async fn adr0084_i1_i2_i3_a1_a2_a3_gui_divider_drag_persist_and_restore(
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir_restore)
     });
     app_restored.update(cx, |this, _cx| {
-        assert!((this.inspector_height_px - persisted_height).abs() < 1e-3);
+        assert!((this.layout().inspector_height_px() - persisted_height).abs() < 1e-3);
     });
 
     // Small window check: sidebar-scroll keeps at least 120.0 px and inspector shrinks cleanly.

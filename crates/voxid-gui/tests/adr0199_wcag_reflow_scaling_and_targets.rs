@@ -172,9 +172,12 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
             .id;
         this.select_target(SelectionTarget::Channel(input_cid));
         this.state.center_pane_mode = CenterPaneMode::Split;
-        this.show_eq_panel = true;
-        this.graph_zoom = 0.5;
-        this.ui_text_scale = 1.0;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = true);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.graph_zoom = 0.5);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.ui_text_scale = 1.0);
         this.add_active_eq_band();
         this.eq_selected_band = 0;
         cx.notify();
@@ -361,7 +364,7 @@ fn adr0199_i2_a2_ui_text_scale_clamping_shortcuts_and_200_percent_rendering(
     vcx.simulate_click(btn_200, Modifiers::default());
     vcx.run_until_parked();
     app.read_with(cx, |this, _| {
-        assert!((this.ui_text_scale - 2.0).abs() < 1e-5);
+        assert!((this.layout().ui_text_scale() - 2.0).abs() < 1e-5);
     });
     window
         .update(&mut vcx, |_, window, _| {
@@ -380,7 +383,7 @@ fn adr0199_i2_a2_ui_text_scale_clamping_shortcuts_and_200_percent_rendering(
     vcx.simulate_keystrokes("ctrl-0");
     vcx.run_until_parked();
     app.read_with(cx, |this, _| {
-        assert!((this.ui_text_scale - 1.0).abs() < 1e-5);
+        assert!((this.layout().ui_text_scale() - 1.0).abs() < 1e-5);
     });
     window
         .update(&mut vcx, |_, window, _| {
@@ -430,7 +433,8 @@ fn adr0199_i3_a3_text_spacing_tolerance_and_routing_column_alignment(
             .unwrap()
             .id;
         this.select_target(SelectionTarget::Channel(input_cid));
-        this.show_eq_panel = true;
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = true);
         this.set_ui_text_scale(1.0);
         cx.notify();
     });
@@ -502,7 +506,8 @@ fn adr0199_i4_a4_narrow_320x640_single_pane_reflow_without_collapse(cx: &mut gpu
 
     // Channels tab: sidebar-scroll has positive height and fits within 320 px.
     app.update(cx, |this, cx| {
-        this.narrow_reflow_pane = NarrowReflowPane::Channels;
+        this.layout_mut_for_test()
+            .select_narrow_pane(NarrowReflowPane::Channels);
         cx.notify();
     });
     vcx.run_until_parked();
@@ -514,7 +519,8 @@ fn adr0199_i4_a4_narrow_320x640_single_pane_reflow_without_collapse(cx: &mut gpu
 
     // Voice tab: right-pane-scroll fits within 320 px even when right_pane_collapsed is true.
     app.update(cx, |this, cx| {
-        this.narrow_reflow_pane = NarrowReflowPane::Voice;
+        this.layout_mut_for_test()
+            .select_narrow_pane(NarrowReflowPane::Voice);
         cx.notify();
     });
     vcx.run_until_parked();
@@ -525,7 +531,8 @@ fn adr0199_i4_a4_narrow_320x640_single_pane_reflow_without_collapse(cx: &mut gpu
 
     // Deck tab: bottom-bgm-se-deck fits within 320 px.
     app.update(cx, |this, cx| {
-        this.narrow_reflow_pane = NarrowReflowPane::Deck;
+        this.layout_mut_for_test()
+            .select_narrow_pane(NarrowReflowPane::Deck);
         cx.notify();
     });
     vcx.run_until_parked();

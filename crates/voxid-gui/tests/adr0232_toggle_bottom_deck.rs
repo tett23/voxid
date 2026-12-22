@@ -193,12 +193,16 @@ fn adr0232_i1_i2_a1_toggle_hides_deck_and_returns_height(cx: &mut gpui::TestAppC
     let dir = temp_dir("height");
     let (window, mut vcx) = open_with(cx, &dir, &deck_config(&dir), (1360.0, 1100.0));
     update(&mut vcx, window, |app| {
-        app.show_eq_panel = false;
+        app.layout_mut_for_test()
+            .edit_for_test(|c| c.show_eq_panel = false);
         app.state.center_pane_mode = CenterPaneMode::Waveform2D;
     });
 
     for deck_height in [96.0_f32, 148.0, 320.0] {
-        update(&mut vcx, window, |app| app.deck_height_px = deck_height);
+        update(&mut vcx, window, |app| {
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = deck_height)
+        });
         let pane_open = height(&mut vcx, "waveform-scroll");
         let deck_open = height(&mut vcx, DECK);
         let divider = height(&mut vcx, DIVIDER);
@@ -212,8 +216,8 @@ fn adr0232_i1_i2_a1_toggle_hides_deck_and_returns_height(cx: &mut gpui::TestAppC
             "gained {gained} at deck height {deck_height}"
         );
         update(&mut vcx, window, |app| {
-            assert!(!app.show_bottom_deck);
-            assert_eq!(app.deck_height_px, deck_height);
+            assert!(!app.layout().show_bottom_deck());
+            assert_eq!(app.layout().deck_height_px(), deck_height);
         });
 
         click(&mut vcx, TOGGLE);
@@ -251,7 +255,7 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
         update(vcx, window, |app| {
             let mut cfg = app.desired_config.clone();
             let shown = cfg.ui_layout.show_bottom_deck;
-            assert_eq!(shown, app.show_bottom_deck);
+            assert_eq!(shown, app.layout().show_bottom_deck());
             cfg.ui_layout.show_bottom_deck = true;
             // `queued` may drain into `active` between two reads; the sum of accepted work and the
             // rejected count may not grow.
@@ -261,7 +265,7 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
                 cfg,
                 app.deck_playback().is_bgm_playing(),
                 app.deck_playback().is_foley_playing("foley-1"),
-                app.se_panel_collapsed,
+                app.layout().se_panel_collapsed(),
                 se.iter().map(|s| s.rejected).sum::<usize>(),
                 se.iter().any(|s| s.active + s.queued > 0),
             )
@@ -370,8 +374,10 @@ fn adr0232_i6_a1_closing_releases_search_focus_and_menus(cx: &mut gpui::TestAppC
 
     for by_reload in [false, true] {
         update(&mut vcx, window, |app| {
-            app.show_bottom_deck = true;
-            app.deck_height_px = 320.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_bottom_deck = true);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 320.0);
             app.clear_se_queue("q-main");
         });
         click(&mut vcx, "se-search-box");
@@ -393,14 +399,14 @@ fn adr0232_i6_a1_closing_releases_search_focus_and_menus(cx: &mut gpui::TestAppC
                         ui_layout_changed: true
                     }
                 );
-                assert!(!app.show_bottom_deck && !app.se_search_focused);
+                assert!(!app.layout().show_bottom_deck() && !app.se_search_focused);
                 assert_eq!(app.active_context_menu(), None);
             });
         } else {
             click(&mut vcx, TOGGLE);
         }
         update(&mut vcx, window, |app| {
-            assert!(!app.show_bottom_deck && !app.se_search_focused);
+            assert!(!app.layout().show_bottom_deck() && !app.se_search_focused);
             assert_eq!(app.active_context_menu(), None);
         });
         assert!(!is_drawn(&mut vcx, DECK));
@@ -435,7 +441,8 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
     let good = dir.join("tone.wav");
     let (window, mut vcx) = open_with(cx, &dir, &cfg, (1360.0, 1200.0));
     update(&mut vcx, window, |app| {
-        app.sidebar_tab = SidebarTab::Assets;
+        app.layout_mut_for_test()
+            .select_sidebar_tab(SidebarTab::Assets);
         app.asset_catalog.entries = vec![
             asset("bad-bgm", &broken, AudioAssetCategory::Bgm),
             asset("bad-rec", &broken, AudioAssetCategory::Recorded),
@@ -447,8 +454,10 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
     });
     let close = |vcx: &mut VisualTestContext| {
         update(vcx, window, |app| {
-            app.show_bottom_deck = false;
-            app.se_panel_collapsed = true;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_bottom_deck = false);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = true);
             app.last_error = None;
         });
     };
@@ -478,8 +487,12 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
         wait(&mut vcx);
         update(&mut vcx, window, |app| {
             assert_eq!(app.last_error.is_none(), succeeds, "{button}");
-            assert_eq!(app.show_bottom_deck, succeeds, "{button}");
-            assert_eq!(app.se_panel_collapsed, !(succeeds && is_se), "{button}");
+            assert_eq!(app.layout().show_bottom_deck(), succeeds, "{button}");
+            assert_eq!(
+                app.layout().se_panel_collapsed(),
+                !(succeeds && is_se),
+                "{button}"
+            );
             if succeeds {
                 assert!(app.desired_config.ui_layout.show_bottom_deck, "{button}");
             }
@@ -492,10 +505,10 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
     update(&mut vcx, window, |app| {
         app.add_se_queue_from_picker(None, Some("Picked"));
         assert_eq!(app.last_error, None);
-        assert!(!app.show_bottom_deck);
+        assert!(!app.layout().show_bottom_deck());
         app.add_se_queue_from_deck();
         assert_eq!(app.last_error, None);
-        assert!(app.show_bottom_deck && !app.se_panel_collapsed);
+        assert!(app.layout().show_bottom_deck() && !app.layout().se_panel_collapsed());
     });
 }
 
@@ -507,7 +520,7 @@ fn adr0232_i4_a1_missing_config_file_starts_closed(cx: &mut gpui::TestAppContext
     assert!(is_drawn(&mut vcx, TOGGLE));
     update(&mut vcx, window, |app| {
         assert!(app.bridge_for_test().is_some(), "{:?}", app.last_error);
-        assert!(!app.show_bottom_deck);
+        assert!(!app.layout().show_bottom_deck());
     });
     assert!(!dir.join("config.toml").exists());
 
@@ -527,16 +540,18 @@ fn adr0232_i1_i8_a1_single_pane_tab_ignores_visibility(cx: &mut gpui::TestAppCon
     for visible in [false, true] {
         vcx.simulate_resize(size(px(639.0), px(1000.0)));
         update(&mut vcx, window, |app| {
-            app.show_bottom_deck = visible;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_bottom_deck = visible);
             app.bgm_play();
-            app.narrow_reflow_pane = NarrowReflowPane::Workspace;
+            app.layout_mut_for_test()
+                .select_narrow_pane(NarrowReflowPane::Workspace);
         });
         assert!(is_drawn(&mut vcx, "center-toolbar"));
         assert!(!is_drawn(&mut vcx, TOGGLE) && !is_drawn(&mut vcx, STATUS));
         click(&mut vcx, "narrow-tab-deck");
         assert!(is_drawn(&mut vcx, DECK));
         update(&mut vcx, window, |app| {
-            assert_eq!(app.show_bottom_deck, visible)
+            assert_eq!(app.layout().show_bottom_deck(), visible)
         });
 
         vcx.simulate_resize(size(px(640.0), px(1000.0)));
@@ -574,7 +589,7 @@ fn adr0232_i10_a1_toggle_state_is_exposed_to_accessibility(cx: &mut gpui::TestAp
             "click" => click(&mut vcx, TOGGLE),
             key => press(&mut vcx, key),
         }
-        let shown = update(&mut vcx, window, |app| app.show_bottom_deck);
+        let shown = update(&mut vcx, window, |app| app.layout().show_bottom_deck());
         assert_eq!(shown, matches!(step, "" | "space"), "after `{step}`");
         let tree = a11y_tree(&mut vcx, window);
         let node = enclosing_object(&tree, "\"BGM / SE\"").to_lowercase();

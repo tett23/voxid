@@ -119,18 +119,18 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
 
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.25).abs() < 1e-4);
     });
 
     click_selector(&mut vcx, "waveform-zoom-out");
     click_selector(&mut vcx, "waveform-zoom-out");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 0.75).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 0.75).abs() < 1e-4);
     });
 
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
     });
 
     // Split mode also renders the waveform zoom controls inside waveform-view-menu (A1).
@@ -156,7 +156,8 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
     // NodeEditor mode: verify zoom-level-label and zoom-reset (A4).
     app.update(cx, |this, cx| {
         this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-        this.graph_pan = (120.0, -45.0);
+        this.layout_mut_for_test()
+            .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (120.0, -45.0));
         cx.notify();
     });
     vcx.run_until_parked();
@@ -170,13 +171,13 @@ fn adr0144_i4_a1_a4_waveform_and_node_editor_zoom_controls(cx: &mut gpui::TestAp
 
     click_selector(&mut vcx, "zoom-out");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 0.9).abs() < 1e-4);
+        assert!((this.layout().graph_zoom() - 0.9).abs() < 1e-4);
     });
 
     click_selector(&mut vcx, "zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.graph_zoom - 1.0).abs() < 1e-4);
-        assert_eq!(this.graph_pan, (0.0, 0.0));
+        assert!((this.layout().graph_zoom() - 1.0).abs() < 1e-4);
+        assert_eq!(this.layout().graph_pan(), (0.0, 0.0));
     });
 
     app.update(cx, |this, _| {
@@ -212,7 +213,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
             this.last_error
         );
         (
-            this.waveform_zoom,
+            this.layout().waveform_zoom(),
             this.waveform_scroll_handle.offset(),
             this.waveform_scroll_handle.max_offset(),
         )
@@ -225,7 +226,10 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     // Unmodified scroll on waveform-tracks: vertical scroll only, waveform_zoom unchanged (A2, ADR 0214).
     simulate_scroll_y(&mut vcx, non_canvas_pos, -120.0, Modifiers::default());
     let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
-        (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        (
+            this.layout().waveform_zoom(),
+            this.waveform_scroll_handle.offset(),
+        )
     });
     assert!((zoom_after_unmod - zoom_before).abs() < 1e-4);
     assert_ne!(
@@ -241,7 +245,10 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     };
     simulate_scroll_y(&mut vcx, non_canvas_pos, 24.0, cmd_shift_mod);
     let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
-        (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        (
+            this.layout().waveform_zoom(),
+            this.waveform_scroll_handle.offset(),
+        )
     });
     assert!(
         zoom_after_cmd > zoom_after_unmod,
@@ -259,7 +266,10 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     };
     simulate_scroll_y(&mut vcx, non_canvas_pos, -24.0, ctrl_shift_mod);
     let (zoom_after_ctrl, offset_after_ctrl) = app.read_with(cx, |this, _| {
-        (this.waveform_zoom, this.waveform_scroll_handle.offset())
+        (
+            this.layout().waveform_zoom(),
+            this.waveform_scroll_handle.offset(),
+        )
     });
     assert!(
         zoom_after_ctrl < zoom_after_cmd,
@@ -302,7 +312,8 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
     for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
-            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
             this.waveform_scroll_handle
                 .set_offset(point(px(0.0), px(0.0)));
             cx.notify();
@@ -313,13 +324,19 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
             .unwrap_or_else(|| panic!("meter-readout-{first_cid} bounds must exist in {mode:?}"))
             .center();
         let (zoom_before, offset_before) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.layout().waveform_zoom(),
+                this.waveform_scroll_handle.offset(),
+            )
         });
 
         // Unmodified scroll in waveform-tracks (including meter readout) scrolls vertically (ADR 0214).
         simulate_scroll_y(&mut vcx, header_pos, -120.0, Modifiers::default());
         let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.layout().waveform_zoom(),
+                this.waveform_scroll_handle.offset(),
+            )
         });
         assert!(
             (zoom_after_unmod - zoom_before).abs() < 1e-4,
@@ -338,7 +355,10 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
         };
         simulate_scroll_y(&mut vcx, header_pos, 24.0, cmd_shift_mod);
         let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
-            (this.waveform_zoom, this.waveform_scroll_handle.offset())
+            (
+                this.layout().waveform_zoom(),
+                this.waveform_scroll_handle.offset(),
+            )
         });
         assert!(
             zoom_after_cmd > zoom_after_unmod,
@@ -400,8 +420,11 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
     for mode in [CenterPaneMode::Waveform2D, CenterPaneMode::Split] {
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = mode;
-            this.waveform_zoom = WAVEFORM_ZOOM_DEFAULT;
-            this.waveform_time_zoom = voxid::config::WAVEFORM_TIME_ZOOM_DEFAULT;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
+            this.layout_mut_for_test().edit_for_test(|c| {
+                c.waveform_time_zoom = voxid::config::WAVEFORM_TIME_ZOOM_DEFAULT
+            });
             cx.notify();
         });
         vcx.run_until_parked();
@@ -419,7 +442,7 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         click_selector(&mut vcx, "waveform-zoom-in");
         app.read_with(cx, |this, _| {
             assert!(
-                (this.waveform_zoom - 1.25).abs() < 1e-4,
+                (this.layout().waveform_zoom() - 1.25).abs() < 1e-4,
                 "waveform-zoom-in click must zoom to 1.25 in {mode:?} (A3)"
             );
         });
@@ -428,7 +451,7 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         click_selector(&mut vcx, "waveform-zoom-out");
         app.read_with(cx, |this, _| {
             assert!(
-                (this.waveform_zoom - 0.75).abs() < 1e-4,
+                (this.layout().waveform_zoom() - 0.75).abs() < 1e-4,
                 "waveform-zoom-out clicks must zoom to 0.75 in {mode:?} (A3)"
             );
         });
@@ -436,7 +459,7 @@ fn adr0149_a3_waveform_toolbar_zoom_buttons_respond_to_clicks(cx: &mut gpui::Tes
         click_selector(&mut vcx, "waveform-zoom-reset");
         app.read_with(cx, |this, _| {
             assert!(
-                (this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4,
+                (this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4,
                 "waveform-zoom-reset click must reset to 1.0 in {mode:?} (A3)"
             );
         });
@@ -521,7 +544,7 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
     vcx.run_until_parked();
     click_selector(&mut vcx, "waveform-zoom-in");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - 1.25).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - 1.25).abs() < 1e-4);
         assert_eq!(this.state.timebase.visible_bucket_count(), 1_000);
     });
     assert!(
@@ -531,7 +554,7 @@ fn adr0153_a1_a2_waveform_vertical_zoom_preserves_timebase_and_scales_amplitude(
 
     click_selector(&mut vcx, "waveform-zoom-reset");
     app.read_with(cx, |this, _| {
-        assert!((this.waveform_zoom - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
+        assert!((this.layout().waveform_zoom() - WAVEFORM_ZOOM_DEFAULT).abs() < 1e-4);
         assert_eq!(this.state.timebase.visible_bucket_count(), 1_000);
     });
 

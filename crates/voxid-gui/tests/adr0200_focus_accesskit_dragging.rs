@@ -735,7 +735,8 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     window
         .update(&mut vcx, |app, _, cx| {
             app.state.center_pane_mode = CenterPaneMode::Split;
-            app.show_eq_panel = true;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.show_eq_panel = true);
             cx.notify();
         })
         .unwrap();
@@ -744,10 +745,10 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     let (orig_deck, orig_split, orig_eq, orig_insp) = window
         .update(&mut vcx, |app, _, _| {
             (
-                app.deck_height_px,
-                app.split_ratio,
-                app.eq_panel_height_px,
-                app.inspector_height_px,
+                app.layout().deck_height_px(),
+                app.layout().split_ratio(),
+                app.layout().eq_panel_height_px(),
+                app.layout().inspector_height_px(),
             )
         })
         .unwrap();
@@ -759,10 +760,10 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     click_selector(&mut vcx, "inspector-height-up");
     window
         .update(&mut vcx, |app, _, cx| {
-            assert!(app.deck_height_px > orig_deck);
-            assert!(app.split_ratio > orig_split);
-            assert!(app.eq_panel_height_px > orig_eq);
-            assert!(app.inspector_height_px > orig_insp);
+            assert!(app.layout().deck_height_px() > orig_deck);
+            assert!(app.layout().split_ratio() > orig_split);
+            assert!(app.layout().eq_panel_height_px() > orig_eq);
+            assert!(app.layout().inspector_height_px() > orig_insp);
             app.close_all_context_menus();
             cx.notify();
         })
@@ -788,7 +789,8 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
             let cid = app.state.channels[0].id;
             app.state.selected_target = Some(SelectionTarget::Channel(cid));
             let b = app.active_eq_config().bands[0];
-            app.eq_panel_height_px = 360.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.eq_panel_height_px = 360.0);
             cx.notify();
             (cid, b.freq_hz, b.gain_db, b.q)
         })
@@ -865,7 +867,8 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
         Box::leak(format!("in-route-{}-0", in1_id.0).into_boxed_str());
     let needs_connect = window
         .update(&mut vcx, |app, _, cx| {
-            app.inspector_height_px = 640.0;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.inspector_height_px = 640.0);
             cx.notify();
             !app.state
                 .channel(in1_id)
@@ -976,8 +979,10 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     // 5. Untested SE asset add (`asset-add-se-*`).
     window
         .update(&mut vcx, |app, _, cx| {
-            app.sidebar_tab = SidebarTab::Assets;
-            app.inspector_height_px = 280.0;
+            app.layout_mut_for_test()
+                .select_sidebar_tab(SidebarTab::Assets);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.inspector_height_px = 280.0);
             app.asset_catalog.entries.clear();
             app.asset_catalog.entries.push(AudioAssetEntry {
                 id: "se-demo-1".to_string(),
@@ -1022,7 +1027,8 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     window
         .update(&mut vcx, |app, _, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            app.graph_pan = (0.0, 0.0);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
             app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("g-1".to_string()));
             cx.notify();
         })
@@ -1032,20 +1038,25 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     click_selector(&mut vcx, "node-editor-view-trigger");
     click_selector(&mut vcx, "ne-pan-right");
     assert_eq!(
-        window.update(&mut vcx, |app, _, _| app.graph_pan).unwrap(),
+        window
+            .update(&mut vcx, |app, _, _| app.layout().graph_pan())
+            .unwrap(),
         (64.0, 0.0)
     );
     click_selector(&mut vcx, "ne-pan-reset");
     assert_eq!(
-        window.update(&mut vcx, |app, _, _| app.graph_pan).unwrap(),
+        window
+            .update(&mut vcx, |app, _, _| app.layout().graph_pan())
+            .unwrap(),
         (0.0, 0.0)
     );
     window
         .update(&mut vcx, |app, _, cx| {
             app.close_all_context_menus();
-            app.graph_pan = (GRAPH_PAN_MAX, GRAPH_PAN_MIN);
+            app.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (GRAPH_PAN_MAX, GRAPH_PAN_MIN));
             app.pan_graph_step(64.0, -64.0, false);
-            assert_eq!(app.graph_pan, (GRAPH_PAN_MAX, GRAPH_PAN_MIN));
+            assert_eq!(app.layout().graph_pan(), (GRAPH_PAN_MAX, GRAPH_PAN_MIN));
             app.pan_graph_step(0.0, 0.0, true);
             cx.notify();
         })

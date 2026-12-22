@@ -1966,8 +1966,10 @@ fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.graph_zoom = 1.0;
-            this.graph_pan = (0.0, 0.0);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = 1.0);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
             // Marquee covering the node inside the single-member group
             this.marquee_select = Some(((110.0, 160.0), (350.0, 260.0)));
             this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
@@ -2521,9 +2523,12 @@ fn adr0239_i9_a1_mouse_up_drops_into_pointer_contacted_group(cx: &mut gpui::Test
                 this.graph_canvas_origin.set((200.0, 40.0));
                 this.canvas_bounds
                     .set((1200.0 * text_scale, 800.0 * text_scale));
-                this.graph_pan = (0.0, 0.0);
-                this.graph_zoom = 1.0;
-                this.ui_text_scale = text_scale;
+                this.layout_mut_for_test()
+                    .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
+                this.layout_mut_for_test()
+                    .edit_for_test(|c| c.graph_zoom = 1.0);
+                this.layout_mut_for_test()
+                    .edit_for_test(|c| c.ui_text_scale = text_scale);
 
                 // 1. Ungrouped node rect stays outside grp-2, pointer touches grp-2 left edge (-2px)
                 this.drag_start_config_snapshot = Some(this.desired_config.clone());
@@ -4454,9 +4459,12 @@ fn adr0235_set_view(
 ) {
     window
         .update(vcx, |this, _, cx| {
-            this.graph_zoom = zoom;
-            this.graph_pan = (0.0, 0.0);
-            this.ui_text_scale = text_scale;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = zoom);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.ui_text_scale = text_scale);
             this.selected_graph_group = selected_group.map(str::to_string);
             cx.notify();
         })
@@ -4657,9 +4665,12 @@ fn adr0239_set_view(
 ) {
     window
         .update(vcx, |this, _, cx| {
-            this.graph_pan = pan;
-            this.graph_zoom = zoom;
-            this.ui_text_scale = text_scale;
+            this.layout_mut_for_test()
+                .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = pan);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.graph_zoom = zoom);
+            this.layout_mut_for_test()
+                .edit_for_test(|c| c.ui_text_scale = text_scale);
             cx.notify();
         })
         .unwrap();
@@ -5123,8 +5134,8 @@ fn adr0239_i7_a1_text_scale_changes_only_its_own_setting(cx: &mut gpui::TestAppC
                 assert_eq!(this.desired_config, expected, "text={text_scale}");
                 let saved = this.bridge.as_ref().expect("bridge").config();
                 assert_eq!(saved, &expected, "text={text_scale}");
-                assert_eq!(this.graph_zoom, 1.3);
-                assert_eq!(this.graph_pan, (31.5, -12.25));
+                assert_eq!(this.layout().graph_zoom(), 1.3);
+                assert_eq!(this.layout().graph_pan(), (31.5, -12.25));
             })
             .unwrap();
     }
@@ -5183,7 +5194,9 @@ fn adr0239_i8_a1_wheel_zoom_keeps_world_point_under_cursor(cx: &mut gpui::TestAp
             });
             vcx.run_until_parked();
             let (new_zoom, new_pan) = window
-                .update(&mut vcx, |this, _, _| (this.graph_zoom, this.graph_pan))
+                .update(&mut vcx, |this, _, _| {
+                    (this.layout().graph_zoom(), this.layout().graph_pan())
+                })
                 .unwrap();
             let at = format!("zoom={zoom} delta={delta_y} text={text_scale}");
             assert!(
@@ -5531,7 +5544,12 @@ fn adr0239_i10_a1_only_graph_view_converts_coordinates() {
     }
 
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
+    // `LayoutState` holds the pan and the zoom (root ADR 0240).
+    let layout_state = std::fs::read_to_string(src.join("app/layout_state.rs")).unwrap();
+    let mut found: Vec<String> = adr0239_conversions(&layout_state)
+        .iter()
+        .map(|conversion| format!("app/layout_state.rs: {conversion}"))
+        .collect();
     for dir in ["app/views/node_editor", "features/node_editor"] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
@@ -5547,16 +5565,15 @@ fn adr0239_i10_a1_only_graph_view_converts_coordinates() {
     }
     found.sort();
     let allowed = [
-        // `pan_graph_step` moves the pan by a world distance.
-        "app/views/node_editor/interaction.rs: self.graph_pan.0+dx",
-        "app/views/node_editor/interaction.rs: self.graph_pan.1+dy",
+        // `drag_graph` adds a converted distance to the pan, and `step_graph_pan` a world distance.
+        "app/layout_state.rs: self.graph_pan.0+=dx",
+        "app/layout_state.rs: self.graph_pan.0+dx",
+        "app/layout_state.rs: self.graph_pan.1+=dy",
+        "app/layout_state.rs: self.graph_pan.1+dy",
         // Padding above the group state badge.
         "app/views/node_editor/render.rs: 2.0*zoom",
         // The wheel zoom step.
         "app/views/node_editor/render.rs: old_zoom*factor",
-        // Dragging the empty canvas adds a converted distance to the pan.
-        "app/views/node_editor/render.rs: this.graph_pan.0+=dx",
-        "app/views/node_editor/render.rs: this.graph_pan.1+=dy",
     ];
     assert_eq!(found, allowed);
 }

@@ -203,7 +203,7 @@ impl VoxidApp {
     ) -> impl IntoElement {
         let modal = self.group_sync_conflict_modal.clone().unwrap_or_default();
         let conflict_count = modal.conflicts.len();
-        let (vp_w, vp_h) = self.last_viewport_size.get();
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
         let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
 
         let header_row = div()

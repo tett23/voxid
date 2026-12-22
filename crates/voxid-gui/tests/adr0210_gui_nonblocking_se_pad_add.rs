@@ -115,7 +115,8 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
     let entry_a = asset_entry("asset-a", "Alpha", &wav_a);
     window
         .update(&mut vcx, |app, _, _cx| {
-            app.se_panel_collapsed = true;
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.se_panel_collapsed = true);
             app.start_add_asset_as_se_button(&entry_a);
             assert!(app.is_se_add_in_progress());
             assert!(app.state.loading_tracker.active_count() >= 1);
@@ -124,7 +125,7 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
     wait_for_se_add_done(&mut vcx, window);
     window
         .update(&mut vcx, |app, _, _cx| {
-            assert!(!app.se_panel_collapsed);
+            assert!(!app.layout().se_panel_collapsed());
             assert_eq!(app.desired_config.se_buttons.len(), 1);
             assert!(app.last_error.is_none());
             let btn_id = app.desired_config.se_buttons[0].id.clone();
