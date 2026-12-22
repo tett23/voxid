@@ -711,11 +711,13 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `BridgeLink` | `bridge_link` | `app/bridge_link.rs` | 接続先のパスと、再接続の進行と、接続していたデーモンが止まったか替わったか |
 | `ResidentWindow` | `resident` | `app/resident_window.rs` | ウィンドウの表示、トレイ常駐、終了の確定 |
 | `DriverSetup` | `driver` | `features/driver_setup.rs` | ドライバの状態、導入と削除の進行、事前の検査 |
+| `FormDrafts` | `forms` | `app/form_drafts.rs` | アセットの登録と設定の画面の、保存する前の入力 |
+| `ConfigProfileForm` | `profile_form` | `app/config_profile_form.rs` | 設定プロファイルの画面の入力 |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
 状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
 状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
-状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs` に置く。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
 結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
 欄の公開の範囲と参照の制限は、`crates/voxid-gui/tests/adr0240_app_state_boundaries.rs` が検査する。
 
