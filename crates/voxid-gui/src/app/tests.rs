@@ -2416,3 +2416,115 @@ fn root_adr0237_a3_recording_tick_skips_other_regions(cx: &mut gpui::TestAppCont
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ---------------------------------------------------------------------------
+// root ADR 0240: pane sizes, zooms, and visibility convert to and from `UiLayoutConfig`
+// ---------------------------------------------------------------------------
+
+fn adr0240_layouts() -> Vec<voxid::config::UiLayoutConfig> {
+    use voxid::config::{UiLayoutConfig, WaveformRefreshRate};
+    use voxid::ui_state::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
+
+    let extreme = |v: f32| {
+        let layout = UiLayoutConfig {
+            split_ratio: v,
+            eq_panel_height_px: v,
+            deck_height_px: v,
+            inspector_height_px: v,
+            center_pane_mode: CenterPaneMode::Split,
+            sidebar_tab: SidebarTab::Assets,
+            show_eq_panel: false,
+            show_bottom_deck: false,
+            se_panel_collapsed: true,
+            se_selected_queue_id: Some("se-1".to_string()),
+            waveform_scope: WaveformScope::SelectedOnly,
+            timebase: Timebase::Sec10,
+            graph_zoom: v,
+            graph_pan_x: v,
+            graph_pan_y: -v,
+            waveform_zoom: v,
+            waveform_time_zoom: v,
+            ui_text_scale: v,
+            waveform_refresh_rate: WaveformRefreshRate::Fps10,
+            ..UiLayoutConfig::default()
+        };
+        UiLayoutConfig {
+            right_pane_collapsed: false,
+            ..layout
+        }
+        .clamped()
+    };
+    vec![UiLayoutConfig::default(), extreme(-1e9), extreme(1e9)]
+}
+
+fn adr0240_app(cx: &mut gpui::TestAppContext, label: &str) -> gpui::Entity<super::VoxidApp> {
+    use gpui::AppContext as _;
+
+    let dir = adr0222_temp_dir(label);
+    let cfg_path = dir.join("config.toml");
+    voxid::fs::save_config(&cfg_path, &voxid::config::VoxidConfig::default()).unwrap();
+    cx.new(|cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.join("run"))
+    })
+}
+
+fn adr0240_se_queues() -> Vec<voxid::config::SeQueueConfig> {
+    vec![voxid::config::SeQueueConfig {
+        id: "se-1".to_string(),
+        name: "SE 1".to_string(),
+        max_queue_len: 8,
+    }]
+}
+
+#[gpui::test]
+fn adr0240_i3_applied_layout_is_saved_unchanged(cx: &mut gpui::TestAppContext) {
+    let app = adr0240_app(cx, "i3");
+    app.update(cx, |app, _| {
+        for layout in adr0240_layouts() {
+            app.apply_ui_layout_config(&layout, &adr0240_se_queues());
+            app.persist_ui_layout();
+            assert_eq!(app.bridge().unwrap().config().ui_layout, layout);
+
+            app.apply_ui_layout_config(&layout, &[]);
+            app.persist_ui_layout();
+            let expected = voxid::config::UiLayoutConfig {
+                se_selected_queue_id: None,
+                ..layout
+            };
+            assert_eq!(app.bridge().unwrap().config().ui_layout, expected);
+        }
+    });
+}
+
+#[gpui::test]
+fn adr0240_i4_applying_a_layout_keeps_the_height_drag(cx: &mut gpui::TestAppContext) {
+    use super::PaneHeightDragTarget;
+
+    let app = adr0240_app(cx, "i4");
+    app.update(cx, |app, _| {
+        for layout in adr0240_layouts() {
+            app.begin_pane_height_drag(PaneHeightDragTarget::BottomDeckHeight, 500.0);
+            let start = app.deck_height_px;
+            app.apply_ui_layout_config(&layout, &[]);
+            assert!(app.update_pane_height_drag(490.0));
+            assert_eq!(app.deck_height_px, super::clamp_deck_height(start + 10.0));
+            assert!(app.finish_pane_height_drag());
+            assert!(!app.finish_pane_height_drag() && !app.update_pane_height_drag(0.0));
+        }
+    });
+}
+
+#[gpui::test]
+fn adr0240_applying_a_hidden_deck_releases_its_search_input(cx: &mut gpui::TestAppContext) {
+    let app = adr0240_app(cx, "deck");
+    app.update(cx, |app, _| {
+        let mut layout = voxid::config::UiLayoutConfig::default();
+        app.apply_ui_layout_config(&layout, &[]);
+        for (shown, focused) in [(true, true), (false, false), (true, true)] {
+            app.se_search_focused = true;
+            layout.show_bottom_deck = shown;
+            app.apply_ui_layout_config(&layout, &[]);
+            assert_eq!(app.se_search_focused, focused);
+        }
+    });
+}
