@@ -1,6 +1,6 @@
 # ADR 0238: BGM デッキとフォーリーループの再生状態をデーモンから読み、GUI に映す
 
-Status: proposed {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: accepted-pending {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
