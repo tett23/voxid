@@ -228,7 +228,7 @@ GUI は問い合わせを続けるので、デーモンが新しいものに替�
 | [root ADR 0223](0223-bgm-and-se-assets-play-through-deck-inputs.md) | 補う。デッキの再生の仕組みに、状態を読む手段を足す |
 | [root ADR 0226](0226-gui-always-attaches-to-daemon.md) | 補う。接続した GUI が映すデーモンの状態を増やす |
 | [root ADR 0230](0230-daemon-asset-preview-over-ipc.md) | 変えない。試聴の状態は `PreviewStatus` のままとする |
-| root ADR 0237（ブランチ `feat/adr-0237-live-recording-waveform`、`origin/main` には未統合） | 変えない。同 ADR は録音中の波形の表示を決めるもので、IPC と共有メモリの版を変えない点も本 ADR と同じである |
+| root [ADR 0237](0237-live-recording-waveform-row.md)（ブランチ `feat/adr-0237-live-recording-waveform`、`origin/main` には未統合） | 変えない。同 ADR は録音中の波形の表示を決めるもので、IPC と共有メモリの版を変えない点も本 ADR と同じである |
 
 ## 実装しないこと
 
