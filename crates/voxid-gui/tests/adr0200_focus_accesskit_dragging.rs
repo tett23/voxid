@@ -518,7 +518,8 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
     // Nested Settings -> Consent -> Settings -> None transition.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.active_settings_tab = SettingsTab::Driver;
+            app.forms_mut_for_test()
+                .select_settings_tab(SettingsTab::Driver);
             app.open_settings_panel();
             cx.notify();
         })

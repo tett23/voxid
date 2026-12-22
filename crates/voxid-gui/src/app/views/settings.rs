@@ -2,36 +2,18 @@
 
 use crate::app::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SettingsTab {
-    #[default]
-    Recording,
-    Audio,
-    Assets,
-    Obs,
-    Driver,
-    Appearance,
-    Advanced,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssetTextField {
-    SearchQuery,
-    ManualName,
-    ManualPath,
-    RecordingOutputDir,
-    AssetLoadDir,
-    ObsUrl,
-    ObsPasswordEnv,
-    ObsPassword,
-    ObsCrossfadeMs,
-    ObsFallbackSnapshot,
-    ObsBindingScene,
-    ObsBindingSnapshot,
-    ObsBindingProfile,
-}
-
 impl VoxidApp {
+    /// Returns the form drafts.
+    #[must_use]
+    pub const fn forms(&self) -> &FormDrafts {
+        &self.forms
+    }
+
+    /// Returns the form drafts for integration tests to change.
+    pub const fn forms_mut_for_test(&mut self) -> &mut FormDrafts {
+        &mut self.forms
+    }
+
     pub fn open_settings_panel(&mut self) {
         if !self.show_settings_panel {
             self.toggle_settings_panel();
@@ -42,7 +24,7 @@ impl VoxidApp {
         self.bridge
             .as_ref()
             .map(|b| resolve_effective_recording_target(b.config()).0)
-            .unwrap_or_else(|| self.recording_target_draft.clone())
+            .unwrap_or_else(|| self.forms.recording_target().clone())
     }
 
     pub fn toggle_settings_panel(&mut self) {
@@ -51,80 +33,52 @@ impl VoxidApp {
             return;
         }
         if !self.prepare_overlay_transition(OverlayState::Settings {
-            tab: self.active_settings_tab,
+            tab: self.forms.settings_tab(),
         }) {
             return;
         }
         self.show_settings_panel = true;
         if let Some(bridge) = &self.bridge {
-            self.recording_dir_input = bridge
-                .config()
-                .recording
-                .output_dir
-                .clone()
-                .unwrap_or_default();
-            self.recording_target_draft = resolve_effective_recording_target(bridge.config()).0;
+            self.forms.load_recording(
+                bridge
+                    .config()
+                    .recording
+                    .output_dir
+                    .clone()
+                    .unwrap_or_default(),
+                resolve_effective_recording_target(bridge.config()).0,
+            );
             self.sync_obs_drafts_from_bridge();
         }
-        self.recording_settings_error = None;
-        self.asset_dir_input.clear();
-        self.asset_settings_error = None;
-        self.obs_settings_error = None;
+        self.forms.reset_unsaved_settings();
     }
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
-        if self.active_settings_tab != tab
-            && matches!(
-                self.active_asset_text_field,
-                Some(
-                    AssetTextField::RecordingOutputDir
-                        | AssetTextField::AssetLoadDir
-                        | AssetTextField::ObsUrl
-                        | AssetTextField::ObsPasswordEnv
-                        | AssetTextField::ObsPassword
-                        | AssetTextField::ObsCrossfadeMs
-                        | AssetTextField::ObsFallbackSnapshot
-                        | AssetTextField::ObsBindingScene
-                        | AssetTextField::ObsBindingSnapshot
-                        | AssetTextField::ObsBindingProfile
-                )
-            )
-        {
-            self.active_asset_text_field = None;
-        }
         if tab == SettingsTab::Obs {
             self.sync_obs_drafts_from_bridge();
         } else if tab == SettingsTab::Driver {
             self.refresh_preflight();
         }
-        self.active_settings_tab = tab;
+        self.forms.select_settings_tab(tab);
     }
 
     pub fn sync_obs_drafts_from_bridge(&mut self) {
         if let Some(bridge) = &self.bridge {
-            let obs = &bridge.config().obs_websocket;
-            self.obs_url_input = obs.url.clone();
-            self.obs_password_env_input = obs.password_env.clone().unwrap_or_default();
-            self.obs_password_input = obs.password.clone().unwrap_or_default();
-            self.obs_crossfade_ms_input = format!("{:.1}", obs.crossfade_ms);
-            self.obs_fallback_snapshot_input = obs.fallback_snapshot.clone().unwrap_or_default();
+            self.forms.load_obs(&bridge.config().obs_websocket);
         }
     }
 
     /// Returns bullets masking the inline password draft so plaintext never renders in GUI.
     #[must_use]
     pub fn obs_password_display_masked(&self) -> String {
-        if self.obs_password_input.is_empty() {
-            String::new()
-        } else {
-            "•".repeat(self.obs_password_input.chars().count().min(32))
-        }
+        self.forms.obs_password_masked()
     }
 
     /// Returns `true` when the drafted OBS WebSocket URL targets a non-loopback host.
     #[must_use]
     pub fn obs_url_is_non_loopback(&self) -> bool {
-        voxid::config::parse_obs_ws_url(&self.obs_url_input).is_ok_and(|p| !p.is_loopback)
+        voxid::config::parse_obs_ws_url(self.forms.text(AssetTextField::ObsUrl))
+            .is_ok_and(|p| !p.is_loopback)
     }
 
     /// Returns the OBS WebSocket connection lifecycle label reported by the bridge.
@@ -138,7 +92,7 @@ impl VoxidApp {
     /// Returns `"set"` / `"unset"` status for `obs_password_env_input` without reading its value into UI.
     #[must_use]
     pub fn obs_password_env_status(&self) -> &'static str {
-        let var_name = self.obs_password_env_input.trim();
+        let var_name = self.forms.text(AssetTextField::ObsPasswordEnv).trim();
         if var_name.is_empty() {
             return "not configured";
         }
@@ -152,31 +106,13 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return Err("engine bridge is unavailable".to_string());
         };
-        let mut next = bridge.config().obs_websocket.clone();
-        next.url = self.obs_url_input.trim().to_string();
-        let env_trimmed = self.obs_password_env_input.trim();
-        next.password_env = (!env_trimmed.is_empty()).then(|| env_trimmed.to_string());
-        next.password =
-            (!self.obs_password_input.is_empty()).then(|| self.obs_password_input.clone());
-        let crossfade = self
-            .obs_crossfade_ms_input
-            .trim()
-            .parse::<f32>()
-            .map_err(|_| "crossfade_ms must be a valid number".to_string())?;
-        next.crossfade_ms = crossfade;
-        let fb_trimmed = self.obs_fallback_snapshot_input.trim();
-        next.fallback_snapshot = (!fb_trimmed.is_empty()).then(|| fb_trimmed.to_string());
-        match bridge.update_obs_websocket_config(next) {
-            Ok(()) => {
-                self.obs_settings_error = None;
-                Ok(())
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.obs_settings_error = Some(msg.clone());
-                Err(msg)
-            }
-        }
+        let next = self
+            .forms
+            .obs_config(bridge.config().obs_websocket.clone())?;
+        let result = bridge
+            .update_obs_websocket_config(next)
+            .map_err(|err| err.to_string());
+        self.forms.record_obs_result(result)
     }
 
     pub fn set_obs_enabled(&mut self, enabled: bool) -> Result<(), String> {
@@ -185,17 +121,10 @@ impl VoxidApp {
         };
         let mut next = bridge.config().obs_websocket.clone();
         next.enabled = enabled;
-        match bridge.update_obs_websocket_config(next) {
-            Ok(()) => {
-                self.obs_settings_error = None;
-                Ok(())
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.obs_settings_error = Some(msg.clone());
-                Err(msg)
-            }
-        }
+        let result = bridge
+            .update_obs_websocket_config(next)
+            .map_err(|err| err.to_string());
+        self.forms.record_obs_result(result)
     }
 
     pub fn set_obs_on_disconnect(
@@ -207,21 +136,13 @@ impl VoxidApp {
         };
         let mut next = bridge.config().obs_websocket.clone();
         next.on_disconnect = policy;
-        let fb_trimmed = self.obs_fallback_snapshot_input.trim();
-        if !fb_trimmed.is_empty() {
-            next.fallback_snapshot = Some(fb_trimmed.to_string());
+        if let Some(snapshot) = self.forms.obs_fallback_snapshot() {
+            next.fallback_snapshot = Some(snapshot);
         }
-        match bridge.update_obs_websocket_config(next) {
-            Ok(()) => {
-                self.obs_settings_error = None;
-                Ok(())
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.obs_settings_error = Some(msg.clone());
-                Err(msg)
-            }
-        }
+        let result = bridge
+            .update_obs_websocket_config(next)
+            .map_err(|err| err.to_string());
+        self.forms.record_obs_result(result)
     }
 
     pub fn add_obs_scene_binding(
@@ -247,20 +168,13 @@ impl VoxidApp {
                 .map(ToString::to_string),
         };
         next.scene_bindings.push(binding);
-        match bridge.update_obs_websocket_config(next) {
-            Ok(()) => {
-                self.obs_binding_scene_input.clear();
-                self.obs_binding_snapshot_input.clear();
-                self.obs_binding_profile_input.clear();
-                self.obs_settings_error = None;
-                Ok(())
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.obs_settings_error = Some(msg.clone());
-                Err(msg)
-            }
+        let result = bridge
+            .update_obs_websocket_config(next)
+            .map_err(|err| err.to_string());
+        if result.is_ok() {
+            self.forms.clear_obs_binding();
         }
+        self.forms.record_obs_result(result)
     }
 
     pub fn remove_obs_scene_binding(&mut self, scene_name: &str) -> Result<(), String> {
@@ -269,22 +183,14 @@ impl VoxidApp {
         };
         let mut next = bridge.config().obs_websocket.clone();
         next.scene_bindings.retain(|b| b.scene_name != scene_name);
-        match bridge.update_obs_websocket_config(next) {
-            Ok(()) => {
-                self.obs_settings_error = None;
-                Ok(())
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.obs_settings_error = Some(msg.clone());
-                Err(msg)
-            }
-        }
+        let result = bridge
+            .update_obs_websocket_config(next)
+            .map_err(|err| err.to_string());
+        self.forms.record_obs_result(result)
     }
 
     pub fn set_settings_asset_category(&mut self, category: AudioAssetCategory) {
-        self.settings_asset_category = category;
-        self.asset_settings_error = None;
+        self.forms.select_settings_asset_category(category);
     }
 
     pub fn add_asset_load_dir(&mut self, raw_dir: &str) {
@@ -293,26 +199,22 @@ impl VoxidApp {
         };
         let next = match voxid::edit::add_asset_dir(
             bridge.config(),
-            self.settings_asset_category,
+            self.forms.settings_asset_category(),
             raw_dir,
         ) {
             Ok(cfg) => cfg,
             Err(err) => {
-                self.asset_settings_error = Some(err.to_string());
+                self.forms.fail_asset_dirs(err.to_string());
                 return;
             }
         };
         match bridge.save_asset_dirs(next.assets.asset_dirs) {
             Ok(()) => {
-                self.asset_dir_input.clear();
-                self.asset_settings_error = None;
-                if self.active_asset_text_field == Some(AssetTextField::AssetLoadDir) {
-                    self.active_asset_text_field = None;
-                }
+                self.forms.finish_asset_dir_added();
                 self.asset_catalog = bridge.scan_audio_assets();
             }
             Err(err) => {
-                self.asset_settings_error = Some(err.to_string());
+                self.forms.fail_asset_dirs(err.to_string());
             }
         }
     }
@@ -321,22 +223,24 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        let next =
-            match voxid::edit::remove_asset_dir(bridge.config(), self.settings_asset_category, dir)
-            {
-                Ok(cfg) => cfg,
-                Err(err) => {
-                    self.asset_settings_error = Some(err.to_string());
-                    return;
-                }
-            };
+        let next = match voxid::edit::remove_asset_dir(
+            bridge.config(),
+            self.forms.settings_asset_category(),
+            dir,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.forms.fail_asset_dirs(err.to_string());
+                return;
+            }
+        };
         match bridge.save_asset_dirs(next.assets.asset_dirs) {
             Ok(()) => {
-                self.asset_settings_error = None;
+                self.forms.finish_asset_dir_removed();
                 self.asset_catalog = bridge.scan_audio_assets();
             }
             Err(err) => {
-                self.asset_settings_error = Some(err.to_string());
+                self.forms.fail_asset_dirs(err.to_string());
             }
         }
     }
@@ -344,69 +248,53 @@ impl VoxidApp {
     /// アセット読み込みフォルダ選択ダイアログが進行中であるとき `true` を返す (ADR 0128)。
     #[must_use]
     pub fn is_asset_folder_picker_in_progress(&self) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.asset_folder_picker_op_id.is_some() || self.asset_folder_picker_rx.is_some()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.asset_folder_picker_op_id.is_some()
-        }
+        self.forms.is_asset_folder_picker_in_progress()
     }
 
     pub fn choose_asset_folder(&mut self) {
         if self.is_asset_folder_picker_in_progress() {
             return;
         }
-        let now_ms = self.now_ms();
-        let op_id = self
-            .state
-            .loading_tracker
-            .start("Choosing asset folder", now_ms, false);
-        self.asset_folder_picker_op_id = Some(op_id);
-
         #[cfg(not(target_family = "wasm"))]
         {
             let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
-            self.asset_folder_picker_rx = Some(rx);
+            self.track_asset_folder_picker(rx);
             std::thread::spawn(move || {
                 let chosen = pick_directory_via_system_dialog("Select Asset Directory");
                 let _ = tx.send(chosen);
             });
         }
+    }
 
-        #[cfg(target_family = "wasm")]
-        if let Some(op_id) = self.asset_folder_picker_op_id.take() {
-            self.state.loading_tracker.finish(op_id);
+    /// Starts the loading operation of a folder dialog that answers through `rx`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(in crate::app) fn track_asset_folder_picker(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<Option<String>>,
+    ) {
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing asset folder", now_ms, false);
+        if let Some(replaced) = self.forms.begin_asset_folder_picker(op_id, rx) {
+            self.state.loading_tracker.finish(replaced);
         }
     }
 
     pub(crate) fn poll_asset_folder_picker(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
-            let Some(rx) = &self.asset_folder_picker_rx else {
+            let Some(done) = self.forms.poll_asset_folder_picker() else {
                 return false;
             };
-            match rx.try_recv() {
-                Ok(chosen) => {
-                    self.asset_folder_picker_rx = None;
-                    if let Some(op_id) = self.asset_folder_picker_op_id.take() {
-                        self.state.loading_tracker.finish(op_id);
-                    }
-                    if let Some(dir) = chosen {
-                        self.add_asset_load_dir(&dir);
-                    }
-                    true
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.asset_folder_picker_rx = None;
-                    if let Some(op_id) = self.asset_folder_picker_op_id.take() {
-                        self.state.loading_tracker.finish(op_id);
-                    }
-                    true
-                }
+            if let Some(op_id) = done.op_id {
+                self.state.loading_tracker.finish(op_id);
             }
+            if let Some(dir) = done.chosen {
+                self.add_asset_load_dir(&dir);
+            }
+            true
         }
         #[cfg(target_family = "wasm")]
         {
@@ -417,71 +305,50 @@ impl VoxidApp {
     /// 録音出力フォルダ選択ダイアログが進行中であるとき `true` を返す。
     #[must_use]
     pub fn is_recording_folder_picker_in_progress(&self) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.recording_folder_picker_op_id.is_some()
-                || self.recording_folder_picker_rx.is_some()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.recording_folder_picker_op_id.is_some()
-        }
+        self.forms.is_recording_folder_picker_in_progress()
     }
 
     pub fn choose_recording_folder(&mut self) {
         if self.is_recording_folder_picker_in_progress() {
             return;
         }
-        let now_ms = self.now_ms();
-        let op_id = self
-            .state
-            .loading_tracker
-            .start("Choosing recording folder", now_ms, false);
-        self.recording_folder_picker_op_id = Some(op_id);
-
         #[cfg(not(target_family = "wasm"))]
         {
             let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
-            self.recording_folder_picker_rx = Some(rx);
+            self.track_recording_folder_picker(rx);
             std::thread::spawn(move || {
                 let chosen = pick_directory_via_system_dialog("Select Recording Output Directory");
                 let _ = tx.send(chosen);
             });
         }
+    }
 
-        #[cfg(target_family = "wasm")]
-        if let Some(op_id) = self.recording_folder_picker_op_id.take() {
-            self.state.loading_tracker.finish(op_id);
+    /// Starts the loading operation of a folder dialog that answers through `rx`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(in crate::app) fn track_recording_folder_picker(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<Option<String>>,
+    ) {
+        let now_ms = self.now_ms();
+        let op_id = self
+            .state
+            .loading_tracker
+            .start("Choosing recording folder", now_ms, false);
+        if let Some(replaced) = self.forms.begin_recording_folder_picker(op_id, rx) {
+            self.state.loading_tracker.finish(replaced);
         }
     }
 
     pub(crate) fn poll_recording_folder_picker(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
-            let Some(rx) = &self.recording_folder_picker_rx else {
+            let Some(done) = self.forms.poll_recording_folder_picker() else {
                 return false;
             };
-            match rx.try_recv() {
-                Ok(chosen) => {
-                    self.recording_folder_picker_rx = None;
-                    if let Some(op_id) = self.recording_folder_picker_op_id.take() {
-                        self.state.loading_tracker.finish(op_id);
-                    }
-                    if let Some(dir) = chosen {
-                        self.recording_dir_input = dir;
-                        self.recording_settings_error = None;
-                    }
-                    true
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.recording_folder_picker_rx = None;
-                    if let Some(op_id) = self.recording_folder_picker_op_id.take() {
-                        self.state.loading_tracker.finish(op_id);
-                    }
-                    true
-                }
+            if let Some(op_id) = done.op_id {
+                self.state.loading_tracker.finish(op_id);
             }
+            true
         }
         #[cfg(target_family = "wasm")]
         {
@@ -497,25 +364,18 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        let effective_target =
-            if is_recording_target_active(bridge.config(), &self.recording_target_draft) {
-                self.recording_target_draft.clone()
-            } else {
-                RecordingTarget::MonitorOutput
-            };
-        self.recording_target_draft = effective_target.clone();
-        match bridge.save_recording_settings(output_dir, effective_target) {
+        self.forms.drop_missing_recording_target(bridge.config());
+        match bridge.save_recording_settings(output_dir, self.forms.recording_target().clone()) {
             Ok(()) => {
                 if clear_input {
-                    self.recording_dir_input.clear();
+                    self.forms.finish_recording_dir_reset();
                 } else {
-                    self.active_asset_text_field = None;
+                    self.forms.finish_recording_saved();
                 }
-                self.recording_settings_error = None;
                 self.asset_catalog = bridge.scan_audio_assets();
             }
             Err(err) => {
-                self.recording_settings_error = Some(err.to_string());
+                self.forms.fail_recording(err.to_string());
             }
         }
     }
@@ -525,10 +385,18 @@ impl VoxidApp {
     }
 
     pub fn save_recording_settings(&mut self) {
-        let output_dir = if self.recording_dir_input.is_empty() {
+        let output_dir = if self
+            .forms
+            .text(AssetTextField::RecordingOutputDir)
+            .is_empty()
+        {
             None
         } else {
-            Some(self.recording_dir_input.clone())
+            Some(
+                self.forms
+                    .text(AssetTextField::RecordingOutputDir)
+                    .to_string(),
+            )
         };
         self.persist_recording_settings(output_dir, false);
     }
@@ -541,11 +409,9 @@ impl VoxidApp {
             || "recordings".to_string(),
             |b| b.effective_recording_dir().display().to_string(),
         );
-        let dir_focused = self.active_asset_text_field == Some(AssetTextField::RecordingOutputDir);
+        let dir_focused = self.forms.is_editing(AssetTextField::RecordingOutputDir);
         let candidates = if let Some(bridge) = self.bridge.as_ref() {
-            if !is_recording_target_active(bridge.config(), &self.recording_target_draft) {
-                self.recording_target_draft = RecordingTarget::MonitorOutput;
-            }
+            self.forms.drop_missing_recording_target(bridge.config());
             eligible_recording_targets(bridge.config())
         } else {
             vec![voxid::config::RecordingTargetCandidate {
@@ -575,13 +441,13 @@ impl VoxidApp {
                 }
             };
             let target = candidate.target;
-            let active = self.recording_target_draft == target;
+            let active = *self.forms.recording_target() == target;
             target_row = target_row.child(
                 pill_button(elem_id, candidate.label, active)
                     .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.recording_target_draft = target.clone();
+                        this.forms.choose_recording_target(target.clone());
                         cx.notify();
                     })),
             );
@@ -628,20 +494,36 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.recording_dir_input.is_empty() {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_PRIMARY
-                            }))
-                            .child(if self.recording_dir_input.is_empty() {
-                                "Default OS Downloads directory".to_string()
-                            } else {
-                                self.recording_dir_input.clone()
-                            })
+                            .text_color(rgb(
+                                if self
+                                    .forms
+                                    .text(AssetTextField::RecordingOutputDir)
+                                    .is_empty()
+                                {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ))
+                            .child(
+                                if self
+                                    .forms
+                                    .text(AssetTextField::RecordingOutputDir)
+                                    .is_empty()
+                                {
+                                    "Default OS Downloads directory".to_string()
+                                } else {
+                                    self.forms
+                                        .text(AssetTextField::RecordingOutputDir)
+                                        .to_string()
+                                },
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field =
-                                    Some(AssetTextField::RecordingOutputDir);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(
+                                    AssetTextField::RecordingOutputDir,
+                                    window,
+                                    cx,
+                                );
                                 cx.notify();
                             })),
                     )
@@ -673,16 +555,19 @@ impl VoxidApp {
                     )
                     .child(target_row),
             )
-            .when_some(self.recording_settings_error.clone(), |panel, err| {
-                panel.child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_xs()
-                        .text_color(rgb(ACCENT_RED))
-                        .child(err),
-                )
-            })
+            .when_some(
+                self.forms.recording_settings_error().map(str::to_string),
+                |panel, err| {
+                    panel.child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_xs()
+                            .text_color(rgb(ACCENT_RED))
+                            .child(err),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -714,8 +599,8 @@ impl VoxidApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active_cat = self.settings_asset_category;
-        let dir_focused = self.active_asset_text_field == Some(AssetTextField::AssetLoadDir);
+        let active_cat = self.forms.settings_asset_category();
+        let dir_focused = self.forms.is_editing(AssetTextField::AssetLoadDir);
         let dirs: Vec<String> = self.bridge.as_ref().map_or_else(Vec::new, |b| {
             let asset_dirs = &b.config().assets.asset_dirs;
             match active_cat {
@@ -819,7 +704,12 @@ impl VoxidApp {
             }
         }
 
-        let add_button = if self.asset_dir_input.trim().is_empty() {
+        let add_button = if self
+            .forms
+            .text(AssetTextField::AssetLoadDir)
+            .trim()
+            .is_empty()
+        {
             pill_button_disabled("settings-assets-add-path", "Add")
                 .debug_selector(|| "settings-assets-add-path".to_string())
                 .flex_shrink_0()
@@ -828,7 +718,7 @@ impl VoxidApp {
                 .debug_selector(|| "settings-assets-add-path".to_string())
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let raw = this.asset_dir_input.clone();
+                    let raw = this.forms.text(AssetTextField::AssetLoadDir).to_string();
                     this.add_asset_load_dir(&raw);
                     cx.notify();
                 }))
@@ -881,19 +771,26 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.asset_dir_input.is_empty() {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_PRIMARY
-                            }))
-                            .child(if self.asset_dir_input.is_empty() {
-                                "Enter asset directory path...".to_string()
-                            } else {
-                                self.asset_dir_input.clone()
-                            })
+                            .text_color(rgb(
+                                if self.forms.text(AssetTextField::AssetLoadDir).is_empty() {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_PRIMARY
+                                },
+                            ))
+                            .child(
+                                if self.forms.text(AssetTextField::AssetLoadDir).is_empty() {
+                                    "Enter asset directory path...".to_string()
+                                } else {
+                                    self.forms.text(AssetTextField::AssetLoadDir).to_string()
+                                },
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field = Some(AssetTextField::AssetLoadDir);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(
+                                    AssetTextField::AssetLoadDir,
+                                    window,
+                                    cx,
+                                );
                                 cx.notify();
                             })),
                     )
@@ -913,16 +810,19 @@ impl VoxidApp {
                         })),
                     ),
             )
-            .when_some(self.asset_settings_error.clone(), |panel, err| {
-                panel.child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_xs()
-                        .text_color(rgb(ACCENT_RED))
-                        .child(err),
-                )
-            })
+            .when_some(
+                self.forms.asset_settings_error().map(str::to_string),
+                |panel, err| {
+                    panel.child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_xs()
+                            .text_color(rgb(ACCENT_RED))
+                            .child(err),
+                    )
+                },
+            )
     }
 
     pub(in crate::app) fn render_settings_obs_tab(
@@ -945,16 +845,14 @@ impl VoxidApp {
             _ => TEXT_MUTED,
         };
 
-        let url_focused = self.active_asset_text_field == Some(AssetTextField::ObsUrl);
-        let env_focused = self.active_asset_text_field == Some(AssetTextField::ObsPasswordEnv);
-        let pwd_focused = self.active_asset_text_field == Some(AssetTextField::ObsPassword);
-        let fade_focused = self.active_asset_text_field == Some(AssetTextField::ObsCrossfadeMs);
-        let fb_focused = self.active_asset_text_field == Some(AssetTextField::ObsFallbackSnapshot);
-        let b_scene_focused = self.active_asset_text_field == Some(AssetTextField::ObsBindingScene);
-        let b_snap_focused =
-            self.active_asset_text_field == Some(AssetTextField::ObsBindingSnapshot);
-        let b_prof_focused =
-            self.active_asset_text_field == Some(AssetTextField::ObsBindingProfile);
+        let url_focused = self.forms.is_editing(AssetTextField::ObsUrl);
+        let env_focused = self.forms.is_editing(AssetTextField::ObsPasswordEnv);
+        let pwd_focused = self.forms.is_editing(AssetTextField::ObsPassword);
+        let fade_focused = self.forms.is_editing(AssetTextField::ObsCrossfadeMs);
+        let fb_focused = self.forms.is_editing(AssetTextField::ObsFallbackSnapshot);
+        let b_scene_focused = self.forms.is_editing(AssetTextField::ObsBindingScene);
+        let b_snap_focused = self.forms.is_editing(AssetTextField::ObsBindingSnapshot);
+        let b_prof_focused = self.forms.is_editing(AssetTextField::ObsBindingProfile);
 
         let bindings_list = obs_cfg.scene_bindings.iter().cloned().enumerate().fold(
             div().flex().flex_col().gap_1(),
@@ -1097,10 +995,9 @@ impl VoxidApp {
                             }))
                             .text_xs()
                             .text_color(rgb(TEXT_PRIMARY))
-                            .child(self.obs_url_input.clone())
+                            .child(self.forms.text(AssetTextField::ObsUrl).to_string())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field = Some(AssetTextField::ObsUrl);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ObsUrl, window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1149,20 +1046,18 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.obs_password_env_input.is_empty() {
+                            .text_color(rgb(if self.forms.text(AssetTextField::ObsPasswordEnv).is_empty() {
                                 TEXT_MUTED
                             } else {
                                 TEXT_PRIMARY
                             }))
-                            .child(if self.obs_password_env_input.is_empty() {
+                            .child(if self.forms.text(AssetTextField::ObsPasswordEnv).is_empty() {
                                 "VOXID_OBS_WS_PASSWORD".to_string()
                             } else {
-                                self.obs_password_env_input.clone()
+                                self.forms.text(AssetTextField::ObsPasswordEnv).to_string()
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field =
-                                    Some(AssetTextField::ObsPasswordEnv);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ObsPasswordEnv, window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1213,9 +1108,7 @@ impl VoxidApp {
                                         masked_pwd
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.active_asset_text_field =
-                                            Some(AssetTextField::ObsPassword);
-                                        this.asset_text_focus.focus(window, cx);
+                                        this.focus_asset_text_field(AssetTextField::ObsPassword, window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1264,11 +1157,9 @@ impl VoxidApp {
                             }))
                             .text_xs()
                             .text_color(rgb(TEXT_PRIMARY))
-                            .child(self.obs_crossfade_ms_input.clone())
+                            .child(self.forms.text(AssetTextField::ObsCrossfadeMs).to_string())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field =
-                                    Some(AssetTextField::ObsCrossfadeMs);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ObsCrossfadeMs, window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1335,20 +1226,18 @@ impl VoxidApp {
                                 BORDER_SUBTLE
                             }))
                             .text_xs()
-                            .text_color(rgb(if self.obs_fallback_snapshot_input.is_empty() {
+                            .text_color(rgb(if self.forms.text(AssetTextField::ObsFallbackSnapshot).is_empty() {
                                 TEXT_MUTED
                             } else {
                                 TEXT_PRIMARY
                             }))
-                            .child(if self.obs_fallback_snapshot_input.is_empty() {
+                            .child(if self.forms.text(AssetTextField::ObsFallbackSnapshot).is_empty() {
                                 "Fallback snapshot id (opt-in)...".to_string()
                             } else {
-                                self.obs_fallback_snapshot_input.clone()
+                                self.forms.text(AssetTextField::ObsFallbackSnapshot).to_string()
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.active_asset_text_field =
-                                    Some(AssetTextField::ObsFallbackSnapshot);
-                                this.asset_text_focus.focus(window, cx);
+                                this.focus_asset_text_field(AssetTextField::ObsFallbackSnapshot, window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1388,20 +1277,18 @@ impl VoxidApp {
                                         BORDER_SUBTLE
                                     }))
                                     .text_xs()
-                                    .text_color(rgb(if self.obs_binding_scene_input.is_empty() {
+                                    .text_color(rgb(if self.forms.text(AssetTextField::ObsBindingScene).is_empty() {
                                         TEXT_MUTED
                                     } else {
                                         TEXT_PRIMARY
                                     }))
-                                    .child(if self.obs_binding_scene_input.is_empty() {
+                                    .child(if self.forms.text(AssetTextField::ObsBindingScene).is_empty() {
                                         "Scene".to_string()
                                     } else {
-                                        self.obs_binding_scene_input.clone()
+                                        self.forms.text(AssetTextField::ObsBindingScene).to_string()
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.active_asset_text_field =
-                                            Some(AssetTextField::ObsBindingScene);
-                                        this.asset_text_focus.focus(window, cx);
+                                        this.focus_asset_text_field(AssetTextField::ObsBindingScene, window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1424,21 +1311,19 @@ impl VoxidApp {
                                     }))
                                     .text_xs()
                                     .text_color(rgb(
-                                        if self.obs_binding_snapshot_input.is_empty() {
+                                        if self.forms.text(AssetTextField::ObsBindingSnapshot).is_empty() {
                                             TEXT_MUTED
                                         } else {
                                             TEXT_PRIMARY
                                         },
                                     ))
-                                    .child(if self.obs_binding_snapshot_input.is_empty() {
+                                    .child(if self.forms.text(AssetTextField::ObsBindingSnapshot).is_empty() {
                                         "Snapshot".to_string()
                                     } else {
-                                        self.obs_binding_snapshot_input.clone()
+                                        self.forms.text(AssetTextField::ObsBindingSnapshot).to_string()
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.active_asset_text_field =
-                                            Some(AssetTextField::ObsBindingSnapshot);
-                                        this.asset_text_focus.focus(window, cx);
+                                        this.focus_asset_text_field(AssetTextField::ObsBindingSnapshot, window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1460,20 +1345,18 @@ impl VoxidApp {
                                         BORDER_SUBTLE
                                     }))
                                     .text_xs()
-                                    .text_color(rgb(if self.obs_binding_profile_input.is_empty() {
+                                    .text_color(rgb(if self.forms.text(AssetTextField::ObsBindingProfile).is_empty() {
                                         TEXT_MUTED
                                     } else {
                                         TEXT_PRIMARY
                                     }))
-                                    .child(if self.obs_binding_profile_input.is_empty() {
+                                    .child(if self.forms.text(AssetTextField::ObsBindingProfile).is_empty() {
                                         "Profile".to_string()
                                     } else {
-                                        self.obs_binding_profile_input.clone()
+                                        self.forms.text(AssetTextField::ObsBindingProfile).to_string()
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.active_asset_text_field =
-                                            Some(AssetTextField::ObsBindingProfile);
-                                        this.asset_text_focus.focus(window, cx);
+                                        this.focus_asset_text_field(AssetTextField::ObsBindingProfile, window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -1481,9 +1364,9 @@ impl VoxidApp {
                                 pill_button("settings-obs-binding-add", "+ Add", false)
                                     .debug_selector(|| "settings-obs-binding-add".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let scene = this.obs_binding_scene_input.clone();
-                                        let snap = this.obs_binding_snapshot_input.clone();
-                                        let prof = this.obs_binding_profile_input.clone();
+                                        let scene = this.forms.text(AssetTextField::ObsBindingScene).to_string();
+                                        let snap = this.forms.text(AssetTextField::ObsBindingSnapshot).to_string();
+                                        let prof = this.forms.text(AssetTextField::ObsBindingProfile).to_string();
                                         let _ = this.add_obs_scene_binding(
                                             &scene,
                                             (!snap.trim().is_empty()).then_some(snap.trim()),
@@ -1494,7 +1377,7 @@ impl VoxidApp {
                             ),
                     ),
             )
-            .when_some(self.obs_settings_error.clone(), |panel, err| {
+            .when_some(self.forms.obs_settings_error().map(str::to_string), |panel, err| {
                 panel.child(
                     div()
                         .w_full()
@@ -2212,7 +2095,7 @@ impl VoxidApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active_tab = self.active_settings_tab;
+        let active_tab = self.forms.settings_tab();
         let (vp_w, vp_h) = self.last_viewport_size.get();
         let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;
         let mut sidebar = div().flex().gap_1();
@@ -2334,7 +2217,7 @@ impl VoxidApp {
         })
         .aria_label("Settings")
         .viewport_size(vp_w, vp_h)
-        .backdrop_focus(&self.asset_text_focus)
+        .backdrop_focus(self.forms.text_focus())
         .card_focus(&self.modal_focus.settings)
         .on_card_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             let card = this.modal_focus.settings.clone();
@@ -2359,12 +2242,12 @@ impl VoxidApp {
                 }
                 return;
             }
-            if this.active_asset_text_field.is_some() && !is_settings_shortcut(&event.keystroke) {
+            if this.forms.editing().is_some() && !is_settings_shortcut(&event.keystroke) {
                 this.handle_asset_text_key_down(event, cx);
                 cx.stop_propagation();
                 return;
             }
-            if this.active_asset_text_field.is_none()
+            if this.forms.editing().is_none()
                 && let Some(action) = ui_text_scale_shortcut_action(&event.keystroke)
             {
                 match action {

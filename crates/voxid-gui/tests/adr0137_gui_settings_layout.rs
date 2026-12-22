@@ -62,7 +62,8 @@ async fn adr0137_i1_a1_empty_asset_dir_disables_add_button_without_error(
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Assets);
             app.set_settings_asset_category(AudioAssetCategory::Bgm);
-            app.asset_dir_input.clear();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "");
             cx.notify();
         });
     })
@@ -75,8 +76,9 @@ async fn adr0137_i1_a1_empty_asset_dir_disables_add_button_without_error(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert_eq!(app.asset_settings_error, None);
-            app.asset_dir_input = "   \t  ".to_string();
+            assert_eq!(app.forms().asset_settings_error(), None);
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "   \t  ".to_string());
             cx.notify();
         });
     })
@@ -89,7 +91,7 @@ async fn adr0137_i1_a1_empty_asset_dir_disables_add_button_without_error(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |app, _| {
-            assert_eq!(app.asset_settings_error, None);
+            assert_eq!(app.forms().asset_settings_error(), None);
         });
     })
     .unwrap();
@@ -114,7 +116,8 @@ async fn adr0137_i2_a3_empty_asset_dir_enter_key_is_noop(cx: &mut gpui::TestAppC
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Assets);
-            app.asset_dir_input.clear();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "");
             cx.notify();
         });
     })
@@ -129,12 +132,10 @@ async fn adr0137_i2_a3_empty_asset_dir_enter_key_is_noop(cx: &mut gpui::TestAppC
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert_eq!(
-                app.active_asset_text_field,
-                Some(AssetTextField::AssetLoadDir)
-            );
-            assert_eq!(app.asset_settings_error, None);
-            app.asset_dir_input = "   ".to_string();
+            assert_eq!(app.forms().editing(), Some(AssetTextField::AssetLoadDir));
+            assert_eq!(app.forms().asset_settings_error(), None);
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "   ".to_string());
             cx.notify();
         });
     })
@@ -148,7 +149,7 @@ async fn adr0137_i2_a3_empty_asset_dir_enter_key_is_noop(cx: &mut gpui::TestAppC
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |app, _| {
-            assert_eq!(app.asset_settings_error, None);
+            assert_eq!(app.forms().asset_settings_error(), None);
         });
     })
     .unwrap();
@@ -178,7 +179,10 @@ async fn adr0137_i3_a2_non_empty_valid_and_invalid_asset_dir_still_works(
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Assets);
             app.set_settings_asset_category(AudioAssetCategory::Bgm);
-            app.asset_dir_input = valid_extra.display().to_string();
+            app.forms_mut_for_test().set_text_for_test(
+                AssetTextField::AssetLoadDir,
+                valid_extra.display().to_string(),
+            );
             cx.notify();
         });
     })
@@ -191,10 +195,11 @@ async fn adr0137_i3_a2_non_empty_valid_and_invalid_asset_dir_still_works(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert_eq!(app.asset_settings_error, None);
-            assert!(app.asset_dir_input.is_empty());
+            assert_eq!(app.forms().asset_settings_error(), None);
+            assert!(app.forms().text(AssetTextField::AssetLoadDir).is_empty());
             // Non-empty invalid path still sets asset_settings_error when clicked.
-            app.asset_dir_input = "../bad".to_string();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, "../bad".to_string());
             cx.notify();
         });
     })
@@ -206,9 +211,9 @@ async fn adr0137_i3_a2_non_empty_valid_and_invalid_asset_dir_still_works(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert!(app.asset_settings_error.is_some());
+            assert!(app.forms().asset_settings_error().is_some());
             // Clear error and verify Enter key on non-empty invalid path also sets error.
-            app.asset_settings_error = None;
+            app.forms_mut_for_test().finish_asset_dir_removed();
             cx.notify();
         });
     })
@@ -222,7 +227,7 @@ async fn adr0137_i3_a2_non_empty_valid_and_invalid_asset_dir_still_works(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |app, _| {
-            assert!(app.asset_settings_error.is_some());
+            assert!(app.forms().asset_settings_error().is_some());
         });
     })
     .unwrap();
@@ -263,8 +268,9 @@ async fn adr0137_i4_a4_long_path_and_error_do_not_overflow_settings_modal(
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Assets);
             app.set_settings_asset_category(AudioAssetCategory::Bgm);
-            app.asset_dir_input = long_path.clone();
-            app.asset_settings_error = Some(long_error.clone());
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::AssetLoadDir, long_path.clone());
+            app.forms_mut_for_test().fail_asset_dirs(long_error.clone());
             cx.notify();
         });
     })
@@ -304,8 +310,9 @@ async fn adr0137_i4_a4_long_path_and_error_do_not_overflow_settings_modal(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.set_settings_tab(SettingsTab::Recording);
-            app.recording_dir_input = long_path.clone();
-            app.recording_settings_error = Some(long_error.clone());
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::RecordingOutputDir, long_path.clone());
+            app.forms_mut_for_test().fail_recording(long_error.clone());
             cx.notify();
         });
     })

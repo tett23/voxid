@@ -49,7 +49,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
             assert!(app.show_settings_panel);
-            assert_eq!(app.active_settings_tab, SettingsTab::Recording);
+            assert_eq!(app.forms().settings_tab(), SettingsTab::Recording);
             cx.notify();
         });
     })
@@ -65,7 +65,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.set_settings_tab(SettingsTab::Assets);
-            assert_eq!(app.active_settings_tab, SettingsTab::Assets);
+            assert_eq!(app.forms().settings_tab(), SettingsTab::Assets);
             cx.notify();
         });
     })
@@ -82,7 +82,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.set_settings_tab(SettingsTab::Recording);
-            assert_eq!(app.active_settings_tab, SettingsTab::Recording);
+            assert_eq!(app.forms().settings_tab(), SettingsTab::Recording);
             cx.notify();
         });
     })
@@ -112,12 +112,16 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
-            app.recording_dir_input = rec_dir.display().to_string();
-            app.recording_target_draft = RecordingTarget::Input {
-                id: "mic".to_string(),
-            };
+            app.forms_mut_for_test().set_text_for_test(
+                AssetTextField::RecordingOutputDir,
+                rec_dir.display().to_string(),
+            );
+            app.forms_mut_for_test()
+                .choose_recording_target(RecordingTarget::Input {
+                    id: "mic".to_string(),
+                });
             app.save_recording_settings();
-            assert!(app.recording_settings_error.is_none());
+            assert!(app.forms().recording_settings_error().is_none());
             cx.notify();
         });
     })
@@ -140,7 +144,11 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.reset_recording_dir_default();
-            assert!(app.recording_dir_input.is_empty());
+            assert!(
+                app.forms()
+                    .text(AssetTextField::RecordingOutputDir)
+                    .is_empty()
+            );
             cx.notify();
         });
     })
@@ -185,12 +193,16 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Assets);
             app.set_settings_asset_category(AudioAssetCategory::Bgm);
-            app.active_asset_text_field = Some(AssetTextField::AssetLoadDir);
-            app.asset_dir_input = bgm_extra_a.display().to_string();
-            let raw = app.asset_dir_input.clone();
+            app.forms_mut_for_test()
+                .start_editing(AssetTextField::AssetLoadDir);
+            app.forms_mut_for_test().set_text_for_test(
+                AssetTextField::AssetLoadDir,
+                bgm_extra_a.display().to_string(),
+            );
+            let raw = app.forms().text(AssetTextField::AssetLoadDir).to_string();
             app.add_asset_load_dir(&raw);
-            assert!(app.asset_settings_error.is_none());
-            assert!(app.asset_dir_input.is_empty());
+            assert!(app.forms().asset_settings_error().is_none());
+            assert!(app.forms().text(AssetTextField::AssetLoadDir).is_empty());
 
             // Inject folder picker result and poll it
             app.inject_asset_folder_picker_rx_for_test(rx);
@@ -198,7 +210,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
 
             // Invalid input sets error and does not persist
             app.add_asset_load_dir("../bad");
-            assert!(app.asset_settings_error.is_some());
+            assert!(app.forms().asset_settings_error().is_some());
 
             // Catalog should contain both song_a and song_b
             assert!(app.asset_catalog.entries.iter().any(|e| e.name == "song_a"));
@@ -224,7 +236,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.remove_asset_load_dir(&bgm_extra_a.display().to_string());
-            assert!(app.asset_settings_error.is_none());
+            assert!(app.forms().asset_settings_error().is_none());
             assert!(!app.asset_catalog.entries.iter().any(|e| e.name == "song_a"));
             assert!(app.asset_catalog.entries.iter().any(|e| e.name == "song_b"));
             cx.notify();

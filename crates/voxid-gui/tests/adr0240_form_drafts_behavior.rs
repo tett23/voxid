@@ -43,40 +43,58 @@ fn adr0240_settings_drafts_survive_closing_and_reload_on_open(cx: &mut TestAppCo
     let (app, dir) = new_app(cx);
     let saved_dir = dir.join("rec").display().to_string();
     app.update(cx, |app, _| {
-        assert_eq!(app.recording_dir_input, saved_dir);
-        assert_eq!(app.obs_password_input, "");
-        assert_eq!(app.obs_crossfade_ms_input, "30.0");
+        assert_eq!(
+            app.forms().text(AssetTextField::RecordingOutputDir),
+            saved_dir
+        );
+        assert_eq!(app.forms().text(AssetTextField::ObsPassword), "");
+        assert_eq!(app.forms().text(AssetTextField::ObsCrossfadeMs), "30.0");
 
         app.toggle_settings_panel();
-        assert_eq!(app.obs_password_input, "saved");
-        assert_eq!(app.obs_crossfade_ms_input, "25.0");
+        assert_eq!(app.forms().text(AssetTextField::ObsPassword), "saved");
+        assert_eq!(app.forms().text(AssetTextField::ObsCrossfadeMs), "25.0");
         assert_eq!(app.obs_password_display_masked(), "•••••");
 
-        app.recording_dir_input = "/draft".to_string();
-        app.recording_target_draft = RecordingTarget::Input {
-            id: "mic".to_string(),
-        };
-        app.asset_dir_input = "/assets".to_string();
-        app.obs_password_input = "draft".to_string();
-        app.obs_binding_scene_input = "Chat".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::RecordingOutputDir, "/draft".to_string());
+        app.forms_mut_for_test()
+            .choose_recording_target(RecordingTarget::Input {
+                id: "mic".to_string(),
+            });
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::AssetLoadDir, "/assets".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsPassword, "draft".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsBindingScene, "Chat".to_string());
         app.add_asset_load_dir("../bad");
-        assert!(app.asset_settings_error.is_some());
-        app.active_asset_text_field = Some(AssetTextField::ObsPassword);
+        assert!(app.forms().asset_settings_error().is_some());
+        app.forms_mut_for_test()
+            .start_editing(AssetTextField::ObsPassword);
 
         app.close_settings_panel();
-        assert_eq!(app.active_asset_text_field, None);
-        assert_eq!(app.recording_dir_input, "/draft");
-        assert_eq!(app.obs_password_input, "draft");
-        assert!(app.asset_settings_error.is_some());
+        assert_eq!(app.forms().editing(), None);
+        assert_eq!(
+            app.forms().text(AssetTextField::RecordingOutputDir),
+            "/draft"
+        );
+        assert_eq!(app.forms().text(AssetTextField::ObsPassword), "draft");
+        assert!(app.forms().asset_settings_error().is_some());
 
         app.toggle_settings_panel();
-        assert_eq!(app.recording_dir_input, saved_dir);
-        assert_eq!(app.recording_target_draft, RecordingTarget::MonitorOutput);
-        assert_eq!(app.asset_dir_input, "");
-        assert_eq!(app.obs_password_input, "saved");
-        assert_eq!(app.asset_settings_error, None);
+        assert_eq!(
+            app.forms().text(AssetTextField::RecordingOutputDir),
+            saved_dir
+        );
+        assert_eq!(
+            app.forms().recording_target().clone(),
+            RecordingTarget::MonitorOutput
+        );
+        assert_eq!(app.forms().text(AssetTextField::AssetLoadDir), "");
+        assert_eq!(app.forms().text(AssetTextField::ObsPassword), "saved");
+        assert_eq!(app.forms().asset_settings_error(), None);
         // A binding that was not added yet stays.
-        assert_eq!(app.obs_binding_scene_input, "Chat");
+        assert_eq!(app.forms().text(AssetTextField::ObsBindingScene), "Chat");
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);
@@ -87,26 +105,26 @@ fn adr0240_changing_the_tab_ends_settings_editing_only(cx: &mut TestAppContext) 
     let (app, dir) = new_app(cx);
     app.update(cx, |app, _| {
         app.toggle_settings_panel();
-        app.active_asset_text_field = Some(AssetTextField::RecordingOutputDir);
+        app.forms_mut_for_test()
+            .start_editing(AssetTextField::RecordingOutputDir);
         app.set_settings_tab(SettingsTab::Recording);
         assert_eq!(
-            app.active_asset_text_field,
+            app.forms().editing(),
             Some(AssetTextField::RecordingOutputDir)
         );
-        app.obs_password_input = "draft".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsPassword, "draft".to_string());
         app.set_settings_tab(SettingsTab::Obs);
-        assert_eq!(app.active_asset_text_field, None);
-        assert_eq!(app.active_settings_tab, SettingsTab::Obs);
-        assert_eq!(app.obs_password_input, "saved");
+        assert_eq!(app.forms().editing(), None);
+        assert_eq!(app.forms().settings_tab(), SettingsTab::Obs);
+        assert_eq!(app.forms().text(AssetTextField::ObsPassword), "saved");
 
-        app.active_asset_text_field = Some(AssetTextField::SearchQuery);
+        app.forms_mut_for_test()
+            .start_editing(AssetTextField::SearchQuery);
         app.set_settings_tab(SettingsTab::Audio);
         app.close_settings_panel();
-        assert_eq!(
-            app.active_asset_text_field,
-            Some(AssetTextField::SearchQuery)
-        );
-        assert_eq!(app.active_settings_tab, SettingsTab::Audio);
+        assert_eq!(app.forms().editing(), Some(AssetTextField::SearchQuery));
+        assert_eq!(app.forms().settings_tab(), SettingsTab::Audio);
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);
@@ -116,8 +134,10 @@ fn adr0240_changing_the_tab_ends_settings_editing_only(cx: &mut TestAppContext) 
 fn adr0240_cancelled_or_lost_folder_pickers_keep_the_drafts(cx: &mut TestAppContext) {
     let (app, dir) = new_app(cx);
     app.update(cx, |app, _| {
-        app.recording_dir_input = "/draft".to_string();
-        app.asset_dir_input = "/assets".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::RecordingOutputDir, "/draft".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::AssetLoadDir, "/assets".to_string());
         for lost in [false, true] {
             let (rec_tx, rec_rx) = mpsc::channel();
             let (asset_tx, asset_rx) = mpsc::channel();
@@ -135,10 +155,13 @@ fn adr0240_cancelled_or_lost_folder_pickers_keep_the_drafts(cx: &mut TestAppCont
             assert!(!app.is_recording_folder_picker_in_progress());
             assert!(!app.is_asset_folder_picker_in_progress());
             assert_eq!(app.state.loading_tracker.active_count(), 0);
-            assert_eq!(app.recording_dir_input, "/draft");
-            assert_eq!(app.asset_dir_input, "/assets");
-            assert_eq!(app.recording_settings_error, None);
-            assert_eq!(app.asset_settings_error, None);
+            assert_eq!(
+                app.forms().text(AssetTextField::RecordingOutputDir),
+                "/draft"
+            );
+            assert_eq!(app.forms().text(AssetTextField::AssetLoadDir), "/assets");
+            assert_eq!(app.forms().recording_settings_error(), None);
+            assert_eq!(app.forms().asset_settings_error(), None);
         }
         // A new picker replaces the operation of the one that it supersedes.
         let (_old_tx, old_rx) = mpsc::channel();
@@ -148,7 +171,10 @@ fn adr0240_cancelled_or_lost_folder_pickers_keep_the_drafts(cx: &mut TestAppCont
         assert_eq!(app.state.loading_tracker.active_count(), 1);
         tx.send(Some("/picked".to_string())).unwrap();
         assert!(app.tick_loading());
-        assert_eq!(app.recording_dir_input, "/picked");
+        assert_eq!(
+            app.forms().text(AssetTextField::RecordingOutputDir),
+            "/picked"
+        );
         assert_eq!(app.state.loading_tracker.active_count(), 0);
     });
     drop(app);
@@ -161,41 +187,50 @@ fn adr0240_obs_results_set_the_error_and_added_bindings_clear_the_drafts(cx: &mu
     app.update(cx, |app, _| {
         app.toggle_settings_panel();
         // A crossfade that is not a number is refused without an error in the panel.
-        app.obs_crossfade_ms_input = "fast".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsCrossfadeMs, "fast".to_string());
         assert_eq!(
             app.save_obs_settings(),
             Err("crossfade_ms must be a valid number".to_string())
         );
-        assert_eq!(app.obs_settings_error, None);
+        assert_eq!(app.forms().obs_settings_error(), None);
 
-        app.obs_crossfade_ms_input = " 40 ".to_string();
-        app.obs_url_input = "ws://192.0.2.10:4455".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsCrossfadeMs, " 40 ".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsUrl, "ws://192.0.2.10:4455".to_string());
         let err = app.save_obs_settings().unwrap_err();
-        assert_eq!(app.obs_settings_error, Some(err));
-        app.obs_url_input = " ws://127.0.0.1:4455 ".to_string();
-        app.obs_password_input.clear();
+        assert_eq!(app.forms().obs_settings_error(), Some(err.as_str()));
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsUrl, " ws://127.0.0.1:4455 ".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsPassword, "");
         app.save_obs_settings().unwrap();
-        assert_eq!(app.obs_settings_error, None);
+        assert_eq!(app.forms().obs_settings_error(), None);
         let obs = &app.bridge().unwrap().config().obs_websocket;
         assert_eq!(obs.url, "ws://127.0.0.1:4455");
         assert_eq!(obs.password, None);
         assert!((obs.crossfade_ms - 40.0).abs() < f32::EPSILON);
 
-        app.obs_binding_scene_input = "Chat".to_string();
-        app.obs_binding_snapshot_input = "talk".to_string();
-        app.obs_binding_profile_input = "p".to_string();
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsBindingScene, "Chat".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsBindingSnapshot, "talk".to_string());
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsBindingProfile, "p".to_string());
         app.add_obs_scene_binding("Chat", Some("talk"), None)
             .unwrap();
-        assert_eq!(app.obs_binding_scene_input, "");
-        assert_eq!(app.obs_binding_snapshot_input, "");
-        assert_eq!(app.obs_binding_profile_input, "");
-        app.obs_binding_scene_input = "Chat".to_string();
+        assert_eq!(app.forms().text(AssetTextField::ObsBindingScene), "");
+        assert_eq!(app.forms().text(AssetTextField::ObsBindingSnapshot), "");
+        assert_eq!(app.forms().text(AssetTextField::ObsBindingProfile), "");
+        app.forms_mut_for_test()
+            .set_text_for_test(AssetTextField::ObsBindingScene, "Chat".to_string());
         app.add_obs_scene_binding("Chat", Some("talk"), None)
             .unwrap_err();
-        assert_eq!(app.obs_binding_scene_input, "Chat");
-        assert!(app.obs_settings_error.is_some());
+        assert_eq!(app.forms().text(AssetTextField::ObsBindingScene), "Chat");
+        assert!(app.forms().obs_settings_error().is_some());
         app.remove_obs_scene_binding("Chat").unwrap();
-        assert_eq!(app.obs_settings_error, None);
+        assert_eq!(app.forms().obs_settings_error(), None);
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);
@@ -206,22 +241,30 @@ fn adr0240_saving_the_recording_drafts_ends_editing_and_reset_clears_them(cx: &m
     let (app, dir) = new_app(cx);
     app.update(cx, |app, _| {
         app.toggle_settings_panel();
-        app.recording_target_draft = RecordingTarget::Input {
-            id: "gone".to_string(),
-        };
-        app.active_asset_text_field = Some(AssetTextField::RecordingOutputDir);
+        app.forms_mut_for_test()
+            .choose_recording_target(RecordingTarget::Input {
+                id: "gone".to_string(),
+            });
+        app.forms_mut_for_test()
+            .start_editing(AssetTextField::RecordingOutputDir);
         app.reset_recording_dir_default();
-        assert_eq!(app.recording_dir_input, "");
-        assert_eq!(app.recording_target_draft, RecordingTarget::MonitorOutput);
+        assert_eq!(app.forms().text(AssetTextField::RecordingOutputDir), "");
         assert_eq!(
-            app.active_asset_text_field,
+            app.forms().recording_target().clone(),
+            RecordingTarget::MonitorOutput
+        );
+        assert_eq!(
+            app.forms().editing(),
             Some(AssetTextField::RecordingOutputDir)
         );
 
-        app.recording_dir_input = dir.join("new").display().to_string();
+        app.forms_mut_for_test().set_text_for_test(
+            AssetTextField::RecordingOutputDir,
+            dir.join("new").display().to_string(),
+        );
         app.save_recording_settings();
-        assert_eq!(app.recording_settings_error, None);
-        assert_eq!(app.active_asset_text_field, None);
+        assert_eq!(app.forms().recording_settings_error(), None);
+        assert_eq!(app.forms().editing(), None);
         let recording = &app.bridge().unwrap().config().recording;
         assert_eq!(
             recording.output_dir,
@@ -232,11 +275,16 @@ fn adr0240_saving_the_recording_drafts_ends_editing_and_reset_clears_them(cx: &m
         let cfg_path = dir.join("config.toml");
         fs::remove_file(&cfg_path).unwrap();
         fs::create_dir(&cfg_path).unwrap();
-        app.active_asset_text_field = Some(AssetTextField::RecordingOutputDir);
+        app.forms_mut_for_test()
+            .start_editing(AssetTextField::RecordingOutputDir);
         app.save_recording_settings();
-        assert!(app.recording_settings_error.is_some());
-        assert!(app.active_asset_text_field.is_some());
-        assert!(!app.recording_dir_input.is_empty());
+        assert!(app.forms().recording_settings_error().is_some());
+        assert!(app.forms().editing().is_some());
+        assert!(
+            !app.forms()
+                .text(AssetTextField::RecordingOutputDir)
+                .is_empty()
+        );
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);
@@ -267,11 +315,14 @@ fn adr0240_manual_asset_form_closes_only_when_registered(cx: &mut TestAppContext
     window
         .update(&mut vcx, |app, window, cx| {
             app.sidebar_tab = SidebarTab::Assets;
-            app.show_manual_asset_form = true;
-            app.manual_asset_name = "Voice".to_string();
-            app.manual_asset_category = AudioAssetCategory::Sfx;
-            app.active_asset_text_field = Some(AssetTextField::ManualPath);
-            window.focus(&app.asset_text_focus, cx);
+            app.forms_mut_for_test().show_manual_asset_form();
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ManualName, "Voice".to_string());
+            app.forms_mut_for_test()
+                .choose_manual_asset_category(AudioAssetCategory::Sfx);
+            app.forms_mut_for_test()
+                .start_editing(AssetTextField::ManualPath);
+            window.focus(app.forms().text_focus(), cx);
             cx.notify();
             window.refresh();
         })
@@ -282,9 +333,10 @@ fn adr0240_manual_asset_form_closes_only_when_registered(cx: &mut TestAppContext
     window
         .update(&mut vcx, |app, _, _| {
             assert!(app.last_error.is_some());
-            assert!(app.show_manual_asset_form);
-            assert_eq!(app.manual_asset_name, "Voice");
-            app.manual_asset_path = "a.wa".to_string();
+            assert!(app.forms().is_manual_asset_form_shown());
+            assert_eq!(app.forms().text(AssetTextField::ManualName), "Voice");
+            app.forms_mut_for_test()
+                .set_text_for_test(AssetTextField::ManualPath, "a.wa".to_string());
         })
         .unwrap();
     for key in ["x", "backspace", "v", "enter"] {
@@ -293,11 +345,11 @@ fn adr0240_manual_asset_form_closes_only_when_registered(cx: &mut TestAppContext
     window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
-            assert!(!app.show_manual_asset_form);
-            assert_eq!(app.manual_asset_name, "");
-            assert_eq!(app.manual_asset_path, "");
-            assert_eq!(app.manual_asset_category, AudioAssetCategory::Sfx);
-            assert_eq!(app.active_asset_text_field, None);
+            assert!(!app.forms().is_manual_asset_form_shown());
+            assert_eq!(app.forms().text(AssetTextField::ManualName), "");
+            assert_eq!(app.forms().text(AssetTextField::ManualPath), "");
+            assert_eq!(app.forms().manual_asset_category(), AudioAssetCategory::Sfx);
+            assert_eq!(app.forms().editing(), None);
             let assets = &app.bridge().unwrap().config().assets;
             assert!(format!("{assets:?}").contains("a.wav"));
         })

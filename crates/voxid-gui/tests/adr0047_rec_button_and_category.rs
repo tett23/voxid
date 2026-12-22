@@ -93,7 +93,7 @@ async fn adr0047_i1_a1_recorded_category_labels_unified(cx: &mut gpui::TestAppCo
     window
         .update(&mut vcx, |this, window, cx| {
             this.sidebar_tab = SidebarTab::Assets;
-            this.show_manual_asset_form = true;
+            this.forms_mut_for_test().show_manual_asset_form();
             cx.notify();
             window.refresh();
         })

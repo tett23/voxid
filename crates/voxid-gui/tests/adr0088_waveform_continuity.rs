@@ -21,7 +21,7 @@ use voxid::driver::{
 use voxid::edit;
 use voxid::fs as vfs;
 use voxid::ui_state::{ChannelId, WaveformBucket};
-use voxid_gui::app::{VoiceCalibrationOutcome, VoxidApp};
+use voxid_gui::app::{AssetTextField, VoiceCalibrationOutcome, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -622,7 +622,10 @@ fn adr0088_i2_a2_async_background_tasks_do_not_stall_tick_ui(cx: &mut gpui::Test
             .unwrap();
         assert!(this.tick_loading());
         assert!(!this.is_recording_folder_picker_in_progress());
-        assert_eq!(this.recording_dir_input, "/tmp/voxid-recordings");
+        assert_eq!(
+            this.forms().text(AssetTextField::RecordingOutputDir),
+            "/tmp/voxid-recordings"
+        );
     });
 
     let _ = fs::remove_dir_all(&dir);

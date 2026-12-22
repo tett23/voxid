@@ -249,7 +249,7 @@ impl VoxidApp {
         if matches!(self.ui.overlay, OverlayState::Consent(_)) {
             if self.show_settings_panel && Self::is_settings_backed_consent(&action) {
                 self.ui.open_overlay(OverlayState::Settings {
-                    tab: self.active_settings_tab,
+                    tab: self.forms.settings_tab(),
                 });
             } else {
                 self.ui.close_overlay();
@@ -278,7 +278,7 @@ impl VoxidApp {
         if matches!(self.ui.overlay, OverlayState::Consent(_)) {
             if self.show_settings_panel && was_settings_backed {
                 self.ui.open_overlay(OverlayState::Settings {
-                    tab: self.active_settings_tab,
+                    tab: self.forms.settings_tab(),
                 });
             } else {
                 self.ui.close_overlay();
