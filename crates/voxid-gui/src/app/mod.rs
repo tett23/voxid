@@ -62,21 +62,18 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Window, canvas, div, point, px, quad, rgb, rgba, size,
 };
-use voxid::asset_catalog::{
-    AssetBrowserEmptyState, AssetBrowserFilter, AssetDeck, AssetScanOptions, AudioAssetCatalog,
-    AudioAssetEntry,
-};
+use voxid::asset_catalog::{AssetBrowserEmptyState, AssetDeck, AudioAssetEntry};
 use voxid::catalog::CatalogSnapshot;
 use voxid::config::{
-    AppAudioSelector, AudioAssetCategory, AudioAssetLibraryConfig, AudioGraphConfig,
-    BUILT_IN_VOICE_PRESETS, DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN,
-    DUCKING_HOLD_MS_MAX, DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN,
-    DUCKING_RATIO_MAX, DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN,
-    DUCKING_THRESHOLD_DB_MAX, DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q,
-    EQ_MIN_FREQ_HZ, EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType,
-    GraphNodeKind, GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind,
-    MAX_EQ_BANDS, OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig,
-    UiLayoutConfig, VoxidConfig, eligible_recording_targets, normalize_eq_slope,
+    AppAudioSelector, AudioAssetCategory, AudioGraphConfig, BUILT_IN_VOICE_PRESETS,
+    DECK_HEIGHT_MIN_PX, DUCKING_ATTACK_MS_MAX, DUCKING_ATTACK_MS_MIN, DUCKING_HOLD_MS_MAX,
+    DUCKING_HOLD_MS_MIN, DUCKING_RANGE_DB_MAX, DUCKING_RANGE_DB_MIN, DUCKING_RATIO_MAX,
+    DUCKING_RATIO_MIN, DUCKING_RELEASE_MS_MAX, DUCKING_RELEASE_MS_MIN, DUCKING_THRESHOLD_DB_MAX,
+    DUCKING_THRESHOLD_DB_MIN, EQ_MAX_FREQ_HZ, EQ_MAX_GAIN_DB, EQ_MAX_Q, EQ_MIN_FREQ_HZ,
+    EQ_MIN_GAIN_DB, EQ_MIN_Q, EQ_PANEL_HEIGHT_MIN_PX, EqBandConfig, EqFilterType, GraphNodeKind,
+    GraphPortRef, INSPECTOR_HEIGHT_MIN_PX, InputChannelMode, InputSourceKind, MAX_EQ_BANDS,
+    OutputTargetKind, ParametricEqConfig, RecordingTarget, SidechainDuckingConfig, UiLayoutConfig,
+    VoxidConfig, eligible_recording_targets, normalize_eq_slope,
     resolve_effective_recording_target,
 };
 use voxid::driver::{
@@ -104,7 +101,12 @@ pub(in crate::app) use crate::degraded::{
     DegradedAction, DegradedDiagnosis, DegradedDiagnosisInput, DiagnosisSeverity,
     diagnose_degraded_status,
 };
+pub use crate::features::asset_library::PENDING_RECORDED_PATHS_LIMIT;
+use crate::features::asset_library::{AssetLibraryState, AssetScanSource};
 use crate::features::deck_playback::DeckPlaybackView;
+use crate::features::deck_state::DeckState;
+#[cfg(not(target_family = "wasm"))]
+use crate::features::deck_state::PendingSeAddRequest;
 use crate::features::driver_setup::DriverSetup;
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
@@ -127,15 +129,6 @@ pub(crate) use crate::ui::controls::{
     pill_button_with_icon, render_zoom_controls, route_column_toggle, route_column_widths_px,
     small_icon_toggle, small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_group,
 };
-
-/// Track selected on the BGM deck when the user has not chosen one: the last active track, or the
-/// first one.
-fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> {
-    deck.active_track_id
-        .clone()
-        .filter(|id| deck.has_track(id))
-        .or_else(|| deck.tracks.first().map(|t| t.id.clone()))
-}
 
 mod bridge_link;
 mod bridge_link_adapter;
@@ -212,9 +205,6 @@ pub use voxid::ui_state::SidebarTab;
 
 /// Maximum number of graph edit snapshots retained in the Undo/Redo stacks (ADR 0045).
 pub const GRAPH_UNDO_LIMIT: usize = 64;
-
-/// Maximum number of recently recorded WAV paths kept for async scan reconciliation (ADR 0070).
-pub const PENDING_RECORDED_PATHS_LIMIT: usize = 32;
 
 fn bounds_tracker(bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     div().absolute().inset_0().child(
@@ -330,18 +320,6 @@ pub(crate) fn cpu_pct_tenths(pct: Option<f32>) -> Option<u32> {
 /// Background UI timer interval in milliseconds (~30 fps, ADR 0033).
 pub const UI_TICK_INTERVAL_MS: u64 = 33;
 
-#[cfg_attr(not(feature = "native-window"), allow(dead_code))]
-#[derive(Debug, Clone)]
-pub(crate) struct PendingSeAddRequest {
-    pub asset: AudioAssetEntry,
-    pub preferred_queue_id: Option<String>,
-}
-
-pub(crate) struct SeAddDecodeOutcome {
-    pub request: PendingSeAddRequest,
-    pub result: Result<voxid::file_source::DecodedAudioClip, String>,
-}
-
 pub struct VoxidApp {
     pub state: VoxidShellState,
     pub trial_banner: BrowserTrialBannerState,
@@ -397,30 +375,9 @@ pub struct VoxidApp {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sync_buffer_switch: bool,
     now_ms_override: Option<u64>,
-    pub asset_catalog: AudioAssetCatalog,
-    pub asset_filter: AssetBrowserFilter,
-    pub asset_scan_op_id: Option<OperationId>,
-    pub asset_scan_generation: u64,
-    pub pending_recorded_paths: Vec<PathBuf>,
-    #[cfg(not(target_family = "wasm"))]
-    pub asset_scan_rx: Option<std::sync::mpsc::Receiver<(u64, AudioAssetCatalog)>>,
-    pub asset_import_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub asset_import_rx: Option<
-        std::sync::mpsc::Receiver<(
-            Result<voxid::fs::AssetImportReport, String>,
-            AudioAssetCatalog,
-        )>,
-    >,
-    pub asset_import_status: Option<String>,
-    pub se_add_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) se_add_rx: Option<std::sync::mpsc::Receiver<SeAddDecodeOutcome>>,
-    pub(crate) se_add_in_flight: Option<PendingSeAddRequest>,
-    pub(crate) se_add_queue: VecDeque<PendingSeAddRequest>,
+    assets: AssetLibraryState,
+    deck: DeckState,
     forms: FormDrafts,
-    /// Asset ID currently loaded for non-persistent preview in the preview slot (ADR 0205).
-    pub previewing_asset_input: Option<String>,
     pub show_settings_panel: bool,
     pub foley_editor: Option<WaveformEditorSession>,
     pub recording_status_notice: Option<String>,
@@ -447,15 +404,6 @@ pub struct VoxidApp {
     pub(crate) binaural_elev_dragging_node: Option<(String, bool)>,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
-    /// Playback state of the BGM deck and the foley loops (root ADR 0238). The playing BGM track
-    /// may differ from the selection after a drop (ADR 0209).
-    pub(crate) deck_playback: DeckPlaybackView,
-    pub bgm_selected_track_id: Option<String>,
-    pub bgm_transition_mode: voxid::config::BgmTransitionMode,
-    pub bgm_fade_seconds: f32,
-    pub se_search_query: String,
-    pub se_search_focused: bool,
-    pub se_page_index: usize,
     pub stage_rename: Option<StageRenameState>,
     pub drag_preview_graph: Option<AudioGraphConfig>,
     pub session_audio: SessionAudioState,
@@ -469,8 +417,6 @@ pub struct VoxidApp {
     pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
     /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
     engine_io_pump_count: u64,
-    /// Set when the pump changes preview state; the next `tick_ui` redraws (root ADR 0230).
-    pub(crate) preview_ui_dirty: bool,
     last_recording_elapsed_sec: Option<u64>,
     pub channel_row_bounds: Rc<RefCell<HashMap<ChannelId, Bounds<Pixels>>>>,
     pub tooltip_state: crate::tooltip::TooltipState,
@@ -492,10 +438,6 @@ pub struct VoxidApp {
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
-    cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
-    last_se_queue_poll_ms: Option<u64>,
-    /// `None` makes the next tick read the playback state without waiting for the interval.
-    last_playback_poll_ms: Option<u64>,
     eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     graph_revision: u64,
     pub(crate) graph_render_cache: RefCell<
@@ -688,18 +630,16 @@ impl Render for VoxidApp {
                     cx.notify();
                     return;
                 }
-                if this.se_search_focused {
+                if this.deck.is_se_search_focused() {
                     if key == "backspace" {
-                        this.se_search_query.pop();
-                        this.se_page_index = 0;
+                        this.deck.delete_last_se_search_char();
                         cx.notify();
                     } else if let Some(ch) = &event.keystroke.key_char
                         && !ch.is_empty()
                         && !event.keystroke.modifiers.control
                         && !event.keystroke.modifiers.platform
                     {
-                        this.se_search_query.push_str(ch);
-                        this.se_page_index = 0;
+                        this.deck.type_se_search_text(ch);
                         cx.notify();
                     }
                     return;
@@ -1373,19 +1313,10 @@ impl VoxidApp {
             None
         };
 
-        let bgm_selected_track_id = bridge
-            .as_ref()
-            .and_then(|b| initial_bgm_selection(&b.config().bgm_deck));
-        let bgm_transition_mode = bridge
-            .as_ref()
-            .map_or(voxid::config::BgmTransitionMode::Fade, |b| {
-                b.config().bgm_deck.transition_mode
-            });
-        let bgm_fade_seconds = bridge
-            .as_ref()
-            .map_or(voxid::config::DEFAULT_BGM_FADE_SECONDS, |b| {
-                b.config().bgm_deck.fade_seconds
-            });
+        let deck = bridge.as_ref().map_or_else(
+            || DeckState::new(&voxid::config::BgmDeckConfig::default()),
+            |b| DeckState::new(&b.config().bgm_deck),
+        );
         let ui_layout = bridge
             .as_ref()
             .map(|b| b.config().ui_layout.clamped())
@@ -1470,28 +1401,13 @@ impl VoxidApp {
             buffer_switch_target_frames: None,
             sync_buffer_switch: false,
             now_ms_override: None,
-            asset_catalog,
-            asset_filter: AssetBrowserFilter::default(),
-            asset_scan_op_id: None,
-            asset_scan_generation: 0,
-            pending_recorded_paths: Vec::new(),
-            #[cfg(not(target_family = "wasm"))]
-            asset_scan_rx: None,
-            asset_import_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            asset_import_rx: None,
-            asset_import_status: None,
-            se_add_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            se_add_rx: None,
-            se_add_in_flight: None,
-            se_add_queue: VecDeque::new(),
+            assets: AssetLibraryState::new(asset_catalog),
+            deck,
             forms: FormDrafts::new(
                 cx.focus_handle(),
                 recording_dir_input,
                 recording_target_draft,
             ),
-            previewing_asset_input: None,
             show_settings_panel: false,
             foley_editor: None,
             recording_status_notice: None,
@@ -1518,13 +1434,6 @@ impl VoxidApp {
             binaural_elev_dragging_node: None,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
-            deck_playback: DeckPlaybackView::default(),
-            bgm_selected_track_id,
-            bgm_transition_mode,
-            bgm_fade_seconds,
-            se_search_query: String::new(),
-            se_search_focused: false,
-            se_page_index: 0,
             stage_rename: None,
             drag_preview_graph: None,
             session_audio,
@@ -1537,7 +1446,6 @@ impl VoxidApp {
             marquee_select: None,
             group_rename_input: None,
             engine_io_pump_count: 0,
-            preview_ui_dirty: false,
             last_recording_elapsed_sec,
             channel_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             tooltip_state: crate::tooltip::TooltipState::default(),
@@ -1558,9 +1466,6 @@ impl VoxidApp {
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
-            cached_se_queue_statuses: Vec::new(),
-            last_se_queue_poll_ms: None,
-            last_playback_poll_ms: None,
             eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
             graph_revision: 0,
             graph_render_cache: RefCell::new(None),
@@ -1829,16 +1734,13 @@ impl VoxidApp {
         self.refresh_preflight();
         let sync_data = self.bridge.as_ref().map(|b| {
             let cfg = b.config();
-            let bgm_selected_track_id = initial_bgm_selection(&cfg.bgm_deck);
             (
                 cfg.inputs.len() as u32 + 1,
                 cfg.groups.len() as u32 + 1,
                 b.scan_audio_assets(),
                 cfg.recording.output_dir.clone().unwrap_or_default(),
                 resolve_effective_recording_target(cfg).0,
-                bgm_selected_track_id,
-                cfg.bgm_deck.transition_mode,
-                cfg.bgm_deck.fade_seconds,
+                cfg.bgm_deck.clone(),
                 cfg.ui_layout.clamped(),
                 cfg.se_queues.clone(),
             )
@@ -1849,21 +1751,17 @@ impl VoxidApp {
             asset_catalog,
             recording_dir_input,
             recording_target_draft,
-            bgm_selected_track_id,
-            bgm_transition_mode,
-            bgm_fade_seconds,
+            bgm_deck,
             ui_layout,
             se_queues,
         )) = sync_data
         {
             self.next_channel_id = self.next_channel_id.max(min_next_ch);
             self.next_group_id = self.next_group_id.max(min_next_grp);
-            self.asset_catalog = asset_catalog;
+            self.assets.replace_catalog(asset_catalog);
             self.forms
                 .load_recording(recording_dir_input, recording_target_draft);
-            self.bgm_selected_track_id = bgm_selected_track_id;
-            self.bgm_transition_mode = bgm_transition_mode;
-            self.bgm_fade_seconds = bgm_fade_seconds;
+            self.deck.load_bgm_settings(&bgm_deck);
             self.apply_ui_layout_config(&ui_layout, &se_queues);
         }
         self.invalidate_playback_state();
@@ -1934,7 +1832,7 @@ impl VoxidApp {
         let waveform_updated = self.tick_waveform();
         let mut dirty = self.tick_loading();
         dirty |= self.poll_daemon_restart();
-        dirty |= std::mem::take(&mut self.preview_ui_dirty);
+        dirty |= self.assets.take_preview_change();
         // Moves the playhead of the waveform editor.
         dirty |= self
             .foley_editor

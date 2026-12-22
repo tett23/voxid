@@ -522,7 +522,9 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
             app.state.graph_selection =
                 Some(GraphSelectionTarget::GraphNode("n-gain-1".to_string()));
             app.undo_stack.push_back(app.desired_config.clone());
-            app.se_search_focused = true;
+            if !app.deck().is_se_search_focused() {
+                app.deck_mut_for_test().toggle_se_search();
+            }
             assert_eq!(app.active_text_focus(), Some(TextFocusTarget::SeSearch));
             assert!(app.is_text_input_focused());
             app.root_focus.focus(w, cx);
@@ -554,7 +556,7 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
     // eq_freq_input must also report focused and protect against node deletion & undo.
     window
         .update(&mut vcx, |app, w, cx| {
-            app.se_search_focused = false;
+            app.deck_mut_for_test().end_se_search();
             let fh = cx.focus_handle();
             app.eq_freq_input = Some((0, "1000".to_string(), fh));
             assert_eq!(app.active_text_focus(), Some(TextFocusTarget::EqFreqInput));

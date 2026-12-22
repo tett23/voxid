@@ -389,15 +389,15 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
             // Start preview A -> switch to B -> stop B.
             this.toggle_asset_preview(&entry_a);
             assert_no_preview_failure(this);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
+            assert_eq!(this.assets().previewing(), Some("asset-a"));
 
             this.toggle_asset_preview(&entry_b);
             assert_no_preview_failure(this);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
+            assert_eq!(this.assets().previewing(), Some("asset-b"));
 
             this.toggle_asset_preview(&entry_b);
             assert_no_preview_failure(this);
-            assert_eq!(this.previewing_asset_input, None);
+            assert_eq!(this.assets().previewing(), None);
 
             // Mutual exclusion with FoleyEditor preview start/stop and force close.
             let clip = DecodedAudioClip {
@@ -410,23 +410,23 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
                 clip,
             ));
             this.toggle_asset_preview(&entry_a);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-a"));
+            assert_eq!(this.assets().previewing(), Some("asset-a"));
             assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
 
             // FoleyEditor start clears asset preview.
             this.toggle_foley_editor_preview();
             assert!(this.foley_editor.as_ref().unwrap().preview_playing);
-            assert_eq!(this.previewing_asset_input, None);
+            assert_eq!(this.assets().previewing(), None);
 
             // Asset preview clears FoleyEditor preview_playing flag.
             this.toggle_asset_preview(&entry_b);
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("asset-b"));
+            assert_eq!(this.assets().previewing(), Some("asset-b"));
             assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
 
             // close_foley_editor_force clears asset preview.
             this.close_foley_editor_force();
             assert!(this.foley_editor.is_none());
-            assert_eq!(this.previewing_asset_input, None);
+            assert_eq!(this.assets().previewing(), None);
 
             // FoleyEditor stop branch also clears asset preview if set.
             let clip2 = DecodedAudioClip {
@@ -437,16 +437,16 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
                 WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip2);
             session.preview_playing = true;
             this.foley_editor = Some(session);
-            this.previewing_asset_input = Some("asset-a".to_string());
+            this.assets_mut_for_test().start_preview("asset-a");
             this.toggle_foley_editor_preview();
             assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
-            assert_eq!(this.previewing_asset_input, None);
+            assert_eq!(this.assets().previewing(), None);
             this.close_foley_editor_force();
 
             // Missing WAV fails cleanly without adding input.
             this.toggle_asset_preview(&entry_missing);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while this.previewing_asset_input.is_some() {
+            while this.assets().previewing().is_some() {
                 assert!(std::time::Instant::now() < deadline);
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 this.pump_engine_io();

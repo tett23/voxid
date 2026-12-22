@@ -99,12 +99,11 @@ fn adr0240_restarted_scan_replaces_the_loading_operation(cx: &mut TestAppContext
             app.state.loading_tracker.active_count() == 0
         });
         app.start_asset_scan();
-        let first = app.asset_scan_op_id;
-        assert!(first.is_some());
+        assert!(app.assets().is_scanning());
         app.start_asset_scan();
-        assert_ne!(app.asset_scan_op_id, first);
+        assert!(app.assets().is_scanning());
         assert_eq!(app.state.loading_tracker.active_count(), 1);
-        wait_until(app, "scan", |app| app.asset_scan_op_id.is_none());
+        wait_until(app, "scan", |app| !app.assets().is_scanning());
         assert_eq!(app.state.loading_tracker.active_count(), 0);
         assert!(!app.poll_asset_scan(), "nothing is left to receive");
     });
@@ -121,24 +120,24 @@ fn adr0240_import_reports_skipped_files_and_clears_the_error(cx: &mut TestAppCon
             app.state.loading_tracker.active_count() == 0
         });
         app.start_external_asset_import(None, vec![dir.join("absent.wav")]);
-        assert!(app.asset_import_op_id.is_some());
+        assert!(app.assets().is_importing());
         app.last_error = Some("old".to_string());
-        wait_until(app, "import", |app| app.asset_import_op_id.is_none());
-        let status = app.asset_import_status.clone().unwrap();
+        wait_until(app, "import", |app| !app.assets().is_importing());
+        let status = app.assets().import_status().unwrap().to_string();
         assert!(status.contains("absent.wav"), "{status}");
         assert_eq!(app.last_error, None);
         assert_eq!(app.state.loading_tracker.active_count(), 0);
 
         // No paths: nothing starts, and the message of the last import stays.
         app.start_external_asset_import(None, Vec::new());
-        assert_eq!(app.asset_import_op_id, None);
-        assert_eq!(app.asset_import_status, Some(status));
+        assert!(!app.assets().is_importing());
+        assert_eq!(app.assets().import_status(), Some(status.as_str()));
 
         // No engine: the message goes away and no operation is left.
         app.detach_bridge_for_test();
         app.start_external_asset_import(None, vec![dir.join("absent.wav")]);
-        assert_eq!(app.asset_import_op_id, None);
-        assert_eq!(app.asset_import_status, None);
+        assert!(!app.assets().is_importing());
+        assert_eq!(app.assets().import_status(), None);
         assert_eq!(app.state.loading_tracker.active_count(), 0);
         assert!(!app.poll_external_asset_import());
     });
@@ -174,7 +173,7 @@ fn adr0240_failed_se_addition_continues_with_the_next_one(cx: &mut TestAppContex
         queues.sort_unstable();
         assert_eq!(queues, ["q-a", "q-b"]);
         assert_eq!(app.last_error, None, "the last addition succeeded");
-        assert_eq!(app.se_add_op_id, None);
+        assert!(!app.deck().has_se_add_operation());
         assert_eq!(app.state.loading_tracker.active_count(), 0);
 
         app.start_add_asset_as_se_button_in_queue(&empty, None);
@@ -229,9 +228,9 @@ fn se_view(
     window
         .read_with(vcx, |app, _| {
             (
-                app.se_search_query.clone(),
-                app.se_search_focused,
-                app.se_page_index,
+                app.deck().se_search_text().to_string(),
+                app.deck().is_se_search_focused(),
+                app.deck().se_page_index(),
                 app.layout().se_selected_queue_id().map(str::to_string),
             )
         })
@@ -313,17 +312,17 @@ fn adr0240_bgm_settings_change_only_with_an_engine(cx: &mut TestAppContext) {
     app.update(cx, |app, _| {
         app.bgm_switch_track("b");
         app.bgm_switch_track("unknown");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("b"));
         app.bgm_set_fade_seconds(99.0);
-        assert_eq!(app.bgm_fade_seconds, 10.0);
+        assert_eq!(app.deck().bgm_fade_seconds(), 10.0);
 
         app.detach_bridge_for_test();
         app.bgm_switch_track("a");
         app.bgm_set_transition_mode(BgmTransitionMode::Instant);
         app.bgm_set_fade_seconds(1.0);
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b"));
-        assert_eq!(app.bgm_transition_mode, BgmTransitionMode::Fade);
-        assert_eq!(app.bgm_fade_seconds, 10.0);
+        assert_eq!(app.deck().selected_bgm_track(), Some("b"));
+        assert_eq!(app.deck().bgm_transition_mode(), BgmTransitionMode::Fade);
+        assert_eq!(app.deck().bgm_fade_seconds(), 10.0);
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);

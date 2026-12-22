@@ -211,7 +211,7 @@ impl VoxidApp {
         match bridge.save_asset_dirs(next.assets.asset_dirs) {
             Ok(()) => {
                 self.forms.finish_asset_dir_added();
-                self.asset_catalog = bridge.scan_audio_assets();
+                self.assets.replace_catalog(bridge.scan_audio_assets());
             }
             Err(err) => {
                 self.forms.fail_asset_dirs(err.to_string());
@@ -237,7 +237,7 @@ impl VoxidApp {
         match bridge.save_asset_dirs(next.assets.asset_dirs) {
             Ok(()) => {
                 self.forms.finish_asset_dir_removed();
-                self.asset_catalog = bridge.scan_audio_assets();
+                self.assets.replace_catalog(bridge.scan_audio_assets());
             }
             Err(err) => {
                 self.forms.fail_asset_dirs(err.to_string());
@@ -372,7 +372,7 @@ impl VoxidApp {
                 } else {
                     self.forms.finish_recording_saved();
                 }
-                self.asset_catalog = bridge.scan_audio_assets();
+                self.assets.replace_catalog(bridge.scan_audio_assets());
             }
             Err(err) => {
                 self.forms.fail_recording(err.to_string());

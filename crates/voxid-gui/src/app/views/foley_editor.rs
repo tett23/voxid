@@ -88,7 +88,7 @@ impl VoxidApp {
     /// Closes the foley waveform editor modal and stops any active preview playback.
     pub fn close_foley_editor_force(&mut self) {
         let _ = self.dispatch_effect(crate::app::BridgeEffect::StopFoleyPreview);
-        self.previewing_asset_input = None;
+        self.assets.stop_preview();
         self.foley_editor = None;
         if matches!(
             self.ui.overlay,
@@ -120,7 +120,7 @@ impl VoxidApp {
         if session.preview_playing {
             let stop_err = bridge.stop_foley_preview().err();
             session.preview_playing = false;
-            self.previewing_asset_input = None;
+            self.assets.stop_preview();
             if stop_err.is_some() {
                 self.last_error = stop_err;
             }
@@ -129,7 +129,7 @@ impl VoxidApp {
         if let Some((clip, offset)) = session.build_preview_clip() {
             match bridge.load_foley_preview_clip(clip) {
                 Ok(()) => {
-                    self.previewing_asset_input = None;
+                    self.assets.stop_preview();
                     session.preview_range_offset = offset;
                     session.preview_playing = true;
                 }
@@ -168,7 +168,7 @@ impl VoxidApp {
             overwrite_with_backup,
         ) {
             Ok((out_path, backup_path)) => {
-                self.asset_catalog = bridge.scan_audio_assets();
+                self.assets.replace_catalog(bridge.scan_audio_assets());
                 if let Some(s) = &mut self.foley_editor {
                     s.dirty = false;
                     s.confirm_discard_on_close = false;

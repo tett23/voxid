@@ -129,25 +129,25 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
             Some("Add a BGM Deck input to enable BGM Deck")
         );
 
-        let initial_mode = this.bgm_transition_mode;
-        let initial_fade = this.bgm_fade_seconds;
+        let initial_mode = this.deck().bgm_transition_mode();
+        let initial_fade = this.deck().bgm_fade_seconds();
 
         this.bgm_play();
         assert!(!this.deck_playback().is_bgm_playing());
 
         this.bgm_switch_track("bgm-1");
         assert!(!this.deck_playback().is_bgm_playing());
-        assert_eq!(this.bgm_selected_track_id, None);
+        assert_eq!(this.deck().selected_bgm_track(), None);
 
         let other_mode = match initial_mode {
             BgmTransitionMode::Fade => BgmTransitionMode::Instant,
             BgmTransitionMode::Instant => BgmTransitionMode::Fade,
         };
         this.bgm_set_transition_mode(other_mode);
-        assert_eq!(this.bgm_transition_mode, initial_mode);
+        assert_eq!(this.deck().bgm_transition_mode(), initial_mode);
 
         this.bgm_set_fade_seconds(initial_fade + 1.0);
-        assert!((this.bgm_fade_seconds - initial_fade).abs() < 1e-6);
+        assert!((this.deck().bgm_fade_seconds() - initial_fade).abs() < 1e-6);
 
         this.bgm_stop();
         assert!(!this.deck_playback().is_bgm_playing());
@@ -197,13 +197,16 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
 
         this.bgm_switch_track("bgm-1");
         assert!(this.deck_playback().is_bgm_playing());
-        assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-1"));
+        assert_eq!(this.deck().selected_bgm_track(), Some("bgm-1"));
 
         this.bgm_set_transition_mode(BgmTransitionMode::Instant);
-        assert_eq!(this.bgm_transition_mode, BgmTransitionMode::Instant);
+        assert_eq!(
+            this.deck().bgm_transition_mode(),
+            BgmTransitionMode::Instant
+        );
 
         this.bgm_set_fade_seconds(0.5);
-        assert!((this.bgm_fade_seconds - 0.5).abs() < 1e-6);
+        assert!((this.deck().bgm_fade_seconds() - 0.5).abs() < 1e-6);
 
         this.bgm_stop();
         assert!(!this.deck_playback().is_bgm_playing());

@@ -139,7 +139,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
                 .select_sidebar_tab(SidebarTab::Assets);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.deck_height_px = 260.0);
-            app.asset_catalog.entries = vec![
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![
                 asset_entry(
                     "a-zero",
                     "Zero WAV",
@@ -162,7 +162,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
             assert!(app.last_error.is_some());
             assert!(app.desired_config.inputs.is_empty());
             assert!(app.undo_stack.is_empty());
-            assert_eq!(app.bgm_selected_track_id, None);
+            assert_eq!(app.deck().selected_bgm_track(), None);
             assert!(!app.deck_playback().is_bgm_playing());
             app.last_error = None;
             cx.notify();
@@ -186,7 +186,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
             assert_eq!(app.foley_loop_tracks().len(), 3);
-            assert_eq!(app.bgm_selected_track_id, None);
+            assert_eq!(app.deck().selected_bgm_track(), None);
             assert_eq!(app.undo_stack.len(), 3);
 
             // Undo one drop cleanly.
@@ -259,7 +259,7 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
             assert!(app.move_deck_track(TrackDeck::Bgm, "b-1"));
             assert_eq!(app.last_error, None);
             assert!(!app.deck_playback().is_bgm_playing());
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b-2"));
+            assert_eq!(app.deck().selected_bgm_track(), Some("b-2"));
             assert_eq!(
                 deck_support::track_ids(&app.desired_config, TrackDeck::Bgm),
                 ["b-2"]

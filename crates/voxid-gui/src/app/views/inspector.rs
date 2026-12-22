@@ -234,7 +234,8 @@ impl VoxidApp {
                         .when_some(file_source_info, |col, (str_id, kind)| match kind {
                             InputSourceKind::SeQueue => {
                                 let status = self
-                                    .cached_se_queue_statuses
+                                    .deck
+                                    .cached_se_queue_statuses()
                                     .iter()
                                     .find(|q| q.queue_id == str_id);
                                 let summary = status.as_ref().map_or_else(

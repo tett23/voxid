@@ -32,50 +32,6 @@ pub struct VoiceCalibrationOutcome {
     pub result: Result<voxid::config::SpeakerBaseline, String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
-pub(super) fn format_import_skip_summary(report: &voxid::fs::AssetImportReport) -> Option<String> {
-    if report.skipped.is_empty() {
-        return None;
-    }
-    let details: Vec<String> = report
-        .skipped
-        .iter()
-        .take(3)
-        .map(|item| {
-            let name = item
-                .source_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| item.source_path.display().to_string());
-            let reason = match &item.reason {
-                voxid::fs::AssetImportSkipReason::NotFound => "not found",
-                voxid::fs::AssetImportSkipReason::IsDirectory => "directory",
-                voxid::fs::AssetImportSkipReason::UnsupportedExtension => {
-                    "unsupported audio format"
-                }
-                voxid::fs::AssetImportSkipReason::InvalidFileName => "invalid filename",
-                voxid::fs::AssetImportSkipReason::CopyFailed(msg) => msg.as_str(),
-            };
-            format!("{name} ({reason})")
-        })
-        .collect();
-    let extra = report.skipped.len().saturating_sub(3);
-    if extra > 0 {
-        Some(format!(
-            "Skipped {} item(s): {}, +{extra} more",
-            report.skipped.len(),
-            details.join(", ")
-        ))
-    } else {
-        Some(format!(
-            "Skipped {} item(s): {}",
-            report.skipped.len(),
-            details.join(", ")
-        ))
-    }
-}
-
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) const TRUSTED_ZENITY_PATHS: &[&str] =
     &["/usr/bin/zenity", "/bin/zenity", "/usr/local/bin/zenity"];
@@ -1140,82 +1096,68 @@ impl VoxidApp {
 
     /// Starts or stops one foley loop track (ADR 0213, ADR 0223).
     pub fn toggle_foley_loop(&mut self, track_id: &str) {
-        let playing = !self.deck_playback.is_foley_playing(track_id);
+        let playing = !self.deck.playback().is_foley_playing(track_id);
         let Some(bridge) = &mut self.bridge else {
             return;
         };
         match bridge.foley_play(track_id, playing) {
             Ok(()) => {
-                self.deck_playback.request_foley(track_id, playing);
-                self.last_playback_poll_ms = None;
+                self.deck.request_foley(track_id, playing);
                 self.last_error = None;
             }
             Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
+    /// Returns the state of the asset library (root ADR 0240).
+    #[must_use]
+    pub const fn assets(&self) -> &AssetLibraryState {
+        &self.assets
+    }
+
+    #[doc(hidden)]
+    pub const fn assets_mut_for_test(&mut self) -> &mut AssetLibraryState {
+        &mut self.assets
+    }
+
+    fn asset_scan_source(&self) -> AssetScanSource {
+        self.bridge
+            .as_ref()
+            .map(GuiEngineBridge::asset_scan_spec)
+            .map(|(base_dir, library, options)| AssetScanSource {
+                base_dir,
+                library,
+                options,
+            })
+            .unwrap_or_default()
+    }
+
     pub fn start_asset_scan(&mut self) {
         let now_ms = self.now_ms();
-        if let Some(prev_op) = self.asset_scan_op_id.take() {
+        if let Some(prev_op) = self.assets.take_scan_operation() {
             self.state.loading_tracker.finish(prev_op);
         }
         let op_id = self
             .state
             .loading_tracker
             .start("Scanning audio assets...", now_ms, false);
-        self.asset_scan_op_id = Some(op_id);
-
-        let generation = self.asset_scan_generation;
-        let (base_dir, library, options) = self
-            .bridge
-            .as_ref()
-            .map(GuiEngineBridge::asset_scan_spec)
-            .unwrap_or_else(|| {
-                (
-                    None,
-                    AudioAssetLibraryConfig::default(),
-                    AssetScanOptions::default(),
-                )
-            });
-
+        let source = self.asset_scan_source();
         #[cfg(not(target_family = "wasm"))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.asset_scan_rx = Some(rx);
-            std::thread::spawn(move || {
-                let catalog = AudioAssetCatalog::scan_from_config_dir(
-                    base_dir.as_deref(),
-                    &library,
-                    &options,
-                );
-                let _ = tx.send((generation, catalog));
-            });
-        }
+        self.assets.start_scan(op_id, source);
         #[cfg(target_family = "wasm")]
         {
-            let _ = generation;
-            self.asset_catalog =
-                AudioAssetCatalog::scan_from_config_dir(base_dir.as_deref(), &library, &options);
+            self.assets.scan_now(&source);
             self.state.loading_tracker.finish(op_id);
-            self.asset_scan_op_id = None;
         }
     }
 
     pub fn poll_asset_scan(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        if let Some(rx) = &self.asset_scan_rx
-            && let Ok((generation, mut catalog)) = rx.try_recv()
-        {
-            if let Some(op_id) = self.asset_scan_op_id.take() {
+        if let Some(done) = self.assets.poll_scan() {
+            if let Some(op_id) = done.op_id {
                 self.state.loading_tracker.finish(op_id);
             }
-            self.asset_scan_rx = None;
-            if generation != self.asset_scan_generation {
-                return false;
-            }
-            Self::apply_pending_recorded_paths(&self.pending_recorded_paths, &mut catalog);
-            self.asset_catalog = catalog;
-            return true;
+            return done.catalog_replaced;
         }
         false
     }
@@ -1230,75 +1172,44 @@ impl VoxidApp {
         }
         let category = crate::bridge::resolve_external_drop_category(
             explicit_category,
-            self.asset_filter.category,
+            self.assets.category(),
         );
         let now_ms = self.now_ms();
-        if let Some(prev_op) = self.asset_import_op_id.take() {
+        if let Some(prev_op) = self.assets.take_import_operation() {
             self.state.loading_tracker.finish(prev_op);
         }
-        let op_id =
-            self.state
-                .loading_tracker
-                .start("Importing dropped audio assets...", now_ms, false);
-        self.asset_import_op_id = Some(op_id);
-        self.asset_import_status = None;
 
         #[cfg(not(target_family = "wasm"))]
         {
             let Some(bridge) = &self.bridge else {
-                self.state.loading_tracker.finish(op_id);
-                self.asset_import_op_id = None;
+                self.assets.dismiss_import_status();
                 return;
             };
             let config_path = bridge.config_path().to_path_buf();
-            let (base_dir, library, options) = bridge.asset_scan_spec();
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.asset_import_rx = Some(rx);
-            std::thread::spawn(move || {
-                let result = voxid::fs::import_external_assets(
-                    &config_path,
-                    &library.asset_dirs,
-                    category,
-                    &paths,
-                )
-                .map_err(|e| e.to_string());
-                let catalog = AudioAssetCatalog::scan_from_config_dir(
-                    base_dir.as_deref(),
-                    &library,
-                    &options,
-                );
-                let _ = tx.send((result, catalog));
-            });
+            let source = self.asset_scan_source();
+            let op_id = self.state.loading_tracker.start(
+                "Importing dropped audio assets...",
+                now_ms,
+                false,
+            );
+            self.assets
+                .start_import(op_id, config_path, source, category, paths);
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = category;
-            self.state.loading_tracker.finish(op_id);
-            self.asset_import_op_id = None;
-            self.asset_import_status =
-                Some("External file drop import is not supported in browser demo.".to_string());
+            let _ = (category, now_ms);
+            self.assets.refuse_import();
         }
     }
 
     pub fn poll_external_asset_import(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        if let Some(rx) = &self.asset_import_rx
-            && let Ok((result, mut catalog)) = rx.try_recv()
-        {
-            Self::apply_pending_recorded_paths(&self.pending_recorded_paths, &mut catalog);
-            self.asset_catalog = catalog;
-            if let Some(op_id) = self.asset_import_op_id.take() {
+        if let Some(done) = self.assets.poll_import() {
+            if let Some(op_id) = done.op_id {
                 self.state.loading_tracker.finish(op_id);
             }
-            self.asset_import_rx = None;
-            match result {
-                Ok(report) => {
-                    self.asset_import_status = format_import_skip_summary(&report);
-                    self.last_error = None;
-                }
-                Err(err) => {
-                    self.asset_import_status = Some(format!("Asset import failed: {err}"));
-                }
+            if done.succeeded {
+                self.last_error = None;
             }
             return true;
         }
@@ -1336,7 +1247,7 @@ impl VoxidApp {
     /// pushing an undo snapshot on success (ADR 0209, ADR 0223).
     pub fn add_asset_to_bgm_deck(&mut self, entry: &AudioAssetEntry) {
         if let Some(id) = self.add_asset_to_track_deck(entry, TrackDeck::Bgm) {
-            self.bgm_selected_track_id = Some(id);
+            self.deck.select_bgm_track(id);
         }
     }
 
@@ -1403,37 +1314,6 @@ impl VoxidApp {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn canonicalize_se_add_path(path: &str) -> PathBuf {
-        let raw = std::path::Path::new(path);
-        std::fs::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf())
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn is_duplicate_pending_se_add(&self, candidate: &PendingSeAddRequest) -> bool {
-        let candidate_path = Self::canonicalize_se_add_path(&candidate.asset.path);
-        let matches_req = |existing: &PendingSeAddRequest| {
-            existing.preferred_queue_id == candidate.preferred_queue_id
-                && Self::canonicalize_se_add_path(&existing.asset.path) == candidate_path
-        };
-        self.se_add_in_flight.as_ref().is_some_and(matches_req)
-            || self.se_add_queue.iter().any(matches_req)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn spawn_se_add_worker(&mut self, request: PendingSeAddRequest) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.se_add_rx = Some(rx);
-        self.se_add_in_flight = Some(request.clone());
-        std::thread::spawn(move || {
-            use voxid::file_source::AudioFileDecoder as _;
-            let result = voxid::file_source::SymphoniaAudioDecoder
-                .decode_stereo_48khz(std::path::Path::new(&request.asset.path))
-                .map_err(|e| e.to_string());
-            let _ = tx.send(SeAddDecodeOutcome { request, result });
-        });
-    }
-
     /// Starts adding an audio asset as an SE pad button without blocking the UI thread (ADR 0210).
     pub fn start_add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
         let preferred = self.layout.se_selected_queue_id().map(str::to_string);
@@ -1456,22 +1336,18 @@ impl VoxidApp {
                 asset: entry.clone(),
                 preferred_queue_id,
             };
-            if self.is_duplicate_pending_se_add(&request) {
+            if self.deck.is_se_add_pending(&request) {
                 return;
             }
-            if self.se_add_op_id.is_none() {
+            if !self.deck.has_se_add_operation() {
                 let now_ms = self.now_ms();
                 let op_id = self
                     .state
                     .loading_tracker
                     .start("Adding SE Pad...", now_ms, false);
-                self.se_add_op_id = Some(op_id);
+                self.deck.begin_se_add_operation(op_id);
             }
-            if self.se_add_in_flight.is_none() {
-                self.spawn_se_add_worker(request);
-            } else {
-                self.se_add_queue.push_back(request);
-            }
+            self.deck.add_se(request);
         }
     }
 
@@ -1479,29 +1355,15 @@ impl VoxidApp {
     pub fn poll_se_add(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
-            let outcome = match self
-                .se_add_rx
-                .as_ref()
-                .map(std::sync::mpsc::Receiver::try_recv)
-            {
-                Some(Ok(outcome)) => outcome,
-                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                    self.se_add_rx = None;
-                    self.se_add_in_flight = None;
-                    self.last_error =
-                        Some("background SE pad decoder disconnected unexpectedly".to_string());
-                    if let Some(next_req) = self.se_add_queue.pop_front() {
-                        self.spawn_se_add_worker(next_req);
-                    } else if let Some(op_id) = self.se_add_op_id.take() {
-                        self.state.loading_tracker.finish(op_id);
-                    }
-                    return true;
-                }
-                Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return false,
+            let Some(answer) = self.deck.poll_se_add() else {
+                return false;
             };
-
-            self.se_add_rx = None;
-            self.se_add_in_flight = None;
+            let Ok(outcome) = answer else {
+                self.last_error =
+                    Some("background SE pad decoder disconnected unexpectedly".to_string());
+                self.start_next_se_add();
+                return true;
+            };
 
             match outcome.result {
                 Ok(clip) => {
@@ -1531,11 +1393,7 @@ impl VoxidApp {
                 }
             }
 
-            if let Some(next_req) = self.se_add_queue.pop_front() {
-                self.spawn_se_add_worker(next_req);
-            } else if let Some(op_id) = self.se_add_op_id.take() {
-                self.state.loading_tracker.finish(op_id);
-            }
+            self.start_next_se_add();
             true
         }
         #[cfg(target_family = "wasm")]
@@ -1544,15 +1402,22 @@ impl VoxidApp {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn start_next_se_add(&mut self) {
+        if let Some(op_id) = self.deck.start_next_se_add() {
+            self.state.loading_tracker.finish(op_id);
+        }
+    }
+
     /// Returns `true` while an async SE pad addition is decoding or queued (ADR 0210).
     #[must_use]
     pub fn is_se_add_in_progress(&self) -> bool {
-        self.se_add_in_flight.is_some() || !self.se_add_queue.is_empty()
+        self.deck.is_adding_se()
     }
 
     /// Starts, switches, or stops the preview of `entry` (root ADR 0205, root ADR 0230).
     pub fn toggle_asset_preview(&mut self, entry: &AudioAssetEntry) {
-        if let Some(prev_asset_id) = self.previewing_asset_input.take() {
+        if let Some(prev_asset_id) = self.assets.stop_preview() {
             let _ = self.dispatch_effect(BridgeEffect::StopFoleyPreview);
             if prev_asset_id == entry.id {
                 return;
@@ -1566,7 +1431,7 @@ impl VoxidApp {
         }
         match bridge.start_asset_preview(std::path::Path::new(&entry.path)) {
             Ok(()) => {
-                self.previewing_asset_input = Some(entry.id.clone());
+                self.assets.start_preview(entry.id.clone());
                 self.last_error = None;
                 self.apply_preview_events();
             }
@@ -1586,16 +1451,16 @@ impl VoxidApp {
         }
         if message.is_some() {
             self.last_error = message;
-            self.preview_ui_dirty = true;
+            self.assets.mark_preview_changed();
         }
     }
 
     pub(crate) fn clear_preview_state(&mut self) {
-        self.previewing_asset_input = None;
+        self.assets.stop_preview();
         if let Some(session) = &mut self.foley_editor {
             session.preview_playing = false;
         }
-        self.preview_ui_dirty = true;
+        self.assets.mark_preview_changed();
     }
 }
 
@@ -1609,7 +1474,7 @@ impl VoxidApp {
     /// Appends text to the draft of `field`, or to the search text of the asset browser.
     fn type_asset_text(&mut self, field: AssetTextField, text: &str) {
         if field == AssetTextField::SearchQuery {
-            self.asset_filter.query.push_str(text);
+            self.assets.type_search_text(text);
         } else {
             self.forms.type_text(field, text);
         }
@@ -1717,7 +1582,7 @@ impl VoxidApp {
             }
             "backspace" => {
                 if field == AssetTextField::SearchQuery {
-                    self.asset_filter.query.pop();
+                    self.assets.delete_last_search_char();
                 } else {
                     self.forms.delete_last_char(field);
                 }

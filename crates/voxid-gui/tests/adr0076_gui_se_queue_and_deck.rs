@@ -186,7 +186,8 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
                 SeDeckContentState::ButtonsVisible
             );
 
-            app.se_search_query = "zzzz-nonexistent".to_string();
+            app.deck_mut_for_test()
+                .type_se_search_text("zzzz-nonexistent");
             assert_eq!(
                 app.se_deck_empty_state(),
                 SeDeckContentState::NoFilterMatches

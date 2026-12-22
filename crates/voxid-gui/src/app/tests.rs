@@ -1133,7 +1133,7 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
     ] {
         let body = adr0181_extract_fn_body(src, sig);
         assert!(
-            !body.contains("se_queue_statuses("),
+            !body.contains(".se_queue_statuses("),
             "{sig} must not call se_queue_statuses() during render"
         );
         assert!(
@@ -1215,7 +1215,7 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                 app.bridge_for_test().unwrap().mode(),
                 RuntimeMode::AttachedClient
             );
-            assert_eq!(app.cached_se_queue_statuses, entries);
+            assert_eq!(app.deck.cached_se_queue_statuses(), entries);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = false);
             app.layout_mut_for_test()
@@ -1293,7 +1293,7 @@ fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppCon
         this.detach_bridge_for_test();
         // Align cache with detached state so baseline t=0 is unchanged.
         let _ = this.refresh_se_queue_statuses();
-        this.last_se_queue_poll_ms = None;
+        this.deck.reset_se_queue_poll_for_test();
         this.se_queue_poll_count_for_test = 0;
 
         this.set_now_ms_override_for_test(Some(0));
@@ -1313,7 +1313,8 @@ fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppCon
         assert_eq!(this.se_queue_poll_count_for_test, 2);
 
         // Simulate an external change reflected in cached diff at the next poll interval.
-        this.cached_se_queue_statuses
+        this.deck
+            .cached_se_queue_statuses_mut_for_test()
             .push(voxid::engine::SeQueueStatusEntry {
                 queue_id: "q-1".to_string(),
                 name: "Main SE".to_string(),
@@ -1329,7 +1330,7 @@ fn adr0181_i2_a2_se_queue_poll_interval_and_dirty_flag(cx: &mut gpui::TestAppCon
         this.set_now_ms_override_for_test(Some(500));
         assert!(this.poll_se_queue_statuses(500));
         assert_eq!(this.se_queue_poll_count_for_test, 3);
-        assert!(this.cached_se_queue_statuses.is_empty());
+        assert!(this.deck.cached_se_queue_statuses().is_empty());
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1346,19 +1347,22 @@ fn adr0238_new_connection_is_unknown_until_the_next_tick(cx: &mut gpui::TestAppC
     app.update(cx, |this, _cx| {
         this.set_now_ms_override_for_test(Some(10_000));
         let _ = this.tick_ui_outcome();
-        this.deck_playback.apply_snapshot(PlaybackSnapshot {
-            settled: true,
-            bgm_phase: BgmPlaybackPhase::Playing,
-            bgm_track_id: Some("old".to_string()),
-            foley_playing: Vec::new(),
-        });
+        this.deck.show_playback(
+            PlaybackSnapshot {
+                settled: true,
+                bgm_phase: BgmPlaybackPhase::Playing,
+                bgm_track_id: Some("old".to_string()),
+                foley_playing: Vec::new(),
+            },
+            &this.desired_config.bgm_deck,
+        );
 
         let bridge = this.bridge.take().unwrap();
         this.apply_reinitialized_bridge(bridge);
-        assert_eq!(this.deck_playback.bgm_phase(), None);
+        assert_eq!(this.deck.playback().bgm_phase(), None);
         let _ = this.tick_ui_outcome();
         assert_eq!(
-            this.deck_playback.bgm_phase(),
+            this.deck.playback().bgm_phase(),
             Some(BgmPlaybackPhase::Stopped),
             "read without waiting for the interval"
         );
@@ -1377,34 +1381,45 @@ fn adr0240_new_engine_resets_the_bgm_settings_and_keeps_the_se_view(cx: &mut gpu
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         let configured = this.desired_config.bgm_deck.clone();
-        this.bgm_selected_track_id = Some("gone".to_string());
-        this.bgm_transition_mode = match configured.transition_mode {
-            BgmTransitionMode::Fade => BgmTransitionMode::Instant,
-            BgmTransitionMode::Instant => BgmTransitionMode::Fade,
-        };
-        this.bgm_fade_seconds = configured.fade_seconds + 1.0;
-        this.se_search_query = "kick".to_string();
-        this.se_search_focused = true;
-        this.se_page_index = 3;
-        this.asset_catalog.entries.clear();
-        this.asset_filter.query = "kick".to_string();
-        this.asset_import_status = Some("Imported".to_string());
+        this.deck_mut_for_test()
+            .select_bgm_track("gone".to_string());
+        this.deck
+            .choose_bgm_transition(match configured.transition_mode {
+                BgmTransitionMode::Fade => BgmTransitionMode::Instant,
+                BgmTransitionMode::Instant => BgmTransitionMode::Fade,
+            });
+        this.deck.change_bgm_fade(configured.fade_seconds + 1.0);
+        this.deck_mut_for_test().type_se_search_text("kick");
+        this.deck.toggle_se_search();
+        for _ in 0..3 {
+            this.deck.show_next_se_page(9);
+        }
+        this.assets_mut_for_test()
+            .catalog_mut_for_test()
+            .entries
+            .clear();
+        this.assets_mut_for_test().type_search_text("kick");
+        this.assets_mut_for_test()
+            .set_import_status_for_test("Imported");
 
         let bridge = this.bridge.take().unwrap();
         this.apply_reinitialized_bridge(bridge);
 
-        assert_eq!(this.bgm_selected_track_id, None);
-        assert_eq!(this.bgm_transition_mode, configured.transition_mode);
-        assert_eq!(this.bgm_fade_seconds, configured.fade_seconds);
-        assert_eq!(this.se_search_query, "kick");
-        assert!(this.se_search_focused);
-        assert_eq!(this.se_page_index, 3);
+        assert_eq!(this.deck().selected_bgm_track(), None);
         assert_eq!(
-            this.asset_catalog,
+            this.deck().bgm_transition_mode(),
+            configured.transition_mode
+        );
+        assert_eq!(this.deck().bgm_fade_seconds(), configured.fade_seconds);
+        assert_eq!(this.deck().se_search_text(), "kick");
+        assert!(this.deck().is_se_search_focused());
+        assert_eq!(this.deck().se_page_index(), 3);
+        assert_eq!(
+            *this.assets().catalog(),
             this.bridge.as_ref().unwrap().scan_audio_assets()
         );
-        assert_eq!(this.asset_filter.query, "kick");
-        assert_eq!(this.asset_import_status.as_deref(), Some("Imported"));
+        assert_eq!(this.assets().search_text(), "kick");
+        assert_eq!(this.assets().import_status(), Some("Imported"));
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1421,10 +1436,10 @@ fn adr0240_ended_preview_redraws_once(cx: &mut gpui::TestAppContext) {
         this.detach_bridge_for_test();
         this.set_now_ms_override_for_test(Some(0));
         let _ = this.tick_ui_outcome();
-        this.previewing_asset_input = Some("a".to_string());
+        this.assets_mut_for_test().start_preview("a");
         assert!(!this.tick_ui_outcome().app_dirty);
         this.clear_preview_state();
-        assert_eq!(this.previewing_asset_input, None);
+        assert_eq!(this.assets().previewing(), None);
         assert!(this.tick_ui_outcome().app_dirty);
         assert!(!this.tick_ui_outcome().app_dirty);
     });
@@ -1451,21 +1466,23 @@ fn adr0240_se_decoder_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
     app.update(cx, |this, _cx| {
         this.start_add_asset_as_se_button(&entry("first.wav"));
         this.start_add_asset_as_se_button(&entry("second.wav"));
-        let op_id = this.se_add_op_id;
-        this.se_add_rx = Some(std::sync::mpsc::channel().1);
+        let ops = this.state.loading_tracker.active_count();
+        this.deck.lose_se_decoder_for_test();
         assert!(this.poll_se_add());
         assert_eq!(
             this.last_error.as_deref(),
             Some("background SE pad decoder disconnected unexpectedly")
         );
-        let running = this.se_add_in_flight.as_ref().unwrap();
+        let running = this.deck.se_add_in_flight_for_test().unwrap();
         assert_eq!(running.asset.name, "second.wav");
-        assert_eq!(this.se_add_op_id, op_id, "one operation covers the queue");
+        assert!(this.deck.has_se_add_operation());
+        assert_eq!(this.state.loading_tracker.active_count(), ops);
 
-        this.se_add_rx = Some(std::sync::mpsc::channel().1);
+        this.deck.lose_se_decoder_for_test();
         assert!(this.poll_se_add());
         assert!(!this.is_se_add_in_progress());
-        assert_eq!(this.se_add_op_id, None);
+        assert!(!this.deck.has_se_add_operation());
+        assert_eq!(this.state.loading_tracker.active_count(), ops - 1);
         assert!(!this.poll_se_add());
     });
     let _ = std::fs::remove_dir_all(&dir);
@@ -1481,9 +1498,9 @@ fn adr0240_scan_worker_that_disappears_keeps_the_operation(cx: &mut gpui::TestAp
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
         this.start_asset_scan();
-        this.asset_scan_rx = Some(std::sync::mpsc::channel().1);
+        *this.assets.scan_rx_mut_for_test() = Some(std::sync::mpsc::channel().1);
         assert!(!this.poll_asset_scan());
-        assert!(this.asset_scan_op_id.is_some() && this.asset_scan_rx.is_some());
+        assert!(this.assets.is_scanning() && this.assets.scan_rx_mut_for_test().is_some());
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1491,23 +1508,35 @@ fn adr0240_scan_worker_that_disappears_keeps_the_operation(cx: &mut gpui::TestAp
 #[gpui::test]
 fn adr0240_recorded_files_are_kept_up_to_the_limit(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
-    use std::path::PathBuf;
 
     let dir = adr0181_temp_dir("adr0240-recorded");
     let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
     let app = cx
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    let recorded = dir.join("elsewhere");
+    std::fs::create_dir_all(&recorded).unwrap();
     app.update(cx, |this, _cx| {
-        let path = |n: usize| PathBuf::from(format!("/recorded/{n}.wav"));
+        let path = |n: usize| recorded.join(format!("take-{n}.wav"));
         for n in 0..=super::PENDING_RECORDED_PATHS_LIMIT {
-            this.push_pending_recorded_path(path(n));
-            this.push_pending_recorded_path(path(n));
+            std::fs::write(path(n), b"").unwrap();
+            this.assets.add_recording(path(n));
+            this.assets.add_recording(path(n));
         }
-        assert_eq!(
-            this.pending_recorded_paths.len(),
-            super::PENDING_RECORDED_PATHS_LIMIT
-        );
-        assert_eq!(this.pending_recorded_paths[0], path(1), "the oldest goes");
+        this.start_asset_scan();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !this.poll_asset_scan() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let names: Vec<_> = this
+            .assets
+            .catalog()
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names.len(), super::PENDING_RECORDED_PATHS_LIMIT);
+        assert!(!names.contains(&"take-0"), "the oldest goes");
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1522,7 +1551,7 @@ fn adr0238_playing_summary_follows_the_deck_state(cx: &mut gpui::TestAppContext)
     let app = cx
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     app.update(cx, |this, _cx| {
-        this.deck_playback.clear();
+        this.deck.forget_playback();
         assert_eq!(this.deck_playing_summary().label(), None, "unknown state");
         for (phase, foley, expected) in [
             (BgmPlaybackPhase::Stopped, false, None),
@@ -1530,12 +1559,15 @@ fn adr0238_playing_summary_follows_the_deck_state(cx: &mut gpui::TestAppContext)
             (BgmPlaybackPhase::FadingOut, false, Some("Playing: BGM")),
             (BgmPlaybackPhase::Stopped, true, Some("Playing: Foley")),
         ] {
-            this.deck_playback.apply_snapshot(PlaybackSnapshot {
-                settled: true,
-                bgm_phase: phase,
-                bgm_track_id: (phase != BgmPlaybackPhase::Stopped).then(|| "bgm-1".to_string()),
-                foley_playing: foley.then(|| "foley-1".to_string()).into_iter().collect(),
-            });
+            this.deck.show_playback(
+                PlaybackSnapshot {
+                    settled: true,
+                    bgm_phase: phase,
+                    bgm_track_id: (phase != BgmPlaybackPhase::Stopped).then(|| "bgm-1".to_string()),
+                    foley_playing: foley.then(|| "foley-1".to_string()).into_iter().collect(),
+                },
+                &this.desired_config.bgm_deck,
+            );
             assert_eq!(this.deck_playing_summary().label().as_deref(), expected);
         }
     });
@@ -2680,10 +2712,12 @@ fn adr0240_applying_a_hidden_deck_releases_its_search_input(cx: &mut gpui::TestA
         let mut layout = voxid::config::UiLayoutConfig::default();
         app.apply_ui_layout_config(&layout, &[]);
         for (shown, focused) in [(true, true), (false, false), (true, true)] {
-            app.se_search_focused = true;
+            if !app.deck().is_se_search_focused() {
+                app.deck_mut_for_test().toggle_se_search();
+            }
             layout.show_bottom_deck = shown;
             app.apply_ui_layout_config(&layout, &[]);
-            assert_eq!(app.se_search_focused, focused);
+            assert_eq!(app.deck().is_se_search_focused(), focused);
         }
     });
 }

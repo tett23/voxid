@@ -185,7 +185,7 @@ fn adr0056_i1_i2_empty_and_many_queue_app_state_with_se_filter(cx: &mut gpui::Te
         assert!(plan_narrow.splits_into_two_rows);
         assert!(plan_narrow.search_box_rendered_width_px >= 160.0);
 
-        this.se_search_query = "SFX 00".to_string();
+        this.deck_mut_for_test().type_se_search_text("SFX 00");
         let (filtered, _, _) = this.visible_se_buttons();
         assert!(!filtered.is_empty());
         assert!(filtered.len() < 40);

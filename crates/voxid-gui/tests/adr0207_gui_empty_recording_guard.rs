@@ -69,7 +69,7 @@ fn adr0207_i2_i4_a2_zero_frame_stop_hides_edit_latest_and_skips_catalog_registra
             stopped.recording_output_path = None;
             this.handle_recording_stopped_for_test(stopped);
             assert_eq!(this.state.audio_status.recording_output_path, None);
-            assert!(this.asset_catalog.entries.is_empty());
+            assert!(this.assets().catalog().entries.is_empty());
         })
         .unwrap();
     vcx.refresh().unwrap();
@@ -93,7 +93,8 @@ fn adr0207_i2_i4_a2_zero_frame_stop_hides_edit_latest_and_skips_catalog_registra
             );
             assert!(
                 !this
-                    .asset_catalog
+                    .assets()
+                    .catalog()
                     .entries
                     .iter()
                     .any(|e| e.path == norm_zero),

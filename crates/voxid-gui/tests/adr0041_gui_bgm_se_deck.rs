@@ -72,13 +72,16 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
         // BGM deck operations
         this.bgm_switch_track("bgm-2");
         assert!(this.deck_playback().is_bgm_playing());
-        assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
+        assert_eq!(this.deck().selected_bgm_track(), Some("bgm-2"));
 
         this.bgm_set_transition_mode(BgmTransitionMode::Instant);
-        assert_eq!(this.bgm_transition_mode, BgmTransitionMode::Instant);
+        assert_eq!(
+            this.deck().bgm_transition_mode(),
+            BgmTransitionMode::Instant
+        );
 
         this.bgm_set_fade_seconds(0.0);
-        assert!((this.bgm_fade_seconds - 0.1).abs() < 1e-6);
+        assert!((this.deck().bgm_fade_seconds() - 0.1).abs() < 1e-6);
 
         this.bgm_stop();
         assert!(!this.deck_playback().is_bgm_playing());
@@ -124,7 +127,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
         assert_eq!(total_pages, 120usize.div_ceil(SE_PAGE_SIZE));
         assert_eq!(page0.len(), SE_PAGE_SIZE);
 
-        this.se_search_query = "se-099".to_string();
+        this.deck_mut_for_test().type_se_search_text("se-099");
         let (filtered, _, filtered_pages) = this.visible_se_buttons();
         assert_eq!(filtered_pages, 1);
         assert_eq!(filtered.len(), 1);

@@ -1055,23 +1055,14 @@ impl VoxidApp {
             self.state.audio_status = bridge.status();
         }
         self.project_selected_monitor_device_idx();
-        let bgm_deck = &self.desired_config.bgm_deck;
-        if self
-            .bgm_selected_track_id
-            .as_deref()
-            .is_none_or(|selected| !bgm_deck.has_track(selected))
-        {
-            self.bgm_selected_track_id = initial_bgm_selection(bgm_deck);
-        }
-        // The engine keeps decks playing across edits, except when the playing track or the
-        // deck's enabled input goes away (ADR 0223).
         let bgm_enabled = self.is_bgm_deck_enabled();
         let foley_enabled = self.is_foley_deck_enabled();
-        let foley_tracks = &self.desired_config.foley_loops.tracks;
-        self.deck_playback
-            .retain_bgm(|id| bgm_enabled && id.is_none_or(|id| bgm_deck.has_track(id)));
-        self.deck_playback
-            .retain_foley(|id| foley_enabled && foley_tracks.iter().any(|t| t.id == id));
+        self.deck.follow_config(
+            &self.desired_config.bgm_deck,
+            bgm_enabled,
+            &self.desired_config.foley_loops.tracks,
+            foley_enabled,
+        );
     }
 
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).
@@ -1785,26 +1776,6 @@ impl VoxidApp {
         format!("{mins:02}:{secs:02}")
     }
 
-    pub(super) fn push_pending_recorded_path(&mut self, path: PathBuf) {
-        if self.pending_recorded_paths.iter().any(|p| p == &path) {
-            return;
-        }
-        if self.pending_recorded_paths.len() >= PENDING_RECORDED_PATHS_LIMIT {
-            self.pending_recorded_paths.remove(0);
-        }
-        self.pending_recorded_paths.push(path);
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn apply_pending_recorded_paths(
-        pending: &[PathBuf],
-        catalog: &mut AudioAssetCatalog,
-    ) {
-        for path in pending {
-            let _ = catalog.upsert_recorded_path(path);
-        }
-    }
-
     #[doc(hidden)]
     pub fn handle_recording_stopped_for_test(&mut self, status: AudioEngineStatus) {
         self.handle_recording_stopped(status);
@@ -1823,22 +1794,16 @@ impl VoxidApp {
             if is_zero_frame {
                 self.state.audio_status.recording_output_path =
                     prev_output_path.filter(|prev| prev != path_str);
-            } else if self.asset_catalog.upsert_recorded_path(&path).is_some() {
-                self.push_pending_recorded_path(path);
+            } else {
+                self.assets.add_recording(path);
             }
         }
-        self.asset_scan_generation = self.asset_scan_generation.wrapping_add(1);
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.asset_scan_rx = None;
-        }
-        if let Some(prev_op) = self.asset_scan_op_id.take() {
+        if let Some(prev_op) = self.assets.discard_scan() {
             self.state.loading_tracker.finish(prev_op);
         }
         self.start_asset_scan();
         self.layout.select_sidebar_tab(SidebarTab::Assets);
-        self.asset_filter.category = Some(AudioAssetCategory::Recorded);
-        self.asset_filter.query.clear();
+        self.assets.show_recordings();
         self.persist_ui_layout();
     }
 

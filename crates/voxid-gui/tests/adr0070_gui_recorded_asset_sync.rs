@@ -99,8 +99,8 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
     window
         .update(&mut vcx, |this, _, _| {
             assert_eq!(this.layout().sidebar_tab(), SidebarTab::Devices);
-            assert_eq!(this.asset_filter.category, None);
-            this.asset_filter.query = "stale-search".to_string();
+            assert_eq!(this.assets().category(), None);
+            this.assets_mut_for_test().type_search_text("stale-search");
         })
         .unwrap();
 
@@ -120,11 +120,8 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
         .update(&mut vcx, |this, _, _| {
             assert!(!this.state.audio_status.recording_active);
             assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
-            assert_eq!(
-                this.asset_filter.category,
-                Some(AudioAssetCategory::Recorded)
-            );
-            assert!(this.asset_filter.query.is_empty());
+            assert_eq!(this.assets().category(), Some(AudioAssetCategory::Recorded));
+            assert!(this.assets().search_text().is_empty());
             assert!(this.recording_status_notice.is_none());
 
             let rec_path = this
@@ -135,7 +132,8 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
                 .expect("recording_output_path should be set after stop");
             let norm_rec = canonical(Path::new(rec_path));
             let entry = this
-                .asset_catalog
+                .assets()
+                .catalog()
                 .entries
                 .iter()
                 .find(|e| e.path == norm_rec)
@@ -147,7 +145,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
             // Without a monitor device `last_error` holds the notice of root ADR 0230.
             this.toggle_asset_preview(&entry);
             assert_eq!(
-                this.previewing_asset_input.as_deref(),
+                this.assets().previewing(),
                 Some(entry.id.as_str()),
                 "{:?}",
                 this.last_error
@@ -184,7 +182,7 @@ fn adr0070_i4_stale_async_scan_does_not_overwrite_new_recording(cx: &mut gpui::T
         assert!(this.state.audio_status.recording_active);
         wait_for_recorded_frames(this);
 
-        let stale_gen = this.asset_scan_generation;
+        let stale_gen = this.assets().scan_generation_for_test();
 
         // Stop recording (bumps asset_scan_generation and registers the new recording)
         this.toggle_recording();
@@ -201,10 +199,14 @@ fn adr0070_i4_stale_async_scan_does_not_overwrite_new_recording(cx: &mut gpui::T
         // poll_asset_scan must discard it without overwriting asset_catalog.
         let (stale_tx, stale_rx) = mpsc::channel();
         let _ = stale_tx.send((stale_gen, AudioAssetCatalog::default()));
-        let real_rx = this.asset_scan_rx.replace(stale_rx);
+        let real_rx = this
+            .assets_mut_for_test()
+            .scan_rx_mut_for_test()
+            .replace(stale_rx);
         assert!(!this.poll_asset_scan());
         assert!(
-            this.asset_catalog
+            this.assets()
+                .catalog()
                 .entries
                 .iter()
                 .any(|e| e.path == norm_rec),
@@ -212,15 +214,18 @@ fn adr0070_i4_stale_async_scan_does_not_overwrite_new_recording(cx: &mut gpui::T
         );
 
         // Restore real scan receiver and wait for background scan completion
-        this.asset_scan_rx = real_rx;
+        *this.assets_mut_for_test().scan_rx_mut_for_test() = real_rx;
         let deadline = Instant::now() + Duration::from_secs(2);
-        while this.asset_scan_rx.is_some() && Instant::now() < deadline {
+        while this.assets_mut_for_test().scan_rx_mut_for_test().is_some()
+            && Instant::now() < deadline
+        {
             let _ = this.poll_asset_scan();
             std::thread::sleep(Duration::from_millis(10));
         }
 
         assert!(
-            this.asset_catalog
+            this.assets()
+                .catalog()
                 .entries
                 .iter()
                 .any(|e| e.path == norm_rec),
@@ -258,21 +263,23 @@ fn adr0070_i5_a2_external_drop_import_preserves_recording_output_dir_assets(
 
         this.start_external_asset_import(Some(AudioAssetCategory::Sfx), vec![drop_src.clone()]);
         let deadline = Instant::now() + Duration::from_secs(3);
-        while this.asset_import_rx.is_some() && Instant::now() < deadline {
+        while this.assets().is_importing() && Instant::now() < deadline {
             let _ = this.poll_external_asset_import();
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(this.asset_import_rx.is_none());
+        assert!(!this.assets().is_importing());
 
         assert!(
-            this.asset_catalog
+            this.assets()
+                .catalog()
                 .entries
                 .iter()
                 .any(|e| e.path == norm_rec && e.category == AudioAssetCategory::Recorded),
             "recorded asset in recording.output_dir must remain after external drop import"
         );
         assert!(
-            this.asset_catalog
+            this.assets()
+                .catalog()
                 .entries
                 .iter()
                 .any(|e| e.category == AudioAssetCategory::Sfx && e.name == "external-sfx"),
@@ -353,10 +360,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
         }
         assert!(!this.state.audio_status.recording_active);
         assert_eq!(this.layout().sidebar_tab(), SidebarTab::Assets);
-        assert_eq!(
-            this.asset_filter.category,
-            Some(AudioAssetCategory::Recorded)
-        );
+        assert_eq!(this.assets().category(), Some(AudioAssetCategory::Recorded));
         let rec_path = this
             .state
             .audio_status
@@ -365,7 +369,8 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
             .expect("recording_output_path should be present");
         let norm_rec = canonical(Path::new(&rec_path));
         assert!(
-            this.asset_catalog
+            this.assets()
+                .catalog()
                 .entries
                 .iter()
                 .any(|e| e.path == norm_rec),

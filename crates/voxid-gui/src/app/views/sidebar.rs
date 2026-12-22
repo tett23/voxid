@@ -1030,7 +1030,8 @@ impl VoxidApp {
                         .when_some(source_info, |row, (str_id, kind)| match kind {
                             InputSourceKind::SeQueue => {
                                 let status = self
-                                    .cached_se_queue_statuses
+                                    .deck
+                                    .cached_se_queue_statuses()
                                     .iter()
                                     .find(|q| q.queue_id == str_id);
                                 let badge = status.as_ref().map_or_else(

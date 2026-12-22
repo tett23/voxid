@@ -41,9 +41,9 @@ impl VoxidApp {
             .gap_1()
             .flex_wrap()
             .child(
-                pill_button("asset-cat-all", "All", self.asset_filter.category.is_none()).on_click(
+                pill_button("asset-cat-all", "All", self.assets.category().is_none()).on_click(
                     cx.listener(|this, _, _, cx| {
-                        this.asset_filter.category = None;
+                        this.assets.show_category(None);
                         cx.notify();
                     }),
                 ),
@@ -52,10 +52,10 @@ impl VoxidApp {
                 pill_button(
                     "asset-cat-bgm",
                     "BGM",
-                    self.asset_filter.category == Some(AudioAssetCategory::Bgm),
+                    self.assets.category() == Some(AudioAssetCategory::Bgm),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.asset_filter.category = Some(AudioAssetCategory::Bgm);
+                    this.assets.show_category(Some(AudioAssetCategory::Bgm));
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
@@ -75,10 +75,10 @@ impl VoxidApp {
                 pill_button(
                     "asset-cat-sfx",
                     "SFX",
-                    self.asset_filter.category == Some(AudioAssetCategory::Sfx),
+                    self.assets.category() == Some(AudioAssetCategory::Sfx),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.asset_filter.category = Some(AudioAssetCategory::Sfx);
+                    this.assets.show_category(Some(AudioAssetCategory::Sfx));
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
@@ -98,11 +98,12 @@ impl VoxidApp {
                 pill_button(
                     "asset-cat-rec",
                     "Recorded",
-                    self.asset_filter.category == Some(AudioAssetCategory::Recorded),
+                    self.assets.category() == Some(AudioAssetCategory::Recorded),
                 )
                 .debug_selector(|| "asset-cat-rec".to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.asset_filter.category = Some(AudioAssetCategory::Recorded);
+                    this.assets
+                        .show_category(Some(AudioAssetCategory::Recorded));
                     cx.notify();
                 }))
                 .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
@@ -122,10 +123,10 @@ impl VoxidApp {
 
         // Search box & action buttons
         let is_search_focused = self.forms.is_editing(AssetTextField::SearchQuery);
-        let search_display = if self.asset_filter.query.is_empty() {
+        let search_display = if self.assets.search_text().is_empty() {
             "Search assets...".to_string()
         } else {
-            self.asset_filter.query.clone()
+            self.assets.search_text().to_string()
         };
         panel = panel.child(
             div()
@@ -150,7 +151,7 @@ impl VoxidApp {
                         .items_center()
                         .gap_1()
                         .text_xs()
-                        .text_color(rgb(if self.asset_filter.query.is_empty() {
+                        .text_color(rgb(if self.assets.search_text().is_empty() {
                             TEXT_MUTED
                         } else {
                             TEXT_PRIMARY
@@ -198,10 +199,10 @@ impl VoxidApp {
 
         // Non-blocking loading indicator when scan or import >= 500ms
         let now_ms = self.now_ms();
-        let scan_loading = self.asset_scan_op_id.is_some()
-            && self.state.loading_tracker.is_spinner_visible(now_ms);
-        let import_loading = self.asset_import_op_id.is_some()
-            && self.state.loading_tracker.is_spinner_visible(now_ms);
+        let scan_loading =
+            self.assets.is_scanning() && self.state.loading_tracker.is_spinner_visible(now_ms);
+        let import_loading =
+            self.assets.is_importing() && self.state.loading_tracker.is_spinner_visible(now_ms);
         if scan_loading || import_loading {
             let msg = if import_loading {
                 "Importing dropped audio assets..."
@@ -223,7 +224,7 @@ impl VoxidApp {
         }
 
         // Non-blocking status notification for skipped/failed external drop items (ADR 0020)
-        if let Some(status) = &self.asset_import_status {
+        if let Some(status) = self.assets.import_status() {
             panel = panel.child(
                 div()
                     .px_2()
@@ -241,7 +242,7 @@ impl VoxidApp {
                             .flex_1()
                             .text_xs()
                             .text_color(rgb(TEXT_PRIMARY))
-                            .child(status.clone()),
+                            .child(status.to_string()),
                     )
                     .child(
                         crate::ui::controls::icon_button(
@@ -252,7 +253,7 @@ impl VoxidApp {
                         )
                         .debug_selector(|| "asset-import-status-dismiss".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.asset_import_status = None;
+                            this.assets.dismiss_import_status();
                             cx.notify();
                         })),
                     ),
@@ -420,7 +421,7 @@ impl VoxidApp {
         }
 
         // Empty state or asset rows
-        match self.asset_catalog.empty_state(&self.asset_filter) {
+        match self.assets.empty_state() {
             AssetBrowserEmptyState::NoAssetsInLibrary => {
                 panel = panel.child(
                     empty_state_card(
@@ -463,7 +464,7 @@ impl VoxidApp {
                     .child(
                         pill_button("empty-cat-all", "Show All", false).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.asset_filter.category = None;
+                                this.assets.show_category(None);
                                 cx.notify();
                             },
                         )),
@@ -479,7 +480,7 @@ impl VoxidApp {
                     .child(
                         pill_button("empty-clear-asset-filter", "Clear Filter", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.asset_filter = AssetBrowserFilter::default();
+                                this.assets.clear_filter();
                                 cx.notify();
                             }),
                         ),
@@ -487,12 +488,11 @@ impl VoxidApp {
                 );
             }
             AssetBrowserEmptyState::None => {
-                for entry in self.asset_catalog.filtered(&self.asset_filter) {
+                for entry in self.assets.visible_entries() {
                     let entry_add = entry.clone();
                     let entry_preview = entry.clone();
                     let entry_edit = entry.clone();
-                    let is_previewing =
-                        self.previewing_asset_input.as_deref() == Some(entry.id.as_str());
+                    let is_previewing = self.assets.previewing() == Some(entry.id.as_str());
                     let drag_payload = DraggedAsset {
                         asset_id: entry.id.clone(),
                         name: entry.name.clone(),

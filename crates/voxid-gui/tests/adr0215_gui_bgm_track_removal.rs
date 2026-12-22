@@ -116,7 +116,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert!(this.remove_bgm_track("bgm-1"));
             assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.desired_config.bgm_deck.active_track_id, None);
-            assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
+            assert_eq!(this.deck().selected_bgm_track(), Some("bgm-2"));
             assert!(this.has_pending_save());
 
             // 2. Removing the last track while it plays empties the selection.
@@ -124,15 +124,15 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert!(this.deck_playback().is_bgm_playing());
             assert!(this.remove_bgm_track("bgm-2"));
             assert!(!this.deck_playback().is_bgm_playing());
-            assert_eq!(this.bgm_selected_track_id, None);
+            assert_eq!(this.deck().selected_bgm_track(), None);
 
             // 3. Undo restores the track, stopped and selected; redo removes it again.
             assert!(this.undo_config());
             assert!(!this.deck_playback().is_bgm_playing());
-            assert_eq!(this.bgm_selected_track_id.as_deref(), Some("bgm-2"));
+            assert_eq!(this.deck().selected_bgm_track(), Some("bgm-2"));
             assert!(this.redo_config());
             assert!(!this.deck_playback().is_bgm_playing());
-            assert_eq!(this.bgm_selected_track_id, None);
+            assert_eq!(this.deck().selected_bgm_track(), None);
 
             // 4. Undoing both removals brings back both tracks.
             assert!(this.undo_config());
@@ -291,8 +291,10 @@ fn adr0215_i4_a2_bgm_track_context_menu_and_keyboard_delete_preserve_header_budg
     // 3. SeSearch focused: Backspace only edits search query, never deletes BGM tracks.
     window
         .update(&mut vcx, |app, w, cx| {
-            app.se_search_focused = true;
-            app.se_search_query = "Del".to_string();
+            if !app.deck().is_se_search_focused() {
+                app.deck_mut_for_test().toggle_se_search();
+            }
+            app.deck_mut_for_test().type_se_search_text("Del");
             w.focus(&app.root_focus, cx);
             cx.notify();
         })
@@ -306,10 +308,10 @@ fn adr0215_i4_a2_bgm_track_context_menu_and_keyboard_delete_preserve_header_budg
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _, cx| {
-            assert_eq!(app.se_search_query, "De");
+            assert_eq!(app.deck().se_search_text(), "De");
             assert_eq!(bgm_ids(app).len(), 2);
-            app.se_search_focused = false;
-            app.se_search_query.clear();
+            app.deck_mut_for_test().end_se_search();
+            app.deck_mut_for_test().clear_se_search_text();
             cx.notify();
         })
         .unwrap();

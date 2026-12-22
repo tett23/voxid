@@ -345,7 +345,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     w_nm.update(&mut vcx, |app, _, cx| {
         app.layout_mut_for_test()
             .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_MIN_PX);
-        app.se_search_query = "zzz-unmatched".to_string();
+        app.deck_mut_for_test().type_se_search_text("zzz-unmatched");
         cx.notify();
     })
     .unwrap();
@@ -357,7 +357,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     assert_wcag_target_size("se-filter-reset", reset_nm);
     click_selector(&mut vcx, "se-filter-reset");
     assert!(
-        w_nm.update(&mut vcx, |app, _, _| app.se_search_query.is_empty())
+        w_nm.update(&mut vcx, |app, _, _| app.deck().se_search_text().is_empty())
             .unwrap()
     );
 
@@ -635,7 +635,7 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
                 .edit_for_test(|c| c.deck_height_px = DECK_HEIGHT_DEFAULT_PX);
             app.layout_mut_for_test()
                 .select_sidebar_tab(SidebarTab::Assets);
-            app.asset_catalog.entries = vec![AudioAssetEntry {
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![AudioAssetEntry {
                 id: "a-drop".to_string(),
                 name: "Drop Clip".to_string(),
                 path: wav.display().to_string(),

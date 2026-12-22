@@ -166,7 +166,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
                 .select_sidebar_tab(SidebarTab::Assets);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.deck_height_px = 260.0);
-            app.asset_catalog.entries = vec![
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![
                 asset_entry("a-bgm", "Track BGM", &bgm_wav, AudioAssetCategory::Bgm),
                 asset_entry("a-sfx", "Chime SFX", &sfx_wav, AudioAssetCategory::Sfx),
                 asset_entry("a-rec", "Rain Rec", &rec_wav, AudioAssetCategory::Recorded),
@@ -189,7 +189,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             );
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             let dev = &app.desired_config.bgm_deck.tracks[0];
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
+            assert_eq!(app.deck().selected_bgm_track(), Some(dev.id.as_str()));
             assert!(
                 !app.deck_playback().is_bgm_playing(),
                 "drop into empty deck must not auto-play"
@@ -206,7 +206,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
         .update(&mut vcx, |app, _, cx| {
             assert!(app.undo_config());
             assert!(app.desired_config.inputs.is_empty());
-            assert_eq!(app.bgm_selected_track_id, None);
+            assert_eq!(app.deck().selected_bgm_track(), None);
             assert!(app.bridge().unwrap().pending_save());
             app.flush_pending_save().unwrap();
             assert!(!app.bridge().unwrap().pending_save());
@@ -232,7 +232,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert_eq!(app.last_error, None);
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
             let dev = &app.desired_config.bgm_deck.tracks[1];
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
+            assert_eq!(app.deck().selected_bgm_track(), Some(dev.id.as_str()));
             assert!(!app.deck_playback().is_bgm_playing());
         })
         .unwrap();
@@ -243,10 +243,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert_eq!(app.desired_config.bgm_deck.active_track_id, None);
             assert!(app.undo_config());
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
-            assert_eq!(
-                app.bgm_selected_track_id.as_deref(),
-                Some(track1_id.as_str())
-            );
+            assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
             assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();
             cx.notify();
@@ -266,7 +263,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
     // Verify existing file path is not replaced when adding a third (Recorded) track while playing.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.bgm_selected_track_id = Some(track1_id.clone());
+            app.deck_mut_for_test().select_bgm_track(track1_id.clone());
             app.bgm_play();
             assert_eq!(app.last_error, None);
             assert!(app.deck_playback().is_bgm_playing());
@@ -286,7 +283,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
                 "existing track must not be overwritten"
             );
             let dev = &app.desired_config.bgm_deck.tracks[2];
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
+            assert_eq!(app.deck().selected_bgm_track(), Some(dev.id.as_str()));
             assert!(
                 app.deck_playback().is_bgm_playing(),
                 "dropping another track while playing must not stop playback"
@@ -306,10 +303,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
         .update(&mut vcx, |app, _, cx| {
             assert!(app.undo_config());
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
-            assert_eq!(
-                app.bgm_selected_track_id.as_deref(),
-                Some(track1_id.as_str())
-            );
+            assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
             assert!(app.bridge().unwrap().pending_save());
             app.bgm_play();
             assert_eq!(app.last_error, None);
@@ -327,10 +321,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
         .update(&mut vcx, |app, _, _| {
             assert!(app.undo_config());
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
-            assert_eq!(
-                app.bgm_selected_track_id.as_deref(),
-                Some(track1_id.as_str())
-            );
+            assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
             app.bgm_play();
             assert_eq!(app.last_error, None);
             assert!(app.has_pending_save());
@@ -369,7 +360,7 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
                 .edit_for_test(|c| c.deck_height_px = 260.0);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_selected_queue_id = Some("q-a".to_string()));
-            app.asset_catalog.entries = vec![asset_entry(
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![asset_entry(
                 "se-ding",
                 "Ding",
                 &sfx_wav,
@@ -434,7 +425,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
                 .edit_for_test(|c| c.deck_height_px = 260.0);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = true);
-            app.asset_catalog.entries = vec![asset_entry(
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![asset_entry(
                 "se-pop",
                 "Pop",
                 &sfx_wav,
@@ -506,7 +497,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
                 .edit_for_test(|c| c.deck_height_px = 260.0);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_selected_queue_id = Some("q-a".to_string()));
-            app.asset_catalog.entries = vec![asset_entry(
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![asset_entry(
                 "se-hit",
                 "Hit",
                 &sfx_wav2,
@@ -561,7 +552,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
                 .edit_for_test(|c| c.se_selected_queue_id = Some("q-b".to_string()));
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = true);
-            app.asset_catalog.entries = vec![asset_entry(
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![asset_entry(
                 "se-bell",
                 "Bell",
                 &sfx_wav3,
@@ -620,7 +611,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
                 .edit_for_test(|c| c.deck_height_px = 260.0);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = false);
-            app.asset_catalog.entries = vec![
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![
                 asset_entry("a-zero", "Zero", &zero_wav, AudioAssetCategory::Sfx),
                 asset_entry("a-bad", "Corrupt", &corrupt_wav, AudioAssetCategory::Bgm),
             ];
@@ -665,7 +656,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
                     app.desired_config, baseline,
                     "{src} -> {dst} mutated config"
                 );
-                assert_eq!(app.bgm_selected_track_id, None);
+                assert_eq!(app.deck().selected_bgm_track(), None);
                 assert!(!app.deck_playback().is_bgm_playing());
                 assert!(app.undo_stack.is_empty());
             })

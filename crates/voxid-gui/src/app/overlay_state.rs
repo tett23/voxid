@@ -428,7 +428,7 @@ impl VoxidApp {
         if self.group_rename_input.is_some() {
             return Some(TextFocusTarget::GroupRename);
         }
-        if self.se_search_focused {
+        if self.deck.is_se_search_focused() {
             return Some(TextFocusTarget::SeSearch);
         }
         if self.eq_freq_input.is_some() {
@@ -490,7 +490,7 @@ impl VoxidApp {
                 TextFocusTarget::ProfileRename => self.profile_rename = None,
                 TextFocusTarget::StageRename => self.cancel_stage_rename(),
                 TextFocusTarget::GroupRename => self.cancel_group_rename(),
-                TextFocusTarget::SeSearch => self.se_search_focused = false,
+                TextFocusTarget::SeSearch => self.deck.end_se_search(),
                 TextFocusTarget::EqFreqInput => self.cancel_eq_freq_input(),
                 TextFocusTarget::AssetTextField(_) => self.forms.stop_editing(),
                 TextFocusTarget::PickerSearch => {
