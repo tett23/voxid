@@ -77,6 +77,8 @@ mod mixer;
 mod obs;
 mod preview;
 mod profiles;
+#[cfg(not(target_family = "wasm"))]
+mod service_stop;
 mod startup;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -115,6 +117,8 @@ pub use self::mixer::{
 };
 pub use self::preview::{PreviewEvents, preview_playhead_frames};
 pub(in crate::bridge) use self::profiles::toml_f32;
+#[cfg(not(target_family = "wasm"))]
+pub use self::service_stop::{CliServiceStopper, SERVICE_STOP_TIMEOUT, ServiceStopper};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::startup::PreparedBridgeReinit;
 #[cfg(not(target_family = "wasm"))]

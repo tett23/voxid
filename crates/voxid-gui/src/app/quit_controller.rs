@@ -5,7 +5,8 @@ use gpui::App;
 
 use super::{VoxidApp, apply_tray_resident_hide, apply_tray_resident_show};
 use crate::quit_guard::{
-    QuitExecutionAction, QuitRequestOutcome, QuitTargetMode, resolve_quit_execution_action,
+    QuitExecutionAction, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
+    resolve_quit_execution_action,
 };
 use crate::tray::TrayDispatchOutcome;
 
@@ -65,7 +66,14 @@ pub const fn tray_outcome_for_quit_mode(
 /// Applies approved quit state transitions and bridge teardown on `VoxidApp` (ADR 0175 / 0185).
 ///
 /// Returns `true` when the process is committed to exit (`false` when entering tray-resident mode).
-pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
+///
+/// Only `Stop Engine & Quit` also stops the OS service of the daemon (root ADR 0242). Other
+/// sources stop the engine merely because no daemon is connected.
+pub fn apply_quit_execution(
+    app: &mut VoxidApp,
+    source: QuitRequestSource,
+    mode: QuitTargetMode,
+) -> bool {
     match resolve_quit_execution_action(mode, app.resident.is_tray_active()) {
         QuitExecutionAction::EnterTrayResident => {
             app.resident.enter_tray_resident();
@@ -76,10 +84,23 @@ pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
         QuitExecutionAction::StopEngineAndExitProcess => {
             app.resident.begin_exit(true);
             app.restore_os_output_mute_on_exit();
-            if let Some(bridge) = &mut app.bridge
-                && let Err(err) = bridge.stop_engine_and_shutdown()
-            {
-                app.last_error = Some(err.to_string());
+            #[cfg(not(target_family = "wasm"))]
+            let service_stopped = matches!(source, QuitRequestSource::TrayStopEngineAndQuit)
+                && app.bridge_link.stop_service();
+            #[cfg(target_family = "wasm")]
+            let service_stopped = {
+                let _ = source;
+                false
+            };
+            if let Some(bridge) = &mut app.bridge {
+                let result = if service_stopped {
+                    bridge.shutdown()
+                } else {
+                    bridge.stop_engine_and_shutdown()
+                };
+                if let Err(err) = result {
+                    app.last_error = Some(err.to_string());
+                }
             }
             app.quit_confirmation = None;
             app.ui.close_overlay();

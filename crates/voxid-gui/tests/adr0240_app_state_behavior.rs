@@ -14,7 +14,7 @@ use voxid::engine::is_runtime_lock_held;
 use voxid::fs::save_config;
 use voxid::io::OsOutputMuteBackend;
 use voxid_gui::app::quit_controller::finalize_app_exit;
-use voxid_gui::app::{QuitTargetMode, UiTickOutcome, VoxidApp};
+use voxid_gui::app::{QuitRequestSource, QuitTargetMode, UiTickOutcome, VoxidApp};
 use voxid_gui::tray::TrayAction;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -203,7 +203,12 @@ fn adr0240_i6_stop_engine_restores_mute_before_daemon_stops(cx: &mut TestAppCont
     app.update(cx, |app, _| {
         let restores = mute_with_recorder(app, &dir);
 
-        app.execute_quit(QuitTargetMode::StopEngine, false).unwrap();
+        app.execute_quit(
+            QuitRequestSource::TrayStopEngineAndQuit,
+            QuitTargetMode::StopEngine,
+            false,
+        )
+        .unwrap();
         finalize_app_exit(app);
 
         let restores = restores.lock().unwrap();

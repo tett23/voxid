@@ -227,6 +227,7 @@ impl VoxidApp {
     /// `config.toml` changes, conditionally restores OS mute, and shuts down the bridge (ADR 0175).
     pub fn execute_quit(
         &mut self,
+        source: QuitRequestSource,
         mode: QuitTargetMode,
         stop_guards_first: bool,
     ) -> Result<(), String> {
@@ -245,7 +246,7 @@ impl VoxidApp {
             }
         }
         let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
-        let _ = quit_controller::apply_quit_execution(self, mode);
+        let _ = quit_controller::apply_quit_execution(self, source, mode);
         Ok(())
     }
 
@@ -294,7 +295,7 @@ impl VoxidApp {
             self.restore_window_from_hidden();
             return QuitRequestOutcome::ShowConfirmation(target_mode);
         }
-        if self.execute_quit(target_mode, false).is_ok() {
+        if self.execute_quit(source, target_mode, false).is_ok() {
             QuitRequestOutcome::ProceedQuit(target_mode)
         } else {
             QuitRequestOutcome::Ignored
@@ -319,14 +320,14 @@ impl VoxidApp {
                 if target_mode != QuitTargetMode::DetachKeepDaemon {
                     return QuitRequestOutcome::Ignored;
                 }
-                if self.execute_quit(target_mode, false).is_ok() {
+                if self.execute_quit(state.source, target_mode, false).is_ok() {
                     QuitRequestOutcome::ProceedQuit(target_mode)
                 } else {
                     QuitRequestOutcome::Ignored
                 }
             }
             QuitConfirmationChoice::StopActiveAndQuit => {
-                if self.execute_quit(target_mode, true).is_ok() {
+                if self.execute_quit(state.source, target_mode, true).is_ok() {
                     QuitRequestOutcome::ProceedQuit(target_mode)
                 } else {
                     QuitRequestOutcome::Ignored
