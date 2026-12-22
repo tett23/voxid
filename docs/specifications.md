@@ -91,6 +91,10 @@ macOS では `SystemMicrophonePermissionProvider`（`AVCaptureDevice` FFI）と 
 | 今のスロットが再生中で、音のデータが空でない | `Playing` | 今のトラック |
 | そのほか（音のデータが無いときを含む） | `Stopped` | `None` |
 
+BGM を `Fade` で停止すると、そのとき鳴っている音量から、指定した秒数（`0.1` から `10.0` 秒に収める）をかけて 1 サンプルごとに 0 まで下げる（[ADR 0041](adr/0041-bgm-deck-se-queues-and-stream-deck-control.md)）。
+切り替えのフェードの途中で停止すると、二曲ともそのときの音量から下げ、`bgm_track_id` は切り替え先のトラックのままにする（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+フェードアウトの途中でもう一度停止すると、そのときの音量から、指定した秒数でフェードをやり直す。
+
 `foley_playing` は、再生中のフォーリーループの id を設定の順に並べたものである。
 音声スレッドは、毎ブロック、デッキの音を作った直後に状態を `DeckPlaybackTelemetry` のアトミックな値へ書き、`AudioEngineRuntime::playback_snapshot()` がそれを読む。
 グラフを作り直すときは、再生状態を引き継いだ直後にも書く。

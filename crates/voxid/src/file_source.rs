@@ -914,7 +914,9 @@ pub struct BgmDeckProcessor {
     next: FilePlaybackSlot,
     fade_remaining_samples: usize,
     fade_total_samples: usize,
-    fading_out_only: bool,
+    /// Volumes `[current, next]` at which a fade-out started; `None` unless one is running.
+    /// `next` then holds the outgoing track of the cross-fade that the stop interrupted.
+    fade_out_from: Option<[f32; 2]>,
     track_clips: Vec<Option<DecodedAudioClip>>,
 }
 
@@ -931,7 +933,7 @@ impl BgmDeckProcessor {
             next: FilePlaybackSlot::default(),
             fade_remaining_samples: 0,
             fade_total_samples: 0,
-            fading_out_only: false,
+            fade_out_from: None,
             track_clips: vec![None; num_tracks],
         }
     }
@@ -967,8 +969,9 @@ impl BgmDeckProcessor {
             return;
         }
         // Without the incoming track a cross-fade has no destination, so it ends as a fade-out.
-        self.fading_out_only =
-            previous.fading_out_only || (previous.fade_remaining_samples > 0 && next.is_none());
+        self.fade_out_from = previous.fade_out_from.or_else(|| {
+            (previous.fade_remaining_samples > 0 && next.is_none()).then_some([1.0, 0.0])
+        });
         self.fade_remaining_samples = previous.fade_remaining_samples;
         self.fade_total_samples = previous.fade_total_samples;
         self.active_track_idx = active;
@@ -1003,8 +1006,10 @@ impl BgmDeckProcessor {
     #[must_use]
     pub fn playback_state(&self) -> (BgmPlaybackPhase, Option<usize>) {
         let fading = self.fade_remaining_samples > 0;
-        let (phase, track) = if fading && self.fading_out_only {
-            (BgmPlaybackPhase::FadingOut, self.active_track_idx)
+        let (phase, track) = if fading && self.fade_out_from.is_some() {
+            // Only the outgoing track is left when the other one was removed during the fade-out.
+            let track = self.active_track_idx.or(self.next_track_idx);
+            (BgmPlaybackPhase::FadingOut, track)
         } else if fading && self.next.is_audible() {
             (BgmPlaybackPhase::Playing, self.next_track_idx)
         } else if self.current.is_audible() {
@@ -1083,7 +1088,9 @@ impl BgmDeckProcessor {
         if self.current.clip.is_some() {
             self.current.mode = FilePlaybackMode::Loop;
             self.current.playing = true;
-            self.fading_out_only = false;
+            if self.fade_out_from.take().is_some() {
+                self.return_next_to_table();
+            }
             self.fade_remaining_samples = 0;
         }
     }
@@ -1104,7 +1111,7 @@ impl BgmDeckProcessor {
                 self.active_track_idx = Some(track_idx);
                 self.fade_remaining_samples = 0;
                 self.fade_total_samples = 0;
-                self.fading_out_only = false;
+                self.fade_out_from = None;
             }
             BgmTransitionMode::Fade => {
                 self.return_next_to_table();
@@ -1116,67 +1123,80 @@ impl BgmDeckProcessor {
                 self.next_track_idx = Some(track_idx);
                 self.fade_total_samples = total;
                 self.fade_remaining_samples = total;
-                self.fading_out_only = false;
+                self.fade_out_from = None;
             }
         }
     }
 
-    /// Stops playback immediately (`Instant`) or via sample-accurate fade-out (`Fade`).
+    /// Volumes of `[current, next]` for the next sample.
+    #[inline]
+    fn gains(&self) -> [f32; 2] {
+        if self.fade_remaining_samples == 0 || self.fade_total_samples == 0 {
+            return [1.0, 0.0];
+        }
+        let total = self.fade_total_samples as f32;
+        let remaining = self.fade_remaining_samples as f32;
+        let t = (1.0 - (remaining / total)).clamp(0.0, 1.0);
+        let g_out = 1.0 - t;
+        match self.fade_out_from {
+            Some([current, next]) => [current * g_out, next * g_out],
+            None => [g_out, t],
+        }
+    }
+
+    /// Stops playback immediately (`Instant`) or via sample-accurate fade-out (`Fade`), which
+    /// starts from the volume heard now even in the middle of another fade.
     pub fn stop(&mut self, mode: BgmTransitionMode, fade_seconds: f32) {
         match mode {
-            BgmTransitionMode::Instant => {
-                self.return_next_to_table();
-                self.current.stop();
-                self.fade_remaining_samples = 0;
-                self.fade_total_samples = 0;
-                self.fading_out_only = false;
-            }
+            BgmTransitionMode::Instant => self.finish_stop(),
             BgmTransitionMode::Fade => {
-                self.return_next_to_table();
-                if self.current.playing {
+                let mut from = self.gains();
+                if self.fade_out_from.is_none() {
+                    if from[1] > 0.0 && self.next.is_audible() {
+                        // The destination of the cross-fade is the deck's track from here on.
+                        std::mem::swap(&mut self.current, &mut self.next);
+                        std::mem::swap(&mut self.active_track_idx, &mut self.next_track_idx);
+                        from.reverse();
+                    }
+                    if from[1] == 0.0 || !self.next.is_audible() {
+                        self.return_next_to_table();
+                    }
+                }
+                if self.current.playing || self.next.playing {
                     let total = self.fade_samples(fade_seconds);
                     self.fade_total_samples = total;
                     self.fade_remaining_samples = total;
-                    self.fading_out_only = true;
+                    self.fade_out_from = Some(from);
                 } else {
-                    self.current.stop();
-                    self.fade_remaining_samples = 0;
-                    self.fade_total_samples = 0;
-                    self.fading_out_only = false;
+                    self.finish_stop();
                 }
             }
         }
+    }
+
+    fn finish_stop(&mut self) {
+        self.return_next_to_table();
+        self.current.stop();
+        self.fade_remaining_samples = 0;
+        self.fade_total_samples = 0;
+        self.fade_out_from = None;
     }
 
     /// Renders `out.len()` stereo frames without allocating, locking, or emitting non-finite floats.
     pub fn fill_block(&mut self, out: &mut [StereoFrame]) {
         for dst in out.iter_mut() {
             if self.fade_remaining_samples > 0 && self.fade_total_samples > 0 {
-                let total = self.fade_total_samples as f32;
-                let remaining = self.fade_remaining_samples as f32;
-                let t = (1.0 - (remaining / total)).clamp(0.0, 1.0);
+                let [g_cur, g_nxt] = self.gains();
                 let cur = self.current.next_frame();
-                let frame = if self.fading_out_only {
-                    let g_out = 1.0 - t;
-                    [
-                        sanitize_sample(cur[0] * g_out),
-                        sanitize_sample(cur[1] * g_out),
-                    ]
-                } else {
-                    let nxt = self.next.next_frame();
-                    let g_out = 1.0 - t;
-                    let g_in = t;
-                    [
-                        sanitize_sample(cur[0] * g_out + nxt[0] * g_in),
-                        sanitize_sample(cur[1] * g_out + nxt[1] * g_in),
-                    ]
-                };
-                *dst = frame;
+                let nxt = self.next.next_frame();
+                *dst = [
+                    sanitize_sample(cur[0] * g_cur + nxt[0] * g_nxt),
+                    sanitize_sample(cur[1] * g_cur + nxt[1] * g_nxt),
+                ];
                 self.fade_remaining_samples -= 1;
                 if self.fade_remaining_samples == 0 {
-                    if self.fading_out_only {
-                        self.current.stop();
-                        self.fading_out_only = false;
+                    if self.fade_out_from.is_some() {
+                        self.finish_stop();
                     } else {
                         self.return_current_to_table();
                         std::mem::swap(&mut self.current, &mut self.next);
