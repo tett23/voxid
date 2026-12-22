@@ -11,6 +11,7 @@ const STATE_TYPES: &[(&str, &str)] = &[
     ("OsOutputMute", "app/os_output_mute.rs"),
     ("BridgeLink", "app/bridge_link.rs"),
     ("ResidentWindow", "app/resident_window.rs"),
+    ("DriverSetup", "features/driver_setup.rs"),
 ];
 
 /// `BridgeLink` prepares reconnections, so it may name `GuiEngineBridge` (root ADR 0240 section 2).

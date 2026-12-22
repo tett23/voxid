@@ -422,7 +422,7 @@ macOS CoreAudio では、有効な物理入力とマスター物理出力が同�
 Linux で `PipeWireStatus::Unreachable` の場合は `evaluate_preflight` が仮想デバイス件数によらず `PreflightWarning::PipeWireUnavailable { reason }` を出力し、`GuiEngineBridge::driver_status` は `self.platform == Platform::Linux` のときだけ PipeWire 状態を検査し、GUI バナーは `sudo`・`pkexec`・`Voxid.driver` を含めず `Refresh` ボタンのみを提示する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 あわせて `Settings` モーダルに `SettingsTab::Driver`（`settings-nav-driver`）を追加し、`Compatibility` に応じた導入・更新・確認モーダル（`ConsentAction::UninstallDriver`）経由の非同期アンインストール操作とモーダル内ステータス表示（`preflight_status_message`）を提供し、導入とアンインストールを `is_driver_operation_in_progress` で相互排他する（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 `Compatibility::NotApplicable` ではドライバ操作ボタン（`settings-driver-install-btn`、`settings-driver-update-btn`、`settings-driver-uninstall-btn`）をすべて無効化する（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
-また、`SettingsTab::Driver` には仮想デバイスの OS 側向き案内 `settings-driver-direction-guide` と `"Add Virtual I/O Pair"` ボタン（`settings-driver-add-virtual-pair-btn`）を配置し、`!op_in_progress && !self.trial_banner.is_native_only_disabled() && self.bridge.is_some()` かつ `Compatibility::Compatible`（または `Compatibility::NotApplicable && self.platform == Platform::Linux && matches!(self.driver_status.pipewire, Some(PipeWireStatus::Connected { .. }))`）のときのみ有効化して `add_virtual_io_pair()` を呼び、未導入・プロトコル不一致・PipeWire 未到達または未確認・`bridge == None`・`BrowserDemo` 時には無効表示とし、ブリッジの自動初期化や `config.toml` の自動生成を行わない（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)、[root ADR 0221](adr/0221-virtual-io-os-direction-labels-and-pair-action.md)）。
+また、`SettingsTab::Driver` には仮想デバイスの OS 側向き案内 `settings-driver-direction-guide` と `"Add Virtual I/O Pair"` ボタン（`settings-driver-add-virtual-pair-btn`）を配置し、`!op_in_progress && !self.trial_banner.is_native_only_disabled() && self.bridge.is_some()` かつ `Compatibility::Compatible`（または `Compatibility::NotApplicable && self.driver.platform() == Platform::Linux && matches!(self.driver.status().pipewire, Some(PipeWireStatus::Connected { .. }))`）のときのみ有効化して `add_virtual_io_pair()` を呼び、未導入・プロトコル不一致・PipeWire 未到達または未確認・`bridge == None`・`BrowserDemo` 時には無効表示とし、ブリッジの自動初期化や `config.toml` の自動生成を行わない（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)、[root ADR 0221](adr/0221-virtual-io-os-direction-labels-and-pair-action.md)）。
 ドライバ導入と削除は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `spawn_install` / `spawn_uninstall` によりバックグラウンドスレッドで `/usr/bin/osascript` の `with administrator privileges` 認証ダイアログや未生成開発環境での `scripts/macos/build-driver-bundle.sh` を非同期実行し、`build_osascript_uninstall_script` と `build_osascript_install_script` がパス引数へ `shell_single_quote` と `applescript_escape` を適用する）経由で行われ、500 ms 経過後は `LoadingTracker` スピナーを表示しつつ `tick_loading` ポーリングで結果を回収し、完了後およびウィンドウ再アクティブ時に `PreflightReport` と `driver_status` を再評価する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0062](adr/0062-async-driver-install-nonblocking-ui.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 Windows 版 `voxid-gui` は `#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]` を宣言してコンソールウィンドウの起動を抑止し、`WindowsDriverInstaller`、`WindowsDriverProbe` 注入、`CREATE_NO_WINDOW` 子プロセス設定、およびプラットフォーム別確認モーダル文言（`ConsentPromptState::uninstall_driver_for`）を使用する（[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)）。
 また、macOS マイク権限要求（`macos_tcc::request_microphone_access`）は `BLOCK_HAS_COPY_DISPOSE` 付きの `copy_helper`・`dispose_helper` と `RawArcGuard` で `Arc` 参照カウントを厳密に管理し、macOS Dock アイコン生成（`set_macos_dock_icon`）は `create_owned_cg_data_provider` と `release_cg_data_box` により `CGDataProviderRelease` と連動してバッファを 1 回だけ解放し、GUI のフォルダ選択ダイアログ（`choose_asset_folder` / `choose_recording_folder`）は `pick_directory_via_system_dialog` 経由で `/usr/bin/osascript` または固定絶対パス候補 `TRUSTED_ZENITY_PATHS`（`resolve_trusted_binary_path`）のみを起動する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
@@ -656,7 +656,7 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 ### GUI モジュール構成、排他オーバーレイ状態、および UI パーツカタログ
 
 `crates/voxid-gui/src/` は依存方向を一方向に保つ構造へ分割している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)、[root ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
-`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
+`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
 依存の向きは `main` → `app` → `features` → `ui`、`app` → `bridge` → `platform`、および `features` → `bridge`（`GuiEngineBridge` だけ）である（[root ADR 0229](adr/0229-allow-features-to-depend-on-bridge-facade.md)）。
 `features/` が `bridge/` から参照してよいのは `crate::bridge::GuiEngineBridge` だけで、それも関数の引数の `&GuiEngineBridge` か `&mut GuiEngineBridge` としてだけ使う。`features/` の型は `GuiEngineBridge` を欄に持たず、`features/` の関数は `GuiEngineBridge` を作らず返さないので、持ち主は `app/` の `VoxidApp` だけである。`features/` のテスト（`tests.rs`）はこの制限を受けない。
 `bridge/` は `features/` と `app/` を参照しない。ただし、`bridge/graph.rs` の `GuiEngineBridge::move_node_group` が `crate::node_editor::layout_group_members` を呼ぶ 1 か所は、例外として残している。
@@ -670,7 +670,7 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `crates/voxid-gui/src/ui/` | 共通 UI 基盤（`tokens.rs`、`accessibility.rs`、`ia.rs`、`icons.rs`、`primitives.rs`、`controls.rs`、`overlay.rs`、`catalog.rs`） |
 | `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、状態の型とそのアダプタ、`views/`） |
 | `crates/voxid-gui/src/bridge/` | エンジン統合ファサード（`mod.rs`、`startup.rs`、`config_store.rs`、`ipc.rs`、`obs.rs`、`audio_io.rs`、`mixer.rs`、`graph.rs`、`profiles.rs`、`assets.rs`、`preview.rs`、`platform/`） |
-| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`） |
+| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`） |
 | `crates/voxid-gui/src/app/views/node_editor/` | ノードエディタの `impl VoxidApp` アダプタ（`render.rs`、`interaction.rs`、`inspector.rs`） |
 | `crates/voxid-gui/src/platform/macos_dock.rs` | macOS Dock アイコン設定 FFI |
 
@@ -682,11 +682,12 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `OsOutputMute` | `os_mute` | `app/os_output_mute.rs` | OS の出力のミュートと、終了時の復帰に要る記録 |
 | `BridgeLink` | `bridge_link` | `app/bridge_link.rs` | 接続先のパスと、再接続の進行と、接続していたデーモンが止まったか替わったか |
 | `ResidentWindow` | `resident` | `app/resident_window.rs` | ウィンドウの表示、トレイ常駐、終了の確定 |
+| `DriverSetup` | `driver` | `features/driver_setup.rs` | ドライバの状態、導入と削除の進行、事前の検査 |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
 状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
 状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
-状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs` に置く。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs` に置く。
 結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
 欄の公開の範囲と参照の制限は、`crates/voxid-gui/tests/adr0240_app_state_boundaries.rs` が検査する。
 

@@ -206,7 +206,10 @@ fn adr0189_i4_uninstall_requires_consent_prompt_and_respects_cancel(cx: &mut gpu
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Driver);
-            assert_eq!(app.driver_status.compatibility, Compatibility::Compatible);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::Compatible
+            );
             app.request_uninstall_driver_consent();
             let prompt = app
                 .state
@@ -233,7 +236,10 @@ fn adr0189_i4_uninstall_requires_consent_prompt_and_respects_cancel(cx: &mut gpu
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
             assert!(app.state.consent_prompt.is_none());
-            assert_eq!(app.driver_status.compatibility, Compatibility::Compatible);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::Compatible
+            );
         });
     })
     .unwrap();
@@ -373,10 +379,13 @@ fn adr0189_i6_async_uninstall_cancel_and_disconnect_preserve_state(cx: &mut gpui
             assert!(app.tick_loading());
             assert_eq!(app.state.loading_tracker.active_count(), 0);
             assert!(!app.is_driver_operation_in_progress());
-            assert_eq!(app.driver_status.compatibility, Compatibility::Compatible);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::Compatible
+            );
             assert!(
-                app.preflight_status_message
-                    .as_deref()
+                app.driver()
+                    .status_message()
                     .is_some_and(|m| m.contains("cancelled"))
             );
         });
@@ -399,10 +408,13 @@ fn adr0189_i6_async_uninstall_cancel_and_disconnect_preserve_state(cx: &mut gpui
             assert!(app.tick_loading());
             assert_eq!(app.state.loading_tracker.active_count(), 0);
             assert!(!app.is_driver_operation_in_progress());
-            assert_eq!(app.driver_status.compatibility, Compatibility::Compatible);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::Compatible
+            );
             assert!(
-                app.preflight_status_message
-                    .as_deref()
+                app.driver()
+                    .status_message()
                     .is_some_and(|m| m.contains("disconnected"))
             );
         });
@@ -435,7 +447,10 @@ fn adr0189_i7_async_uninstall_success_updates_status_and_preflight(cx: &mut gpui
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Driver);
-            assert_eq!(app.driver_status.compatibility, Compatibility::Compatible);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::Compatible
+            );
             app.request_uninstall_driver_consent();
             cx.notify();
         });
@@ -461,9 +476,13 @@ fn adr0189_i7_async_uninstall_success_updates_status_and_preflight(cx: &mut gpui
             assert!(app.tick_loading());
             assert!(!app.is_driver_operation_in_progress());
             assert_eq!(app.state.loading_tracker.active_count(), 0);
-            assert_eq!(app.driver_status.compatibility, Compatibility::NotInstalled);
+            assert_eq!(
+                app.driver().status().compatibility,
+                Compatibility::NotInstalled
+            );
             assert!(
-                app.preflight_report
+                app.driver()
+                    .preflight()
                     .warnings
                     .contains(&PreflightWarning::DriverNotInstalled)
             );

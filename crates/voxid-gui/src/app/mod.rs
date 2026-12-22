@@ -81,9 +81,9 @@ use voxid::config::{
     resolve_effective_recording_target,
 };
 use voxid::driver::{
-    Compatibility, DriverInstallState, DriverStatus, GuiDriverInstallOutcome,
-    GuiDriverUninstallOutcome, MicrophonePermission, Platform, PreflightReport, PreflightWarning,
-    SystemAudioPermission, format_preflight_warning_for_gui,
+    Compatibility, DriverInstallState, GuiDriverInstallOutcome, GuiDriverUninstallOutcome,
+    MicrophonePermission, Platform, PreflightWarning, SystemAudioPermission,
+    format_preflight_warning_for_gui,
 };
 use voxid::edit::{DuckingRuleUpdate, TrackDeck};
 use voxid::io::{OsOutputMuteBackend, default_os_output_mute_backend};
@@ -106,6 +106,7 @@ pub(in crate::app) use crate::degraded::{
     diagnose_degraded_status,
 };
 use crate::features::deck_playback::DeckPlaybackView;
+use crate::features::driver_setup::DriverSetup;
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
     EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
@@ -141,6 +142,7 @@ mod bridge_link;
 mod bridge_link_adapter;
 mod channels;
 mod driver_assets;
+mod driver_setup_adapter;
 mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
@@ -378,7 +380,6 @@ pub struct VoxidApp {
     pub active_picker: Option<PickerKind>,
     pub active_picker_replace_channel: Option<ChannelId>,
     audio_file_picker: Box<dyn AudioFilePicker>,
-    os_settings_supported_override: Option<bool>,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
@@ -386,16 +387,7 @@ pub struct VoxidApp {
     pub waveform_scroll_handle: gpui::ScrollHandle,
     pub picker_scroll_handle: gpui::ScrollHandle,
     pub catalog_snapshot: CatalogSnapshot,
-    pub platform: Platform,
-    pub driver_status: DriverStatus,
-    pub preflight_report: PreflightReport,
-    pub preflight_status_message: Option<String>,
-    pub driver_install_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub driver_install_rx: Option<std::sync::mpsc::Receiver<GuiDriverInstallOutcome>>,
-    pub driver_uninstall_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub driver_uninstall_rx: Option<std::sync::mpsc::Receiver<GuiDriverUninstallOutcome>>,
+    driver: DriverSetup,
     pub voice_calibration_op_id: Option<OperationId>,
     pub voice_calibration_node_id: Option<String>,
     #[cfg(not(target_family = "wasm"))]
@@ -1388,30 +1380,10 @@ impl VoxidApp {
                 }
             });
 
-        let driver_status = bridge
+        let driver = bridge
             .as_ref()
-            .map(GuiEngineBridge::driver_status)
-            .unwrap_or_else(|| DriverStatus {
-                platform: Platform::current(),
-                install: DriverInstallState::NotApplicable,
-                engine_version: voxid::VERSION.to_string(),
-                engine_protocol_version: voxid::driver::SHM_PROTOCOL_VERSION,
-                compatibility: Compatibility::NotApplicable,
-                microphone: MicrophonePermission::NotApplicable,
-                system_audio: SystemAudioPermission::NotApplicable,
-                pipewire: None,
-            });
-        let platform = driver_status.platform;
-
-        let preflight_report = bridge
-            .as_ref()
-            .map(GuiEngineBridge::refresh_preflight)
-            .unwrap_or_else(|| PreflightReport {
-                compatibility: Compatibility::NotApplicable,
-                microphone: MicrophonePermission::NotApplicable,
-                system_audio: SystemAudioPermission::NotApplicable,
-                warnings: Vec::new(),
-                virtual_routing_ready: true,
+            .map_or_else(DriverSetup::without_engine, |bridge| {
+                DriverSetup::new(bridge.driver_status(), bridge.refresh_preflight())
             });
 
         let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
@@ -1538,7 +1510,6 @@ impl VoxidApp {
             active_picker: None,
             active_picker_replace_channel: None,
             audio_file_picker: Box::new(SystemAudioFilePicker),
-            os_settings_supported_override: None,
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -1546,16 +1517,7 @@ impl VoxidApp {
             waveform_scroll_handle: gpui::ScrollHandle::new(),
             picker_scroll_handle: gpui::ScrollHandle::new(),
             catalog_snapshot,
-            platform,
-            driver_status,
-            preflight_report,
-            preflight_status_message: None,
-            driver_install_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            driver_install_rx: None,
-            driver_uninstall_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            driver_uninstall_rx: None,
+            driver,
             voice_calibration_op_id: None,
             voice_calibration_node_id: None,
             #[cfg(not(target_family = "wasm"))]

@@ -1511,8 +1511,8 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let op_in_progress = self.is_driver_operation_in_progress();
-        let compat = self.driver_status.compatibility;
-        let installed_info = match &self.driver_status.install {
+        let compat = self.driver.status().compatibility;
+        let installed_info = match &self.driver.status().install {
             DriverInstallState::Installed(info) => Some(info),
             DriverInstallState::NotInstalled | DriverInstallState::NotApplicable => None,
         };
@@ -1545,8 +1545,8 @@ impl VoxidApp {
                     ),
                     None => format!(
                         "Protocol {} is compatible with engine {}.",
-                        self.driver_status.engine_protocol_version,
-                        self.driver_status.engine_protocol_version
+                        self.driver.status().engine_protocol_version,
+                        self.driver.status().engine_protocol_version
                     ),
                 },
             ),
@@ -1658,9 +1658,9 @@ impl VoxidApp {
             && self.bridge.is_some()
             && (compat == Compatibility::Compatible
                 || (compat == Compatibility::NotApplicable
-                    && self.platform == Platform::Linux
+                    && self.driver.platform() == Platform::Linux
                     && matches!(
-                        self.driver_status.pipewire,
+                        self.driver.status().pipewire,
                         Some(voxid::driver::PipeWireStatus::Connected { .. })
                     )));
         let pair_btn = if can_add_virtual_pair {
@@ -1739,11 +1739,11 @@ impl VoxidApp {
                     )
                     .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
                         "Platform: {} | Engine: {} (protocol {})",
-                        self.platform.as_str(),
-                        self.driver_status.engine_version,
-                        self.driver_status.engine_protocol_version
+                        self.driver.platform().as_str(),
+                        self.driver.status().engine_version,
+                        self.driver.status().engine_protocol_version
                     )))
-                    .when(self.platform == Platform::Windows, |el| {
+                    .when(self.driver.platform() == Platform::Windows, |el| {
                         el.child(
                             div()
                                 .text_xs()
@@ -1781,7 +1781,7 @@ impl VoxidApp {
             )
             .child(actions);
 
-        if let Some(status) = &self.preflight_status_message {
+        if let Some(status) = self.driver.status_message() {
             body = body.child(
                 div()
                     .id("settings-driver-status-msg")
@@ -1790,7 +1790,7 @@ impl VoxidApp {
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED))
                     .debug_selector(|| "settings-driver-status-msg".to_string())
-                    .child(status.clone()),
+                    .child(status.to_string()),
             );
         }
 

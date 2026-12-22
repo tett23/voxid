@@ -568,7 +568,8 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
 
     // NotInstalled -> disabled
     view.update(cx, |app, cx| {
-        app.driver_status.compatibility = Compatibility::NotInstalled;
+        app.driver_mut_for_test()
+            .edit_status_for_test(|status| status.compatibility = Compatibility::NotInstalled);
         cx.notify();
     });
     cx.run_until_parked();
@@ -580,10 +581,14 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
 
     // Linux + PipeWire Unreachable -> disabled
     view.update(cx, |app, cx| {
-        app.platform = Platform::Linux;
-        app.driver_status.compatibility = Compatibility::NotApplicable;
-        app.driver_status.pipewire = Some(PipeWireStatus::Unreachable {
-            reason: "socket missing".to_string(),
+        app.driver_mut_for_test()
+            .set_platform_for_test(Platform::Linux);
+        app.driver_mut_for_test()
+            .edit_status_for_test(|status| status.compatibility = Compatibility::NotApplicable);
+        app.driver_mut_for_test().edit_status_for_test(|status| {
+            status.pipewire = Some(PipeWireStatus::Unreachable {
+                reason: "socket missing".to_string(),
+            })
         });
         cx.notify();
     });
@@ -596,8 +601,10 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
 
     // BrowserDemo -> disabled even if Compatible
     view.update(cx, |app, cx| {
-        app.platform = Platform::MacOs;
-        app.driver_status.compatibility = Compatibility::Compatible;
+        app.driver_mut_for_test()
+            .set_platform_for_test(Platform::MacOs);
+        app.driver_mut_for_test()
+            .edit_status_for_test(|status| status.compatibility = Compatibility::Compatible);
         app.trial_banner = BrowserTrialBannerState::new(RuntimeTarget::BrowserDemo);
         cx.notify();
     });
@@ -611,10 +618,14 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
     // Linux + PipeWire Connected -> enabled and triggers first explicit save!
     view.update(cx, |app, cx| {
         app.trial_banner = BrowserTrialBannerState::new(RuntimeTarget::Native);
-        app.platform = Platform::Linux;
-        app.driver_status.compatibility = Compatibility::NotApplicable;
-        app.driver_status.pipewire = Some(PipeWireStatus::Connected {
-            server_version: "1.2.0".to_string(),
+        app.driver_mut_for_test()
+            .set_platform_for_test(Platform::Linux);
+        app.driver_mut_for_test()
+            .edit_status_for_test(|status| status.compatibility = Compatibility::NotApplicable);
+        app.driver_mut_for_test().edit_status_for_test(|status| {
+            status.pipewire = Some(PipeWireStatus::Connected {
+                server_version: "1.2.0".to_string(),
+            })
         });
         cx.notify();
     });
@@ -632,7 +643,8 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
     // bridge == None -> disabled
     view.update(cx, |app, cx| {
         app.detach_bridge_for_test();
-        app.driver_status.compatibility = Compatibility::Compatible;
+        app.driver_mut_for_test()
+            .edit_status_for_test(|status| status.compatibility = Compatibility::Compatible);
         cx.notify();
     });
     cx.run_until_parked();

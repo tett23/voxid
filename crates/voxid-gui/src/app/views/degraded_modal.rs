@@ -94,7 +94,7 @@ impl VoxidApp {
             io_diagnostics: io_diagnostics.as_ref(),
             io_diagnostics_unavailable_over_ipc,
             daemon_lifecycle,
-            preflight: &self.preflight_report,
+            preflight: self.driver.preflight(),
             last_error: self.last_error.as_deref(),
             secrets: &secrets,
             io_driver_restarting,
@@ -176,7 +176,7 @@ impl VoxidApp {
 
     /// Thin boundary navigating from the diagnosis modal to `Settings -> Driver` (ADR 0189, ADR 0192).
     pub(crate) fn open_driver_settings_from_diagnosis(&mut self) -> Result<(), String> {
-        if self.preflight_report.compatibility == Compatibility::NotApplicable {
+        if self.driver.preflight().compatibility == Compatibility::NotApplicable {
             return Err("No separate system driver is required on this platform.".to_string());
         }
         self.close_degraded_diagnosis_modal();
@@ -468,7 +468,7 @@ impl VoxidApp {
                 }
             }
             DegradedAction::InstallDriver | DegradedAction::UpdateDriver => {
-                if self.preflight_report.compatibility == Compatibility::NotApplicable
+                if self.driver.preflight().compatibility == Compatibility::NotApplicable
                     || self.is_driver_operation_in_progress()
                 {
                     return false;
@@ -487,14 +487,7 @@ impl VoxidApp {
                 if !self.is_driver_operation_in_progress() {
                     self.degraded_diagnosis_modal.active_action = None;
                     self.degraded_diagnosis_modal.feedback =
-                        Some(match &self.preflight_status_message {
-                            Some(msg) => DegradedRecoveryFeedback::Failed {
-                                message: msg.clone(),
-                            },
-                            None => DegradedRecoveryFeedback::Succeeded {
-                                message: "Driver operation completed.".to_string(),
-                            },
-                        });
+                        Some(self.driver_operation_feedback("Driver operation completed."));
                 }
                 true
             }
@@ -511,53 +504,26 @@ impl VoxidApp {
             DegradedAction::RequestMicrophoneAccess => {
                 self.handle_request_microphone_access();
                 self.degraded_diagnosis_modal.feedback =
-                    Some(match &self.preflight_status_message {
-                        Some(msg) => DegradedRecoveryFeedback::Failed {
-                            message: msg.clone(),
-                        },
-                        None => DegradedRecoveryFeedback::Succeeded {
-                            message: "Requested microphone permission.".to_string(),
-                        },
-                    });
+                    Some(self.driver_operation_feedback("Requested microphone permission."));
                 true
             }
             DegradedAction::RequestSystemAudioAccess => {
                 self.handle_request_system_audio_access();
-                self.degraded_diagnosis_modal.feedback =
-                    Some(match &self.preflight_status_message {
-                        Some(msg) => DegradedRecoveryFeedback::Failed {
-                            message: msg.clone(),
-                        },
-                        None => DegradedRecoveryFeedback::Succeeded {
-                            message: "Requested system audio recording permission.".to_string(),
-                        },
-                    });
+                self.degraded_diagnosis_modal.feedback = Some(
+                    self.driver_operation_feedback("Requested system audio recording permission."),
+                );
                 true
             }
             DegradedAction::OpenMicrophoneSettings => {
                 self.handle_open_microphone_settings();
                 self.degraded_diagnosis_modal.feedback =
-                    Some(match &self.preflight_status_message {
-                        Some(msg) => DegradedRecoveryFeedback::Failed {
-                            message: msg.clone(),
-                        },
-                        None => DegradedRecoveryFeedback::Succeeded {
-                            message: "Opened microphone privacy settings.".to_string(),
-                        },
-                    });
+                    Some(self.driver_operation_feedback("Opened microphone privacy settings."));
                 true
             }
             DegradedAction::OpenSystemAudioSettings => {
                 self.handle_open_system_audio_settings();
                 self.degraded_diagnosis_modal.feedback =
-                    Some(match &self.preflight_status_message {
-                        Some(msg) => DegradedRecoveryFeedback::Failed {
-                            message: msg.clone(),
-                        },
-                        None => DegradedRecoveryFeedback::Succeeded {
-                            message: "Opened system audio privacy settings.".to_string(),
-                        },
-                    });
+                    Some(self.driver_operation_feedback("Opened system audio privacy settings."));
                 true
             }
             DegradedAction::OpenLogs => match self.open_degraded_logs() {

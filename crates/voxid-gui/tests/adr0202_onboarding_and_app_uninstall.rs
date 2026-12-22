@@ -243,7 +243,8 @@ fn adr0202_i8_a2_uninstall_application_modal_defaults_to_preserve_user_data(
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            app.platform = Platform::MacOs;
+            app.driver_mut_for_test()
+                .set_platform_for_test(Platform::MacOs);
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Advanced);
             app.request_uninstall_application_consent();

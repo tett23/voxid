@@ -526,7 +526,8 @@ impl VoxidApp {
 
             self.channel_row_bounds.borrow_mut().clear();
             let mut list = div().flex().flex_col().gap_1().p_2();
-            if !self.preflight_report.warnings.is_empty() || self.preflight_status_message.is_some()
+            if !self.driver.preflight().warnings.is_empty()
+                || self.driver.status_message().is_some()
             {
                 list = list.child(self.render_preflight_banner(cx));
             }
