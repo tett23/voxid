@@ -60,7 +60,7 @@ impl VoxidApp {
                 let lifecycle = if self.is_bridge_reinit_in_progress() {
                     &crate::tray::DaemonLifecycleState::Restarting
                 } else {
-                    &self.disconnected_daemon_lifecycle
+                    self.bridge_link.disconnected_lifecycle()
                 };
                 (false, self.disconnected_runtime_mode(), lifecycle)
             }
@@ -330,29 +330,6 @@ impl VoxidApp {
                 }
             }
         }
-    }
-
-    /// Replaces the fallback daemon log opener used when `self.bridge` is `None` (ADR 0182).
-    pub fn set_daemon_log_opener_for_test(
-        &mut self,
-        opener: Box<dyn crate::bridge::DaemonLogOpener>,
-    ) {
-        self.daemon_log_opener_override = Some(opener);
-    }
-
-    /// Opens the daemon diagnostic log file (or its parent directory) via the OS opener (ADR 0182).
-    pub fn open_daemon_logs(&mut self) -> Result<(), String> {
-        if let Some(bridge) = &mut self.bridge {
-            return bridge.open_daemon_logs();
-        }
-        let paths = voxid::diagnostics::default_daemon_log_paths(None).ok_or_else(|| {
-            "could not resolve daemon log directory (VOXID_LOG_DIR / HOME / XDG_STATE_HOME / LOCALAPPDATA unset)".to_string()
-        })?;
-        if let Some(opener) = &mut self.daemon_log_opener_override {
-            return opener.open_logs(&paths);
-        }
-        let mut os_opener = crate::bridge::OsDaemonLogOpener;
-        crate::bridge::DaemonLogOpener::open_logs(&mut os_opener, &paths)
     }
 
     /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164, ADR 0174, ADR 0175).

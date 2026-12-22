@@ -420,7 +420,7 @@ impl VoxidApp {
                 crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording => true,
                 _ => {
                     let lifecycle = self.bridge.as_ref().map_or(
-                        &self.disconnected_daemon_lifecycle,
+                        self.bridge_link.disconnected_lifecycle(),
                         GuiEngineBridge::daemon_lifecycle_state,
                     );
                     let message = match lifecycle {

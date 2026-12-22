@@ -9,6 +9,7 @@ use std::path::PathBuf;
 /// State types and the files under `src/` that define them. Each stage adds the types it moves.
 const STATE_TYPES: &[(&str, &str)] = &[
     ("OsOutputMute", "app/os_output_mute.rs"),
+    ("BridgeLink", "app/bridge_link.rs"),
     ("ResidentWindow", "app/resident_window.rs"),
 ];
 

@@ -206,13 +206,15 @@ mod app {
         with_detached_app("i4", cx, |app| {
             start_recording(app, 1_000);
             // A bridge reinitialization in flight projects `Restarting` (ADR 0174).
-            app.bridge_reinit_op_id = Some(1);
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(Some(1));
             assert!(!app.tray_menu_snapshot().restart_gui_enabled);
             assert_eq!(select_restart_gui(app), TrayDispatchOutcome::None);
             assert!(!app.is_quit_committed());
             assert!(app.bridge_mode().is_none());
             assert!(app.gui_restart_confirmation.is_none());
-            app.bridge_reinit_op_id = None;
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(None);
         });
     }
 
@@ -389,13 +391,15 @@ mod app {
     fn root_adr0227_i12_confirm_skips_launch_when_restarting(cx: &mut gpui::TestAppContext) {
         with_detached_app("i12-restarting", cx, |app| {
             open_gui_restart_confirmation(app);
-            app.bridge_reinit_op_id = Some(1);
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(Some(1));
             let mut launcher = RecordingLauncher::default();
             assert!(!app.confirm_gui_restart(&mut launcher));
             assert!(launcher.calls.is_empty());
             assert!(app.gui_restart_confirmation.is_none());
             assert!(!app.is_quit_committed());
-            app.bridge_reinit_op_id = None;
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(None);
         });
     }
 
