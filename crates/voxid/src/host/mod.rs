@@ -31,7 +31,9 @@ use crate::engine::{AudioEngineRuntime, RuntimeLock, RuntimeMode, default_runtim
 use crate::file_source::SymphoniaAudioDecoder;
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
-use config_watch::{ConfigWatch, FileStamps, observe_config_files};
+use config_watch::{
+    ConfigWatch, FileStamps, UnsavedEdits, log_dropped_edits, observe_config_files,
+};
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
     IoRestartOutcome, drain_io_driver_warnings, maybe_clear_recent_io_warnings_after_restart,
@@ -412,6 +414,7 @@ pub fn run_headless_daemon_with(
     }
 
     let mut config_watch = ConfigWatch::new(FileStamps::read(path, runtime.config()));
+    let mut unsaved_edits = UnsavedEdits::new(runtime.config().clone());
     let mut preview = PreviewHost::new();
 
     while !stop_flag.load(Ordering::SeqCst) {
@@ -540,6 +543,7 @@ pub fn run_headless_daemon_with(
                 path,
                 &mut config_watch,
                 &mut runtime,
+                &mut unsaved_edits,
                 &mut logger,
                 Instant::now(),
             );
@@ -550,6 +554,8 @@ pub fn run_headless_daemon_with(
                 req,
                 &stop_flag,
                 &telemetry_ctx,
+                &mut unsaved_edits,
+                Instant::now(),
                 &mut logger,
                 &mut recent_io_warnings,
                 &mut preview,
@@ -561,6 +567,7 @@ pub fn run_headless_daemon_with(
                     path,
                     &mut config_watch,
                     &mut runtime,
+                    &mut unsaved_edits,
                     &mut logger,
                     Instant::now(),
                 );
@@ -571,6 +578,8 @@ pub fn run_headless_daemon_with(
                     req,
                     &stop_flag,
                     &telemetry_ctx,
+                    &mut unsaved_edits,
+                    Instant::now(),
                     &mut logger,
                     &mut recent_io_warnings,
                     &mut preview,
@@ -589,19 +598,28 @@ pub fn run_headless_daemon_with(
                     &mut runtime,
                     io_driver_opt.as_mut(),
                     ev,
+                    &mut unsaved_edits,
                     &mut logger,
                 );
             }
         }
 
         let now = Instant::now();
-        config_adopted |=
-            observe_config_files(path, &mut config_watch, &mut runtime, &mut logger, now);
+        config_adopted |= observe_config_files(
+            path,
+            &mut config_watch,
+            &mut runtime,
+            &mut unsaved_edits,
+            &mut logger,
+            now,
+        );
         let config_reloaded = config_watch.take_due(now)
             && match reload_from_disk(
                 path,
                 &mut runtime,
                 io_driver_opt.as_mut(),
+                &mut unsaved_edits,
+                now,
                 &mut recent_io_warnings,
                 &mut logger,
             ) {
@@ -681,17 +699,23 @@ fn compute_daemon_wait_timeout(pending_reload_at: Option<Instant>, now: Instant)
     }
 }
 
+/// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241).
 fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
+    edits: &mut UnsavedEdits,
+    now: Instant,
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
     let text = fs::read_to_string(path)?;
-    let next = VoxidConfig::from_toml_str(&text)
+    let file = VoxidConfig::from_toml_str(&text)
         .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
-    crate::engine::commit_config_on_runtime(runtime, next, io_driver)?;
+    let merged = edits.merge_into(&file, runtime.config(), now)?;
+    crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)?;
+    edits.file_taken_in(file);
+    log_dropped_edits(logger, &merged.dropped_keys);
     logger.sync_from_config(runtime.config());
     // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too
     // (ADR 0111, root ADR 0226).
@@ -731,7 +755,17 @@ mod tests {
         crate::fs::save_config(&path, &next).unwrap();
 
         let mut recent = VecDeque::new();
-        reload_from_disk(&path, &mut runtime, None, &mut recent, &mut logger).unwrap();
+        let mut edits = UnsavedEdits::new(cfg);
+        reload_from_disk(
+            &path,
+            &mut runtime,
+            None,
+            &mut edits,
+            Instant::now(),
+            &mut recent,
+            &mut logger,
+        )
+        .unwrap();
         assert!(
             recent
                 .iter()

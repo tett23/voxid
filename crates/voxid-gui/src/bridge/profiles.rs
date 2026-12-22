@@ -535,7 +535,13 @@ impl GuiEngineBridge {
                 &mut self.config_save_count,
             )
         }) {
-            Ok(saved) => self.schedule_reload_after_merge(&saved),
+            Ok(saved) => {
+                self.schedule_reload_after_merge(&saved);
+                if self.mode == RuntimeMode::AttachedClient {
+                    // A daemon that does not run reads the file when it starts.
+                    let _ = self.commit_saved_config(saved.config);
+                }
+            }
             Err(err) => {
                 if let Some(rt) = self.runtime.as_mut() {
                     let _ = commit_config_on_runtime_with_crossfade(

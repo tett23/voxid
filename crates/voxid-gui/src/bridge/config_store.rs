@@ -130,8 +130,10 @@ pub(in crate::bridge) enum SavePlan {
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::bridge) struct SavedConfig {
-    /// Content of the file, or `None` when nothing had to be written.
-    written: Option<VoxidConfig>,
+    /// Content of the file.
+    pub(in crate::bridge) config: VoxidConfig,
+    /// `false` when the file already had that content.
+    written: bool,
     /// Dropped keys of a merge with external changes, which the GUI still has to take in.
     pub(in crate::bridge) merged: Option<Vec<String>>,
 }
@@ -188,12 +190,13 @@ pub(in crate::bridge) fn write_save_plan(
 ) -> Result<SavedConfig, EngineError> {
     let (config, merged) = match plan {
         SavePlan::Merged {
+            config,
             dropped_keys,
             in_file: true,
-            ..
         } => {
             return Ok(SavedConfig {
-                written: None,
+                config,
+                written: false,
                 merged: Some(dropped_keys),
             });
         }
@@ -213,7 +216,8 @@ pub(in crate::bridge) fn write_save_plan(
     }
     *config_save_count = config_save_count.saturating_add(1);
     Ok(SavedConfig {
-        written: Some(config),
+        config,
+        written: true,
         merged,
     })
 }
@@ -228,7 +232,8 @@ pub(super) fn save_plan_and_record_parts(
     config_save_count: &mut u64,
 ) -> Result<SavedConfig, EngineError> {
     let saved = write_save_plan(config_path, plan, last_written_toml, config_save_count)?;
-    if let Some(cfg) = &saved.written
+    let cfg = &saved.config;
+    if saved.written
         && let Some(ref active_cp_id) = cfg.active_config_profile
     {
         let existing = vfs::load_config_profile(config_path, active_cp_id).ok();
@@ -277,7 +282,10 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn save_config_and_record(&mut self, cfg: &VoxidConfig) -> Result<(), EngineError> {
+    pub(super) fn save_config_and_record(
+        &mut self,
+        cfg: &VoxidConfig,
+    ) -> Result<VoxidConfig, EngineError> {
         let plan = self.plan_save(cfg)?;
         self.save_plan_and_record(plan)
     }
@@ -288,7 +296,7 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn save_plan_and_record(&mut self, plan: SavePlan) -> Result<(), EngineError> {
+    fn save_plan_and_record(&mut self, plan: SavePlan) -> Result<VoxidConfig, EngineError> {
         let saved = save_plan_and_record_parts(
             &self.config_path,
             plan,
@@ -297,6 +305,22 @@ impl GuiEngineBridge {
             &mut self.config_save_count,
         )?;
         self.schedule_reload_after_merge(&saved);
+        Ok(saved.config)
+    }
+
+    /// Sends the daemon what a save has just put in the file. A `ReloadConfig` would not do: the
+    /// daemon takes the values of this GUI in the file for an external change, and keeps an older
+    /// unsaved value of its own over them (root ADR 0241 section 4).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn commit_saved_config(&mut self, saved: VoxidConfig) -> Result<(), EngineError> {
+        let commit = IpcRequest::CommitConfig {
+            config: Box::new(saved),
+        };
+        if let IpcResponse::Error { message, .. } = self.send_attached_request(&commit)? {
+            return Err(EngineError::Ipc(message));
+        }
+        // The daemon may rebuild its I/O for the change (ADR 0111, root ADR 0226).
+        let _ = self.refresh_io_diagnostics();
         Ok(())
     }
 
@@ -582,7 +606,7 @@ impl GuiEngineBridge {
         if let SavePlan::Own(cfg) = &plan {
             self.send_unsent_edits(cfg);
         }
-        self.save_plan_and_record(plan)
+        self.save_plan_and_record(plan).map(|_| ())
     }
 
     /// Persists the current in-memory configuration to `config.toml` immediately

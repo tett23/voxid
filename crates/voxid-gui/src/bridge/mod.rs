@@ -899,9 +899,11 @@ impl GuiEngineBridge {
         }
 
         #[cfg(not(target_family = "wasm"))]
-        if _persist_to_disk {
-            self.save_config_and_record(&norm)?;
-        }
+        let in_file = if _persist_to_disk {
+            self.save_config_and_record(&norm)?
+        } else {
+            norm.clone()
+        };
 
         if stream_preserving_swap {
             if let Some(rt) = &mut self.runtime {
@@ -915,15 +917,7 @@ impl GuiEngineBridge {
             } else {
                 #[cfg(not(target_family = "wasm"))]
                 if self.mode == RuntimeMode::AttachedClient {
-                    match self.send_attached_request(&IpcRequest::ReloadConfig)? {
-                        IpcResponse::Ok => {
-                            let _ = self.refresh_io_diagnostics();
-                        }
-                        IpcResponse::Error { message, .. } => {
-                            return Err(EngineError::Ipc(message));
-                        }
-                        _ => {}
-                    }
+                    self.commit_saved_config(in_file)?;
                 }
             }
             self.config = norm;
@@ -968,16 +962,7 @@ impl GuiEngineBridge {
         } else {
             #[cfg(not(target_family = "wasm"))]
             if self.mode == RuntimeMode::AttachedClient {
-                match self.send_attached_request(&IpcRequest::ReloadConfig)? {
-                    IpcResponse::Ok => {
-                        // The daemon may rebuild its I/O on reload (ADR 0111, root ADR 0226).
-                        let _ = self.refresh_io_diagnostics();
-                    }
-                    IpcResponse::Error { message, .. } => {
-                        return Err(EngineError::Ipc(message));
-                    }
-                    _ => {}
-                }
+                self.commit_saved_config(in_file)?;
             }
         }
 
