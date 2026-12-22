@@ -1,0 +1,2 @@
+# The windows-test CI job runs this with bash, which rejects CRLF line endings.
+scripts/ci-test-shard.sh text eol=lf
