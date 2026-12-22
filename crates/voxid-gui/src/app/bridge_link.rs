@@ -6,7 +6,8 @@ use voxid::ui_state::OperationId;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::bridge::{
-    DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, GuiEngineBridge, PreparedBridgeReinit,
+    CliServiceStopper, DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, GuiEngineBridge,
+    PreparedBridgeReinit, ServiceStopper,
 };
 use crate::bridge::{DaemonLogOpener, OsDaemonLogOpener};
 use crate::tray::DaemonLifecycleState;
@@ -50,6 +51,8 @@ pub struct BridgeLink {
     daemon_lost: bool,
     #[cfg(not(target_family = "wasm"))]
     daemon_reconnect_count: u64,
+    #[cfg(not(target_family = "wasm"))]
+    service_stopper: Box<dyn ServiceStopper>,
 }
 
 impl BridgeLink {
@@ -77,6 +80,8 @@ impl BridgeLink {
             daemon_lost: false,
             #[cfg(not(target_family = "wasm"))]
             daemon_reconnect_count: 0,
+            #[cfg(not(target_family = "wasm"))]
+            service_stopper: Box::new(CliServiceStopper),
         }
     }
 
@@ -198,6 +203,25 @@ impl BridgeLink {
         self.daemon_log_opener_override = Some(opener);
     }
 
+    /// Stops the daemon together with its OS service (root ADR 0242). Returns `false` when the
+    /// service does not run this daemon or could not be stopped, so the daemon still has to be
+    /// asked to shut down.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn stop_service(&self) -> bool {
+        let runtime_dir = &self.bridge_runtime_dir;
+        self.service_stopper.owns(runtime_dir)
+            && self
+                .service_stopper
+                .stop(&self.bridge_config_path, runtime_dir)
+                .is_ok()
+    }
+
+    /// Replaces the stopper used by `Stop Engine & Quit`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_service_stopper_for_test(&mut self, stopper: Box<dyn ServiceStopper>) {
+        self.service_stopper = stopper;
+    }
+
     /// Marks a reconnection as running, or not, without a worker thread.
     pub fn set_reinit_op_id_for_test(&mut self, op_id: Option<OperationId>) {
         self.bridge_reinit_op_id = op_id;
@@ -218,6 +242,33 @@ mod tests {
             None,
             DaemonLifecycleState::Stopped,
         )
+    }
+
+    #[test]
+    fn adr0242_i5_shutdown_is_still_needed_unless_the_service_stopped() {
+        struct Stopper {
+            owns: bool,
+            result: Result<(), String>,
+        }
+        impl ServiceStopper for Stopper {
+            fn owns(&self, _: &std::path::Path) -> bool {
+                self.owns
+            }
+            fn stop(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), String> {
+                assert!(self.owns, "never stops the service of another daemon");
+                self.result.clone()
+            }
+        }
+
+        let mut link = link();
+        for (owns, result, stopped) in [
+            (true, Ok(()), true),
+            (true, Err("launchctl failed".to_string()), false),
+            (false, Ok(()), false),
+        ] {
+            link.set_service_stopper_for_test(Box::new(Stopper { owns, result }));
+            assert_eq!(link.stop_service(), stopped);
+        }
     }
 
     #[test]

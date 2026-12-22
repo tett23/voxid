@@ -87,6 +87,38 @@ impl Overlapped {
     }
 }
 
+/// Win32 `BY_HANDLE_FILE_INFORMATION`; each `FILETIME` is two `u32`.
+#[repr(C)]
+#[derive(Default)]
+struct ByHandleFileInformation {
+    file_attributes: u32,
+    creation_time: [u32; 2],
+    last_access_time: [u32; 2],
+    last_write_time: [u32; 2],
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+/// Volume serial number and file index, which identify an open file.
+pub(crate) fn file_identity(file: &std::fs::File) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+
+    let mut info = ByHandleFileInformation::default();
+    // SAFETY: the handle is open for the lifetime of `file`, and `info` is a live local.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        info.volume_serial_number,
+        info.file_index_high,
+        info.file_index_low,
+    ))
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(crate) fn CreateFileMappingW(
@@ -112,6 +144,10 @@ unsafe extern "system" {
     pub(crate) fn UnmapViewOfFile(lpBaseAddress: *const c_void) -> i32;
     pub(crate) fn CloseHandle(hObject: HANDLE) -> i32;
     pub(crate) fn GetLastError() -> u32;
+    fn GetFileInformationByHandle(
+        hFile: HANDLE,
+        lpFileInformation: *mut ByHandleFileInformation,
+    ) -> i32;
     pub(crate) fn GetCurrentProcess() -> HANDLE;
     pub(crate) fn LocalFree(hMem: *mut c_void) -> *mut c_void;
     pub(crate) fn OpenProcess(

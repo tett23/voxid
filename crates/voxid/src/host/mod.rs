@@ -55,7 +55,8 @@ pub struct LinuxVirtualBackend {
 /// Front-end supplied hooks for [`run_headless_daemon`].
 pub struct HeadlessDaemonHooks {
     /// Installs the process stop handler (for example Ctrl-C) that sets the
-    /// given flag. Called after the I/O driver starts, before the main loop.
+    /// given flag. Called after the I/O driver starts, before the main loop, or
+    /// before the wait of [`DaemonRunOptions::wait_for_lock`].
     pub install_stop_handler: Box<dyn FnOnce(Arc<AtomicBool>) -> HostResult<()>>,
     /// Opens the platform virtual backend after the runtime is created.
     #[cfg(target_os = "linux")]
@@ -70,6 +71,9 @@ pub struct DaemonRunOptions {
     /// Starts with `VoxidConfig::default()` in memory when `config.toml` is
     /// missing instead of failing; the file is never created.
     pub allow_missing_config: bool,
+    /// Waits for a running engine to exit instead of failing. The OS service sets it
+    /// (root ADR 0242).
+    pub wait_for_lock: bool,
     /// Flag that stops the main loop; the stop handler hook receives it too.
     pub stop_flag: Arc<AtomicBool>,
     /// Telemetry SHM spec (`file:<path>` or a mapping name); `None` uses
@@ -93,6 +97,7 @@ impl DaemonRunOptions {
         Self {
             runtime_dir: default_runtime_dir(),
             allow_missing_config: false,
+            wait_for_lock: false,
             stop_flag: Arc::new(AtomicBool::new(false)),
             telemetry_shm_spec: None,
             virtual_shm_file: std::env::var_os("VOXID_TEST_SHM_FILE")
@@ -156,11 +161,32 @@ pub fn run_headless_daemon_with(
     let DaemonRunOptions {
         runtime_dir,
         allow_missing_config,
+        wait_for_lock,
         stop_flag,
         telemetry_shm_spec,
         virtual_shm_file,
         log_dir,
     } = options;
+    let mut install_stop_handler = Some(hooks.install_stop_handler);
+    // Until the lock is held, the config may still change and the log belongs to the running
+    // engine, so neither is opened before the wait ends (root ADR 0242).
+    let waited_lock = if wait_for_lock {
+        if let Some(install) = install_stop_handler.take() {
+            install(Arc::clone(&stop_flag))?;
+        }
+        let notify = || {
+            eprintln!(
+                "voxid: {}; waiting for it to exit",
+                crate::engine::EngineError::AlreadyRunning
+            );
+        };
+        match RuntimeLock::acquire_or_wait(&runtime_dir, &stop_flag, notify)? {
+            Some(lock) => Some(lock),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
     let config = load_daemon_config(path, allow_missing_config)?;
 
     let mut logger = DaemonLogger::open(&config, log_dir.as_deref());
@@ -178,7 +204,10 @@ pub fn run_headless_daemon_with(
         );
     }
 
-    let _lock = RuntimeLock::acquire(&runtime_dir)?;
+    let _lock = match waited_lock {
+        Some(lock) => lock,
+        None => RuntimeLock::acquire(&runtime_dir)?,
+    };
     let server = crate::engine::IpcServer::bind(crate::engine::engine_endpoint(&runtime_dir))?;
 
     let telemetry_spec = telemetry_shm_spec
@@ -352,7 +381,9 @@ pub fn run_headless_daemon_with(
         crate::diagnostics::push_recent_io_warning(&mut recent_io_warnings, warning);
     }
 
-    (hooks.install_stop_handler)(Arc::clone(&stop_flag))?;
+    if let Some(install) = install_stop_handler {
+        install(Arc::clone(&stop_flag))?;
+    }
 
     {
         let log_path = logger.log_path_display();

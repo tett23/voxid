@@ -158,6 +158,7 @@ Usage: voxid run [OPTIONS]
 Options:
       --foreground            Keep the audio engine attached to the foreground terminal
       --allow-missing-config  Start with the default configuration in memory when config.toml is missing (the file is not created)
+      --wait-for-lock         Wait until no other audio engine is running instead of failing (used by the OS service)
   -h, --help                  Print help
 "
     );

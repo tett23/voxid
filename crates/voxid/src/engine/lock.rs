@@ -3,10 +3,12 @@
 //! directory are shared by Unix and Windows (root ADR 0226 section 5).
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write;
+use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::EngineError;
 
@@ -84,7 +86,39 @@ pub fn default_runtime_dir() -> PathBuf {
     {
         return PathBuf::from(explicit);
     }
+    platform_runtime_dir()
+}
 
+/// Runtime directory of a daemon that the OS service starts in the login session, or `None`
+/// when it is unknown (root ADR 0242).
+///
+/// It ignores `VOXID_RUNTIME_DIR` and, on macOS, a replaced `TMPDIR`: a process with either of
+/// them runs an engine of its own, not the one of the service.
+#[must_use]
+pub fn service_runtime_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut buf = [0_u8; libc::PATH_MAX as usize];
+        // SAFETY: `buf` is writable for the given length, and `confstr` NUL-terminates it.
+        let len = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        let tmp = buf.get(..len.checked_sub(1)?)?;
+        Some(Path::new(std::ffi::OsStr::from_bytes(tmp)).join(format!("voxid-{}", current_euid())))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(platform_runtime_dir())
+    }
+}
+
+fn platform_runtime_dir() -> PathBuf {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
@@ -138,6 +172,23 @@ pub fn is_runtime_lock_held(runtime_dir: &Path) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
+/// Whether `path` still names the open `file`.
+fn is_file_at_path(file: &File, path: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    let identity = |file: &File| {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().map(|m| (m.dev(), m.ino()))
+    };
+    #[cfg(windows)]
+    let identity = crate::win32::file_identity;
+
+    match File::open(path) {
+        Ok(current) => Ok(identity(file)? == identity(&current)?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 /// Exclusive advisory lock ensuring at most one active `AudioEngineRuntime` per user.
 #[derive(Debug)]
 pub struct RuntimeLock {
@@ -145,35 +196,117 @@ pub struct RuntimeLock {
     lock_path: PathBuf,
 }
 
+/// How often [`RuntimeLock::acquire_or_wait`] tries a lock that another process holds.
+const LOCK_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How often [`RuntimeLock::acquire_or_wait`] looks at its stop flag between two tries.
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+enum AcquireError {
+    Held,
+    Open(io::Error),
+    Other(EngineError),
+}
+
+impl AcquireError {
+    /// Whether the lock may become available. Windows reports `PermissionDenied` for a file
+    /// whose deletion by the previous holder has not finished.
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::Held => true,
+            Self::Open(err) => cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied,
+            Self::Other(_) => false,
+        }
+    }
+}
+
+impl From<AcquireError> for EngineError {
+    fn from(err: AcquireError) -> Self {
+        match err {
+            AcquireError::Held => Self::AlreadyRunning,
+            AcquireError::Open(err) => Self::Ipc(format!("open lock file: {err}")),
+            AcquireError::Other(err) => err,
+        }
+    }
+}
+
 impl RuntimeLock {
     /// Acquires `engine.lock` inside `runtime_dir` without blocking.
     ///
     /// Returns [`EngineError::AlreadyRunning`] if another instance holds the lock.
     pub fn acquire(runtime_dir: &Path) -> Result<Self, EngineError> {
-        ensure_private_dir(runtime_dir)?;
-        let lock_path = lock_file_path(runtime_dir);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| EngineError::Ipc(format!("open lock file: {e}")))?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+        Ok(Self::try_acquire(runtime_dir, || {})?)
+    }
 
-        match file.try_lock() {
-            Ok(()) => {
-                let _ = file.set_len(0);
-                let _ = writeln!(file, "{}", std::process::id());
-                let _ = file.flush();
-                Ok(Self {
-                    _file: file,
-                    lock_path,
-                })
+    /// Acquires `engine.lock` inside `runtime_dir`, waiting while another process holds it
+    /// (root ADR 0242). `on_wait` runs once, when the wait begins.
+    ///
+    /// Returns `None` when `stop_flag` is set before the lock is acquired.
+    pub fn acquire_or_wait(
+        runtime_dir: &Path,
+        stop_flag: &AtomicBool,
+        on_wait: impl FnOnce(),
+    ) -> Result<Option<Self>, EngineError> {
+        let mut on_wait = Some(on_wait);
+        loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                return Ok(None);
             }
-            Err(TryLockError::WouldBlock) => Err(EngineError::AlreadyRunning),
-            Err(TryLockError::Error(e)) => Err(EngineError::Ipc(format!("lock error: {e}"))),
+            match Self::try_acquire(runtime_dir, || {}) {
+                Ok(lock) => return Ok(Some(lock)),
+                Err(err) if err.is_transient() => {}
+                Err(err) => return Err(err.into()),
+            }
+            if let Some(on_wait) = on_wait.take() {
+                on_wait();
+            }
+            let next_try = Instant::now() + LOCK_POLL_INTERVAL;
+            while Instant::now() < next_try && !stop_flag.load(Ordering::SeqCst) {
+                std::thread::sleep(STOP_POLL_INTERVAL);
+            }
+        }
+    }
+
+    /// `before_lock` runs between opening and locking the file.
+    fn try_acquire(
+        runtime_dir: &Path,
+        mut before_lock: impl FnMut(),
+    ) -> Result<Self, AcquireError> {
+        ensure_private_dir(runtime_dir).map_err(AcquireError::Other)?;
+        let lock_path = lock_file_path(runtime_dir);
+        loop {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .map_err(AcquireError::Open)?;
+            #[cfg(unix)]
+            let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+
+            before_lock();
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Err(AcquireError::Held),
+                Err(TryLockError::Error(e)) => {
+                    return Err(AcquireError::Other(EngineError::Ipc(format!(
+                        "lock error: {e}"
+                    ))));
+                }
+            }
+            // The holder deletes the file before it releases the lock, so this may be the lock of
+            // a deleted file while another process locks a new one (root ADR 0242 I3).
+            if !is_file_at_path(&file, &lock_path).map_err(AcquireError::Open)? {
+                continue;
+            }
+            let _ = file.set_len(0);
+            let _ = writeln!(file, "{}", std::process::id());
+            let _ = file.flush();
+            return Ok(Self {
+                _file: file,
+                lock_path,
+            });
         }
     }
 
@@ -187,5 +320,108 @@ impl RuntimeLock {
 impl Drop for RuntimeLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+
+    fn temp_runtime_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vx242-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Runs `action` only the first time the returned hook is called.
+    fn once(action: impl FnOnce()) -> impl FnMut() {
+        let mut action = Some(action);
+        move || {
+            if let Some(action) = action.take() {
+                action();
+            }
+        }
+    }
+
+    #[test]
+    fn adr0242_i3_lock_file_deleted_before_locking_is_reopened() {
+        let dir = temp_runtime_dir("deleted");
+        let path = lock_file_path(&dir);
+        let lock = RuntimeLock::try_acquire(&dir, once(|| fs::remove_file(&path).unwrap()))
+            .unwrap_or_else(|err| panic!("{}", EngineError::from(err)));
+        assert!(path.exists(), "the held lock is the file at the path");
+        assert!(matches!(
+            RuntimeLock::acquire(&dir),
+            Err(EngineError::AlreadyRunning)
+        ));
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0242_i3_lock_file_recreated_and_held_before_locking_is_already_running() {
+        let dir = temp_runtime_dir("recreated");
+        let path = lock_file_path(&dir);
+        let mut other = None;
+        let result = RuntimeLock::try_acquire(
+            &dir,
+            once(|| {
+                fs::remove_file(&path).unwrap();
+                other = Some(RuntimeLock::acquire(&dir).unwrap());
+            }),
+        );
+        assert!(
+            matches!(result, Err(AcquireError::Held)),
+            "two locks at once"
+        );
+        drop(result);
+        assert!(is_runtime_lock_held(&dir), "the other lock is untouched");
+        drop(other);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0242_i2_wait_ends_with_the_lock_or_the_stop_flag() {
+        let dir = temp_runtime_dir("wait");
+        let stop = AtomicBool::new(false);
+        let held = RuntimeLock::acquire(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                RuntimeLock::acquire_or_wait(&dir, &stop, || tx.send(()).unwrap()).unwrap()
+            });
+            rx.recv().unwrap();
+            assert!(!waiting.is_finished());
+            drop(held);
+            let lock = waiting.join().unwrap().expect("the released lock");
+            assert!(is_runtime_lock_held(&dir));
+
+            let stopped = scope.spawn(|| {
+                RuntimeLock::acquire_or_wait(&dir, &stop, || tx.send(()).unwrap()).unwrap()
+            });
+            rx.recv().unwrap();
+            stop.store(true, Ordering::SeqCst);
+            assert!(stopped.join().unwrap().is_none());
+            drop(lock);
+        });
+        assert!(LOCK_POLL_INTERVAL + STOP_POLL_INTERVAL < Duration::from_secs(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0242_i5_service_runtime_dir_ignores_the_environment() {
+        let dir = service_runtime_dir().unwrap();
+        assert!(dir.is_absolute());
+        assert_eq!(
+            dir.file_name().unwrap().to_str().unwrap(),
+            format!("voxid-{}", current_euid())
+        );
+        assert!(dir.starts_with("/var/folders"), "{}", dir.display());
     }
 }

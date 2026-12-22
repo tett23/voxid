@@ -66,6 +66,7 @@ impl TestDaemon {
         let options = voxid::host::DaemonRunOptions {
             runtime_dir: runtime_dir.to_path_buf(),
             allow_missing_config: true,
+            wait_for_lock: false,
             stop_flag: Arc::clone(&stop_flag),
             telemetry_shm_spec: Some(format!(
                 "file:{}",
@@ -276,7 +277,7 @@ pub(super) fn spawn_default_detached_daemon(
 }
 
 #[cfg(unix)]
-fn detach_daemon_command(cmd: &mut std::process::Command) {
+pub(super) fn detach_daemon_command(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: `setsid` is async-signal-safe and detaches the child daemon.
     unsafe {
@@ -288,7 +289,7 @@ fn detach_daemon_command(cmd: &mut std::process::Command) {
 }
 
 #[cfg(target_os = "windows")]
-fn detach_daemon_command(cmd: &mut std::process::Command) {
+pub(super) fn detach_daemon_command(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
