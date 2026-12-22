@@ -2004,8 +2004,11 @@ impl VoxidApp {
     /// Summarizes playback from the same state as the deck cards (root ADR 0232).
     pub(in crate::app) fn deck_playing_summary(&self) -> DeckPlayingSummary {
         DeckPlayingSummary {
-            bgm: self.bgm_playing,
-            foley: !self.foley_playing.is_empty(),
+            bgm: matches!(
+                self.deck_playback.bgm_phase(),
+                Some(BgmPlaybackPhase::Playing | BgmPlaybackPhase::FadingOut)
+            ),
+            foley: self.deck_playback.foley_playing_count() > 0,
             se: DeckPlayingSummary::se_is_sounding(&self.cached_se_queue_statuses),
         }
     }

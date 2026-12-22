@@ -1365,6 +1365,36 @@ fn adr0238_new_connection_is_unknown_until_the_next_tick(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn adr0238_playing_summary_follows_the_deck_state(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use voxid::engine::{BgmPlaybackPhase, PlaybackSnapshot};
+
+    let dir = adr0181_temp_dir("adr0238-summary");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let app = cx
+        .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
+    app.update(cx, |this, _cx| {
+        this.deck_playback.clear();
+        assert_eq!(this.deck_playing_summary().label(), None, "unknown state");
+        for (phase, foley, expected) in [
+            (BgmPlaybackPhase::Stopped, false, None),
+            (BgmPlaybackPhase::Playing, false, Some("Playing: BGM")),
+            (BgmPlaybackPhase::FadingOut, false, Some("Playing: BGM")),
+            (BgmPlaybackPhase::Stopped, true, Some("Playing: Foley")),
+        ] {
+            this.deck_playback.apply_snapshot(PlaybackSnapshot {
+                settled: true,
+                bgm_phase: phase,
+                bgm_track_id: (phase != BgmPlaybackPhase::Stopped).then(|| "bgm-1".to_string()),
+                foley_playing: foley.then(|| "foley-1".to_string()).into_iter().collect(),
+            });
+            assert_eq!(this.deck_playing_summary().label().as_deref(), expected);
+        }
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn adr0181_i3_a3_inactive_views_skip_hidden_builders(cx: &mut gpui::TestAppContext) {
     use gpui::{VisualTestContext, px, size};
     use voxid::config::{InputDevice, OutputDevice, VoxidConfig};

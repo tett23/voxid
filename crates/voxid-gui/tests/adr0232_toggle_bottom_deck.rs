@@ -243,7 +243,9 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
         // Sync the saved layout with the app so that only the visibility can differ below.
         app.set_ui_text_scale(1.1);
         assert_eq!(app.last_error, None);
-        assert!(app.bgm_playing && app.foley_playing.contains("foley-1"));
+        assert!(
+            app.deck_playback().is_bgm_playing() && app.deck_playback().is_foley_playing("foley-1")
+        );
     });
     let snapshot = |vcx: &mut VisualTestContext| {
         update(vcx, window, |app| {
@@ -257,8 +259,8 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
             (
                 shown,
                 cfg,
-                app.bgm_playing,
-                app.foley_playing.clone(),
+                app.deck_playback().is_bgm_playing(),
+                app.deck_playback().is_foley_playing("foley-1"),
                 app.se_panel_collapsed,
                 se.iter().map(|s| s.rejected).sum::<usize>(),
                 se.iter().any(|s| s.active + s.queued > 0),
