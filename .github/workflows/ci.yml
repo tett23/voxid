@@ -134,6 +134,10 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     env:
@@ -163,12 +167,19 @@ jobs:
           pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
           pactl set-default-sink voxid_ci_sink || true
           pactl set-default-source voxid_ci_source || true
-      - run: cargo test -p voxid-gui -- --test-threads=1
+      - name: Run this shard of the voxid-gui tests
+        shell: bash
+        run: |
+          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid-gui)
+          cargo test -p voxid-gui $targets -- --test-threads=1
+      - name: Run voxid-gui doctests
+        if: strategy.job-index == 0
+        run: cargo test -p voxid-gui --doc -- --test-threads=1
       - uses: actions/upload-artifact@v4
         with:
           name: voxid-tray-snapshots
           path: target/tray-snapshots/
-          if-no-files-found: error
+          if-no-files-found: ignore # only one shard writes the images
 
   wasm-web:
     needs: changes
@@ -205,6 +216,10 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     steps:
@@ -219,9 +234,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install wasmtime
         uses: taiki-e/install-action@wasmtime
-      - name: Run voxid tests on wasm32-wasip2
-        run: cargo test -p voxid --target wasm32-wasip2
+      - name: Run this shard of the voxid tests on wasm32-wasip2
+        shell: bash
+        run: |
+          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid)
+          cargo test -p voxid --target wasm32-wasip2 $targets
+      - name: Run voxid doctests on wasm32-wasip2
+        if: strategy.job-index == 0
+        run: cargo test -p voxid --target wasm32-wasip2 --doc
       - name: Build and verify voxid-cli on wasm32-wasip2
+        if: strategy.job-index == 0
         run: |
           cargo build -p voxid-cli --target wasm32-wasip2
           wasmtime run target/wasm32-wasip2/debug/voxid.wasm --help
@@ -231,6 +253,10 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     steps:
@@ -244,8 +270,15 @@ jobs:
           save-if: false
       - name: Check workspace build on Windows
         run: cargo check -p voxid -p voxid-cli
-      - name: Run voxid and voxid-cli tests on Windows
-        run: cargo test -p voxid -p voxid-cli
+      - name: Run this shard of the voxid and voxid-cli tests on Windows
+        shell: bash
+        run: |
+          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid voxid-cli)
+          cargo test -p voxid -p voxid-cli $targets
+      # The same packages as above, so that no dependency is rebuilt with other features.
+      - name: Run voxid doctests on Windows
+        if: strategy.job-index == 0
+        run: cargo test -p voxid -p voxid-cli --doc
 
   windows-gui-test:
     needs: changes

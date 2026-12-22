@@ -1,5 +1,6 @@
 //! Tests for root ADR 0236: save the Windows Rust cache outside the CI duration budget
-//! (docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md).
+//! (docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md), and for I4 of root ADR 0245,
+//! which replaces its I4 (docs/adr/0245-shard-slow-ci-test-jobs.md).
 
 const CI_WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
 const WINDOWS_CACHE_WORKFLOW: &str = include_str!("../../../.github/workflows/windows-cache.yml");
@@ -100,7 +101,8 @@ fn inputs<'a>(step: &[&'a str], excluded: &str) -> Vec<&'a str> {
     inputs
 }
 
-/// Cargo commands run by a job, in order, without `--no-run`.
+/// Cargo commands run by a job, in order, without `--no-run`, the targets of a shard, and
+/// the `--doc` commands, which build nothing that the cache keeps.
 fn cargo_commands(job: &[&str]) -> Vec<String> {
     steps(job)
         .into_iter()
@@ -110,11 +112,13 @@ fn cargo_commands(job: &[&str]) -> Vec<String> {
             let entry = entry.strip_prefix("- ").unwrap_or(entry);
             entry.strip_prefix("run:").unwrap_or(entry).trim()
         })
-        .filter(|command| command.starts_with("cargo "))
+        .filter(|command| {
+            command.starts_with("cargo ") && !command.split_whitespace().any(|word| word == "--doc")
+        })
         .map(|command| {
             command
                 .split_whitespace()
-                .filter(|word| *word != "--no-run")
+                .filter(|word| !["--no-run", "$targets"].contains(word))
                 .collect::<Vec<_>>()
                 .join(" ")
         })
@@ -267,7 +271,7 @@ fn adr0236_i3_windows_cache_triggers_are_trusted() {
 }
 
 #[test]
-fn adr0236_i4_windows_cache_builds_same_packages() {
+fn adr0245_i4_windows_cache_builds_same_packages() {
     assert_eq!(check_i4(CI_WORKFLOW, WINDOWS_CACHE_WORKFLOW), Ok(()));
 
     let extra_package = edit_job(
