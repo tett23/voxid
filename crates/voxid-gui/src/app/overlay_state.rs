@@ -431,7 +431,7 @@ impl VoxidApp {
         if self.deck.is_se_search_focused() {
             return Some(TextFocusTarget::SeSearch);
         }
-        if self.eq_freq_input.is_some() {
+        if self.eq.freq_input().is_some() {
             return Some(TextFocusTarget::EqFreqInput);
         }
         if let Some(field) = self.forms.editing() {

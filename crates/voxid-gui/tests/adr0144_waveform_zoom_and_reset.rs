@@ -214,8 +214,8 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
         );
         (
             this.layout().waveform_zoom(),
-            this.waveform_scroll_handle.offset(),
-            this.waveform_scroll_handle.max_offset(),
+            this.waveform().scroll_handle().offset(),
+            this.waveform().scroll_handle().max_offset(),
         )
     });
     assert!(
@@ -228,7 +228,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
         (
             this.layout().waveform_zoom(),
-            this.waveform_scroll_handle.offset(),
+            this.waveform().scroll_handle().offset(),
         )
     });
     assert!((zoom_after_unmod - zoom_before).abs() < 1e-4);
@@ -247,7 +247,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
         (
             this.layout().waveform_zoom(),
-            this.waveform_scroll_handle.offset(),
+            this.waveform().scroll_handle().offset(),
         )
     });
     assert!(
@@ -268,7 +268,7 @@ async fn adr0144_a2_waveform_scroll_zoom_vs_vertical_scroll(cx: &mut gpui::TestA
     let (zoom_after_ctrl, offset_after_ctrl) = app.read_with(cx, |this, _| {
         (
             this.layout().waveform_zoom(),
-            this.waveform_scroll_handle.offset(),
+            this.waveform().scroll_handle().offset(),
         )
     });
     assert!(
@@ -314,7 +314,8 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
             this.state.center_pane_mode = mode;
             this.layout_mut_for_test()
                 .edit_for_test(|c| c.waveform_zoom = WAVEFORM_ZOOM_DEFAULT);
-            this.waveform_scroll_handle
+            this.waveform()
+                .scroll_handle()
                 .set_offset(point(px(0.0), px(0.0)));
             cx.notify();
         });
@@ -326,7 +327,7 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
         let (zoom_before, offset_before) = app.read_with(cx, |this, _| {
             (
                 this.layout().waveform_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
 
@@ -335,7 +336,7 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
         let (zoom_after_unmod, offset_after_unmod) = app.read_with(cx, |this, _| {
             (
                 this.layout().waveform_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
         assert!(
@@ -357,7 +358,7 @@ async fn adr0149_i2_a2_non_canvas_scroll_preserves_vertical_scroll_and_modifier_
         let (zoom_after_cmd, offset_after_cmd) = app.read_with(cx, |this, _| {
             (
                 this.layout().waveform_zoom(),
-                this.waveform_scroll_handle.offset(),
+                this.waveform().scroll_handle().offset(),
             )
         });
         assert!(

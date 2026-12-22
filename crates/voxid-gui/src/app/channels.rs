@@ -874,19 +874,30 @@ impl VoxidApp {
     ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.eq_freq_input = Some((band_idx, format!("{:.0}", current_freq_hz), focus));
+        self.eq.start_freq_input(band_idx, current_freq_hz, focus);
+    }
+
+    /// Returns the state of the Master EQ panel (root ADR 0240).
+    #[must_use]
+    pub const fn eq(&self) -> &EqPanelState {
+        &self.eq
+    }
+
+    #[doc(hidden)]
+    pub const fn eq_mut_for_test(&mut self) -> &mut EqPanelState {
+        &mut self.eq
     }
 
     pub fn commit_eq_freq_input(&mut self) {
-        if let Some((band_idx, buf, _)) = self.eq_freq_input.take()
-            && let Some(freq) = parse_eq_freq_input(&buf)
+        if let Some((band_idx, text)) = self.eq.finish_freq_input()
+            && let Some(freq) = parse_eq_freq_input(&text)
         {
             self.set_active_eq_band_freq(band_idx, freq);
         }
     }
 
     pub fn cancel_eq_freq_input(&mut self) {
-        self.eq_freq_input = None;
+        self.eq.cancel_freq_input();
     }
 
     pub(super) fn handle_eq_freq_input_key_down(
@@ -894,9 +905,9 @@ impl VoxidApp {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, buf, _)) = self.eq_freq_input.as_mut() else {
+        if self.eq.freq_input().is_none() {
             return;
-        };
+        }
         match event.keystroke.key.as_str() {
             "enter" => {
                 self.commit_eq_freq_input();
@@ -907,7 +918,7 @@ impl VoxidApp {
                 cx.notify();
             }
             "backspace" => {
-                buf.pop();
+                self.eq.delete_last_freq_char();
                 cx.notify();
             }
             _ => {
@@ -917,7 +928,7 @@ impl VoxidApp {
                     && let Some(ch) = event.keystroke.key_char.as_deref()
                     && ch.chars().all(|c| c.is_ascii_digit() || c == '.')
                 {
-                    buf.push_str(ch);
+                    self.eq.type_freq_text(ch);
                     cx.notify();
                 }
             }

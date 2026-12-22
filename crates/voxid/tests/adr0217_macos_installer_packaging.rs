@@ -8,6 +8,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Runs the tests of this file one at a time. A process that another test starts while a script is
+/// being written keeps the script open, and Linux then refuses to run it ("Text file busy").
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -47,6 +55,7 @@ fn path_with_mock_bin(mock_bin: &Path) -> String {
 
 #[test]
 fn adr0217_a1_generate_icns_cli_contract() {
+    let _guard = one_at_a_time();
     let root = repo_root();
     let script = root.join("scripts/macos/generate-icns.sh");
     assert!(
@@ -199,6 +208,7 @@ printf 'icnsMOCK' > "$out"
 
 #[test]
 fn adr0217_i1_a1_app_bundle_script_bundles_default_icon_and_uninstaller_before_signing() {
+    let _guard = one_at_a_time();
     let root = repo_root();
     let icns_path = root.join("assets/Voxid.icns");
     assert!(
@@ -338,6 +348,7 @@ fn adr0217_i1_a1_app_bundle_script_bundles_default_icon_and_uninstaller_before_s
 
 #[test]
 fn adr0217_i2_i3_i4_a1_pkg_script_strips_appledouble_and_preserves_signature() {
+    let _guard = one_at_a_time();
     let root = repo_root();
     let script_path = root.join("scripts/macos/build-macos-pkg.sh");
     let content = fs::read_to_string(&script_path).unwrap();
@@ -565,6 +576,7 @@ esac
 
 #[test]
 fn adr0217_i5_a1_dmg_script_prefers_diskutil_and_falls_back_to_hdiutil() {
+    let _guard = one_at_a_time();
     let root = repo_root();
     let script_path = root.join("scripts/macos/build-macos-dmg.sh");
 
@@ -686,6 +698,7 @@ printf 'DMG' > "$out"
 #[cfg(target_os = "macos")]
 #[test]
 fn adr0217_i1_i2_i3_i4_i5_a2_a3_macos_live_pkg_and_dmg_verification() {
+    let _guard = one_at_a_time();
     let root = repo_root();
     let tmp = unique_temp_dir("macos-live");
     let work_repo = tmp.join("repo");

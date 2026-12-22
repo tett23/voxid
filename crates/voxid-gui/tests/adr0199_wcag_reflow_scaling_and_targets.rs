@@ -179,7 +179,7 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
         this.layout_mut_for_test()
             .edit_for_test(|c| c.ui_text_scale = 1.0);
         this.add_active_eq_band();
-        this.eq_selected_band = 0;
+        this.eq_mut_for_test().select_band(0);
         cx.notify();
     });
     vcx.run_until_parked();

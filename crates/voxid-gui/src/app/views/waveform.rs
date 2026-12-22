@@ -1619,7 +1619,7 @@ impl VoxidApp {
         let timebase = self.state.timebase;
         let visible_channels = self.state.visible_waveform_channels();
         let row_count = self.waveform_row_count();
-        self.waveform_scratch_buckets.borrow_mut().clear();
+        self.waveform.scratch_buckets().borrow_mut().clear();
 
         let mut tracks = div()
             .id("waveform-tracks")
@@ -1732,7 +1732,7 @@ impl VoxidApp {
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_y_scroll()
-                .track_scroll(&self.waveform_scroll_handle)
+                .track_scroll(self.waveform.scroll_handle())
                 .child(tracks)
                 .into_any_element()
         } else {
@@ -1743,7 +1743,7 @@ impl VoxidApp {
                 .when(narrow, |el| el.min_h(px(160.0)))
                 .when(!narrow, |el| el.min_h(px(0.0)))
                 .overflow_y_scroll()
-                .track_scroll(&self.waveform_scroll_handle)
+                .track_scroll(self.waveform.scroll_handle())
                 .child(tracks)
                 .into_any_element()
         }
@@ -1774,14 +1774,14 @@ impl VoxidApp {
         let (true_peak, lufs, clip_latched, bucket_range) = match history {
             Some(h) => {
                 let count = effective_waveform_bucket_count(timebase, waveform_time_zoom);
-                let mut scratch = self.waveform_scratch_buckets.borrow_mut();
+                let mut scratch = self.waveform.scratch_buckets().borrow_mut();
                 let range = append_trailing_waveform_buckets(&h.buckets, count, &mut scratch);
                 (h.true_peak_hold_dbtp, h.lufs_display, h.clip_latched, range)
             }
             None => (-60.0, -60.0, false, 0..0),
         };
-        let scratch_buckets = Rc::clone(&self.waveform_scratch_buckets);
-        let scratch_cols = Rc::clone(&self.waveform_scratch_cols);
+        let scratch_buckets = Rc::clone(self.waveform.scratch_buckets());
+        let scratch_cols = Rc::clone(self.waveform.scratch_columns());
 
         div()
             .rounded_md()

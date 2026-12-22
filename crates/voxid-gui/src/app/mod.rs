@@ -88,9 +88,8 @@ use voxid::ui_state::{
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
     MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
     ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
-    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WAVEFORM_RING_CAPACITY,
-    WaveformBucket, WaveformConsumer, WaveformEmptyState, WaveformProducer, WaveformRing,
-    WaveformScope, picker_category_state,
+    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
+    WaveformEmptyState, WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -108,6 +107,7 @@ use crate::features::deck_state::DeckState;
 #[cfg(not(target_family = "wasm"))]
 use crate::features::deck_state::PendingSeAddRequest;
 use crate::features::driver_setup::DriverSetup;
+use crate::features::eq_panel::EqPanelState;
 pub(crate) use crate::foley_editor::EqCurveCache;
 pub use crate::foley_editor::{
     EqCurveSample, FOLEY_EDIT_UNDO_LIMIT, MAX_EQ_CURVE_COLUMNS, WaveformEditSnapshot,
@@ -148,6 +148,7 @@ mod resident_window;
 mod tests;
 pub mod tray_controller;
 mod views;
+mod waveform_feed;
 
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
@@ -162,7 +163,7 @@ pub use self::layout_state::{
 };
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
-pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
+pub(crate) use self::regions::{AppRegionKind, AppRegions};
 pub use self::resident_window::ResidentWindow;
 pub use self::tray_controller::{
     TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
@@ -200,6 +201,7 @@ pub use self::views::waveform::{
     plan_waveform_toolbar_layout_with_buffer, recording_row_title, waveform_max_columns,
     waveform_meter_row_height_px,
 };
+use self::waveform_feed::WaveformFeed;
 
 pub use voxid::ui_state::SidebarTab;
 
@@ -328,9 +330,7 @@ pub struct VoxidApp {
     pub output_monitor_enabled: HashMap<ChannelId, bool>,
     next_channel_id: u32,
     next_group_id: u32,
-    sim_seq: u64,
-    producer: WaveformProducer,
-    consumer: WaveformConsumer,
+    waveform: WaveformFeed,
     pub(crate) bridge: Option<GuiEngineBridge>,
     bridge_link: BridgeLink,
     pub last_error: Option<String>,
@@ -360,7 +360,6 @@ pub struct VoxidApp {
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
     pub sidebar_scroll_handle: gpui::ScrollHandle,
-    pub waveform_scroll_handle: gpui::ScrollHandle,
     pub picker_scroll_handle: gpui::ScrollHandle,
     pub catalog_snapshot: CatalogSnapshot,
     driver: DriverSetup,
@@ -392,10 +391,7 @@ pub struct VoxidApp {
     fader_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pub dragging_dsp_param: Option<DspParamDragState>,
     pub(crate) dsp_slider_bounds_map: Rc<RefCell<HashMap<String, (f32, f32)>>>,
-    pub eq_selected_band: usize,
-    pub eq_dragging_band: Option<usize>,
-    pub eq_freq_input: Option<(usize, String, gpui::FocusHandle)>,
-    eq_curve_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    eq: EqPanelState,
     pub(crate) binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) inline_binaural_pad_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) binaural_dragging_node: Option<(String, bool)>,
@@ -438,7 +434,6 @@ pub struct VoxidApp {
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
-    eq_curve_cache: Rc<RefCell<EqCurveCache>>,
     graph_revision: u64,
     pub(crate) graph_render_cache: RefCell<
         Option<(
@@ -446,16 +441,10 @@ pub struct VoxidApp {
             Rc<crate::node_editor::GraphRenderCache>,
         )>,
     >,
-    waveform_scratch_buckets: Rc<RefCell<Vec<WaveformBucket>>>,
-    waveform_scratch_cols: Rc<RefCell<Vec<DecimatedWaveformColumn>>>,
     /// Cached child views created by the first `render` (root ADR 0222).
     pub(crate) regions: Option<AppRegions>,
     /// `true` when the last `render` embedded the `WaveformTracks` region as a cached view (root ADR 0222).
     waveform_region_embedded: bool,
-    waveform_frame_gate: WaveformFrameGate,
-    /// Recording shown by the recording row: the outer `None` means not recording, the inner
-    /// `None` means the output path is unknown (root ADR 0237).
-    recording_waveform_source: Option<Option<String>>,
     #[cfg(test)]
     se_queue_poll_count_for_test: usize,
     #[cfg(test)]
@@ -1180,7 +1169,6 @@ impl VoxidApp {
         );
 
         let mut output_monitor_enabled = HashMap::new();
-        let (producer, consumer) = WaveformRing::new(WAVEFORM_RING_CAPACITY);
 
         // Periodic 33 ms (~30 fps) frame tick to feed demo telemetry and drain the SPSC ring.
         // Only notifies GPUI when UI-visible state changed. The engine IO pump (IPC, OBS,
@@ -1356,9 +1344,7 @@ impl VoxidApp {
             output_monitor_enabled,
             next_channel_id,
             next_group_id,
-            sim_seq: 0,
-            producer,
-            consumer,
+            waveform: WaveformFeed::new(),
             bridge,
             bridge_link,
             last_error,
@@ -1388,7 +1374,6 @@ impl VoxidApp {
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
             sidebar_scroll_handle: gpui::ScrollHandle::new(),
-            waveform_scroll_handle: gpui::ScrollHandle::new(),
             picker_scroll_handle: gpui::ScrollHandle::new(),
             catalog_snapshot,
             driver,
@@ -1422,10 +1407,7 @@ impl VoxidApp {
             fader_bounds_map: Rc::new(RefCell::new(HashMap::new())),
             dragging_dsp_param: None,
             dsp_slider_bounds_map: Rc::new(RefCell::new(HashMap::new())),
-            eq_selected_band: 0,
-            eq_dragging_band: None,
-            eq_freq_input: None,
-            eq_curve_bounds: Rc::new(RefCell::new(None)),
+            eq: EqPanelState::new(),
             binaural_pad_bounds: Rc::new(RefCell::new(None)),
             inline_binaural_pad_bounds: Rc::new(RefCell::new(None)),
             binaural_dragging_node: None,
@@ -1466,15 +1448,10 @@ impl VoxidApp {
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
-            eq_curve_cache: Rc::new(RefCell::new(EqCurveCache::new())),
             graph_revision: 0,
             graph_render_cache: RefCell::new(None),
-            waveform_scratch_buckets: Rc::new(RefCell::new(Vec::new())),
-            waveform_scratch_cols: Rc::new(RefCell::new(Vec::new())),
             regions: None,
             waveform_region_embedded: false,
-            waveform_frame_gate: WaveformFrameGate::new(),
-            recording_waveform_source: None,
             #[cfg(test)]
             se_queue_poll_count_for_test: 0,
             #[cfg(test)]
@@ -1886,11 +1863,9 @@ impl VoxidApp {
         } else {
             dirty |= self.tooltip_state.tick(now_ms);
         }
-        let waveform_dirty = self.waveform_frame_gate.on_tick(
-            waveform_updated,
-            dirty,
-            self.layout.waveform_refresh_rate(),
-        );
+        let waveform_dirty =
+            self.waveform
+                .plan_redraw(waveform_updated, dirty, self.layout.waveform_refresh_rate());
         UiTickOutcome {
             app_dirty: dirty,
             waveform_dirty,
