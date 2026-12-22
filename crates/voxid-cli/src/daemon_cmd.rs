@@ -51,7 +51,13 @@ pub enum DaemonCommand {
         about = "Restart the resident audio daemon",
         long_about = "Restart the resident audio daemon\n\nGracefully shuts down the running daemon if reachable, waits for lock/socket release, starts it via the installed user-level service manager (or detached process if no service is installed), and waits for IPC Hello readiness. Refuses to run as root on Unix (exit 77)."
     )]
-    Restart,
+    Restart {
+        #[arg(
+            long,
+            help = "Start with the default configuration in memory when config.toml is missing (the file is not created)"
+        )]
+        allow_missing_config: bool,
+    },
     #[command(about = "Show service installation, process, and IPC protocol status")]
     Status {
         #[arg(long, value_enum, default_value_t = DaemonOutputFormat::Text)]
@@ -154,7 +160,7 @@ pub fn run_daemon_command(
     // Reject root execution for install, start, and restart before touching files or spawning processes (ADR 0162 I1, ADR 0174 I6).
     if matches!(
         command,
-        DaemonCommand::Install { .. } | DaemonCommand::Start | DaemonCommand::Restart
+        DaemonCommand::Install { .. } | DaemonCommand::Start | DaemonCommand::Restart { .. }
     ) && let Err(code) = check_daemon_privilege(privilege)
     {
         eprintln!(
@@ -285,6 +291,7 @@ pub fn run_daemon_command(
             match spawn_detached_daemon(
                 &exe,
                 &abs_cfg,
+                false,
                 runtime_dir.as_deref(),
                 env_log_dir.as_deref(),
                 bootstrap_log_dir.as_deref(),
@@ -320,10 +327,35 @@ pub fn run_daemon_command(
             }
             ExitCode::SUCCESS
         }
-        DaemonCommand::Restart => {
+        DaemonCommand::Restart {
+            allow_missing_config,
+        } => {
+            // Checked before anything stops, so a restart that cannot start a daemon again keeps
+            // the running one (root ADR 0244).
+            let config_missing = match abs_cfg.try_exists() {
+                Ok(exists) => !exists,
+                Err(err) => {
+                    eprintln!(
+                        "error: cannot check config file {}: {err}",
+                        abs_cfg.display()
+                    );
+                    return ExitCode::from(EXIT_IOERR);
+                }
+            };
+            if config_missing && !allow_missing_config {
+                eprintln!("error: config file {} does not exist", abs_cfg.display());
+                return ExitCode::from(EXIT_IOERR);
+            }
             let service_installed =
                 service_path.exists() && service_manager_applies(kind, &service_path);
-            let steps = plan_daemon_restart(kind, service_installed, &service_path, &exe, &abs_cfg);
+            let steps = plan_daemon_restart(
+                kind,
+                service_installed,
+                &service_path,
+                &exe,
+                &abs_cfg,
+                config_missing,
+            );
             execute_restart_plan(
                 mode,
                 &steps,
@@ -468,10 +500,12 @@ fn execute_restart_plan(
             DaemonRestartStep::SpawnDetached {
                 voxid_bin,
                 config_path,
+                allow_missing_config,
             } => {
                 if let Err(err) = spawn_detached_daemon(
                     voxid_bin,
                     config_path,
+                    *allow_missing_config,
                     runtime_dir,
                     env_log_dir,
                     bootstrap_log_dir,
@@ -1125,6 +1159,7 @@ fn follow_log_file(path: &Path, mut file: std::fs::File) -> std::io::Result<()> 
 fn spawn_detached_daemon(
     exe: &Path,
     config_path: &Path,
+    allow_missing_config: bool,
     runtime_dir: Option<&Path>,
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
@@ -1134,6 +1169,7 @@ fn spawn_detached_daemon(
         .arg(config_path)
         .arg("run")
         .arg("--foreground")
+        .args(allow_missing_config.then_some("--allow-missing-config"))
         .stdin(std::process::Stdio::null());
     #[cfg(unix)]
     {
@@ -1218,7 +1254,13 @@ mod tests {
         let start_code = run_daemon_command(&cfg, DaemonCommand::Start, Privilege::Root);
         assert_eq!(start_code, ExitCode::from(EXIT_NOPERM));
 
-        let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
+        let restart_code = run_daemon_command(
+            &cfg,
+            DaemonCommand::Restart {
+                allow_missing_config: true,
+            },
+            Privilege::Root,
+        );
         assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
         assert!(!dir.exists(), "root restart must not create any files");
     }
@@ -1229,7 +1271,13 @@ mod tests {
             std::env::temp_dir().join(format!("voxid-adr0174-root-unit-{}", std::process::id()));
         let cfg = dir.join("config.toml");
 
-        let restart_code = run_daemon_command(&cfg, DaemonCommand::Restart, Privilege::Root);
+        let restart_code = run_daemon_command(
+            &cfg,
+            DaemonCommand::Restart {
+                allow_missing_config: true,
+            },
+            Privilege::Root,
+        );
         assert_eq!(restart_code, ExitCode::from(EXIT_NOPERM));
         assert!(!dir.exists(), "root restart must not create any files");
     }
@@ -1302,8 +1350,9 @@ mod tests {
         std::fs::write(&cfg, "schema_version = 1\n").unwrap();
 
         // Case 1: env_log_dir = Some -> VOXID_LOG_DIR propagated, bootstrap dir 0o700, log 0o600.
-        let _pid = spawn_detached_daemon(&script, &cfg, None, Some(&log_dir), Some(&log_dir))
-            .expect("spawn fake daemon with env_log_dir");
+        let _pid =
+            spawn_detached_daemon(&script, &cfg, false, None, Some(&log_dir), Some(&log_dir))
+                .expect("spawn fake daemon with env_log_dir");
         let bootstrap = log_dir.join(DAEMON_BOOTSTRAP_LOG_FILENAME);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while std::time::Instant::now() < deadline {
@@ -1327,7 +1376,7 @@ mod tests {
 
         // Case 2: env_log_dir = None -> VOXID_LOG_DIR not injected, still appends to bootstrap log.
         let log_dir2 = dir.join("logs2");
-        let _pid2 = spawn_detached_daemon(&script, &cfg, None, None, Some(&log_dir2))
+        let _pid2 = spawn_detached_daemon(&script, &cfg, false, None, None, Some(&log_dir2))
             .expect("spawn fake daemon without env_log_dir");
         let bootstrap2 = log_dir2.join(DAEMON_BOOTSTRAP_LOG_FILENAME);
         let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(3);

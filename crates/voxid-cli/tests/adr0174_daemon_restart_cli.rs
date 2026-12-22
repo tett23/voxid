@@ -62,6 +62,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         mac_svc,
         bin,
         cfg,
+        false,
         501,
     );
     assert_eq!(mac_installed.len(), 4);
@@ -95,6 +96,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         mac_svc,
         bin,
         cfg,
+        false,
         501,
     );
     assert_eq!(
@@ -105,6 +107,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
             DaemonRestartStep::SpawnDetached {
                 voxid_bin: bin.to_path_buf(),
                 config_path: cfg.to_path_buf(),
+                allow_missing_config: false,
             },
             DaemonRestartStep::WaitForHello,
         ]
@@ -118,6 +121,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         linux_svc,
         bin,
         cfg,
+        false,
         1000,
     );
     assert_eq!(
@@ -145,6 +149,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         linux_svc,
         bin,
         cfg,
+        false,
         1000,
     );
     assert_eq!(
@@ -152,6 +157,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         DaemonRestartStep::SpawnDetached {
             voxid_bin: bin.to_path_buf(),
             config_path: cfg.to_path_buf(),
+            allow_missing_config: false,
         }
     );
 
@@ -163,6 +169,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         win_svc,
         bin,
         cfg,
+        false,
         0,
     );
     assert_eq!(
@@ -199,6 +206,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         win_svc,
         bin,
         cfg,
+        false,
         0,
     );
     assert_eq!(
@@ -206,6 +214,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         DaemonRestartStep::SpawnDetached {
             voxid_bin: bin.to_path_buf(),
             config_path: cfg.to_path_buf(),
+            allow_missing_config: false,
         }
     );
 }

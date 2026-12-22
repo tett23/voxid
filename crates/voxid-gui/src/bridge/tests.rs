@@ -318,3 +318,51 @@ fn adr0226_file_source_warnings_are_classified() {
         "audio driver startup: output device not found; using timer fallback"
     ));
 }
+
+#[test]
+fn adr0244_i5_restart_always_allows_a_missing_config() {
+    let args = super::ipc::daemon_restart_args(std::path::Path::new("/no/such/config.toml"));
+    assert_eq!(
+        args,
+        [
+            "--config",
+            "/no/such/config.toml",
+            "daemon",
+            "restart",
+            "--allow-missing-config"
+        ]
+    );
+}
+
+#[test]
+fn adr0244_i5_adr0174_i4_first_edit_is_saved_before_the_restart() {
+    /// Reports what `config.toml` holds when the restart begins.
+    struct ReadConfig(std::sync::Mutex<std::sync::mpsc::Sender<Option<VoxidConfig>>>);
+    impl DaemonRestartController for ReadConfig {
+        fn restart_and_wait(&self, config_path: &Path, _: &Path) -> Result<(), String> {
+            let saved = voxid::fs::load_config(config_path).unwrap();
+            self.0.lock().unwrap().send(saved).unwrap();
+            Err("not restarted".to_string())
+        }
+    }
+
+    let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("vx244-save-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let mut bridge =
+        GuiEngineBridge::startup_for_test(config_path.clone(), dir.join("rt")).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    bridge.set_daemon_restart_controller_for_test(ReadConfig(std::sync::Mutex::new(tx)));
+    let mut edited = bridge.config().clone();
+    edited.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    bridge.commit(edited).unwrap();
+    assert!(!config_path.exists(), "the edit waits to be saved");
+
+    assert!(bridge.begin_daemon_restart().unwrap());
+    let saved = rx.recv().unwrap().expect("config.toml exists");
+    assert!(saved.inputs.iter().any(|input| input.id == "mic-1"));
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(&dir);
+}
