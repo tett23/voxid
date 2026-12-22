@@ -531,6 +531,7 @@ impl GuiEngineBridge {
             endpoint,
             runtime_dir,
             attached_ipc_client: Some(std::sync::Mutex::new(info.client)),
+            poll: super::daemon_poll::DaemonPoll::default(),
             obs_ws_client: None,
             obs_connection_state: ObsConnectionState::Disabled,
             obs_warnings,
@@ -651,6 +652,8 @@ impl GuiEngineBridge {
             runtime_dir: PathBuf::new(),
             #[cfg(not(target_family = "wasm"))]
             attached_ipc_client: None,
+            #[cfg(not(target_family = "wasm"))]
+            poll: super::daemon_poll::DaemonPoll::default(),
             #[cfg(not(target_family = "wasm"))]
             obs_ws_client: None,
             #[cfg(not(target_family = "wasm"))]

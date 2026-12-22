@@ -572,7 +572,19 @@ impl VoxidApp {
 
     /// Refreshes `cached_se_queue_statuses` from live `se_queue_statuses()`, returning `true` when changed (ADR 0181).
     pub(crate) fn refresh_se_queue_statuses(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_daemon_silent)
+        {
+            return false;
+        }
         let next = self.se_queue_statuses();
+        self.show_se_queue_statuses(next)
+    }
+
+    fn show_se_queue_statuses(&mut self, next: Vec<voxid::engine::SeQueueStatusEntry>) -> bool {
         if next == self.cached_se_queue_statuses {
             return false;
         }
@@ -582,17 +594,27 @@ impl VoxidApp {
 
     /// Throttled SE queue status polling for `tick_ui` (ADR 0181).
     pub(crate) fn poll_se_queue_statuses(&mut self, now_ms: u64) -> bool {
-        if let Some(last_ms) = self.last_se_queue_poll_ms
-            && now_ms.saturating_sub(last_ms) < SE_QUEUE_POLL_INTERVAL_MS
-        {
-            return false;
+        let due = self
+            .last_se_queue_poll_ms
+            .is_none_or(|last_ms| now_ms.saturating_sub(last_ms) >= SE_QUEUE_POLL_INTERVAL_MS);
+        if due {
+            self.last_se_queue_poll_ms = Some(now_ms);
+            #[cfg(test)]
+            {
+                self.se_queue_poll_count_for_test =
+                    self.se_queue_poll_count_for_test.saturating_add(1);
+            }
         }
-        self.last_se_queue_poll_ms = Some(now_ms);
-        #[cfg(test)]
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bridge) = &mut self.bridge
+            && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
         {
-            self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
+            return match bridge.poll_se_queue_status(due) {
+                Some(next) => self.show_se_queue_statuses(next),
+                None => false,
+            };
         }
-        self.refresh_se_queue_statuses()
+        due && self.refresh_se_queue_statuses()
     }
 
     /// Returns the playback state shown by the BGM deck and the foley loops (root ADR 0238).
@@ -601,23 +623,43 @@ impl VoxidApp {
         &self.deck_playback
     }
 
-    /// Reads the playback state from the engine at most every [`PLAYBACK_POLL_INTERVAL_MS`],
-    /// returning `true` when the shown contents changed (root ADR 0238).
+    /// Asks for the playback state at most every [`PLAYBACK_POLL_INTERVAL_MS`] and shows the
+    /// answer when it has arrived, returning `true` when the shown contents changed
+    /// (root ADR 0238, root ADR 0243).
     pub(crate) fn poll_playback_state(&mut self, now_ms: u64) -> bool {
-        if self
+        let due = self
             .last_playback_poll_ms
-            .is_some_and(|last_ms| now_ms.saturating_sub(last_ms) < PLAYBACK_POLL_INTERVAL_MS)
+            .is_none_or(|last_ms| now_ms.saturating_sub(last_ms) >= PLAYBACK_POLL_INTERVAL_MS);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bridge) = &mut self.bridge
+            && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
         {
-            return false;
+            if *bridge.daemon_lifecycle_state() == crate::tray::DaemonLifecycleState::Restarting {
+                return false;
+            }
+            let answer = bridge.poll_playback_status(due);
+            if due {
+                self.last_playback_poll_ms = Some(now_ms);
+            }
+            return answer.is_some_and(|answer| self.show_playback_answer(answer));
         }
+        due && self.read_playback_state()
+    }
+
+    /// Reads the playback state now, waiting for the engine (root ADR 0238).
+    pub(crate) fn read_playback_state(&mut self) -> bool {
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
-        if *bridge.daemon_lifecycle_state() == crate::tray::DaemonLifecycleState::Restarting {
-            return false;
-        }
         let answer = bridge.playback_status();
-        self.last_playback_poll_ms = Some(now_ms);
+        self.last_playback_poll_ms = Some(self.now_ms());
+        self.show_playback_answer(answer)
+    }
+
+    fn show_playback_answer(
+        &mut self,
+        answer: Result<IpcResponse, voxid::engine::EngineError>,
+    ) -> bool {
         let snapshot = match answer {
             Ok(IpcResponse::Playback(snapshot)) => snapshot,
             Ok(_) => return self.deck_playback.apply_unsupported(),

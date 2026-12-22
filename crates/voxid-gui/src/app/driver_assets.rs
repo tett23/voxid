@@ -1078,13 +1078,25 @@ impl VoxidApp {
         self.bridge
             .as_ref()
             .is_some_and(GuiEngineBridge::is_audio_degraded)
+            || self.is_daemon_not_responding()
             || (self.state.audio_status.running && self.last_error.is_some())
+    }
+
+    fn is_daemon_not_responding(&self) -> bool {
+        self.bridge.as_ref().is_some_and(|bridge| {
+            matches!(
+                bridge.daemon_lifecycle_state(),
+                crate::tray::DaemonLifecycleState::NotResponding { .. }
+            )
+        })
     }
 
     /// Returns the engine state named by the top-bar status indicator.
     #[must_use]
     pub fn audio_status_state_label(&self) -> &'static str {
-        if !self.state.audio_status.running {
+        if self.is_daemon_not_responding() {
+            "NOT RESPONDING"
+        } else if !self.state.audio_status.running {
             "STOPPED"
         } else if self.is_top_bar_degraded() {
             "DEGRADED"

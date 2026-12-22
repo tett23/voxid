@@ -37,6 +37,8 @@ pub enum DegradedReason {
         details: Vec<String>,
     },
     DaemonDisconnected,
+    /// root ADR 0243
+    DaemonNotResponding,
     ProtocolMismatch {
         details: String,
     },
@@ -420,8 +422,21 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
             || (!input.audio_status.running
                 && !matches!(
                     input.daemon_lifecycle,
-                    DaemonLifecycleState::Restarting | DaemonLifecycleState::Error { .. }
+                    DaemonLifecycleState::Restarting
+                        | DaemonLifecycleState::Error { .. }
+                        | DaemonLifecycleState::NotResponding { .. }
                 )));
+    let not_responding = matches!(
+        input.daemon_lifecycle,
+        DaemonLifecycleState::NotResponding { .. }
+    );
+    if not_responding {
+        reasons.push(DegradedReasonEntry {
+            reason: DegradedReason::DaemonNotResponding,
+            title: "Audio service is not responding".to_string(),
+            explanation: "The audio service is running but does not answer, so changes are not possible now. If it does not recover, press Restart Daemon. Restarting stops the audio and any recording.".to_string(),
+        });
+    }
     if attached_disconnected {
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::DaemonDisconnected,
@@ -976,6 +991,11 @@ fn build_main_actions(
     // Always provide a friendly Retry / Reconnect Audio Service action in the main area when non-healthy (I5).
     let retry_label = if attached_disconnected {
         "Reconnect Audio Service".to_string()
+    } else if matches!(
+        input.daemon_lifecycle,
+        DaemonLifecycleState::NotResponding { .. }
+    ) {
+        "Restart Daemon".to_string()
     } else {
         "Retry".to_string()
     };

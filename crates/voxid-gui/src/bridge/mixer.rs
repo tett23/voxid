@@ -841,6 +841,8 @@ impl GuiEngineBridge {
     }
 
     pub fn set_ducking_rule_enabled(&mut self, id: &str, enabled: bool) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let next = edit::set_ducking_rule_enabled(&self.config, id, enabled)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let index = self.resolve_ducking_rule_index(id).or_else(|| {

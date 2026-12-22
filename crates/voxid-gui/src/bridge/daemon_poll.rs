@@ -1,0 +1,423 @@
+//! Periodic questions to the attached daemon, asked on their own thread so that the UI never
+//! waits for an answer (docs/adr/0243-poll-daemon-off-ui-thread.md).
+//!
+//! The UI thread hands over a question with `GuiEngineBridge::ask_daemon`, collects the answers
+//! once per tick with `GuiEngineBridge::receive_daemon_answers`, and takes each kind where it is
+//! shown. The thread sends the questions one after another, over a connection of its own.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+use super::*;
+use crate::tray::DaemonLifecycleState;
+
+/// Time without an answer after which the daemon is shown as not responding.
+const NOT_RESPONDING_AFTER_MS: u64 = 3_000;
+
+const NOT_RESPONDING_MESSAGE: &str = "the audio daemon is not responding, so nothing was changed; use Restart Daemon if it does not recover";
+
+/// What a question is for. Each kind waits for at most one current answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PollKind {
+    Status,
+    SeQueues,
+    Playback,
+    IoDiagnostics,
+    Telemetry,
+    Preview,
+    ReattachReload,
+    ReattachConfig,
+    ReattachStatus,
+}
+
+impl PollKind {
+    /// Whether an operation of the GUI makes an earlier answer wrong. Telemetry continues from a
+    /// sequence number, and [`DaemonPoll::forget`] drops the answers about a replaced preview.
+    const fn depends_on_operations(self) -> bool {
+        !matches!(self, Self::Telemetry | Self::Preview)
+    }
+}
+
+struct PollRequest {
+    request: IpcRequest,
+    /// Number of operations that had succeeded when the question was asked.
+    generation: u64,
+}
+
+struct PollAnswer {
+    generation: u64,
+    result: Result<IpcResponse, EngineError>,
+    reconnect_count: u64,
+    telemetry_shm_name: Option<String>,
+}
+
+/// Ends when it is dropped, or after the answer or the timeout that the thread waits for.
+struct Worker {
+    requests: Sender<PollRequest>,
+    answers: Receiver<PollAnswer>,
+}
+
+impl Worker {
+    fn spawn(endpoint: IpcEndpoint) -> std::io::Result<Self> {
+        let (requests, request_rx) = channel::<PollRequest>();
+        let (answer_tx, answers) = channel();
+        std::thread::Builder::new()
+            .name("voxid-daemon-poll".to_string())
+            .spawn(move || {
+                let mut client = PersistentIpcClient::new(endpoint);
+                while let Ok(PollRequest {
+                    request,
+                    generation,
+                }) = request_rx.recv()
+                {
+                    let result = client.send(&request);
+                    let answer = PollAnswer {
+                        generation,
+                        result,
+                        reconnect_count: client.reconnect_count(),
+                        telemetry_shm_name: client
+                            .negotiated_telemetry_shm_name()
+                            .map(str::to_string),
+                    };
+                    if answer_tx.send(answer).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { requests, answers })
+    }
+}
+
+struct Waiting {
+    kind: PollKind,
+    generation: u64,
+    forgotten: bool,
+}
+
+struct Answered {
+    kind: PollKind,
+    generation: u64,
+    result: Result<IpcResponse, EngineError>,
+}
+
+/// State of the questions on the UI thread.
+#[derive(Default)]
+pub(super) struct DaemonPoll {
+    /// Started by the first question.
+    worker: Option<Worker>,
+    /// Questions without an answer, in the order the thread sends them.
+    waiting: VecDeque<Waiting>,
+    answered: Vec<Answered>,
+    /// Number of successful operations.
+    generation: AtomicU64,
+    now_ms: u64,
+    unanswered_since_ms: Option<u64>,
+    /// State to return to when the daemon answers again.
+    before_silence: Option<DaemonLifecycleState>,
+    silence_changed: bool,
+    /// Reconnections of the threads that have ended.
+    past_reconnects: u64,
+    reconnects: u64,
+    telemetry_shm_name: Option<String>,
+    reattach_needed: bool,
+    reattached: bool,
+}
+
+impl DaemonPoll {
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    fn ask(&mut self, endpoint: &IpcEndpoint, kind: PollKind, request: IpcRequest) {
+        let generation = self.generation();
+        if self.is_waiting_for(kind) {
+            return;
+        }
+        if self.worker.is_none() {
+            // Without a thread nothing is asked, and the next question tries again.
+            self.worker = Worker::spawn(endpoint.clone()).ok();
+        }
+        let sent = self.worker.as_ref().is_some_and(|worker| {
+            worker
+                .requests
+                .send(PollRequest {
+                    request,
+                    generation,
+                })
+                .is_ok()
+        });
+        if sent {
+            self.unanswered_since_ms.get_or_insert(self.now_ms);
+            self.waiting.push_back(Waiting {
+                kind,
+                generation,
+                forgotten: false,
+            });
+        }
+    }
+
+    /// Whether a question of `kind` waits whose answer will still count.
+    fn is_waiting_for(&self, kind: PollKind) -> bool {
+        self.waiting.iter().any(|waiting| {
+            waiting.kind == kind
+                && !waiting.forgotten
+                && (waiting.generation == self.generation() || !kind.depends_on_operations())
+        })
+    }
+
+    /// Takes the next answer from the thread and returns its result, keeping it for [`Self::take`].
+    fn receive(&mut self) -> Option<Result<(), EngineError>> {
+        let answer = match self.worker.as_ref()?.answers.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                self.end_worker();
+                return None;
+            }
+        };
+        let waiting = self.waiting.pop_front()?;
+        let outcome = answer.result.as_ref().map(|_| ()).map_err(Clone::clone);
+        if outcome.is_ok() {
+            self.reconnects = self.past_reconnects + answer.reconnect_count;
+            self.telemetry_shm_name = answer.telemetry_shm_name;
+        }
+        // A timeout of the transport is no answer, so the daemon stays silent.
+        let still_silent = matches!(outcome, Err(EngineError::Ipc(_))) && self.is_overdue();
+        if !still_silent {
+            self.unanswered_since_ms = (!self.waiting.is_empty()).then_some(self.now_ms);
+        }
+        self.answered.retain(|known| known.kind != waiting.kind);
+        if !waiting.forgotten {
+            self.answered.push(Answered {
+                kind: waiting.kind,
+                generation: answer.generation,
+                result: answer.result,
+            });
+        }
+        Some(outcome)
+    }
+
+    fn is_overdue(&self) -> bool {
+        self.unanswered_since_ms
+            .is_some_and(|since| self.now_ms.saturating_sub(since) >= NOT_RESPONDING_AFTER_MS)
+    }
+
+    /// Takes the answer of `kind`, unless an operation succeeded after its question.
+    pub(super) fn take(&mut self, kind: PollKind) -> Option<Result<IpcResponse, EngineError>> {
+        let at = self.answered.iter().position(|known| known.kind == kind)?;
+        let answered = self.answered.swap_remove(at);
+        (answered.generation == self.generation() || !kind.depends_on_operations())
+            .then_some(answered.result)
+    }
+
+    /// Drops the answer of `kind`, also when it has not arrived yet.
+    pub(super) fn forget(&mut self, kind: PollKind) {
+        self.answered.retain(|known| known.kind != kind);
+        for waiting in &mut self.waiting {
+            waiting.forgotten |= waiting.kind == kind;
+        }
+    }
+
+    fn end_worker(&mut self) {
+        self.worker = None;
+        self.waiting.clear();
+        self.past_reconnects = self.reconnects;
+    }
+
+    /// Ends the thread and forgets every question, without waiting for the thread. The caller
+    /// changes the lifecycle state.
+    pub(super) fn stop(&mut self) {
+        self.end_worker();
+        self.answered.clear();
+        self.unanswered_since_ms = None;
+        self.silence_changed |= self.before_silence.take().is_some();
+        self.reattach_needed = false;
+    }
+
+    /// Counts a successful operation, so that the answers to earlier questions are dropped.
+    pub(super) fn record_operation(&self, request: &IpcRequest, answer: &IpcResponse) {
+        if !request.is_read_only() && !matches!(answer, IpcResponse::Error { .. }) {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether `message` reports an operation refused by a daemon that does not respond.
+pub(crate) fn is_not_responding_message(message: &str) -> bool {
+    message.contains(NOT_RESPONDING_MESSAGE)
+}
+
+impl GuiEngineBridge {
+    fn may_ask_daemon(&self) -> bool {
+        self.mode == RuntimeMode::AttachedClient
+            && !self.shut_down
+            && self.daemon_lifecycle_state != DaemonLifecycleState::Restarting
+    }
+
+    /// Asks the daemon without waiting, unless the same question still waits for its answer.
+    pub(super) fn ask_daemon(&mut self, kind: PollKind, request: IpcRequest) {
+        if !self.may_ask_daemon() {
+            return;
+        }
+        #[cfg(test)]
+        self.attached_request_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.poll.ask(&self.endpoint, kind, request);
+    }
+
+    /// Takes the answer of `kind`, and asks again when `due`.
+    pub(super) fn exchange(
+        &mut self,
+        kind: PollKind,
+        due: bool,
+        request: impl FnOnce() -> IpcRequest,
+    ) -> Option<Result<IpcResponse, EngineError>> {
+        let answer = self.poll.take(kind);
+        if due {
+            self.ask_daemon(kind, request());
+        }
+        answer
+    }
+
+    /// Collects the answers that have arrived and follows whether the daemon responds.
+    /// `now_ms` is the clock of the UI.
+    pub(crate) fn receive_daemon_answers(&mut self, now_ms: u64) {
+        self.poll.now_ms = now_ms;
+        if !self.may_ask_daemon() {
+            return;
+        }
+        while let Some(outcome) = self.poll.receive() {
+            match outcome {
+                Ok(()) => {
+                    if let Some(state) = self.poll.before_silence.take() {
+                        self.daemon_lifecycle_state = state;
+                        self.poll.silence_changed = true;
+                    }
+                }
+                Err(err) => {
+                    self.observe_ipc_error(&err);
+                    if !self.is_daemon_silent() && self.poll.before_silence.take().is_some() {
+                        self.poll.silence_changed = true;
+                    }
+                }
+            }
+        }
+        self.finish_reattach();
+        if self.poll.is_overdue() && !self.is_daemon_silent() {
+            let pid = match self.daemon_lifecycle_state {
+                DaemonLifecycleState::Running { pid } => pid,
+                _ => read_daemon_lock_pid(&self.runtime_dir),
+            };
+            let before = std::mem::replace(
+                &mut self.daemon_lifecycle_state,
+                DaemonLifecycleState::NotResponding { pid },
+            );
+            self.poll.before_silence = Some(before);
+            self.poll.silence_changed = true;
+        }
+    }
+
+    /// Same as [`Self::receive_daemon_answers`], at the time of the last call of it.
+    pub(super) fn receive_daemon_answers_now(&mut self) {
+        self.receive_daemon_answers(self.poll.now_ms);
+    }
+
+    pub(crate) const fn is_daemon_silent(&self) -> bool {
+        matches!(
+            self.daemon_lifecycle_state,
+            DaemonLifecycleState::NotResponding { .. }
+        )
+    }
+
+    /// Fails while the daemon does not respond. An operation that changes something before it
+    /// sends its request calls this first.
+    pub(super) fn ensure_daemon_responds(&self) -> Result<(), EngineError> {
+        if self.is_daemon_silent() {
+            return Err(EngineError::Ipc(NOT_RESPONDING_MESSAGE.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Returns `true` once after the daemon stopped or started to respond.
+    pub(crate) fn take_silence_change(&mut self) -> bool {
+        std::mem::take(&mut self.poll.silence_changed)
+    }
+
+    /// Returns how often the polling connection had to be made again. A new value means that
+    /// another daemon process may answer now.
+    pub(crate) const fn daemon_reconnect_count(&self) -> u64 {
+        self.poll.reconnects
+    }
+
+    /// Whether a question has no answer yet.
+    #[must_use]
+    pub fn is_waiting_for_daemon(&self) -> bool {
+        !self.poll.waiting.is_empty()
+    }
+
+    /// Follows a `Status` answer: a daemon that was lost or replaced is attached again (ADR 0174).
+    pub(super) fn observe_ipc_answer(&mut self, status: &AudioEngineStatus) {
+        self.remember_status(status.clone());
+        if !self.daemon_lifecycle_state.is_connected() || self.poll.reattach_needed {
+            self.begin_reattach();
+        }
+    }
+
+    /// Asks for the configuration and the state of the daemon that answers now, which may be
+    /// another process than before (ADR 0174 section 4). [`Self::take_reattached`] reports the end.
+    pub(crate) fn begin_reattach(&mut self) {
+        self.poll.reattach_needed = true;
+        if self.poll.is_waiting_for(PollKind::ReattachStatus) {
+            return;
+        }
+        // An edit that only the previous daemon knew must reach the new one before it is read back.
+        if self.pending_save {
+            if self.flush_pending_save().is_err() {
+                return;
+            }
+            self.ask_daemon(PollKind::ReattachReload, IpcRequest::ReloadConfig);
+        }
+        self.ask_daemon(PollKind::ReattachConfig, IpcRequest::GetConfig);
+        self.ask_daemon(PollKind::ReattachStatus, IpcRequest::Status);
+    }
+
+    /// Takes over the daemon when both answers have arrived. Otherwise the next `Status` answer
+    /// starts again.
+    fn finish_reattach(&mut self) {
+        if !self
+            .poll
+            .answered
+            .iter()
+            .any(|known| known.kind == PollKind::ReattachStatus)
+        {
+            return;
+        }
+        let _ = self.poll.take(PollKind::ReattachReload);
+        let config = self.poll.take(PollKind::ReattachConfig);
+        let status = self.poll.take(PollKind::ReattachStatus);
+        let (Some(Ok(IpcResponse::Config(config))), Some(Ok(IpcResponse::Status(status)))) =
+            (config, status)
+        else {
+            return;
+        };
+        self.config = config.normalized();
+        self.config_revision = status.config_revision;
+        let running = DaemonLifecycleState::Running {
+            pid: read_daemon_lock_pid(&self.runtime_dir),
+        };
+        let same_process = self.daemon_lifecycle_state == running;
+        let telemetry_shm_name = self.poll.telemetry_shm_name.clone();
+        self.open_telemetry(telemetry_shm_name.as_deref(), same_process);
+        self.daemon_lifecycle_state = running;
+        self.remember_status(status);
+        self.ask_daemon(PollKind::IoDiagnostics, IpcRequest::IoDiagnostics);
+        self.poll.reattach_needed = false;
+        self.poll.reattached = true;
+    }
+
+    /// Returns `true` once after [`Self::begin_reattach`] has succeeded.
+    pub(crate) fn take_reattached(&mut self) -> bool {
+        std::mem::take(&mut self.poll.reattached)
+    }
+}

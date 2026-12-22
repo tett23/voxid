@@ -1,5 +1,7 @@
 //! `ipc` submodule of `GuiEngineBridge` (root ADR 0178).
 
+#[cfg(not(target_family = "wasm"))]
+use super::daemon_poll::PollKind;
 use super::*;
 
 /// Ensures Windows child processes never spawn a console window (`CREATE_NO_WINDOW`).
@@ -289,112 +291,39 @@ impl GuiEngineBridge {
         voxid::recording::is_active_recording_file(live.as_ref().unwrap_or(cached), path)
     }
 
-    /// Probes the resident daemon once with `IpcRequest::Status` without draining
-    /// waveform buckets or applying internal throttling (ADR 0185).
+    /// Follows the daemon while the window is hidden, without draining waveform buckets (ADR 0185).
+    /// Returns the newest [`AudioEngineStatus`] when it has arrived.
     ///
-    /// Returns the refreshed [`AudioEngineStatus`] on success while preserving any
-    /// known daemon PID, or `None` after forwarding IPC errors through
-    /// `observe_ipc_error`. Throttling (1000 ms) is enforced by `VoxidApp::poll_tray_backend`.
-    pub fn refresh_tray_status_lightweight(&mut self) -> Option<AudioEngineStatus> {
+    /// Asks for `Status` and `IoDiagnostics` when `due`; `VoxidApp::poll_tray_backend` keeps the
+    /// interval of 1000 ms.
+    pub fn refresh_tray_status_lightweight(&mut self, due: bool) -> Option<AudioEngineStatus> {
         #[cfg(target_family = "wasm")]
         {
+            let _ = due;
             None
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            if self.mode != RuntimeMode::AttachedClient
-                || self.shut_down
-                || matches!(
-                    self.daemon_lifecycle_state,
-                    crate::tray::DaemonLifecycleState::Restarting
-                )
-            {
+            let answer = self.exchange(PollKind::Status, due, || IpcRequest::Status);
+            self.poll_io_diagnostics(due);
+            let Some(Ok(IpcResponse::Status(status))) = answer else {
                 return None;
-            }
-            match self.send_attached_request(&IpcRequest::Status) {
-                Ok(IpcResponse::Status(status)) => {
-                    self.observe_ipc_answer(&status);
-                    let _ = self.refresh_io_diagnostics();
-                    Some(status)
-                }
-                Err(err) => {
-                    self.observe_ipc_error(&err);
-                    None
-                }
-                Ok(_) => None,
-            }
+            };
+            self.observe_ipc_answer(&status);
+            self.daemon_lifecycle_state.is_connected().then_some(status)
         }
-    }
-
-    /// Follows a `Status` answer: a daemon that was lost is attached again (ADR 0174).
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn observe_ipc_answer(&mut self, status: &AudioEngineStatus) {
-        if let Ok(mut guard) = self.last_attached_status.lock() {
-            *guard = Some(status.clone());
-        }
-        if !self.daemon_lifecycle_state.is_connected() {
-            let _ = self.attach_again();
-        }
-    }
-
-    /// Takes over the configuration, the telemetry, and the PID of the daemon that answers now,
-    /// which may be another process than before (ADR 0174 section 4).
-    ///
-    /// The persistent client has already repeated `Hello` with it (ADR 0166 I5).
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn attach_again(&mut self) -> Result<(), EngineError> {
-        if self.mode != RuntimeMode::AttachedClient
-            || matches!(
-                self.daemon_lifecycle_state,
-                crate::tray::DaemonLifecycleState::Restarting
-            )
-        {
-            return Ok(());
-        }
-        // An edit that only the previous daemon knew must reach the new one before it is read back.
-        if self.pending_save {
-            self.flush_pending_save()?;
-            let _ = self.send_attached_request(&IpcRequest::ReloadConfig)?;
-        }
-        let IpcResponse::Config(config) = self.send_attached_request(&IpcRequest::GetConfig)?
-        else {
-            return Err(EngineError::Ipc(
-                "unexpected IPC response to GetConfig".to_string(),
-            ));
-        };
-        let IpcResponse::Status(status) = self.send_attached_request(&IpcRequest::Status)? else {
-            return Err(EngineError::Ipc(
-                "unexpected IPC response to Status".to_string(),
-            ));
-        };
-        self.config = config.normalized();
-        self.config_revision = status.config_revision;
-        let telemetry_shm_name = self
-            .attached_ipc_client
-            .as_ref()
-            .and_then(|client| client.lock().ok())
-            .and_then(|client| client.negotiated_telemetry_shm_name().map(str::to_string));
-        let running = crate::tray::DaemonLifecycleState::Running {
-            pid: read_daemon_lock_pid(&self.runtime_dir),
-        };
-        let same_process = self.daemon_lifecycle_state == running;
-        self.open_telemetry(telemetry_shm_name.as_deref(), same_process);
-        self.daemon_lifecycle_state = running;
-        if let Ok(mut guard) = self.last_attached_status.lock() {
-            *guard = Some(status);
-        }
-        let _ = self.refresh_io_diagnostics();
-        Ok(())
     }
 
     /// Opens the telemetry of the daemon, or polls it over IPC when it cannot be opened
     /// (ADR 0174). With `same_process`, an unchanged segment keeps its reader and its position, so
     /// that the waveforms are not drawn twice.
     #[cfg(not(target_family = "wasm"))]
-    fn open_telemetry(&mut self, spec: Option<&str>, same_process: bool) {
+    pub(super) fn open_telemetry(&mut self, spec: Option<&str>, same_process: bool) {
         let reader = spec.and_then(|s| voxid::engine::TelemetryShmReader::open_from_spec(s).ok());
         self.attached_telemetry_poll_enabled = reader.is_none();
         self.last_telemetry_poll_at = None;
+        // It would continue from the position of the previous daemon.
+        self.poll.forget(PollKind::Telemetry);
         match (&self.telemetry_reader, reader) {
             (Some(current), Some(next))
                 if same_process && current.last_epoch() == next.last_epoch() => {}
@@ -408,12 +337,11 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Returns how often the persistent IPC client had to connect again, or `None` while it has
-    /// no connection. A new value means that another daemon process may answer now.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn daemon_reconnect_count(&self) -> Option<u64> {
-        let client = self.attached_ipc_client.as_ref()?.lock().ok()?;
-        client.is_connected().then(|| client.reconnect_count())
+    pub(super) fn remember_status(&self, status: AudioEngineStatus) {
+        if let Ok(mut guard) = self.last_attached_status.lock() {
+            *guard = Some(status);
+        }
     }
 
     /// Returns the last `Status` answer of the attached daemon.
@@ -470,6 +398,7 @@ impl GuiEngineBridge {
                 return Ok(false);
             }
             self.flush_pending_save()?;
+            self.poll.stop();
             if let Some(ref client) = self.attached_ipc_client
                 && let Ok(mut guard) = client.lock()
             {
@@ -578,6 +507,7 @@ impl GuiEngineBridge {
     /// IPC requests are handled only by `voxid::host` in the daemon (root ADR 0226).
     #[cfg(not(target_family = "wasm"))]
     pub fn poll_ipc(&mut self) {
+        self.receive_daemon_answers_now();
         self.poll_monitor_device_switch();
         self.poll_io_stall_recovery();
         self.poll_obs_events();
@@ -585,6 +515,7 @@ impl GuiEngineBridge {
     }
 
     /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).
+    /// Refused while the daemon does not respond (root ADR 0243).
     ///
     /// Integration tests use this instead of handling requests in the GUI process;
     /// a transport failure comes back as `IpcResponse::Error { code: "ipc_error" }`.
@@ -621,13 +552,17 @@ impl GuiEngineBridge {
         #[cfg(test)]
         self.attached_request_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(ref client) = self.attached_ipc_client {
-            return client
+        self.ensure_daemon_responds()?;
+        let answer = if let Some(ref client) = self.attached_ipc_client {
+            client
                 .lock()
                 .map_err(|_| EngineError::Ipc("attached IPC client lock poisoned".to_string()))?
-                .send(req);
-        }
-        send_ipc_request(&self.endpoint, req)
+                .send(req)
+        } else {
+            send_ipc_request(&self.endpoint, req)
+        }?;
+        self.poll.record_operation(req, &answer);
+        Ok(answer)
     }
 
     #[cfg(all(test, not(target_family = "wasm")))]

@@ -1585,7 +1585,7 @@ impl VoxidApp {
         app.project_selected_monitor_device_idx();
         let _ = app.refresh_se_queue_statuses();
         // Before the first frame, so a deck that already plays never shows as stopped (root ADR 0238).
-        let _ = app.poll_playback_state(app.now_ms());
+        let _ = app.read_playback_state();
         app.refresh_group_sync_conflicts_on_load();
         app
     }
@@ -1930,6 +1930,7 @@ impl VoxidApp {
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
             return UiTickOutcome::default();
         }
+        self.receive_daemon_answers();
         let waveform_updated = self.tick_waveform();
         let mut dirty = self.tick_loading();
         dirty |= self.poll_daemon_restart();

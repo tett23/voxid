@@ -515,10 +515,12 @@ impl VoxidApp {
         let _ = self.poll_bridge_reinit();
         let _ = self.poll_daemon_restart();
         let now_ms = self.now_ms();
-        if self.resident.begin_hidden_status_poll(now_ms)
-            && let Some(bridge) = &mut self.bridge
-        {
-            if let Some(status) = bridge.refresh_tray_status_lightweight() {
+        if !self.resident.is_visible() {
+            self.receive_daemon_answers();
+            let due = self.resident.begin_hidden_status_poll(now_ms);
+            if let Some(bridge) = &mut self.bridge
+                && let Some(status) = bridge.refresh_tray_status_lightweight(due)
+            {
                 self.state.audio_status = status;
             }
             let _ = self.follow_daemon();

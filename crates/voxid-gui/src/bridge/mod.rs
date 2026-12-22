@@ -71,6 +71,8 @@ use voxid::ui_state::{WaveformConsumer, WaveformProducer, WaveformRing};
 mod assets;
 mod audio_io;
 mod config_store;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod daemon_poll;
 mod graph;
 mod ipc;
 mod mixer;
@@ -173,6 +175,8 @@ pub struct GuiEngineBridge {
     runtime_dir: PathBuf,
     #[cfg(not(target_family = "wasm"))]
     attached_ipc_client: Option<std::sync::Mutex<PersistentIpcClient>>,
+    #[cfg(not(target_family = "wasm"))]
+    poll: daemon_poll::DaemonPoll,
     #[cfg(not(target_family = "wasm"))]
     obs_ws_client: Option<ObsWebSocketClient>,
     #[cfg(not(target_family = "wasm"))]
@@ -530,6 +534,12 @@ impl GuiEngineBridge {
             return status;
         }
         #[cfg(not(target_family = "wasm"))]
+        if self.is_daemon_silent()
+            && let Some(status) = self.last_attached_status()
+        {
+            return status;
+        }
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient
             && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
         {
@@ -676,6 +686,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             self.shutdown_preview();
+            self.poll.stop();
             self.config_watcher.take();
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;
@@ -870,6 +881,9 @@ impl GuiEngineBridge {
         next: VoxidConfig,
         _persist_to_disk: bool,
     ) -> Result<(), EngineError> {
+        // The file is written before the request is sent.
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &next)?;
         let norm = next.normalized();
         let stream_preserving_swap = !matches!(

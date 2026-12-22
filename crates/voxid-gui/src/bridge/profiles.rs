@@ -271,6 +271,8 @@ impl GuiEngineBridge {
             return Ok(profile);
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let next = edit::apply_voice_profile_to_config(&self.config, &profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         self.config = next.normalized();
@@ -487,6 +489,8 @@ impl GuiEngineBridge {
                 EngineError::InvalidConfig(format!("configuration profile `{id}` not found"))
             })?;
 
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let prev_config = self.config.clone();
         let mut candidate = voxid::config::merge_config_profile(&prev_config, &profile);
         candidate.active_config_profile = Some(id.to_string());
