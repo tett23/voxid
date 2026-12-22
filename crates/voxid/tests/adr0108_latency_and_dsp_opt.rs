@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use voxid::capture::{AsrcConfig, CaptureBridgePool, CaptureSlotConfig};
 use voxid::config::{
@@ -28,6 +29,12 @@ use voxid::ui_state::{AudioEngineStatus, DeviceLatencyMetrics, WaveformRing};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
+
+/// Serializes the tests that reset, enable, or drain the process-wide profiler.
+fn lock_profiler() -> MutexGuard<'static, ()> {
+    static PROFILER: Mutex<()> = Mutex::new(());
+    PROFILER.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn make_vc_graph_config(sample_rate: u32, buffer_frames: u32, delay_ms: f32) -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
@@ -293,6 +300,7 @@ fn adr0108_i4_voice_conversion_bypasses_silence_and_identity_zero_alloc() {
 
 #[test]
 fn adr0108_i5_a4_direct_callback_processor_records_block_duration() {
+    let _profiler = lock_profiler();
     let cfg = make_vc_graph_config(48_000, 256, 0.0);
     let (_cmd_tx, cmd_rx) = EngineCommandQueue::new(64);
     let (wf_tx, _wf_rx) = WaveformRing::new(16);
@@ -370,6 +378,7 @@ fn adr0108_a3_audio_graph_latency_and_asrc_buffer_frames_reflected() {
 
 #[test]
 fn adr0108_a5_composite_dsp_completes_blocks_at_256_frames_zero_alloc() {
+    let _profiler = lock_profiler();
     let mut cfg = VoxidConfig::default();
     cfg.audio.sample_rate = 48_000;
     cfg.audio.buffer_frames = 256;
