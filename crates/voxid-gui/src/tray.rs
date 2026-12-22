@@ -40,18 +40,29 @@ const DAEMON_ERROR_SUFFIX_MAX_CHARS: usize = 64;
 /// the audio engine's [`TrayIconState`] (ADR 0174).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonLifecycleState {
-    Running { pid: Option<u32> },
+    Running {
+        pid: Option<u32>,
+    },
     Stopped,
     Restarting,
     Embedded,
     Disconnected,
-    Error { message: String },
+    Error {
+        message: String,
+    },
+    /// Connected, but without an answer for 3 seconds (root ADR 0243).
+    NotResponding {
+        pid: Option<u32>,
+    },
 }
 
 impl DaemonLifecycleState {
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        matches!(self, Self::Running { .. } | Self::Embedded)
+        matches!(
+            self,
+            Self::Running { .. } | Self::Embedded | Self::NotResponding { .. }
+        )
     }
 
     #[must_use]
@@ -70,6 +81,7 @@ pub fn format_daemon_status_row(state: &DaemonLifecycleState) -> String {
         DaemonLifecycleState::Restarting => "Daemon: Restarting...".to_string(),
         DaemonLifecycleState::Embedded => "Daemon: Embedded".to_string(),
         DaemonLifecycleState::Disconnected => "Daemon: Disconnected".to_string(),
+        DaemonLifecycleState::NotResponding { .. } => "Daemon: Not responding".to_string(),
         DaemonLifecycleState::Error { message } => {
             let single_line = sanitize_single_line(message);
             if single_line.is_empty() {
@@ -136,7 +148,12 @@ impl TrayIconState {
     /// Disconnected > Degraded > Recording > MasterBypassed > Active.
     #[must_use]
     pub const fn from_inputs(inputs: TrayStatusInputs<'_>) -> Self {
-        if !inputs.daemon_connected {
+        if !inputs.daemon_connected
+            || matches!(
+                inputs.daemon_lifecycle,
+                DaemonLifecycleState::NotResponding { .. }
+            )
+        {
             return Self::Disconnected;
         }
         let Some(status) = inputs.status else {

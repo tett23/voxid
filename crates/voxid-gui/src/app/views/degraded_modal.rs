@@ -112,23 +112,22 @@ impl VoxidApp {
         {
             return false;
         }
-        if let Some(last_ms) = self.last_io_diagnostics_poll_ms
-            && now_ms.saturating_sub(last_ms) < TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS
-        {
-            return false;
+        let due = self
+            .last_io_diagnostics_poll_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS);
+        if due {
+            self.last_io_diagnostics_poll_ms = Some(now_ms);
         }
-        self.last_io_diagnostics_poll_ms = Some(now_ms);
         let prev_degraded = self.is_top_bar_degraded();
         let Some(bridge) = &mut self.bridge else {
             return false;
         };
-        if matches!(
-            bridge.daemon_lifecycle_state(),
-            crate::tray::DaemonLifecycleState::Restarting
-        ) {
-            return false;
+        #[cfg(not(target_family = "wasm"))]
+        bridge.poll_io_diagnostics(due);
+        #[cfg(target_family = "wasm")]
+        if due {
+            bridge.refresh_io_diagnostics();
         }
-        bridge.refresh_io_diagnostics();
         self.is_top_bar_degraded() != prev_degraded
     }
 

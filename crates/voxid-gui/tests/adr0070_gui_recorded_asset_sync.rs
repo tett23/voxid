@@ -334,7 +334,7 @@ fn adr0070_i6_a3_ipc_stop_recording_updates_app_catalog_on_tick(cx: &mut gpui::T
             .unwrap()
             .send_ipc_request_for_test(IpcRequest::StartRecording { target: None });
         assert!(matches!(start_resp, IpcResponse::Status(_)));
-        assert!(this.tick_ui());
+        assert!(this.tick_ui_until_answered_for_test());
         assert!(this.state.audio_status.recording_active);
         wait_for_recorded_frames(this);
 

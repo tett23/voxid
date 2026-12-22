@@ -309,7 +309,7 @@ impl GuiEngineBridge {
         }
     }
 
-    fn announce_dropped_edits(&mut self, dropped_keys: &[String]) {
+    pub(super) fn announce_dropped_edits(&mut self, dropped_keys: &[String]) {
         if !dropped_keys.is_empty() {
             self.notices.push(format!(
                 "config.toml was changed by another program; unsaved edits that no longer fit were dropped: {}",

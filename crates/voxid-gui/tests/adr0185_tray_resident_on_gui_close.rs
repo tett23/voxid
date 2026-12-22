@@ -556,6 +556,15 @@ mod unix_integration {
         });
     }
 
+    /// The daemon answers a question on a later poll of the tray (root ADR 0243).
+    fn poll_tray_until_answered(app: &mut VoxidApp, tray: &mut MockTrayBackend) {
+        app.poll_tray_backend(tray);
+        while app.is_waiting_for_daemon_for_test() {
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_tray_backend(tray);
+        }
+    }
+
     #[gpui::test]
     fn adr0185_i5_a2_hidden_status_poll_throttled_to_1000ms(cx: &mut TestAppContext) {
         let mut daemon = MockDaemon::start("i5", false, 0);
@@ -576,27 +585,27 @@ mod unix_integration {
             let before = daemon.status_calls.load(Ordering::SeqCst);
 
             // First hidden poll at 0ms triggers 1 Status call.
-            this.poll_tray_backend(&mut tray);
+            poll_tray_until_answered(this, &mut tray);
             assert_eq!(daemon.status_calls.load(Ordering::SeqCst), before + 1);
 
             // 0ms and 999ms must skip.
-            this.poll_tray_backend(&mut tray);
+            poll_tray_until_answered(this, &mut tray);
             assert_eq!(daemon.status_calls.load(Ordering::SeqCst), before + 1);
             this.set_now_ms_override_for_test(Some(TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS - 1));
-            this.poll_tray_backend(&mut tray);
+            poll_tray_until_answered(this, &mut tray);
             assert_eq!(daemon.status_calls.load(Ordering::SeqCst), before + 1);
 
             // Exactly 1000ms triggers 1 Status call and picks up recording change.
             daemon.recording_active.store(true, Ordering::Relaxed);
             this.set_now_ms_override_for_test(Some(TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS));
-            this.poll_tray_backend(&mut tray);
+            poll_tray_until_answered(this, &mut tray);
             assert_eq!(daemon.status_calls.load(Ordering::SeqCst), before + 2);
             assert!(this.state.audio_status.recording_active);
 
             // Next 1000ms after stopping the daemon updates daemon_lifecycle_state to Disconnected.
             daemon.stop_server();
             this.set_now_ms_override_for_test(Some(TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS * 2));
-            this.poll_tray_backend(&mut tray);
+            poll_tray_until_answered(this, &mut tray);
             assert!(!this.bridge_for_test().unwrap().is_connected());
             assert_eq!(
                 this.bridge_for_test().unwrap().daemon_lifecycle_state(),

@@ -168,20 +168,23 @@ impl BridgeLink {
     }
 
     /// Compares the daemon behind the bridge with the one seen last. A restart that the GUI asked
-    /// for is no change until it ends. `reconnect_count` is `None` while there is no connection.
+    /// for is no change until it ends, and silence is none until the daemon answers or is lost
+    /// (root ADR 0243).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn observe_daemon(
         &mut self,
         lifecycle: &DaemonLifecycleState,
-        reconnect_count: Option<u64>,
+        reconnect_count: u64,
     ) -> Option<DaemonChange> {
-        if matches!(lifecycle, DaemonLifecycleState::Restarting) {
+        if matches!(
+            lifecycle,
+            DaemonLifecycleState::Restarting | DaemonLifecycleState::NotResponding { .. }
+        ) {
             return None;
         }
         let was_lost = std::mem::replace(&mut self.daemon_lost, !lifecycle.is_connected());
-        let reconnected = reconnect_count.is_some_and(|count| {
-            std::mem::replace(&mut self.daemon_reconnect_count, count) != count
-        });
+        let reconnected =
+            std::mem::replace(&mut self.daemon_reconnect_count, reconnect_count) != reconnect_count;
         match (was_lost, self.daemon_lost) {
             (false, true) => Some(DaemonChange::Lost),
             (true, false) => Some(DaemonChange::Returned),
@@ -318,19 +321,21 @@ mod tests {
         let error = DaemonLifecycleState::Error {
             message: "refused".to_string(),
         };
+        let silent = DaemonLifecycleState::NotResponding { pid: Some(1) };
         let mut link = link();
         for (lifecycle, reconnects, expected) in [
-            (&running, Some(0), None),
-            (&running, None, None),
-            (&running, Some(1), Some(DaemonChange::Reconnected)),
-            (&running, Some(1), None),
-            (&lost, None, Some(DaemonChange::Lost)),
-            (&error, None, None),
-            (&DaemonLifecycleState::Restarting, None, None),
-            (&running, Some(2), Some(DaemonChange::Returned)),
-            (&running, Some(2), None),
-            (&DaemonLifecycleState::Restarting, None, None),
-            (&error, None, Some(DaemonChange::Lost)),
+            (&running, 0, None),
+            (&running, 0, None),
+            (&running, 1, Some(DaemonChange::Reconnected)),
+            (&running, 1, None),
+            (&silent, 2, None),
+            (&lost, 1, Some(DaemonChange::Lost)),
+            (&error, 1, None),
+            (&DaemonLifecycleState::Restarting, 1, None),
+            (&running, 2, Some(DaemonChange::Returned)),
+            (&running, 2, None),
+            (&DaemonLifecycleState::Restarting, 2, None),
+            (&error, 2, Some(DaemonChange::Lost)),
         ] {
             assert_eq!(
                 link.observe_daemon(lifecycle, reconnects),

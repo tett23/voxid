@@ -334,6 +334,8 @@ impl GuiEngineBridge {
         key: &str,
         value: toml::Value,
     ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let param_key = voxid::engine::GraphNodeParamKey::parse(key);
         let param_val = toml_f32(&value).or_else(|| match (param_key, &value) {
             (

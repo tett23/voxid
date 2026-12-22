@@ -1,5 +1,7 @@
 //! `audio_io` submodule of `GuiEngineBridge` (root ADR 0178).
 
+#[cfg(not(target_family = "wasm"))]
+use super::daemon_poll::PollKind;
 use super::*;
 
 /// Unified control, persistence, and metering bridge for `voxid-gui`.
@@ -388,32 +390,29 @@ impl GuiEngineBridge {
             } else if self.mode == RuntimeMode::AttachedClient
                 && self.attached_telemetry_poll_enabled
             {
-                let should_poll = self
+                if let Some(Ok(IpcResponse::TelemetryBatch {
+                    epoch,
+                    latest_seq,
+                    buckets,
+                })) = self.poll.take(PollKind::Telemetry)
+                {
+                    self.attached_telemetry_epoch = epoch;
+                    self.attached_telemetry_seq = latest_seq;
+                    for b in buckets {
+                        f(b);
+                    }
+                }
+                if self
                     .last_telemetry_poll_at
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(25));
-                if should_poll {
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(25))
+                {
                     self.last_telemetry_poll_at = Some(Instant::now());
-                    match self.send_attached_request(&IpcRequest::PollTelemetry {
+                    let request = IpcRequest::PollTelemetry {
                         epoch: self.attached_telemetry_epoch,
                         since_seq: self.attached_telemetry_seq,
                         max_buckets: 512,
-                    }) {
-                        Ok(IpcResponse::TelemetryBatch {
-                            epoch,
-                            latest_seq,
-                            buckets,
-                        }) => {
-                            self.attached_telemetry_epoch = epoch;
-                            self.attached_telemetry_seq = latest_seq;
-                            for b in buckets {
-                                f(b);
-                            }
-                        }
-                        Err(err) => {
-                            self.observe_ipc_error(&err);
-                        }
-                        Ok(_) => {}
-                    }
+                    };
+                    self.ask_daemon(PollKind::Telemetry, request);
                 }
             }
         }
@@ -852,27 +851,39 @@ impl GuiEngineBridge {
     pub fn refresh_io_diagnostics(&mut self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::IoDiagnostics) {
-                Ok(IpcResponse::IoDiagnostics(snap)) => {
-                    self.recent_io_warnings.clear();
-                    for w in &snap.recent_warnings {
-                        crate::degraded::push_recent_io_warning(
-                            &mut self.recent_io_warnings,
-                            w.clone(),
-                        );
-                    }
-                    self.io_diagnostics_unavailable_over_ipc = false;
-                    self.last_attached_io_diagnostics = Some(snap.clone());
-                    Some(snap)
-                }
-                Ok(_) | Err(_) => {
-                    self.last_attached_io_diagnostics = None;
-                    self.io_diagnostics_unavailable_over_ipc = true;
-                    None
-                }
-            };
+            if !self.is_daemon_silent() {
+                let answer = self.send_attached_request(&IpcRequest::IoDiagnostics);
+                self.apply_io_diagnostics(answer);
+            }
+            return self.last_attached_io_diagnostics.clone();
         }
         self.local_io_diagnostics_snapshot()
+    }
+
+    /// Same as [`Self::refresh_io_diagnostics`] for the attached daemon, but asked when `due` and
+    /// applied when the answer has arrived (root ADR 0243).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_io_diagnostics(&mut self, due: bool) {
+        if let Some(answer) =
+            self.exchange(PollKind::IoDiagnostics, due, || IpcRequest::IoDiagnostics)
+        {
+            self.apply_io_diagnostics(answer);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn apply_io_diagnostics(&mut self, answer: Result<IpcResponse, EngineError>) {
+        if let Ok(IpcResponse::IoDiagnostics(snap)) = answer {
+            self.recent_io_warnings.clear();
+            for w in &snap.recent_warnings {
+                crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
+            }
+            self.io_diagnostics_unavailable_over_ipc = false;
+            self.last_attached_io_diagnostics = Some(snap);
+        } else {
+            self.last_attached_io_diagnostics = None;
+            self.io_diagnostics_unavailable_over_ipc = true;
+        }
     }
 
     /// Clears retained recent I/O warnings after a verified healthy recovery (ADR 0192).

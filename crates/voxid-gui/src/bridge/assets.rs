@@ -1,5 +1,7 @@
 //! `assets` submodule of `GuiEngineBridge` (root ADR 0178).
 
+#[cfg(not(target_family = "wasm"))]
+use super::daemon_poll::PollKind;
 use super::*;
 
 /// Shortest interval between two `PreviewStatus` requests (root ADR 0230).
@@ -504,6 +506,8 @@ impl GuiEngineBridge {
         if let Some(id) = track_id {
             self.ensure_bgm_track_exists(id)?;
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         if let Some(id) = track_id {
             self.config.bgm_deck.active_track_id = Some(id.to_string());
         }
@@ -565,6 +569,8 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
         self.ensure_bgm_track_exists(track_id)?;
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         self.config.bgm_deck.active_track_id = Some(track_id.to_string());
         if let Some(m) = mode {
             self.config.bgm_deck.transition_mode = m;
@@ -598,6 +604,8 @@ impl GuiEngineBridge {
     pub fn bgm_set_fade(&mut self, fade_seconds: f32) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
         let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         self.config.bgm_deck.fade_seconds = clamped;
         if let Some(rt) = &mut self.runtime {
             rt.bgm_set_fade(clamped)?;
@@ -717,6 +725,29 @@ impl GuiEngineBridge {
         Err(EngineError::NotRunning)
     }
 
+    /// Same as [`Self::se_queue_status`] for every queue of the attached daemon, but asked when
+    /// `due` and returned when the answer has arrived (root ADR 0243).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_se_queue_status(&mut self, due: bool) -> Option<Vec<SeQueueStatusEntry>> {
+        let answer = self.exchange(PollKind::SeQueues, due, || IpcRequest::SeQueueStatus {
+            queue_id: None,
+        })?;
+        Some(match answer {
+            Ok(IpcResponse::SeQueueStatus(entries)) => entries,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Same as [`Self::playback_status`] for the attached daemon, but asked when `due` and
+    /// returned when the answer has arrived (root ADR 0243).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_playback_status(
+        &mut self,
+        due: bool,
+    ) -> Option<Result<IpcResponse, EngineError>> {
+        self.exchange(PollKind::Playback, due, || IpcRequest::PlaybackStatus)
+    }
+
     /// Starts or stops one foley loop track (ADR 0223).
     pub fn foley_play(&mut self, track_id: &str, playing: bool) -> Result<(), EngineError> {
         if !self.config.has_enabled_foley_loops_input() {
@@ -790,22 +821,22 @@ impl GuiEngineBridge {
                 return None;
             }
             let now = Instant::now();
-            if self
+            let due = self
                 .last_recording_poll
-                .is_some_and(|last| now.duration_since(last) < RECORDING_STATE_POLL_INTERVAL)
-            {
-                return None;
+                .is_none_or(|last| now.duration_since(last) >= RECORDING_STATE_POLL_INTERVAL);
+            if due {
+                self.last_recording_poll = Some(now);
             }
-            self.last_recording_poll = Some(now);
-            let status = match self.send_attached_request(&IpcRequest::Status) {
-                Ok(IpcResponse::Status(status)) => status,
-                Ok(_) => return None,
-                Err(err) => {
-                    self.observe_ipc_error(&err);
-                    return None;
-                }
+            let Some(Ok(IpcResponse::Status(status))) =
+                self.exchange(PollKind::Status, due, || IpcRequest::Status)
+            else {
+                return None;
             };
             self.observe_ipc_answer(&status);
+            // The state of a daemon that returned is shown once it is attached again.
+            if !self.daemon_lifecycle_state.is_connected() {
+                return None;
+            }
             if self.observe_recording_status(&status) {
                 Some(IpcRecordingUpdate::Changed(status))
             } else {
@@ -904,6 +935,8 @@ impl GuiEngineBridge {
         output_dir: Option<String>,
         target: RecordingTarget,
     ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_daemon_responds()?;
         let mut next = self.config.clone();
         next.recording.output_dir = output_dir.clone();
         next.recording.target = target;

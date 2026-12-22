@@ -1,6 +1,6 @@
 # ADR 0185: デーモン稼働中の GUI 閉鎖時にシステムトレイを常駐維持する
 
-Status: accepted-pending {"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3. 非表示（トレイ常駐）中の CPU 使用率最小化","by":["docs/adr/0243-poll-daemon-off-ui-thread.md"],"kind":"supplement","note":"1000 ms ごとの軽量な状態確認を、UI スレッドで待たずに問い合わせのスレッドから行う。接続が一つ増える。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md"]}
 
 ## 文脈
 

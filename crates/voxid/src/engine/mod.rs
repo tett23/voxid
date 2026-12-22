@@ -602,6 +602,30 @@ pub enum IpcRequest {
     },
 }
 
+impl IpcRequest {
+    /// Whether the request only asks for something, so that the engine stays as it is
+    /// (root ADR 0243).
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Hello { .. }
+                | Self::PollTelemetry { .. }
+                | Self::Status
+                | Self::DevicesList { .. }
+                | Self::GetConfig
+                | Self::CatalogList
+                | Self::ProfilerStatus
+                | Self::ProfilerReport { .. }
+                | Self::ProfilerTrace
+                | Self::SeQueueStatus { .. }
+                | Self::PlaybackStatus
+                | Self::IoDiagnostics
+                | Self::PreviewStatus { .. }
+        )
+    }
+}
+
 /// Playback phase of the BGM deck (root ADR 0238).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BgmPlaybackPhase {

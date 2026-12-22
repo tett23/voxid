@@ -88,10 +88,10 @@ fn assert_labels(app: &VoxidApp, bgm: &str, button: &str, foley: &str) {
     );
 }
 
-/// Runs one tick at `now_ms` and returns `app_dirty`.
+/// Runs ticks at `now_ms` until the daemon has answered (root ADR 0243) and returns `app_dirty`.
 fn tick_at(app: &mut VoxidApp, now_ms: u64) -> bool {
     app.set_now_ms_override_for_test(Some(now_ms));
-    app.tick_ui_outcome().app_dirty
+    app.tick_ui_until_answered_for_test()
 }
 
 fn snapshot(

@@ -5,6 +5,8 @@
 //! temporary WAV on its own thread first, and `poll_ipc` sends the path once the
 //! file is complete. On `wasm32` the in-process runtime plays the clip instead.
 
+#[cfg(not(target_family = "wasm"))]
+use super::daemon_poll::PollKind;
 use super::*;
 
 #[cfg(not(target_family = "wasm"))]
@@ -332,15 +334,18 @@ impl GuiEngineBridge {
                 polled_at,
                 ..
             } => {
-                if now.saturating_duration_since(*polled_at) < PREVIEW_POLL_INTERVAL {
-                    return;
+                let due = now.saturating_duration_since(*polled_at) >= PREVIEW_POLL_INTERVAL;
+                if due {
+                    *polled_at = now;
                 }
-                *polled_at = now;
                 let preview_id = snapshot.preview_id;
-                let status = IpcRequest::PreviewStatus { preview_id };
-                match self.request_preview(&status) {
-                    Ok(snapshot) => self.apply_preview_snapshot(snapshot),
-                    Err(message) => self.fail_preview(message),
+                let answer = self.exchange(PollKind::Preview, due, || IpcRequest::PreviewStatus {
+                    preview_id,
+                });
+                match answer.map(preview_snapshot) {
+                    Some(Ok(snapshot)) => self.apply_preview_snapshot(snapshot),
+                    Some(Err(message)) => self.fail_preview(message),
+                    None => {}
                 }
             }
         }
@@ -429,17 +434,25 @@ impl GuiEngineBridge {
     }
 
     fn request_preview(&mut self, req: &IpcRequest) -> Result<PreviewSnapshot, String> {
-        match self.send_attached_request(req) {
-            Ok(IpcResponse::Preview(snapshot)) => Ok(snapshot),
-            Ok(IpcResponse::Error { code, .. }) if code == "invalid_request" => {
-                Err(OLD_DAEMON_MESSAGE.to_string())
-            }
-            Ok(IpcResponse::Error { message, .. }) => Err(message),
-            Ok(_) => Err("unexpected IPC response to a preview request".to_string()),
-            Err(err) => {
-                self.observe_ipc_error(&err);
-                Err(err.to_string())
-            }
+        // The answer to an earlier question is about the preview that `req` replaces or stops.
+        self.poll.forget(PollKind::Preview);
+        let answer = self.send_attached_request(req);
+        if let Err(err) = &answer {
+            self.observe_ipc_error(err);
         }
+        preview_snapshot(answer)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn preview_snapshot(answer: Result<IpcResponse, EngineError>) -> Result<PreviewSnapshot, String> {
+    match answer {
+        Ok(IpcResponse::Preview(snapshot)) => Ok(snapshot),
+        Ok(IpcResponse::Error { code, .. }) if code == "invalid_request" => {
+            Err(OLD_DAEMON_MESSAGE.to_string())
+        }
+        Ok(IpcResponse::Error { message, .. }) => Err(message),
+        Ok(_) => Err("unexpected IPC response to a preview request".to_string()),
+        Err(err) => Err(err.to_string()),
     }
 }

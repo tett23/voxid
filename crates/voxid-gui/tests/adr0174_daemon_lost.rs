@@ -244,6 +244,8 @@ fn adr0174_daemon_replaced_between_two_polls_is_followed(cx: &mut TestAppContext
     let epoch = |app: &VoxidApp| app.bridge_for_test().unwrap().attached_telemetry_cursor().0;
     let before = app.update(cx, |app, _| {
         app.apply_channel_gain_db(ChannelId(0), -3.0);
+        // No question is on its way while the daemon is replaced.
+        app.tick_ui_until_answered_for_test();
         epoch(app)
     });
     drop(daemon);
@@ -347,6 +349,11 @@ fn adr0174_hidden_window_shows_and_recovers_the_lost_daemon(cx: &mut TestAppCont
         app.update(cx, |app, _| {
             app.set_now_ms_override_for_test(Some(now_ms));
             app.poll_tray_backend(&mut tray);
+            // The daemon answers a question on a later poll of the tray (root ADR 0243).
+            while app.is_waiting_for_daemon_for_test() {
+                sleep(Duration::from_millis(1));
+                app.poll_tray_backend(&mut tray);
+            }
             (
                 tray.0.last().unwrap().daemon_status_label.clone(),
                 app.audio_status_state_label(),
@@ -377,12 +384,24 @@ fn adr0174_busy_daemon_is_not_shown_as_lost(cx: &mut TestAppContext) {
     let dir = TempDir::new(&config(0.0));
     let daemon = FakeDaemon::start(&dir.0, config(0.0));
     let (app, cx) = open_app(cx, &dir);
-    sleep(Duration::from_millis(300));
-    daemon.set_silent(true);
     app.update(cx, |app, _| {
-        let bridge = app.bridge_mut_for_test().unwrap();
-        assert!(bridge.take_ipc_recording_update().is_none());
-        assert!(bridge.is_connected());
+        app.set_now_ms_override_for_test(Some(10_000));
+        app.tick_ui_until_answered_for_test();
+        daemon.set_silent(true);
+        app.set_now_ms_override_for_test(Some(20_000));
+        app.tick_ui_outcome();
+        app.set_now_ms_override_for_test(Some(23_000));
+        // The first question fails after 10 s, and the daemon is still there (root ADR 0243).
+        let failed = Instant::now() + Duration::from_secs(11);
+        while Instant::now() < failed {
+            app.tick_ui_outcome();
+            sleep(Duration::from_millis(20));
+        }
+        assert!(app.bridge_for_test().unwrap().is_connected());
+        assert_eq!(app.audio_status_state_label(), "NOT RESPONDING");
     });
     daemon.set_silent(false);
+    tick_until(&app, cx, "answers again", |app| {
+        app.audio_status_state_label() == "ACTIVE"
+    });
 }

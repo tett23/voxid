@@ -15,6 +15,39 @@ impl VoxidApp {
         &mut self.bridge_link
     }
 
+    /// Collects the answers of the daemon that have arrived since the last tick, without waiting
+    /// (root ADR 0243).
+    pub(crate) fn receive_daemon_answers(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let now_ms = self.now_ms();
+            if let Some(bridge) = &mut self.bridge {
+                bridge.receive_daemon_answers(now_ms);
+            }
+        }
+    }
+
+    /// Returns `true` while a question to the daemon has no answer yet (root ADR 0243).
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn is_waiting_for_daemon_for_test(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_waiting_for_daemon)
+    }
+
+    /// Runs ticks until every question to the daemon is answered, and returns whether any of them
+    /// asked for a redraw. For tests whose daemon answers.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn tick_ui_until_answered_for_test(&mut self) -> bool {
+        let mut dirty = self.tick_ui_outcome().app_dirty;
+        while self.is_waiting_for_daemon_for_test() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            dirty |= self.tick_ui_outcome().app_dirty;
+        }
+        dirty
+    }
+
     /// Returns `true` when asynchronous bridge reinitialization is running (root ADR 0218).
     #[must_use]
     pub fn is_bridge_reinit_in_progress(&self) -> bool {
@@ -129,22 +162,31 @@ impl VoxidApp {
         }
     }
 
-    /// Shows a daemon that stopped or came back without the GUI asking for it, and returns `true`
-    /// when it did (ADR 0174). Sends nothing while the daemon stays the same.
+    /// Shows a daemon that stopped, came back, or changed whether it responds, without the GUI
+    /// asking for it, and returns `true` when it did (ADR 0174, root ADR 0243). Asks nothing while
+    /// the daemon stays the same.
     pub(crate) fn follow_daemon(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
             let Some(bridge) = self.bridge.as_mut() else {
                 return false;
             };
-            let Some(change) = self.bridge_link.observe_daemon(
+            let silence_changed = bridge.take_silence_change();
+            if silence_changed
+                && self
+                    .last_error
+                    .as_deref()
+                    .is_some_and(crate::bridge::daemon_poll::is_not_responding_message)
+            {
+                self.last_error = None;
+            }
+            let change = self.bridge_link.observe_daemon(
                 bridge.daemon_lifecycle_state(),
                 bridge.daemon_reconnect_count(),
-            ) else {
-                return false;
-            };
+            );
+            let reattached = bridge.take_reattached();
             match change {
-                DaemonChange::Lost => {
+                Some(DaemonChange::Lost) => {
                     let status = &mut self.state.audio_status;
                     status.running = false;
                     status.recording_active = false;
@@ -155,12 +197,13 @@ impl VoxidApp {
                     let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
                     return true;
                 }
-                DaemonChange::Returned => {}
-                DaemonChange::Reconnected => {
-                    if bridge.attach_again().is_err() {
-                        return false;
-                    }
+                Some(DaemonChange::Returned) => {}
+                Some(DaemonChange::Reconnected) if !reattached => {
+                    bridge.begin_reattach();
+                    return silence_changed;
                 }
+                _ if !reattached => return silence_changed,
+                _ => {}
             }
             if let Some(status) = bridge.last_attached_status() {
                 self.state.audio_status = status;
