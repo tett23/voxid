@@ -1,6 +1,6 @@
 # ADR 0238: BGM デッキとフォーリーループの再生状態をデーモンから読み、GUI に映す
 
-Status: accepted-pending {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 6. GUI が状態を読む手順","by":["docs/adr/0243-poll-daemon-off-ui-thread.md"],"kind":"supplement","note":"接続したデーモンには、ティックの中ではなく問い合わせのスレッドから尋ね、届いた応答を同じ規則で表示に入れる。"},{"part":"実装すること / 7. 操作の直後の表示","by":["docs/adr/0243-poll-daemon-off-ui-thread.md"],"kind":"replace","note":"同じスレッドから順に送るという前提を、操作の番号で置き換える。操作より前の番号を持つ応答は捨てる。"}],"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 

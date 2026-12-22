@@ -1,6 +1,6 @@
 # ADR 0243: デーモンへの定期の問い合わせを UI スレッドから外す
 
-Status: proposed {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: accepted-pending {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
