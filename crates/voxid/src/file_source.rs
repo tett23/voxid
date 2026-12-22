@@ -917,6 +917,9 @@ pub struct BgmDeckProcessor {
     /// Volumes `[current, next]` at which a fade-out started; `None` unless one is running.
     /// `next` then holds the outgoing track of the cross-fade that the stop interrupted.
     fade_out_from: Option<[f32; 2]>,
+    /// Volume of `current` at which the running cross-fade started; below `1.0` when the switch
+    /// interrupted a fade-out.
+    cross_fade_from: f32,
     track_clips: Vec<Option<DecodedAudioClip>>,
 }
 
@@ -934,6 +937,7 @@ impl BgmDeckProcessor {
             fade_remaining_samples: 0,
             fade_total_samples: 0,
             fade_out_from: None,
+            cross_fade_from: 1.0,
             track_clips: vec![None; num_tracks],
         }
     }
@@ -970,8 +974,10 @@ impl BgmDeckProcessor {
         }
         // Without the incoming track a cross-fade has no destination, so it ends as a fade-out.
         self.fade_out_from = previous.fade_out_from.or_else(|| {
-            (previous.fade_remaining_samples > 0 && next.is_none()).then_some([1.0, 0.0])
+            (previous.fade_remaining_samples > 0 && next.is_none())
+                .then_some([previous.cross_fade_from, 0.0])
         });
+        self.cross_fade_from = previous.cross_fade_from;
         self.fade_remaining_samples = previous.fade_remaining_samples;
         self.fade_total_samples = previous.fade_total_samples;
         self.active_track_idx = active;
@@ -1114,6 +1120,12 @@ impl BgmDeckProcessor {
                 self.fade_out_from = None;
             }
             BgmTransitionMode::Fade => {
+                // A track that is fading out goes on from the volume it has now.
+                self.cross_fade_from = if self.fade_out_from.is_some() {
+                    self.gains()[0]
+                } else {
+                    1.0
+                };
                 self.return_next_to_table();
                 let total = self.fade_samples(fade_seconds);
                 self.next.mode = FilePlaybackMode::Loop;
@@ -1140,7 +1152,7 @@ impl BgmDeckProcessor {
         let g_out = 1.0 - t;
         match self.fade_out_from {
             Some([current, next]) => [current * g_out, next * g_out],
-            None => [g_out, t],
+            None => [self.cross_fade_from * g_out, t],
         }
     }
 

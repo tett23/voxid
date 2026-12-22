@@ -306,3 +306,32 @@ fn adr0041_i1_stop_during_fade_does_not_allocate() {
     set_thread_counting(false);
     assert_eq!((thread_alloc_count(), thread_dealloc_count()), (0, 0));
 }
+
+#[test]
+fn adr0041_fade_switch_during_fade_stop_starts_from_the_current_volume() {
+    // Stopped during a fade-in, and stopped at full volume.
+    let mut fading_in = deck();
+    fading_in.play(Some(0), Fade, 0.1);
+    render(&mut fading_in, FADE / 2);
+    for mut deck in [fading_in, playing(0)] {
+        deck.stop(Fade, 0.1);
+        let before = last(&render(&mut deck, FADE / 2));
+        assert!(before > 0.0 && before < 0.6 * A);
+
+        deck.switch(1, Fade, 0.1);
+        let samples = render(&mut deck, FADE);
+        let slope = B / FADE as f32 + EPS;
+        assert!(
+            (samples[0] - before).abs() <= A / FADE as f32 + EPS,
+            "jump at the switch: {before} -> {}",
+            samples[0]
+        );
+        assert!(samples.windows(2).all(|w| (w[1] - w[0]).abs() <= slope));
+
+        // The next switch starts from full volume again.
+        assert_eq!(last(&render(&mut deck, 1)), B);
+        deck.switch(0, Fade, 0.1);
+        assert!((render(&mut deck, 1)[0] - B).abs() <= EPS);
+        assert_eq!(deck.playback_state(), (Playing, Some(0)));
+    }
+}
