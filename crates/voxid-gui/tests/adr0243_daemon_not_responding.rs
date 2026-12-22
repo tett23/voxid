@@ -587,7 +587,7 @@ fn adr0243_edit_during_reattach_survives(cx: &mut TestAppContext) {
         let (app, cx) = open_app(cx, &dir);
         app.update(cx, |app, _| {
             settle_config_watch(app);
-            assert!(app.show_bottom_deck);
+            assert!(app.layout().show_bottom_deck());
         });
         drop(daemon);
         app.update(cx, |app, _| {
@@ -615,7 +615,7 @@ fn adr0243_edit_during_reattach_survives(cx: &mut TestAppContext) {
             if saved_before_answer {
                 bridge.flush_pending_save().unwrap();
             }
-            app.show_bottom_deck = false;
+            app.layout_mut_for_test().set_bottom_deck_visible(false);
             app.sync_desired_from_bridge();
 
             tick_until(app, now_ms, "attached again", |app| {
@@ -623,7 +623,10 @@ fn adr0243_edit_during_reattach_survives(cx: &mut TestAppContext) {
             });
             let shown = app.bridge_for_test().unwrap().config().ui_layout.clone();
             assert!(!shown.show_bottom_deck, "saved: {saved_before_answer}");
-            assert!(!app.show_bottom_deck, "saved: {saved_before_answer}");
+            assert!(
+                !app.layout().show_bottom_deck(),
+                "saved: {saved_before_answer}"
+            );
             assert_eq!(app.state.channel(MIC).unwrap().gain_db, -6.0);
 
             let bridge = app.bridge_mut_for_test().unwrap();
