@@ -1,9 +1,14 @@
 //! Allocation test for root ADR 0237 (docs/adr/0237-live-recording-waveform-row.md).
 //!
-//! Keep this file to a single test: it reads the process-wide allocation counters, because the
-//! recording writer runs on its own thread.
+//! Keep this file to a single test: it counts the allocations of every thread, because the
+//! recording writer runs on its own thread. Only the main thread of the test harness is left
+//! out; it waits for the test and may allocate at any time.
 #![cfg(all(feature = "fs", not(target_arch = "wasm32")))]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::ptr;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
@@ -11,22 +16,62 @@ use voxid::engine::{
     AudioGraph, DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommand, EngineCommandQueue,
 };
 use voxid::mixer::StereoFrame;
-use voxid::profiler::alloc::{CountingAllocator, snapshot};
 use voxid::recording::{
     DEFAULT_RECORDING_RING_FRAMES, RECORDING_WAVEFORM_RING_BUCKETS, RecordingProducer,
     RecordingRing, RecordingTap, RecordingWriter,
 };
 use voxid::telemetry::{RECORDING_CHANNEL_ID, WaveformConsumer, WaveformRing};
 
+/// Identifies the main thread, which makes the first allocation of the process.
+static MAIN_THREAD: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Its address identifies the thread; `true` makes the main thread count as well, which
+    /// matters when the harness runs the test there (`--test-threads=1`).
+    static ALWAYS_COUNT: Cell<bool> = const { Cell::new(false) };
+}
+
+struct TestThreadsAllocator;
+
+fn count_allocation() {
+    let (this_thread, always) =
+        ALWAYS_COUNT.with(|always| (ptr::from_ref(always).addr(), always.get()));
+    let main_thread = MAIN_THREAD
+        .compare_exchange(0, this_thread, Ordering::Relaxed, Ordering::Relaxed)
+        .map_or_else(|main| main, |_| this_thread);
+    if always || this_thread != main_thread {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe impl GlobalAlloc for TestThreadsAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count_allocation();
+        // Safety: delegated to the system allocator with the same arguments.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Safety: `ptr` and `layout` come from `System`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count_allocation();
+        // Safety: delegated to the system allocator with the same arguments.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
 #[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
+static GLOBAL: TestThreadsAllocator = TestThreadsAllocator;
 
 const BLOCK_FRAMES: usize = 128;
 
-/// Allocations and reallocations of the whole process so far.
+/// Allocations and reallocations of the counted threads so far.
 fn allocations() -> u64 {
-    let counts = snapshot();
-    counts.alloc_count + counts.realloc_count
+    ALLOCATIONS.load(Ordering::Relaxed)
 }
 
 /// Runs the graph for `blocks` blocks and returns the graph buckets seen; panics on a
@@ -67,6 +112,14 @@ fn wait_for_buckets(buckets: &mut WaveformConsumer, expected: usize) {
 
 #[test]
 fn root_adr0237_i3_recording_buckets_add_no_allocation() {
+    ALWAYS_COUNT.set(true);
+    // The counter sees the test thread and other threads.
+    let before = allocations();
+    std::thread::spawn(|| drop(std::hint::black_box(Box::new(1u8))))
+        .join()
+        .unwrap();
+    assert!(allocations() > before + 1);
+
     let mut config = VoxidConfig::default();
     config.inputs.push(InputDevice::new("mic", "Mic"));
     config.outputs.push(OutputDevice::new("main", "Main"));
