@@ -435,7 +435,7 @@ fn main() {
                 let (outcome, tray_active) = app_entity.update(cx, |app, cx| {
                     let outcome =
                         app.request_quit(voxid_gui::quit_guard::QuitRequestSource::MenuQuit);
-                    let tray_active = app.tray_active;
+                    let tray_active = app.resident().is_tray_active();
                     cx.notify();
                     (outcome, tray_active)
                 });
@@ -499,7 +499,7 @@ fn start_system_tray_loop(
         cx.update(|cx| {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
             app_entity.update(cx, |app, _| {
-                app.tray_active = true;
+                app.activate_tray();
             });
         });
         loop {
@@ -508,7 +508,7 @@ fn start_system_tray_loop(
                 .await;
             let outcomes = app_entity.update(cx, |app, cx| {
                 let outcomes = app.poll_tray_backend(&mut tray_backend);
-                if app.window_visible && !outcomes.is_empty() {
+                if app.resident().is_visible() && !outcomes.is_empty() {
                     cx.notify();
                 }
                 outcomes

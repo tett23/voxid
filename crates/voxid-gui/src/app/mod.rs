@@ -143,6 +143,7 @@ mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
 mod regions;
+mod resident_window;
 #[cfg(test)]
 mod tests;
 pub mod tray_controller;
@@ -152,6 +153,7 @@ pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
+pub use self::resident_window::ResidentWindow;
 pub use self::tray_controller::{
     TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
 };
@@ -522,7 +524,6 @@ pub struct VoxidApp {
     pub selected_graph_group: Option<String>,
     pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
     pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
-    window_activation_observed: bool,
     /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
     engine_io_pump_count: u64,
     /// Set when the pump changes preview state; the next `tick_ui` redraws (root ADR 0230).
@@ -545,10 +546,7 @@ pub struct VoxidApp {
     #[cfg(target_family = "wasm")]
     loading_tick_ms: u64,
     os_mute: OsOutputMute,
-    pub window_visible: bool,
-    pub tray_resident: bool,
-    pub tray_active: bool,
-    last_hidden_status_poll_ms: Option<u64>,
+    resident: ResidentWindow,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
     /// Open restart-GUI-while-recording confirmation (root ADR 0227).
@@ -559,8 +557,6 @@ pub struct VoxidApp {
     pub onboarding_wizard: Option<OnboardingWizardState>,
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
-    pub stop_engine_on_exit: bool,
-    quit_committed: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
     cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
@@ -672,8 +668,11 @@ impl Render for VoxidApp {
                     let outcome = this.request_quit(QuitRequestSource::CmdQ);
                     cx.notify();
                     cx.stop_propagation();
-                    let _ =
-                        quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
+                    let _ = quit_controller::handle_quit_request_outcome(
+                        outcome,
+                        this.resident.is_tray_active(),
+                        cx,
+                    );
                     return;
                 }
                 if is_settings_shortcut(&event.keystroke) {
@@ -1677,7 +1676,6 @@ impl VoxidApp {
             selected_graph_group: None,
             marquee_select: None,
             group_rename_input: None,
-            window_activation_observed: false,
             engine_io_pump_count: 0,
             preview_ui_dirty: false,
             last_recording_elapsed_sec,
@@ -1698,10 +1696,7 @@ impl VoxidApp {
             #[cfg(target_family = "wasm")]
             loading_tick_ms: 0,
             os_mute: OsOutputMute::new(default_os_output_mute_backend()),
-            window_visible: true,
-            tray_resident: false,
-            tray_active: false,
-            last_hidden_status_poll_ms: None,
+            resident: ResidentWindow::default(),
             restart_confirmation: None,
             quit_confirmation: None,
             gui_restart_confirmation: None,
@@ -1711,8 +1706,6 @@ impl VoxidApp {
             onboarding_wizard: None,
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
-            stop_engine_on_exit: false,
-            quit_committed: false,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
@@ -2252,7 +2245,7 @@ impl VoxidApp {
     /// (`app_dirty`) and a waveform-region-only redraw (`waveform_dirty`) gated by
     /// [`voxid::config::WaveformRefreshRate`] (root ADR 0222).
     pub fn tick_ui_outcome(&mut self) -> UiTickOutcome {
-        if !self.window_visible {
+        if !self.resident.is_visible() {
             let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();

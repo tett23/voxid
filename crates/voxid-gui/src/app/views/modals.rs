@@ -711,7 +711,7 @@ impl VoxidApp {
                         {
                             let _ = quit_controller::execute_quit_target_mode(
                                 mode,
-                                this.tray_active,
+                                this.resident.is_tray_active(),
                                 cx,
                             );
                         }
@@ -726,8 +726,11 @@ impl VoxidApp {
                     if let QuitRequestOutcome::ProceedQuit(mode) =
                         this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit)
                     {
-                        let _ =
-                            quit_controller::execute_quit_target_mode(mode, this.tray_active, cx);
+                        let _ = quit_controller::execute_quit_target_mode(
+                            mode,
+                            this.resident.is_tray_active(),
+                            cx,
+                        );
                     }
                     cx.notify();
                 }),

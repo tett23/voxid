@@ -322,7 +322,7 @@ mod unix_integration {
         });
 
         app.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
             this.set_os_output_mute_backend_for_test(Box::new(mock_mute));
             this.toggle_os_output_mute();
             assert!(mute_state.lock().unwrap().muted);
@@ -337,8 +337,7 @@ mod unix_integration {
             .into_iter()
             .enumerate()
             {
-                this.window_visible = true;
-                this.tray_resident = false;
+                this.resident_mut_for_test().show();
                 let mut edited = this.bridge_for_test().unwrap().config().clone();
                 edited.inputs[0].gain_db = -1.0 - idx as f32;
                 this.bridge_mut_for_test().unwrap().commit(edited).unwrap();
@@ -352,9 +351,9 @@ mod unix_integration {
                 );
                 assert!(!this.bridge_for_test().unwrap().pending_save());
                 assert!(this.bridge_for_test().unwrap().is_connected());
-                assert!(!this.window_visible);
-                assert!(this.tray_resident);
-                assert!(!this.stop_engine_on_exit);
+                assert!(!this.resident().is_visible());
+                assert!(this.resident().is_tray_resident());
+                assert!(!this.resident().stops_engine_on_exit());
                 assert_eq!(
                     mute_state.lock().unwrap().set_calls.len(),
                     set_calls_before,
@@ -364,20 +363,18 @@ mod unix_integration {
                 assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 0);
 
                 // Subsequent request_quit while tray_resident must still work (quit_committed == false).
-                this.window_visible = true;
-                this.tray_resident = false;
+                this.resident_mut_for_test().show();
             }
 
             // TrayAction::QuitGuiKeepDaemon returns EnterTrayResident.
             let outcome = this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon);
             assert_eq!(outcome, TrayDispatchOutcome::EnterTrayResident);
-            assert!(!this.window_visible);
-            assert!(this.tray_resident);
+            assert!(!this.resident().is_visible());
+            assert!(this.resident().is_tray_resident());
             assert!(this.bridge_for_test().unwrap().is_connected());
 
             // Recording + QuitKeepDaemonRunning also lands in EnterTrayResident.
-            this.window_visible = true;
-            this.tray_resident = false;
+            this.resident_mut_for_test().show();
             daemon.recording_active.store(true, Ordering::Relaxed);
             daemon.recording_elapsed_ms.store(15_000, Ordering::Relaxed);
             assert_eq!(
@@ -389,8 +386,8 @@ mod unix_integration {
                 QuitRequestOutcome::ProceedQuit(QuitTargetMode::DetachKeepDaemon)
             );
             assert!(this.quit_confirmation.is_none());
-            assert!(!this.window_visible);
-            assert!(this.tray_resident);
+            assert!(!this.resident().is_visible());
+            assert!(this.resident().is_tray_resident());
             assert!(this.bridge_for_test().unwrap().is_connected());
             assert!(daemon.recording_active.load(Ordering::Relaxed));
             assert_eq!(daemon.stop_recording_calls.load(Ordering::SeqCst), 0);
@@ -414,15 +411,15 @@ mod unix_integration {
         let mut tray = MockTrayBackend::default();
 
         app.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
             this.state.audio_status = base_status();
 
             // Enter tray-resident mode via QuitGuiKeepDaemon.
             tray.push_action(TrayAction::QuitGuiKeepDaemon);
             let outcomes = this.poll_tray_backend(&mut tray);
             assert_eq!(outcomes, vec![TrayDispatchOutcome::EnterTrayResident]);
-            assert!(!this.window_visible);
-            assert!(this.tray_resident);
+            assert!(!this.resident().is_visible());
+            assert!(this.resident().is_tray_resident());
             let snap = tray.last_snapshot().unwrap();
             assert_eq!(snap.window_toggle_label, TRAY_LABEL_SHOW_WINDOW);
             assert!(!snap.quit_gui_enabled);
@@ -431,8 +428,8 @@ mod unix_integration {
             tray.push_action(TrayAction::ToggleWindowVisibility);
             let outcomes = this.poll_tray_backend(&mut tray);
             assert_eq!(outcomes, vec![TrayDispatchOutcome::ShowWindowFromTray]);
-            assert!(this.window_visible);
-            assert!(!this.tray_resident);
+            assert!(this.resident().is_visible());
+            assert!(!this.resident().is_tray_resident());
             let snap = tray.last_snapshot().unwrap();
             assert_eq!(snap.window_toggle_label, TRAY_LABEL_HIDE_WINDOW);
             assert!(snap.quit_gui_enabled);
@@ -441,8 +438,8 @@ mod unix_integration {
             tray.push_action(TrayAction::ToggleWindowVisibility);
             let outcomes = this.poll_tray_backend(&mut tray);
             assert_eq!(outcomes, vec![TrayDispatchOutcome::SetWindowVisible(false)]);
-            assert!(!this.window_visible);
-            assert!(!this.tray_resident);
+            assert!(!this.resident().is_visible());
+            assert!(!this.resident().is_tray_resident());
             assert_eq!(
                 tray.last_snapshot().unwrap().window_toggle_label,
                 TRAY_LABEL_SHOW_WINDOW
@@ -452,8 +449,8 @@ mod unix_integration {
             tray.push_action(TrayAction::ToggleWindowVisibility);
             let outcomes = this.poll_tray_backend(&mut tray);
             assert_eq!(outcomes, vec![TrayDispatchOutcome::SetWindowVisible(true)]);
-            assert!(this.window_visible);
-            assert!(!this.tray_resident);
+            assert!(this.resident().is_visible());
+            assert!(!this.resident().is_tray_resident());
         });
     }
 
@@ -467,7 +464,7 @@ mod unix_integration {
         });
 
         app.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
             this.set_now_ms_override_for_test(Some(1_000));
             this.begin_tooltip_hover(
                 "test-btn",
@@ -570,7 +567,7 @@ mod unix_integration {
         let mut tray = MockTrayBackend::default();
 
         app.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
             this.set_now_ms_override_for_test(Some(0));
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon),
@@ -617,10 +614,10 @@ mod unix_integration {
         let app_a =
             cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_a, rt_a));
         app_a.update(cx, |this, _| {
-            assert!(!this.tray_active);
+            assert!(!this.resident().is_tray_active());
             let outcome = this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon);
             assert_eq!(outcome, TrayDispatchOutcome::QuitGuiKeepDaemon);
-            assert!(!this.tray_resident);
+            assert!(!this.resident().is_tray_resident());
             assert!(!this.bridge_for_test().unwrap().is_connected());
             assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 0);
         });
@@ -632,15 +629,15 @@ mod unix_integration {
         let app_b =
             cx.new(move |cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_b, rt_b));
         app_b.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
             this.set_os_output_mute_backend_for_test(Box::new(mock_mute));
             this.toggle_os_output_mute();
             assert!(mute_state.lock().unwrap().muted);
 
             let outcome = this.dispatch_tray_action(TrayAction::StopEngineAndQuit);
             assert_eq!(outcome, TrayDispatchOutcome::StopEngineAndQuit);
-            assert!(!this.tray_resident);
-            assert!(this.stop_engine_on_exit);
+            assert!(!this.resident().is_tray_resident());
+            assert!(this.resident().stops_engine_on_exit());
             assert!(!mute_state.lock().unwrap().muted);
             assert!(!this.bridge_for_test().unwrap().is_connected());
         });
@@ -657,29 +654,27 @@ mod unix_integration {
         });
 
         app.update(cx, |this, _| {
-            this.tray_active = true;
+            this.resident_mut_for_test().activate_tray();
 
             // StopEngineAndQuit while recording and hidden restores window_visible=true, tray_resident=false.
-            this.window_visible = false;
-            this.tray_resident = true;
+            this.resident_mut_for_test().enter_tray_resident();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::StopEngineAndQuit),
                 TrayDispatchOutcome::ShowQuitConfirmation
             );
-            assert!(this.window_visible);
-            assert!(!this.tray_resident);
+            assert!(this.resident().is_visible());
+            assert!(!this.resident().is_tray_resident());
             assert!(this.quit_confirmation.is_some());
             this.cancel_quit_confirmation();
 
             // RestartDaemon while recording and hidden restores window_visible=true, tray_resident=false.
-            this.window_visible = false;
-            this.tray_resident = true;
+            this.resident_mut_for_test().enter_tray_resident();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::RestartDaemon),
                 TrayDispatchOutcome::ConfirmRestartWhileRecording
             );
-            assert!(this.window_visible);
-            assert!(!this.tray_resident);
+            assert!(this.resident().is_visible());
+            assert!(!this.resident().is_tray_resident());
             assert!(this.restart_confirmation.is_some());
         });
     }

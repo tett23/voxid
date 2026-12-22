@@ -7,7 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 
 /// State types and the files under `src/` that define them. Each stage adds the types it moves.
-const STATE_TYPES: &[(&str, &str)] = &[("OsOutputMute", "app/os_output_mute.rs")];
+const STATE_TYPES: &[(&str, &str)] = &[
+    ("OsOutputMute", "app/os_output_mute.rs"),
+    ("ResidentWindow", "app/resident_window.rs"),
+];
 
 /// `BridgeLink` prepares reconnections, so it may name `GuiEngineBridge` (root ADR 0240 section 2).
 const MAY_USE_BRIDGE: &[&str] = &["BridgeLink"];

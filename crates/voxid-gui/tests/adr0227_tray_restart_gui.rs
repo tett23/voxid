@@ -234,8 +234,7 @@ mod app {
     ) {
         with_detached_app("i9", cx, |app| {
             start_recording(app, 0);
-            app.window_visible = false;
-            app.tray_resident = true;
+            app.resident_mut_for_test().enter_tray_resident();
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
@@ -243,8 +242,8 @@ mod app {
             let plan = app.gui_restart_confirmation.clone().expect("confirmation");
             assert_eq!(plan.title, "Restart GUI While Recording?");
             assert!(plan.message.contains("00:00"), "{}", plan.message);
-            assert!(app.window_visible);
-            assert!(!app.tray_resident);
+            assert!(app.resident().is_visible());
+            assert!(!app.resident().is_tray_resident());
             assert!(!app.is_quit_committed());
         });
     }
@@ -264,13 +263,13 @@ mod app {
         with_detached_app("i13-self", cx, |app| {
             open_gui_restart_confirmation(app);
             let before = app.gui_restart_confirmation.clone();
-            app.window_visible = false;
+            app.resident_mut_for_test().hide();
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
             );
             assert_eq!(app.gui_restart_confirmation, before);
-            assert!(app.window_visible);
+            assert!(app.resident().is_visible());
         });
     }
 
@@ -406,7 +405,7 @@ mod app {
             let mut launcher = RecordingLauncher::default();
             assert!(app.execute_gui_restart(&mut launcher));
             assert_eq!(launcher.calls.len(), 1);
-            assert!(!app.stop_engine_on_exit);
+            assert!(!app.resident().stops_engine_on_exit());
             assert!(app.is_quit_committed());
         });
     }
@@ -456,7 +455,7 @@ mod app {
         with_attached_app("i5-attached", cx, |app, rt_dir| {
             let mut launcher = RecordingLauncher::default();
             assert!(app.execute_gui_restart(&mut launcher));
-            assert!(!app.stop_engine_on_exit);
+            assert!(!app.resident().stops_engine_on_exit());
             assert!(app.is_quit_committed());
             assert!(app.bridge().is_some());
             // The daemon still holds its runtime lock: no StopEngine was sent.

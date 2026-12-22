@@ -171,7 +171,7 @@ fn adr0240_i6_exit_restores_mute_before_bridge_shutdown(cx: &mut TestAppContext)
     app.update(cx, |app, _| {
         let restores = mute_with_recorder(app, &dir);
         leave_pending_save(app);
-        app.stop_engine_on_exit = true;
+        app.resident_mut_for_test().begin_exit(true);
 
         finalize_app_exit(app);
 
@@ -223,7 +223,7 @@ fn adr0240_i6_exit_without_bridge_only_restores_mute(cx: &mut TestAppContext) {
     app.update(cx, |app, _| {
         let restores = mute_with_recorder(app, &dir);
         app.detach_bridge_for_test();
-        app.stop_engine_on_exit = true;
+        app.resident_mut_for_test().begin_exit(true);
 
         finalize_app_exit(app);
 
