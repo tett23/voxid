@@ -841,7 +841,7 @@ impl VoxidApp {
         let (title, body_text, next_label) = match wizard.step {
             OnboardingStep::WelcomeAndDriver => (
                 "Welcome to Voxid",
-                match self.platform {
+                match self.driver.platform() {
                     Platform::MacOs => {
                         "Set up the virtual audio driver to route audio to OBS Studio and other apps. No terminal steps are required."
                     }

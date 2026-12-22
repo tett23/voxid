@@ -264,21 +264,21 @@ fn adr0191_i7_a3_windows_preflight_and_uninstall_ui_have_no_terminal_copy(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            assert_eq!(app.platform, Platform::Windows);
+            assert_eq!(app.driver().platform(), Platform::Windows);
             assert_eq!(
-                app.driver_status.compatibility,
+                app.driver().status().compatibility,
                 Compatibility::ProtocolMismatch {
                     driver: SHM_PROTOCOL_VERSION - 1,
                     engine: SHM_PROTOCOL_VERSION,
                 }
             );
-            assert!(app.preflight_report.warnings.iter().any(|w| matches!(
+            assert!(app.driver().preflight().warnings.iter().any(|w| matches!(
                 w,
                 PreflightWarning::DriverProtocolMismatch { driver, engine }
                     if *driver == SHM_PROTOCOL_VERSION - 1 && *engine == SHM_PROTOCOL_VERSION
             )));
-            for w in &app.preflight_report.warnings {
-                let text = format_preflight_warning_for_gui(app.platform, w);
+            for w in &app.driver().preflight().warnings {
+                let text = format_preflight_warning_for_gui(app.driver().platform(), w);
                 assert!(!text.contains("sudo "));
                 assert!(!text.contains("Voxid.driver"));
             }
@@ -314,11 +314,11 @@ fn adr0191_i7_a3_windows_preflight_and_uninstall_ui_have_no_terminal_copy(
         app.update(cx, |app, _cx| {
             assert!(app.state.consent_prompt.is_none());
             assert!(
-                app.preflight_status_message
-                    .as_deref()
+                app.driver()
+                    .status_message()
                     .is_some_and(|m| m.to_ascii_lowercase().contains("uninstalled")),
                 "expected uninstalled status message, got {:?}",
-                app.preflight_status_message
+                app.driver().status_message()
             );
         });
     })

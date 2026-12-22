@@ -133,15 +133,18 @@ fn fixture(cx: &mut TestAppContext, authorized: bool) -> Fixture {
 }
 
 fn status(app: &VoxidApp) -> Option<&str> {
-    app.preflight_status_message.as_deref()
+    app.driver().status_message()
 }
 
 #[gpui::test]
 fn adr0240_failed_install_is_reported_to_the_diagnosis(cx: &mut TestAppContext) {
     let f = fixture(cx, true);
     f.app.update(cx, |app, _| {
-        assert_eq!(app.platform, Platform::MacOs);
-        assert_eq!(app.driver_status.compatibility, Compatibility::NotInstalled);
+        assert_eq!(app.driver().platform(), Platform::MacOs);
+        assert_eq!(
+            app.driver().status().compatibility,
+            Compatibility::NotInstalled
+        );
 
         assert!(app.trigger_degraded_action(DegradedAction::InstallDriver));
         assert!(app.is_driver_install_in_progress() && !app.is_driver_uninstall_in_progress());
@@ -227,11 +230,11 @@ fn adr0240_permission_requests_clear_the_message_only_when_authorized(cx: &mut T
 fn adr0240_preflight_is_kept_without_a_bridge(cx: &mut TestAppContext) {
     let f = fixture(cx, false);
     f.app.update(cx, |app, _| {
-        let before = app.preflight_report.clone();
+        let before = app.driver().preflight().clone();
         assert!(!before.warnings.is_empty());
         app.detach_bridge_for_test();
         app.refresh_preflight();
-        assert_eq!(app.preflight_report, before);
+        assert_eq!(*app.driver().preflight(), before);
 
         assert!(!app.is_os_settings_supported());
         app.set_os_settings_supported_for_test(Some(true));

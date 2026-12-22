@@ -56,14 +56,16 @@ fn adr0190_i5_a3_linux_pipewire_unavailable_banner_has_no_sudo_and_only_refresh(
 
     let window = cx.add_window(|_window, cx| {
         let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, runtime_dir);
-        app.platform = Platform::Linux;
-        app.preflight_report = PreflightReport {
-            compatibility: Compatibility::NotApplicable,
-            microphone: MicrophonePermission::NotApplicable,
-            system_audio: SystemAudioPermission::NotApplicable,
-            warnings: vec![warning.clone()],
-            virtual_routing_ready: true,
-        };
+        app.driver_mut_for_test()
+            .set_platform_for_test(Platform::Linux);
+        app.driver_mut_for_test()
+            .set_preflight_for_test(PreflightReport {
+                compatibility: Compatibility::NotApplicable,
+                microphone: MicrophonePermission::NotApplicable,
+                system_audio: SystemAudioPermission::NotApplicable,
+                warnings: vec![warning.clone()],
+                virtual_routing_ready: true,
+            });
         app
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
@@ -81,7 +83,7 @@ fn adr0190_i5_a3_linux_pipewire_unavailable_banner_has_no_sudo_and_only_refresh(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.read_with(cx, |app, _cx| {
-            assert_eq!(app.preflight_report.warnings, vec![warning]);
+            assert_eq!(app.driver().preflight().warnings, vec![warning]);
         });
     })
     .unwrap();

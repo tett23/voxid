@@ -189,7 +189,8 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
     // 1. Cancelled outcome
     app.update(cx, |this, _cx| {
         assert!(
-            this.preflight_report
+            this.driver()
+                .preflight()
                 .warnings
                 .contains(&PreflightWarning::DriverNotInstalled)
         );
@@ -214,11 +215,12 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
         assert!(!this.is_driver_install_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), 0);
         assert_eq!(
-            this.preflight_status_message.as_deref(),
+            this.driver().status_message(),
             Some("Driver installation cancelled.")
         );
         assert!(
-            this.preflight_report
+            this.driver()
+                .preflight()
                 .warnings
                 .contains(&PreflightWarning::DriverNotInstalled)
         );
@@ -236,8 +238,8 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
         assert!(this.tick_loading());
         assert!(!this.is_driver_install_in_progress());
         assert!(
-            this.preflight_status_message
-                .as_deref()
+            this.driver()
+                .status_message()
                 .unwrap_or("")
                 .contains("Voxid.driver bundle not found")
         );
@@ -252,7 +254,7 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
         assert!(this.tick_loading());
         assert!(!this.is_driver_install_in_progress());
         assert_eq!(
-            this.preflight_status_message.as_deref(),
+            this.driver().status_message(),
             Some("Driver install failed: boom")
         );
     });
@@ -264,7 +266,7 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
         assert!(this.tick_loading());
         assert!(!this.is_driver_install_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), 0);
-        assert!(this.preflight_status_message.is_some());
+        assert!(this.driver().status_message().is_some());
     });
 
     // 5. Installed outcome clears warning and status message
@@ -277,11 +279,12 @@ fn adr0062_i1_i3_a1_async_driver_install_nonblocking_and_poll(cx: &mut gpui::Tes
         assert!(this.tick_loading());
         assert!(!this.is_driver_install_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), 0);
-        assert_eq!(this.preflight_status_message, None);
+        assert_eq!(this.driver().status_message(), None);
         assert_eq!(this.last_error, None);
         assert!(
             !this
-                .preflight_report
+                .driver()
+                .preflight()
                 .warnings
                 .contains(&PreflightWarning::DriverNotInstalled)
         );
@@ -367,7 +370,8 @@ fn adr0062_i4_a3_sync_mock_installer_completes_synchronously(cx: &mut gpui::Test
         );
         this.refresh_preflight();
         assert!(
-            this.preflight_report
+            this.driver()
+                .preflight()
                 .warnings
                 .contains(&PreflightWarning::DriverNotInstalled)
         );
@@ -376,10 +380,11 @@ fn adr0062_i4_a3_sync_mock_installer_completes_synchronously(cx: &mut gpui::Test
         assert_eq!(*calls.borrow(), 1);
         assert!(!this.is_driver_install_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), 0);
-        assert_eq!(this.preflight_status_message, None);
+        assert_eq!(this.driver().status_message(), None);
         assert!(
             !this
-                .preflight_report
+                .driver()
+                .preflight()
                 .warnings
                 .contains(&PreflightWarning::DriverNotInstalled)
         );
