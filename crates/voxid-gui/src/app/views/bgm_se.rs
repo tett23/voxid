@@ -77,6 +77,32 @@ pub struct StreamDeckBridgePresentation {
     pub endpoint_label: Option<String>,
 }
 
+/// Which decks are sounding, shown in the center toolbar while the deck is closed (root ADR 0232).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeckPlayingSummary {
+    pub bgm: bool,
+    pub foley: bool,
+    pub se: bool,
+}
+
+impl DeckPlayingSummary {
+    /// `Playing: BGM, SE` with only the sounding decks, or `None` when all are silent.
+    #[must_use]
+    pub fn label(self) -> Option<String> {
+        let names: Vec<&str> = [(self.bgm, "BGM"), (self.foley, "Foley"), (self.se, "SE")]
+            .into_iter()
+            .filter_map(|(playing, name)| playing.then_some(name))
+            .collect();
+        (!names.is_empty()).then(|| format!("Playing: {}", names.join(", ")))
+    }
+
+    /// Whether any SE queue has an active or waiting sound.
+    #[must_use]
+    pub fn se_is_sounding(queues: &[voxid::engine::SeQueueStatusEntry]) -> bool {
+        queues.iter().any(|q| q.active > 0 || q.queued > 0)
+    }
+}
+
 /// Computes the two-column vs. single-column layout plan for `bottom-bgm-se-deck` (ADR 0086).
 #[must_use]
 pub fn plan_bottom_deck_layout(available_width_px: f32) -> BottomDeckLayoutPlan {
@@ -1812,6 +1838,37 @@ impl VoxidApp {
             card.flex_1().min_w(px(0.0))
         } else {
             card.w_full().flex_shrink_0()
+        }
+    }
+
+    /// Shows or hides the bottom deck and returns whether that changed. Hiding it also releases the
+    /// SE search input and closes context menus, whose anchors disappear with the deck. The caller
+    /// saves with `persist_ui_layout()` (root ADR 0232).
+    pub(crate) fn set_bottom_deck_visible(&mut self, visible: bool) -> bool {
+        if self.show_bottom_deck == visible {
+            return false;
+        }
+        self.show_bottom_deck = visible;
+        if !visible {
+            self.se_search_focused = false;
+            self.close_all_context_menus();
+        }
+        true
+    }
+
+    /// Opens the bottom deck with the SE card expanded, and saves the layout (root ADR 0232).
+    pub(in crate::app) fn reveal_se_deck(&mut self) {
+        self.se_panel_collapsed = false;
+        self.set_bottom_deck_visible(true);
+        self.persist_ui_layout();
+    }
+
+    /// Summarizes playback from the same state as the deck cards (root ADR 0232).
+    pub(in crate::app) fn deck_playing_summary(&self) -> DeckPlayingSummary {
+        DeckPlayingSummary {
+            bgm: self.bgm_playing,
+            foley: !self.foley_playing.is_empty(),
+            se: DeckPlayingSummary::se_is_sounding(&self.cached_se_queue_statuses),
         }
     }
 

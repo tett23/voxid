@@ -260,6 +260,7 @@ fn adr0094_i5_a4_roundtrip_persists_and_restores_all_ui_state(cx: &mut gpui::Tes
             right_pane_collapsed: this.state.right_pane_collapsed,
             sidebar_tab: this.sidebar_tab,
             show_eq_panel: this.show_eq_panel,
+            show_bottom_deck: this.show_bottom_deck,
             se_panel_collapsed: this.se_panel_collapsed,
             se_selected_queue_id: this.se_selected_queue_id.clone(),
             waveform_scope: this.state.waveform_scope,

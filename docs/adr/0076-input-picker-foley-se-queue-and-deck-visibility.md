@@ -1,6 +1,6 @@
 # ADR 0076: インプット追加欄へのフォーリーと SE キュー導線および下部 SE デッキの常時表示とパッド生成
 
-Status: superseded [{"part":"ピッカーの Foley / One-Shot Audio（実装すること / 2.）、OneShotAudio 入力の補助導線（3.、4. の insp-add-to-se-pad）、I1〜I3 と A1〜A3 の OneShotAudio の部分","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"}]
+Status: superseded [{"part":"ピッカーの Foley / One-Shot Audio（実装すること / 2.）、OneShotAudio 入力の補助導線（3.、4. の insp-add-to-se-pad）、I1〜I3 と A1〜A3 の OneShotAudio の部分","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"},{"part":"実装すること / 3-1.、I2、A2（デッキを常に表示する部分）","by":["docs/adr/0232-toggle-bottom-deck-from-center-toolbar.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1118,6 +1118,9 @@ pub struct UiLayoutConfig {
     pub sidebar_tab: SidebarTab,
     #[serde(deserialize_with = "deserialize_bool_true_on_err")]
     pub show_eq_panel: bool,
+    /// Whether the bottom BGM / Foley / SE deck is shown (root ADR 0232).
+    #[serde(deserialize_with = "deserialize_bool_true_on_err")]
+    pub show_bottom_deck: bool,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub se_panel_collapsed: bool,
     #[serde(
@@ -1192,6 +1195,7 @@ impl Default for UiLayoutConfig {
             right_pane_collapsed: true,
             sidebar_tab: SidebarTab::default(),
             show_eq_panel: true,
+            show_bottom_deck: true,
             se_panel_collapsed: false,
             se_selected_queue_id: None,
             waveform_scope: WaveformScope::default(),
@@ -1304,6 +1308,7 @@ impl UiLayoutConfig {
             right_pane_collapsed: self.right_pane_collapsed,
             sidebar_tab: self.sidebar_tab,
             show_eq_panel: self.show_eq_panel,
+            show_bottom_deck: self.show_bottom_deck,
             se_panel_collapsed: self.se_panel_collapsed,
             se_selected_queue_id: self
                 .se_selected_queue_id
@@ -3505,6 +3510,15 @@ impl Default for VoxidConfig {
 }
 
 impl VoxidConfig {
+    /// Configuration used while there is no `config.toml`. Only `ui_layout.show_bottom_deck`
+    /// differs from `default()`, so that a first run starts with the deck closed (root ADR 0232).
+    #[must_use]
+    pub fn for_first_run() -> Self {
+        let mut config = Self::default();
+        config.ui_layout.show_bottom_deck = false;
+        config
+    }
+
     /// Returns `true` if an enabled `BgmDeck` input is configured (ADR 0058, ADR 0223).
     #[must_use]
     pub fn has_enabled_bgm_deck_input(&self) -> bool {

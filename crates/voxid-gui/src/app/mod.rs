@@ -153,9 +153,10 @@ pub use self::tray_controller::{
 };
 pub use self::views::bgm_se::{
     BottomDeckCardsLayoutPlan, BottomDeckCardsMode, BottomDeckLayoutPlan,
-    DECK_THREE_COLUMN_MIN_WIDTH_PX, SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, SeDeckContentState,
-    SeHeaderLayoutPlan, StreamDeckBridgePresentation, plan_bottom_deck_cards_layout,
-    plan_bottom_deck_layout, plan_se_header_layout, stream_deck_bridge_presentation,
+    DECK_THREE_COLUMN_MIN_WIDTH_PX, DeckPlayingSummary, SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE,
+    SeDeckContentState, SeHeaderLayoutPlan, StreamDeckBridgePresentation,
+    plan_bottom_deck_cards_layout, plan_bottom_deck_layout, plan_se_header_layout,
+    stream_deck_bridge_presentation,
 };
 pub use self::views::degraded_modal::{DegradedDiagnosisModalState, DegradedRecoveryFeedback};
 pub use self::views::eq::{
@@ -493,6 +494,8 @@ pub struct VoxidApp {
     pub(crate) inline_binaural_elev_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pub(crate) binaural_elev_dragging_node: Option<(String, bool)>,
     pub show_eq_panel: bool,
+    /// Whether the three-pane layout shows the bottom deck (root ADR 0232).
+    pub show_bottom_deck: bool,
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
     pub bgm_playing: bool,
@@ -896,12 +899,16 @@ impl Render for VoxidApp {
                 if let Some(toast) = inline_toast {
                     next = next.child(toast);
                 }
-                next.child(self.render_pane_height_divider(
-                    "deck-height-divider",
-                    PaneHeightDragTarget::BottomDeckHeight,
-                    cx,
-                ))
-                .child(self.cached_region(AppRegionKind::BottomDeck))
+                if self.show_bottom_deck {
+                    next = next
+                        .child(self.render_pane_height_divider(
+                            "deck-height-divider",
+                            PaneHeightDragTarget::BottomDeckHeight,
+                            cx,
+                        ))
+                        .child(self.cached_region(AppRegionKind::BottomDeck));
+                }
+                next
             }
             ReflowMode::SinglePane => {
                 let active_pane = self.narrow_reflow_pane;
@@ -1652,6 +1659,7 @@ impl VoxidApp {
             inline_binaural_elev_bounds: Rc::new(RefCell::new(None)),
             binaural_elev_dragging_node: None,
             show_eq_panel: ui_layout.show_eq_panel,
+            show_bottom_deck: ui_layout.show_bottom_deck,
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             bgm_playing: false,
@@ -1849,6 +1857,7 @@ impl VoxidApp {
         self.state.timebase = clamped.timebase;
         self.sidebar_tab = clamped.sidebar_tab;
         self.show_eq_panel = clamped.show_eq_panel;
+        self.set_bottom_deck_visible(clamped.show_bottom_deck);
         self.se_panel_collapsed = clamped.se_panel_collapsed;
         self.se_selected_queue_id = clamped
             .se_selected_queue_id

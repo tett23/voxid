@@ -113,7 +113,7 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
 fn load_daemon_config(path: &Path, allow_missing_config: bool) -> HostResult<VoxidConfig> {
     match crate::fs::load_config(path)? {
         Some(config) => Ok(config),
-        None if allow_missing_config => Ok(VoxidConfig::default().normalized()),
+        None if allow_missing_config => Ok(VoxidConfig::for_first_run().normalized()),
         None => Err(format!("config file {} does not exist", path.display()).into()),
     }
 }

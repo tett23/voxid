@@ -15,42 +15,46 @@ fn root_adr0227_i6_os_launcher_reports_missing_executable() {
     assert!(launcher.launch(&command).is_err());
 }
 
-fn assert_waits_until_child_exits(mut child: std::process::Child) {
+/// `started` is taken before the child, which sleeps for 300 ms, is spawned.
+fn assert_waits_until_child_exits(started: Instant, mut child: std::process::Child) {
     let pid = child.id();
     // Reap the child on another thread, as the previous GUI's parent would, so the
     // PID disappears once the child exits.
     let reaper = std::thread::spawn(move || {
         let _ = child.wait();
-        Instant::now()
     });
     let observed_exit = wait_for_pid_exit(pid, Duration::from_secs(10));
-    let returned_at = Instant::now();
+    let waited = started.elapsed();
     assert!(observed_exit, "wait_for_pid_exit timed out for PID {pid}");
-    let exited_at = reaper.join().expect("reaper thread");
+    reaper.join().expect("reaper thread");
+    // Compare with the child's own sleep: on Windows the exit wakes both waiting threads
+    // at once, so their clocks can be read in either order. Allow one 16 ms timer tick.
     assert!(
-        returned_at >= exited_at,
-        "wait returned before the child exited"
+        waited >= Duration::from_millis(280),
+        "wait returned after {waited:?}, before the child exited"
     );
 }
 
 #[cfg(unix)]
 #[test]
 fn root_adr0227_a4_wait_returns_after_sleeping_child_exits_unix() {
+    let started = Instant::now();
     let child = std::process::Command::new("sleep")
         .arg("0.3")
         .spawn()
         .expect("spawn sleep");
-    assert_waits_until_child_exits(child);
+    assert_waits_until_child_exits(started, child);
 }
 
 #[cfg(windows)]
 #[test]
 fn root_adr0227_a4_wait_returns_after_sleeping_child_exits_windows() {
+    let started = Instant::now();
     let child = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 300"])
         .spawn()
         .expect("spawn powershell");
-    assert_waits_until_child_exits(child);
+    assert_waits_until_child_exits(started, child);
 }
 
 #[test]

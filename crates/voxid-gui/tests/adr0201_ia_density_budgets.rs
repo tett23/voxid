@@ -142,7 +142,13 @@ const SIDEBAR_HEADER_CANDIDATES: &[&str] = &[
     "add-out-grp",
 ];
 
-const CENTER_TOOLBAR_CANDIDATES: &[&str] = &["mode-wf", "mode-ne", "toggle-eq-panel", "mode-split"];
+const CENTER_TOOLBAR_CANDIDATES: &[&str] = &[
+    "mode-wf",
+    "mode-ne",
+    "toggle-eq-panel",
+    "toggle-bottom-deck",
+    "mode-split",
+];
 
 const WAVEFORM_TOOLBAR_CANDIDATES: &[&str] = &[
     "waveform-channels-trigger",

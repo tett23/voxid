@@ -1,6 +1,6 @@
 # ADR 0060: メインペイン・EQ パネル・下部 BGM/SE デッキの高さドラッグ調整スプリッタ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 3.、A2（deck-height-divider とデッキを常に置く部分）","by":["docs/adr/0232-toggle-bottom-deck-from-center-toolbar.md"],"kind":"replace"}]
 
 ## 文脈
 
