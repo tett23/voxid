@@ -549,14 +549,14 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
             "asset-add-a1",
         ],
         |this, _, _| {
-            this.asset_catalog.entries = vec![AudioAssetEntry {
+            this.assets_mut_for_test().catalog_mut_for_test().entries = vec![AudioAssetEntry {
                 id: "a1".to_string(),
                 name: "Asset 1".to_string(),
                 path: "a1.wav".to_string(),
                 category: AudioAssetCategory::Bgm,
                 is_manual: true,
             }];
-            this.previewing_asset_input = Some("a1".to_string());
+            this.assets_mut_for_test().start_preview("a1");
             this.layout_mut_for_test()
                 .select_sidebar_tab(SidebarTab::Assets);
             this.forms_mut_for_test().show_manual_asset_form();
@@ -565,7 +565,8 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
                 .set_text_for_test(AssetTextField::ManualName, "a".to_string());
             this.forms_mut_for_test()
                 .set_text_for_test(AssetTextField::ManualPath, "a.wav".to_string());
-            this.asset_import_status = Some("Imported 1 asset".to_string());
+            this.assets_mut_for_test()
+                .set_import_status_for_test("Imported 1 asset");
         },
     );
 

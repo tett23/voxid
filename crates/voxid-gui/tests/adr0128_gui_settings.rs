@@ -213,8 +213,20 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
             assert!(app.forms().asset_settings_error().is_some());
 
             // Catalog should contain both song_a and song_b
-            assert!(app.asset_catalog.entries.iter().any(|e| e.name == "song_a"));
-            assert!(app.asset_catalog.entries.iter().any(|e| e.name == "song_b"));
+            assert!(
+                app.assets()
+                    .catalog()
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "song_a")
+            );
+            assert!(
+                app.assets()
+                    .catalog()
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "song_b")
+            );
             cx.notify();
         });
     })
@@ -237,8 +249,20 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
         app.update(cx, |app, cx| {
             app.remove_asset_load_dir(&bgm_extra_a.display().to_string());
             assert!(app.forms().asset_settings_error().is_none());
-            assert!(!app.asset_catalog.entries.iter().any(|e| e.name == "song_a"));
-            assert!(app.asset_catalog.entries.iter().any(|e| e.name == "song_b"));
+            assert!(
+                !app.assets()
+                    .catalog()
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "song_a")
+            );
+            assert!(
+                app.assets()
+                    .catalog()
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "song_b")
+            );
             cx.notify();
         });
     })

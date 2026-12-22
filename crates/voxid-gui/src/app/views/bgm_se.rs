@@ -3,11 +3,7 @@
 use crate::app::*;
 use voxid::engine::{BgmPlaybackPhase, IpcResponse};
 
-/// Polling interval for cached SE queue status snapshots in `tick_ui` (ADR 0181).
-pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
-
-/// Interval between `PlaybackStatus` requests in `tick_ui` (root ADR 0238).
-pub const PLAYBACK_POLL_INTERVAL_MS: u64 = 250;
+pub use crate::features::deck_state::{PLAYBACK_POLL_INTERVAL_MS, SE_QUEUE_POLL_INTERVAL_MS};
 
 /// Shown on the decks when the daemon does not report the playback state (root ADR 0238).
 pub const PLAYBACK_UNAVAILABLE_NOTICE: &str =
@@ -332,9 +328,9 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        let track_id = self.bgm_selected_track_id.clone();
-        let mode = Some(self.bgm_transition_mode);
-        let fade = Some(self.bgm_fade_seconds);
+        let track_id = self.deck.selected_bgm_track().map(str::to_string);
+        let mode = Some(self.deck.bgm_transition_mode());
+        let fade = Some(self.deck.bgm_fade_seconds());
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -342,8 +338,7 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.deck_playback.request_bgm_play(track_id);
-                    self.last_playback_poll_ms = None;
+                    self.deck.request_bgm_play(track_id);
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -357,8 +352,8 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        let mode = Some(self.bgm_transition_mode);
-        let fade = Some(self.bgm_fade_seconds);
+        let mode = Some(self.deck.bgm_transition_mode());
+        let fade = Some(self.deck.bgm_fade_seconds());
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -366,10 +361,7 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.deck_playback.request_bgm_stop(
-                        self.bgm_transition_mode == voxid::config::BgmTransitionMode::Fade,
-                    );
-                    self.last_playback_poll_ms = None;
+                    self.deck.request_bgm_stop();
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -383,9 +375,9 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() || !self.desired_config.bgm_deck.has_track(track_id) {
             return;
         }
-        self.bgm_selected_track_id = Some(track_id.to_string());
-        let mode = Some(self.bgm_transition_mode);
-        let fade = Some(self.bgm_fade_seconds);
+        self.deck.select_bgm_track(track_id);
+        let mode = Some(self.deck.bgm_transition_mode());
+        let fade = Some(self.deck.bgm_fade_seconds());
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -393,9 +385,7 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    self.deck_playback
-                        .request_bgm_play(Some(track_id.to_string()));
-                    self.last_playback_poll_ms = None;
+                    self.deck.request_bgm_play(Some(track_id.to_string()));
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -409,7 +399,7 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        self.bgm_transition_mode = mode;
+        self.deck.choose_bgm_transition(mode);
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -430,8 +420,7 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        let clamped = voxid::config::BgmDeckConfig::clamp_fade_seconds(seconds);
-        self.bgm_fade_seconds = clamped;
+        let clamped = self.deck.change_bgm_fade(seconds);
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -520,7 +509,7 @@ impl VoxidApp {
             self.close_all_context_menus();
         }
         let (_, _, total_pages) = self.visible_se_buttons();
-        self.se_page_index = self.se_page_index.min(total_pages.saturating_sub(1));
+        self.deck.limit_se_page(total_pages);
         true
     }
 
@@ -581,55 +570,50 @@ impl VoxidApp {
             return false;
         }
         let next = self.se_queue_statuses();
-        self.show_se_queue_statuses(next)
-    }
-
-    fn show_se_queue_statuses(&mut self, next: Vec<voxid::engine::SeQueueStatusEntry>) -> bool {
-        if next == self.cached_se_queue_statuses {
-            return false;
-        }
-        self.cached_se_queue_statuses = next;
-        true
+        self.deck.show_se_queue_statuses(next)
     }
 
     /// Throttled SE queue status polling for `tick_ui` (ADR 0181).
     pub(crate) fn poll_se_queue_statuses(&mut self, now_ms: u64) -> bool {
-        let due = self
-            .last_se_queue_poll_ms
-            .is_none_or(|last_ms| now_ms.saturating_sub(last_ms) >= SE_QUEUE_POLL_INTERVAL_MS);
+        let due = self.deck.begin_se_queue_poll(now_ms);
+        #[cfg(test)]
         if due {
-            self.last_se_queue_poll_ms = Some(now_ms);
-            #[cfg(test)]
-            {
-                self.se_queue_poll_count_for_test =
-                    self.se_queue_poll_count_for_test.saturating_add(1);
-            }
+            self.se_queue_poll_count_for_test = self.se_queue_poll_count_for_test.saturating_add(1);
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(bridge) = &mut self.bridge
             && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
         {
             return match bridge.poll_se_queue_status(due) {
-                Some(next) => self.show_se_queue_statuses(next),
+                Some(next) => self.deck.show_se_queue_statuses(next),
                 None => false,
             };
         }
         due && self.refresh_se_queue_statuses()
     }
 
+    /// Returns the state of the decks (root ADR 0240).
+    #[must_use]
+    pub const fn deck(&self) -> &DeckState {
+        &self.deck
+    }
+
+    #[doc(hidden)]
+    pub const fn deck_mut_for_test(&mut self) -> &mut DeckState {
+        &mut self.deck
+    }
+
     /// Returns the playback state shown by the BGM deck and the foley loops (root ADR 0238).
     #[must_use]
     pub const fn deck_playback(&self) -> &DeckPlaybackView {
-        &self.deck_playback
+        self.deck.playback()
     }
 
     /// Asks for the playback state at most every [`PLAYBACK_POLL_INTERVAL_MS`] and shows the
     /// answer when it has arrived, returning `true` when the shown contents changed
     /// (root ADR 0238, root ADR 0243).
     pub(crate) fn poll_playback_state(&mut self, now_ms: u64) -> bool {
-        let due = self
-            .last_playback_poll_ms
-            .is_none_or(|last_ms| now_ms.saturating_sub(last_ms) >= PLAYBACK_POLL_INTERVAL_MS);
+        let due = self.deck.is_playback_poll_due(now_ms);
         #[cfg(not(target_family = "wasm"))]
         if let Some(bridge) = &mut self.bridge
             && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
@@ -639,7 +623,7 @@ impl VoxidApp {
             }
             let answer = bridge.poll_playback_status(due);
             if due {
-                self.last_playback_poll_ms = Some(now_ms);
+                self.deck.note_playback_poll(now_ms);
             }
             return answer.is_some_and(|answer| self.show_playback_answer(answer));
         }
@@ -652,7 +636,8 @@ impl VoxidApp {
             return false;
         };
         let answer = bridge.playback_status();
-        self.last_playback_poll_ms = Some(self.now_ms());
+        let now_ms = self.now_ms();
+        self.deck.note_playback_poll(now_ms);
         self.show_playback_answer(answer)
     }
 
@@ -662,17 +647,12 @@ impl VoxidApp {
     ) -> bool {
         let snapshot = match answer {
             Ok(IpcResponse::Playback(snapshot)) => snapshot,
-            Ok(_) => return self.deck_playback.apply_unsupported(),
-            Err(_) => return self.deck_playback.clear(),
+            Ok(_) => return self.deck.show_playback_unsupported(),
+            Err(_) => return self.deck.forget_playback(),
         };
-        let update = self.deck_playback.apply_snapshot(snapshot);
-        // Another client may have started the track; the deck names the selected one.
-        if let Some(id) = update
-            .bgm_now_playing
-            .filter(|id| self.desired_config.bgm_deck.has_track(id))
-        {
-            self.bgm_selected_track_id = Some(id);
-        }
+        let update = self
+            .deck
+            .show_playback(snapshot, &self.desired_config.bgm_deck);
         for id in &update.not_started {
             let name = [TrackDeck::Bgm, TrackDeck::Foley]
                 .into_iter()
@@ -689,8 +669,7 @@ impl VoxidApp {
     /// Shows the playback state as unknown and reads it on the next tick, for a new connection
     /// (root ADR 0238).
     pub(crate) fn invalidate_playback_state(&mut self) {
-        self.deck_playback.clear();
-        self.last_playback_poll_ms = None;
+        self.deck.restart_playback_polling();
     }
 
     /// Returns the state shown at the right of the BGM deck header (root ADR 0238).
@@ -699,7 +678,7 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return "STOPPED";
         }
-        match self.deck_playback.bgm_phase() {
+        match self.deck.playback().bgm_phase() {
             Some(BgmPlaybackPhase::Playing) => "PLAYING",
             Some(BgmPlaybackPhase::FadingOut) => "FADING OUT",
             Some(BgmPlaybackPhase::Stopped) => "STOPPED",
@@ -710,7 +689,7 @@ impl VoxidApp {
     /// Returns the label of the BGM deck's play button (root ADR 0238).
     #[must_use]
     pub fn bgm_deck_play_label(&self) -> &'static str {
-        if self.is_bgm_deck_enabled() && self.deck_playback.is_bgm_playing() {
+        if self.is_bgm_deck_enabled() && self.deck.playback().is_bgm_playing() {
             "Stop"
         } else {
             "Play"
@@ -720,7 +699,7 @@ impl VoxidApp {
     /// Returns the state shown at the right of the Foley Loops header (root ADR 0238).
     #[must_use]
     pub fn foley_loops_status_label(&self) -> String {
-        let playing = self.deck_playback.foley_playing_count();
+        let playing = self.deck.playback().foley_playing_count();
         if !self.is_foley_deck_enabled() {
             "STOPPED".to_string()
         } else if playing > 0 {
@@ -738,7 +717,7 @@ impl VoxidApp {
         if !self.is_foley_deck_enabled() {
             return "STOPPED LOOP";
         }
-        match self.deck_playback.foley(track_id) {
+        match self.deck.playback().foley(track_id) {
             Some(true) => "PLAYING LOOP",
             Some(false) => "STOPPED LOOP",
             None => "UNKNOWN",
@@ -748,13 +727,13 @@ impl VoxidApp {
     fn has_unknown_foley_loop(&self) -> bool {
         self.foley_loop_tracks()
             .iter()
-            .any(|(id, _)| self.deck_playback.foley(id).is_none())
+            .any(|(id, _)| self.deck.playback().foley(id).is_none())
     }
 
     /// Returns the notice for a daemon that does not report the playback state (root ADR 0238).
     #[must_use]
     pub fn playback_unavailable_notice(&self) -> Option<&'static str> {
-        (!self.deck_playback.is_from_daemon()).then_some(PLAYBACK_UNAVAILABLE_NOTICE)
+        (!self.deck.playback().is_from_daemon()).then_some(PLAYBACK_UNAVAILABLE_NOTICE)
     }
 
     fn render_playback_notice(id: &'static str, notice: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -836,7 +815,7 @@ impl VoxidApp {
         let Some(ref bridge) = self.bridge else {
             return (Vec::new(), 0, 1);
         };
-        let query = self.se_search_query.trim().to_ascii_lowercase();
+        let query = self.deck.se_search_text().trim().to_ascii_lowercase();
         let filtered: Vec<voxid::config::SeButtonConfig> = bridge
             .config()
             .se_buttons
@@ -860,7 +839,7 @@ impl VoxidApp {
             return (filtered, 0, 1);
         }
         let total_pages = total.div_ceil(SE_PAGE_SIZE).max(1);
-        let page = self.se_page_index.min(total_pages - 1);
+        let page = self.deck.se_page_index().min(total_pages - 1);
         let start = page * SE_PAGE_SIZE;
         let end = (start + SE_PAGE_SIZE).min(total);
         (filtered[start..end].to_vec(), page, total_pages)
@@ -901,18 +880,18 @@ impl VoxidApp {
         let bgm_enabled = self.is_bgm_deck_enabled();
         let bgm_disabled_reason = self.bgm_deck_disabled_reason();
         let tracks = self.bgm_tracks();
-        let active_track = self.bgm_selected_track_id.clone();
+        let active_track = self.deck.selected_bgm_track().map(str::to_string);
         let active_track_name = active_track
             .as_deref()
             .and_then(|aid| tracks.iter().find(|(tid, _)| tid == aid))
             .map(|(_, name)| name.clone());
-        let is_playing = bgm_enabled && self.deck_playback.is_bgm_playing();
+        let is_playing = bgm_enabled && self.deck.playback().is_bgm_playing();
         let status_label = self.bgm_deck_status_label();
         let play_label = self.bgm_deck_play_label();
         let sounding = matches!(status_label, "PLAYING" | "FADING OUT");
         let playback_notice = self.playback_unavailable_notice().filter(|_| bgm_enabled);
-        let mode = self.bgm_transition_mode;
-        let fade_sec = self.bgm_fade_seconds;
+        let mode = self.deck.bgm_transition_mode();
+        let fade_sec = self.deck.bgm_fade_seconds();
 
         let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
         for (tid, tname) in tracks {
@@ -997,7 +976,7 @@ impl VoxidApp {
                     small_toggle("bgm-deck-play", play_label, is_playing)
                         .debug_selector(|| "bgm-deck-play".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.deck_playback.is_bgm_playing() {
+                            if this.deck.playback().is_bgm_playing() {
                                 this.bgm_stop();
                             } else {
                                 this.bgm_play();
@@ -1033,7 +1012,7 @@ impl VoxidApp {
                     small_toggle("bgm-fade-dec", "-0.5s", false)
                         .debug_selector(|| "bgm-fade-dec".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.bgm_fade_seconds - 0.5);
+                            this.bgm_set_fade_seconds(this.deck.bgm_fade_seconds() - 0.5);
                             cx.notify();
                         })),
                 )
@@ -1047,7 +1026,7 @@ impl VoxidApp {
                     small_toggle("bgm-fade-inc", "+0.5s", false)
                         .debug_selector(|| "bgm-fade-inc".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.bgm_fade_seconds + 0.5);
+                            this.bgm_set_fade_seconds(this.deck.bgm_fade_seconds() + 0.5);
                             cx.notify();
                         })),
                 )
@@ -1172,7 +1151,7 @@ impl VoxidApp {
         let tracks = self.foley_loop_tracks();
         let foley_enabled = self.is_foley_deck_enabled();
         let status_label = self.foley_loops_status_label();
-        let any_playing = foley_enabled && self.deck_playback.foley_playing_count() > 0;
+        let any_playing = foley_enabled && self.deck.playback().foley_playing_count() > 0;
         let playback_notice = self
             .playback_unavailable_notice()
             .filter(|_| foley_enabled && !tracks.is_empty());
@@ -1230,7 +1209,7 @@ impl VoxidApp {
             );
         } else {
             for (id, name) in tracks {
-                let playing = foley_enabled && self.deck_playback.is_foley_playing(&id);
+                let playing = foley_enabled && self.deck.playback().is_foley_playing(&id);
                 let row_label = self.foley_loop_status_label(&id);
                 let row_dbg = id.clone();
                 let select_dbg = id.clone();
@@ -1368,7 +1347,7 @@ impl VoxidApp {
     ) -> impl IntoElement + use<> {
         let se_any_enabled = self.is_se_deck_enabled();
         let se_disabled_reason = self.se_deck_disabled_reason();
-        let queues = &self.cached_se_queue_statuses;
+        let queues = self.deck.cached_se_queue_statuses();
         let total_se_count = self
             .bridge
             .as_ref()
@@ -1639,7 +1618,7 @@ impl VoxidApp {
                     .debug_selector(|| "se-filter-all".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.layout.select_se_queue(None);
-                        this.se_page_index = 0;
+                        this.deck.show_first_se_page();
                         this.persist_ui_layout();
                         cx.notify();
                     })),
@@ -1653,17 +1632,17 @@ impl VoxidApp {
                         .debug_selector(move || format!("se-q-{qid_dbg}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.layout.select_se_queue(Some(qid_sel.clone()));
-                            this.se_page_index = 0;
+                            this.deck.show_first_se_page();
                             this.persist_ui_layout();
                             cx.notify();
                         })),
                 );
             }
 
-            let search_label = if self.se_search_query.is_empty() {
+            let search_label = if self.deck.se_search_text().is_empty() {
                 "Filter SE...".to_string()
             } else {
-                format!("Filter: {}", self.se_search_query)
+                format!("Filter: {}", self.deck.se_search_text())
             };
             let mut right_toolbar = div().flex().items_center().gap_2().flex_shrink_0().child(
                 small_toggle_with_icon(
@@ -1671,30 +1650,30 @@ impl VoxidApp {
                     render_svg_icon(
                         IconKind::Search,
                         ICON_SIZE_SM_PX,
-                        if self.se_search_focused {
+                        if self.deck.is_se_search_focused() {
                             TEXT_ON_ACCENT
                         } else {
                             TEXT_MUTED
                         },
                     ),
                     search_label,
-                    self.se_search_focused,
+                    self.deck.is_se_search_focused(),
                 )
                 .debug_selector(|| "se-search-box".to_string())
                 .role(gpui::Role::SearchInput)
                 .accessibility_id("se-search-box")
                 .aria_label("Filter SE")
-                .aria_value(self.se_search_query.clone())
+                .aria_value(self.deck.se_search_text().to_string())
                 .aria_placeholder("Filter SE...")
                 .min_w(px(SE_SEARCH_BOX_MIN_WIDTH_PX))
                 .flex_shrink_0()
                 .justify_start()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.se_search_focused = !this.se_search_focused;
+                    this.deck.toggle_se_search();
                     cx.notify();
                 })),
             );
-            if !self.se_search_query.is_empty() {
+            if !self.deck.se_search_text().is_empty() {
                 right_toolbar = right_toolbar.child(
                     small_icon_toggle(
                         "se-search-clear",
@@ -1704,8 +1683,7 @@ impl VoxidApp {
                     )
                     .debug_selector(|| "se-search-clear".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.se_search_query.clear();
-                        this.se_page_index = 0;
+                        this.deck.clear_se_search_text();
                         cx.notify();
                     })),
                 );
@@ -1721,7 +1699,7 @@ impl VoxidApp {
                         )
                         .debug_selector(|| "se-page-prev".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.se_page_index = this.se_page_index.saturating_sub(1);
+                            this.deck.show_previous_se_page();
                             cx.notify();
                         })),
                     )
@@ -1739,9 +1717,7 @@ impl VoxidApp {
                         )
                         .debug_selector(|| "se-page-next".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.se_page_index + 1 < total_pages {
-                                this.se_page_index += 1;
-                            }
+                            this.deck.show_next_se_page(total_pages);
                             cx.notify();
                         })),
                     );
@@ -1850,8 +1826,7 @@ impl VoxidApp {
                                     .debug_selector(|| "se-filter-reset".to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.layout.select_se_queue(None);
-                                        this.se_search_query.clear();
-                                        this.se_page_index = 0;
+                                        this.deck.clear_se_search_text();
                                         this.persist_ui_layout();
                                         cx.notify();
                                     })),
@@ -2036,7 +2011,7 @@ impl VoxidApp {
 
     /// Ends the SE search and closes context menus after the deck was hidden (root ADR 0232).
     pub(in crate::app) fn release_bottom_deck_input(&mut self) {
-        self.se_search_focused = false;
+        self.deck.end_se_search();
         self.close_all_context_menus();
     }
 
@@ -2051,11 +2026,11 @@ impl VoxidApp {
     pub(in crate::app) fn deck_playing_summary(&self) -> DeckPlayingSummary {
         DeckPlayingSummary {
             bgm: matches!(
-                self.deck_playback.bgm_phase(),
+                self.deck.playback().bgm_phase(),
                 Some(BgmPlaybackPhase::Playing | BgmPlaybackPhase::FadingOut)
             ),
-            foley: self.deck_playback.foley_playing_count() > 0,
-            se: DeckPlayingSummary::se_is_sounding(&self.cached_se_queue_statuses),
+            foley: self.deck.playback().foley_playing_count() > 0,
+            se: DeckPlayingSummary::se_is_sounding(self.deck.cached_se_queue_statuses()),
         }
     }
 

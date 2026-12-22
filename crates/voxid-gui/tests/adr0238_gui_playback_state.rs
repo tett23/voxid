@@ -538,7 +538,7 @@ fn adr0238_a1_attach_shows_running_playback(cx: &mut TestAppContext) {
         // No tick has run yet: this is what the first frame draws.
         assert_labels(app, "PLAYING", "Stop", "2 PLAYING");
         assert_eq!(app.foley_loop_status_label("f1"), "PLAYING LOOP");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("b"));
         assert_eq!(app.playback_unavailable_notice(), None);
         app.bgm_set_transition_mode(BgmTransitionMode::Instant);
         app.bgm_stop();
@@ -558,7 +558,7 @@ fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
     let mut client = Client::new(&dir);
     app.update(cx, |app, _| {
         assert_labels(app, "STOPPED", "Play", "STOPPED");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("a"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("a"));
         tick_at(app, 10_000);
         let saved = app.desired_config.clone();
 
@@ -568,7 +568,7 @@ fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
         assert_labels(app, "STOPPED", "Play", "STOPPED");
         assert!(tick_at(app, 10_250));
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("b"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("b"));
         assert_eq!(app.desired_config, saved, "following is display only");
 
         client.send(&IpcRequest::BgmSwitch {
@@ -583,7 +583,7 @@ fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
         client.wait_for(&snapshot(true, PLAYING_A, &["f2"]));
         assert!(tick_at(app, 10_500));
         assert_labels(app, "PLAYING", "Stop", "1 PLAYING");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("a"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("a"));
 
         client.send(&IpcRequest::BgmStop {
             mode: Some(BgmTransitionMode::Fade),
@@ -646,7 +646,7 @@ fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
         app.bgm_switch_track("b");
         tick_until_error(app, "Name b");
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
-        assert_eq!(app.bgm_selected_track_id.as_deref(), Some("a"));
+        assert_eq!(app.deck().selected_bgm_track(), Some("a"));
     });
     drop(daemon);
     let _ = fs::remove_dir_all(&dir);

@@ -192,7 +192,7 @@ impl VoxidApp {
                     status.recording_active = false;
                     status.howling_tripped = false;
                     status.current_attenuation_db = 0.0;
-                    self.deck_playback.clear();
+                    self.deck.forget_playback();
                     // The next daemon reads `config.toml` when it starts.
                     let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
                     return true;

@@ -178,7 +178,7 @@ fn adr0223_i5_a2_asset_add_paths_do_not_create_file_inputs(cx: &mut gpui::TestAp
                 .select_sidebar_tab(SidebarTab::Assets);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.deck_height_px = 260.0);
-            app.asset_catalog.entries = vec![
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![
                 asset("bgm", &wav, AudioAssetCategory::Bgm),
                 asset("sfx", &wav, AudioAssetCategory::Sfx),
                 asset("rec", &wav, AudioAssetCategory::Recorded),
@@ -377,7 +377,7 @@ fn adr0223_a1_a4_old_config_is_migrated_announced_once_and_backed_up(
             assert!(names.contains(&"BGM Deck"), "{names:?}");
             assert_eq!(names.len(), 6, "{names:?}");
             assert_eq!(app.bgm_tracks().len(), 3);
-            assert_eq!(app.bgm_selected_track_id.as_deref(), Some("in-11"));
+            assert_eq!(app.deck().selected_bgm_track(), Some("in-11"));
 
             assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();

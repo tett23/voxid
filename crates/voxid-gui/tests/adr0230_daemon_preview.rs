@@ -256,25 +256,25 @@ fn adr0230_i1_asset_preview_play_switch_stop_keeps_config(cx: &mut TestAppContex
         let before = config_state(this, &dir);
 
         this.toggle_asset_preview(&a);
-        assert_eq!(this.previewing_asset_input.as_deref(), Some("a"));
+        assert_eq!(this.assets().previewing(), Some("a"));
         pump_until(this, "a plays", |this| cursor(this) > 0);
         assert_eq!(config_state(this, &dir), before);
 
         this.toggle_asset_preview(&b);
-        assert_eq!(this.previewing_asset_input.as_deref(), Some("b"));
+        assert_eq!(this.assets().previewing(), Some("b"));
         assert_eq!(cursor(this), 0, "b starts from its beginning");
         pump_until(this, "b plays", |this| cursor(this) > 0);
         assert_eq!(config_state(this, &dir), before);
 
         this.last_error = None;
         this.toggle_asset_preview(&b);
-        assert_eq!(this.previewing_asset_input, None);
+        assert_eq!(this.assets().previewing(), None);
         assert_eq!(this.last_error, None);
         assert!(!this.bridge().unwrap().is_foley_preview_playing());
 
         this.toggle_asset_preview(&missing);
         pump_until(this, "missing file fails", |this| {
-            this.previewing_asset_input.is_none()
+            this.assets().previewing().is_none()
         });
         let error = this.last_error.clone().unwrap();
         assert!(error.contains("missing.wav"), "{error}");
@@ -314,7 +314,7 @@ fn adr0230_i3_i4_two_bridges_share_one_preview(cx: &mut TestAppContext) {
         assert_eq!(second.phase, PreviewPhase::Loading);
         this.last_error = None;
         pump_until(this, "the GUI learns about the takeover", |this| {
-            this.previewing_asset_input.is_none()
+            this.assets().previewing().is_none()
         });
         assert_eq!(this.last_error, None);
 
@@ -324,7 +324,7 @@ fn adr0230_i3_i4_two_bridges_share_one_preview(cx: &mut TestAppContext) {
             path: b.path.clone(),
         });
         this.toggle_asset_preview(&a);
-        assert_eq!(this.previewing_asset_input, None);
+        assert_eq!(this.assets().previewing(), None);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let now = ask(IpcRequest::PreviewStatus {
@@ -362,7 +362,7 @@ fn adr0230_i7_asset_preview_returns_to_play_after_end(cx: &mut TestAppContext) {
         this.toggle_asset_preview(&short);
         this.last_error = None;
         pump_until(this, "the preview ends", |this| {
-            this.previewing_asset_input.is_none()
+            this.assets().previewing().is_none()
         });
         assert!(started.elapsed() >= Duration::from_millis(150), "played");
         assert_eq!(this.last_error, None);
@@ -370,7 +370,7 @@ fn adr0230_i7_asset_preview_returns_to_play_after_end(cx: &mut TestAppContext) {
 
         // The same asset plays again after its end.
         this.toggle_asset_preview(&short);
-        assert_eq!(this.previewing_asset_input.as_deref(), Some("short"));
+        assert_eq!(this.assets().previewing(), Some("short"));
     });
     let _ = fs::remove_dir_all(&dir);
 }
@@ -445,7 +445,7 @@ fn adr0230_i2_monitor_unavailable_hint_shown_once(cx: &mut TestAppContext) {
                 started.elapsed() > PREVIEW_POLL_INTERVAL * 3
             });
             assert_eq!(this.last_error, None, "shown once per preview");
-            assert_eq!(this.previewing_asset_input.as_deref(), Some("a"));
+            assert_eq!(this.assets().previewing(), Some("a"));
             this.toggle_asset_preview(&a);
         }
     });
@@ -644,7 +644,7 @@ fn adr0230_a1_old_daemon_shows_restart_hint(cx: &mut TestAppContext) {
     app.update(cx, |this, _| {
         let before = config_state(this, &dir);
         this.toggle_asset_preview(&a);
-        assert_eq!(this.previewing_asset_input, None);
+        assert_eq!(this.assets().previewing(), None);
         assert_eq!(this.last_error.as_deref(), Some(RESTART_HINT));
 
         this.last_error = None;

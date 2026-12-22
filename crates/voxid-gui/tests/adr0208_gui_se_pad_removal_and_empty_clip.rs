@@ -349,8 +349,10 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
     click_selector(&mut vcx, "se-search-box", MouseButton::Left);
     window
         .update(&mut vcx, |app, _, cx| {
-            app.se_search_focused = true;
-            app.se_search_query = "Del".to_string();
+            if !app.deck().is_se_search_focused() {
+                app.deck_mut_for_test().toggle_se_search();
+            }
+            app.deck_mut_for_test().type_se_search_text("Del");
             cx.notify();
         })
         .unwrap();
@@ -363,10 +365,10 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _, cx| {
-            assert_eq!(app.se_search_query, "De");
+            assert_eq!(app.deck().se_search_text(), "De");
             assert_eq!(app.desired_config.se_buttons.len(), 2);
-            app.se_search_focused = false;
-            app.se_search_query.clear();
+            app.deck_mut_for_test().end_se_search();
+            app.deck_mut_for_test().clear_se_search_text();
             cx.notify();
         })
         .unwrap();

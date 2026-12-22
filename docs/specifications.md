@@ -406,7 +406,7 @@ GUI の設定をそのまま書くときは、書く前に `GetConfig` でデー
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 あわせて `CaptureBridgePool::process_graph_block_with_direct` は消費フレーム数を `graph.max_block_frames()` で制限し、`DirectCallbackProcessor::process_callback` および `process_callback_interleaved` は `chunk_limit = self.max_block_frames.min(self.graph.max_block_frames())` でチャンク分割（`chunk_limit == 0` 時は対象範囲をゼロ埋めして打ち切り）し、`process_single_chunk` は `processed < frames` の末尾をフェードおよび共有メモリ・追加出力リング転送前にゼロ埋めすることで、残留サンプル混入・入力リング過剰消費・無限ループを多層に防ぐ（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 
-BGM Deck と Foley Loops は、デーモンの再生状態を `DeckPlaybackView`（`features/deck_playback.rs`）に写して表示し、「不明」を「停止」と区別する（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+BGM Deck と Foley Loops は、デーモンの再生状態を、`DeckState` が持つ `DeckPlaybackView`（`features/deck_playback.rs`）に写して表示し、「不明」を「停止」と区別する（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
 
 | 状態 | 見出しの右 | ボタン |
 | --- | --- | --- |
@@ -424,7 +424,7 @@ BGM Deck と Foley Loops は、デーモンの再生状態を `DeckPlaybackView`
 - 読む時点: `poll_playback_state` が、起動して接続したときは最初の描画の前に、その後は `PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` を送る。デーモンにつないだ GUI は、起動のときのほかは[問い合わせのスレッド](#デーモンへの問い合わせのスレッド)から送り、届いた応答をティックの中で表示に入れる。GUI の再生の操作が成功した後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
 - 描き直し: 表示の中身が変わったときだけ `app_dirty` を真にする。描画の中では要求を送らない。
 - 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、デーモンの状態に合わせる。
-- 選択: BGM が別のトラックの `Playing` に変わると、`bgm_selected_track_id` をそのトラックに合わせる。設定には書かない。
+- 選択: BGM が別のトラックの `Playing` に変わると、BGM Deck で選ばれているトラック（`DeckState` の `selected_bgm_track()`）をそのトラックに合わせる。設定には書かない。
 - 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. Restart the daemon from the tray menu.` を出す。
 
 ブラウザの試用版は、同じ規則で `playback_snapshot()` を直接読む。
@@ -713,7 +713,7 @@ CLI は `voxid chain`（`export`、`import <FILE|->`、`--map <SLOT=DEV_ID>`、`
 ### GUI モジュール構成、排他オーバーレイ状態、および UI パーツカタログ
 
 `crates/voxid-gui/src/` は依存方向を一方向に保つ構造へ分割している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)、[root ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
-`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
+`ui/`、`tray.rs`、および `features/`（`node_editor/`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`）は `crate::app` を参照しない構成としており、外部テストは UI 定数やコントロールヘルパを `voxid_gui::ui::*` から直接参照する。
 依存の向きは `main` → `app` → `features` → `ui`、`app` → `bridge` → `platform`、および `features` → `bridge`（`GuiEngineBridge` だけ）である（[root ADR 0229](adr/0229-allow-features-to-depend-on-bridge-facade.md)）。
 `features/` が `bridge/` から参照してよいのは `crate::bridge::GuiEngineBridge` だけで、それも関数の引数の `&GuiEngineBridge` か `&mut GuiEngineBridge` としてだけ使う。`features/` の型は `GuiEngineBridge` を欄に持たず、`features/` の関数は `GuiEngineBridge` を作らず返さないので、持ち主は `app/` の `VoxidApp` だけである。`features/` のテスト（`tests.rs`）はこの制限を受けない。
 `bridge/` は `features/` と `app/` を参照しない。ただし、`bridge/graph.rs` の `GuiEngineBridge::move_node_group` が `crate::node_editor::layout_group_members` を呼ぶ 1 か所は、例外として残している。
@@ -727,7 +727,7 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `crates/voxid-gui/src/ui/` | 共通 UI 基盤（`tokens.rs`、`accessibility.rs`、`ia.rs`、`icons.rs`、`primitives.rs`、`controls.rs`、`overlay.rs`、`catalog.rs`） |
 | `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、状態の型とそのアダプタ、`views/`） |
 | `crates/voxid-gui/src/bridge/` | エンジン統合ファサード（`mod.rs`、`startup.rs`、`config_store.rs`、`ipc.rs`、`obs.rs`、`audio_io.rs`、`mixer.rs`、`graph.rs`、`profiles.rs`、`assets.rs`、`preview.rs`、`platform/`） |
-| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`） |
+| `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`、`driver_setup.rs`、`deck_playback.rs`、`deck_state.rs`、`asset_library.rs`） |
 | `crates/voxid-gui/src/app/views/node_editor/` | ノードエディタの `impl VoxidApp` アダプタ（`render.rs`、`interaction.rs`、`inspector.rs`） |
 | `crates/voxid-gui/src/platform/macos_dock.rs` | macOS Dock アイコン設定 FFI |
 
@@ -743,11 +743,13 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `FormDrafts` | `forms` | `app/form_drafts.rs` | アセットの登録と設定の画面の、保存する前の入力 |
 | `ConfigProfileForm` | `profile_form` | `app/config_profile_form.rs` | 設定プロファイルの画面の入力 |
 | `LayoutState` | `layout` | `app/layout_state.rs` | ペインの寸法、ズーム、文字の大きさ、表示の切り替えと、`UiLayoutConfig` との変換 |
+| `DeckState` | `deck` | `features/deck_state.rs` | デッキの選択、再生の表示、SE の検索と追加待ち |
+| `AssetLibraryState` | `assets` | `features/asset_library.rs` | アセットの一覧、走査、取り込み、試聴の表示 |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
 状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
 状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
-状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/channels.rs`、`app/views/bgm_se.rs`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
 結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
 保存する表示の設定は、`LayoutState` の `apply_config` が `UiLayoutConfig` から読み、`write_into` が書き戻す。
 ただし、`center_pane_mode`、`right_pane_collapsed`、`waveform_scope`、`timebase` の 4 つは `state`（`VoxidShellState`）が持ち、アダプタの `apply_ui_layout_config` と `persist_ui_layout` が受け渡す。

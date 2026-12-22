@@ -382,7 +382,7 @@ fn adr0232_i6_a1_closing_releases_search_focus_and_menus(cx: &mut gpui::TestAppC
         });
         click(&mut vcx, "se-search-box");
         update(&mut vcx, window, |app| {
-            assert!(app.se_search_focused);
+            assert!(app.deck().is_se_search_focused());
             assert!(app.open_context_menu(ContextMenuState::Overflow {
                 menu_id: "se-queues-more-menu",
                 x: 40.0,
@@ -399,21 +399,21 @@ fn adr0232_i6_a1_closing_releases_search_focus_and_menus(cx: &mut gpui::TestAppC
                         ui_layout_changed: true
                     }
                 );
-                assert!(!app.layout().show_bottom_deck() && !app.se_search_focused);
+                assert!(!app.layout().show_bottom_deck() && !app.deck().is_se_search_focused());
                 assert_eq!(app.active_context_menu(), None);
             });
         } else {
             click(&mut vcx, TOGGLE);
         }
         update(&mut vcx, window, |app| {
-            assert!(!app.layout().show_bottom_deck() && !app.se_search_focused);
+            assert!(!app.layout().show_bottom_deck() && !app.deck().is_se_search_focused());
             assert_eq!(app.active_context_menu(), None);
         });
         assert!(!is_drawn(&mut vcx, DECK));
 
         press(&mut vcx, "f1");
         update(&mut vcx, window, |app| {
-            assert_eq!(app.se_search_query, "");
+            assert_eq!(app.deck().se_search_text(), "");
             let statuses = app.se_queue_statuses();
             assert!(
                 statuses.iter().any(|s| s.active + s.queued > 0),
@@ -443,7 +443,7 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
     update(&mut vcx, window, |app| {
         app.layout_mut_for_test()
             .select_sidebar_tab(SidebarTab::Assets);
-        app.asset_catalog.entries = vec![
+        app.assets_mut_for_test().catalog_mut_for_test().entries = vec![
             asset("bad-bgm", &broken, AudioAssetCategory::Bgm),
             asset("bad-rec", &broken, AudioAssetCategory::Recorded),
             asset("bad-sfx", &broken, AudioAssetCategory::Sfx),

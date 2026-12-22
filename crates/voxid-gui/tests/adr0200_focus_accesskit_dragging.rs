@@ -983,14 +983,20 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
                 .select_sidebar_tab(SidebarTab::Assets);
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.inspector_height_px = 280.0);
-            app.asset_catalog.entries.clear();
-            app.asset_catalog.entries.push(AudioAssetEntry {
-                id: "se-demo-1".to_string(),
-                name: "Beep".to_string(),
-                path: se_wav.to_string_lossy().to_string(),
-                category: AudioAssetCategory::Sfx,
-                is_manual: true,
-            });
+            app.assets_mut_for_test()
+                .catalog_mut_for_test()
+                .entries
+                .clear();
+            app.assets_mut_for_test()
+                .catalog_mut_for_test()
+                .entries
+                .push(AudioAssetEntry {
+                    id: "se-demo-1".to_string(),
+                    name: "Beep".to_string(),
+                    path: se_wav.to_string_lossy().to_string(),
+                    category: AudioAssetCategory::Sfx,
+                    is_manual: true,
+                });
             cx.notify();
         })
         .unwrap();

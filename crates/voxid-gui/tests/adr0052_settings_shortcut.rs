@@ -250,7 +250,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
                 .select_sidebar_tab(SidebarTab::Assets);
             this.forms_mut_for_test()
                 .start_editing(AssetTextField::SearchQuery);
-            this.asset_filter.query = "bgm".to_string();
+            this.assets_mut_for_test().type_search_text("bgm");
             window.focus(this.forms().text_focus(), cx);
             cx.notify();
             window.refresh();
@@ -261,7 +261,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     send_key_down(&mut vcx, settings_keystroke());
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert_eq!(this.asset_filter.query, "bgm");
+            assert_eq!(this.assets().search_text(), "bgm");
             assert!(this.show_settings_panel);
             this.forms_mut_for_test()
                 .start_editing(AssetTextField::RecordingOutputDir);

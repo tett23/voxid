@@ -190,7 +190,10 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     // Default state: Fade, 2.0s. Click directly without opening any popover.
     let (init_mode, init_fade) = window
         .read_with(&vcx, |app, _| {
-            (app.bgm_transition_mode, app.bgm_fade_seconds)
+            (
+                app.deck().bgm_transition_mode(),
+                app.deck().bgm_fade_seconds(),
+            )
         })
         .unwrap();
     assert_eq!(init_mode, BgmTransitionMode::Fade);
@@ -199,7 +202,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     click_selector(&mut vcx, "bgm-mode-instant");
     assert_eq!(
         window
-            .read_with(&vcx, |app, _| app.bgm_transition_mode)
+            .read_with(&vcx, |app, _| app.deck().bgm_transition_mode())
             .unwrap(),
         BgmTransitionMode::Instant
     );
@@ -207,7 +210,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     click_selector(&mut vcx, "bgm-mode-fade");
     assert_eq!(
         window
-            .read_with(&vcx, |app, _| app.bgm_transition_mode)
+            .read_with(&vcx, |app, _| app.deck().bgm_transition_mode())
             .unwrap(),
         BgmTransitionMode::Fade
     );
@@ -215,7 +218,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     click_selector(&mut vcx, "bgm-fade-inc");
     assert!(
         (window
-            .read_with(&vcx, |app, _| app.bgm_fade_seconds)
+            .read_with(&vcx, |app, _| app.deck().bgm_fade_seconds())
             .unwrap()
             - 2.5)
             .abs()
@@ -225,7 +228,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     click_selector(&mut vcx, "bgm-fade-dec");
     assert!(
         (window
-            .read_with(&vcx, |app, _| app.bgm_fade_seconds)
+            .read_with(&vcx, |app, _| app.deck().bgm_fade_seconds())
             .unwrap()
             - 2.0)
             .abs()
@@ -271,7 +274,10 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
 
     let (before_mode, before_fade) = disabled_window
         .read_with(&disabled_vcx, |app, _| {
-            (app.bgm_transition_mode, app.bgm_fade_seconds)
+            (
+                app.deck().bgm_transition_mode(),
+                app.deck().bgm_fade_seconds(),
+            )
         })
         .unwrap();
     click_selector(&mut disabled_vcx, "bgm-mode-instant");
@@ -279,7 +285,10 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     click_selector(&mut disabled_vcx, "bgm-fade-dec");
     let (after_mode, after_fade) = disabled_window
         .read_with(&disabled_vcx, |app, _| {
-            (app.bgm_transition_mode, app.bgm_fade_seconds)
+            (
+                app.deck().bgm_transition_mode(),
+                app.deck().bgm_fade_seconds(),
+            )
         })
         .unwrap();
     assert_eq!(after_mode, before_mode);
@@ -493,7 +502,7 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
     click_selector(&mut min_vcx, "bgm-mode-instant");
     assert_eq!(
         min_h_window
-            .read_with(&min_vcx, |app, _| app.bgm_transition_mode)
+            .read_with(&min_vcx, |app, _| app.deck().bgm_transition_mode())
             .unwrap(),
         BgmTransitionMode::Instant
     );
@@ -504,7 +513,7 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
     click_selector(&mut min_vcx, "bgm-fade-inc");
     assert!(
         (min_h_window
-            .read_with(&min_vcx, |app, _| app.bgm_fade_seconds)
+            .read_with(&min_vcx, |app, _| app.deck().bgm_fade_seconds())
             .unwrap()
             - 2.5)
             .abs()
