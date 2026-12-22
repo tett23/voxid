@@ -3,6 +3,11 @@
 use super::*;
 
 impl crate::app::VoxidApp {
+    /// The node editor view as it is drawn now (root ADR 0239).
+    pub(crate) fn graph_view(&self) -> GraphView {
+        GraphView::new(self.graph_pan, self.graph_zoom, self.ui_text_scale)
+    }
+
     pub fn is_dragging_endpoint(&self) -> bool {
         self.dragging_endpoint.is_some()
     }
@@ -16,8 +21,9 @@ impl crate::app::VoxidApp {
         let Some((target, last_x, last_y)) = self.dragging_endpoint.clone() else {
             return false;
         };
-        let dx = (cur_x - last_x) / self.graph_zoom;
-        let dy = (cur_y - last_y) / self.graph_zoom;
+        let (dx, dy) = self
+            .graph_view()
+            .delta_to_world((cur_x - last_x, cur_y - last_y));
         if let Some(mut graph) = self
             .drag_preview_graph
             .clone()
@@ -165,32 +171,23 @@ impl crate::app::VoxidApp {
             let max_x = sx.max(ex);
             let min_y = sy.min(ey);
             let max_y = sy.max(ey);
-            let zoom = self.graph_zoom.max(0.1);
-            let pan = self.graph_pan;
+            let view = self.graph_view();
             if let Some(graph) = self.current_graph_snapshot() {
                 if !ev.modifiers.shift {
                     self.selected_graph_nodes.clear();
                     self.selected_graph_group = None;
                 }
                 for node in &graph.nodes {
-                    if let Some((nx_w, ny_w, nw_w, nh_w)) = endpoint_bounds_world(&graph, &node.id)
-                    {
-                        let nx = (nx_w + pan.0) * zoom;
-                        let ny = (ny_w + pan.1) * zoom;
-                        let nw = nw_w * zoom;
-                        let nh = nh_w * zoom;
+                    if let Some(world) = endpoint_bounds_world(&graph, &node.id) {
+                        let (nx, ny, nw, nh) = view.rect_to_canvas(world);
                         if nx + nw >= min_x && nx <= max_x && ny + nh >= min_y && ny <= max_y {
                             self.selected_graph_nodes.insert(node.id.clone());
                         }
                     }
                 }
                 for group in &graph.node_groups {
-                    if let Some((gx_w, gy_w, gw_w, gh_w)) = endpoint_bounds_world(&graph, &group.id)
-                    {
-                        let gx = (gx_w + pan.0) * zoom;
-                        let gy = (gy_w + pan.1) * zoom;
-                        let gw = gw_w * zoom;
-                        let gh = gh_w * zoom;
+                    if let Some(world) = endpoint_bounds_world(&graph, &group.id) {
+                        let (gx, gy, gw, gh) = view.rect_to_canvas(world);
                         if gx + gw >= min_x && gx <= max_x && gy + gh >= min_y && gy <= max_y {
                             self.selected_graph_group = Some(group.id.clone());
                         }
@@ -253,7 +250,7 @@ impl crate::app::VoxidApp {
                     }
                 }
                 Some(EndpointDragTarget::Node(ref nid)) => {
-                    let zoom = self.graph_zoom.max(0.1);
+                    let view = self.graph_view();
                     let ev_pos: (f32, f32) = (ev.position.x.into(), ev.position.y.into());
                     let (ox, oy) = self.graph_canvas_origin.get();
                     let (cw, ch) = self.canvas_bounds.get();
@@ -264,12 +261,7 @@ impl crate::app::VoxidApp {
                         && ev_pos.1 >= oy
                         && ev_pos.1 <= oy + ch
                     {
-                        Some(screen_to_world_point(
-                            ev_pos,
-                            (ox, oy),
-                            self.graph_pan,
-                            zoom,
-                        ))
+                        Some(view.window_to_world(ev_pos, (ox, oy)))
                     } else {
                         None
                     };
@@ -284,7 +276,7 @@ impl crate::app::VoxidApp {
                             Some(&prev),
                             nid,
                             pointer_world,
-                            zoom,
+                            view.scale(),
                             &self.desired_config.groups,
                         ) {
                             Some(DropTargetEvaluation::Compatible(other_gid)) => {
@@ -367,7 +359,7 @@ impl crate::app::VoxidApp {
                             Some(&prev),
                             nid,
                             pointer_world,
-                            zoom,
+                            view.scale(),
                             &self.desired_config.groups,
                         ) {
                             Some(DropTargetEvaluation::Compatible(target_gid)) => {
@@ -1188,12 +1180,10 @@ impl crate::app::VoxidApp {
         let mouse = window.mouse_position();
         let mx: f32 = mouse.x.into();
         let my: f32 = mouse.y.into();
-        let (ox, oy) = self.graph_canvas_origin.get();
-        let zoom = self.graph_zoom.max(0.1);
-        NodePosition {
-            x: (mx - ox) / zoom - self.graph_pan.0,
-            y: (my - oy) / zoom - self.graph_pan.1,
-        }
+        let (x, y) = self
+            .graph_view()
+            .window_to_world((mx, my), self.graph_canvas_origin.get());
+        NodePosition { x, y }
     }
 
     pub(crate) fn drop_channel_on_node_editor(

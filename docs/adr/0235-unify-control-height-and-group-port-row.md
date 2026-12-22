@@ -1,6 +1,6 @@
 # ADR 0235: 操作できるコントロールの高さを一つの値からそろえ、グループのポートをヘッダーの下に置く
 
-Status: accepted-pending {"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0098-node-editor-drag-move-group.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0206-node-editor-context-menu-flip-and-dynamic-height.md","docs/adr/0231-node-frame-on-state-and-meter-label-clipping.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 4. (枠を伸ばす量を 66 × zoom と比べる規則)、5. (ノードの線の端 42 × zoom)、境界の入力 (zoom 0.5、text_scale 2.0 の伸ばす量 32 px)、トレードオフ (文字の倍率 2.0 で枠が 59 px 伸びること、画面でのカードの位置を保つ優先)","by":["docs/adr/0239-scale-node-positions-with-text-size.md"],"kind":"replace"}],"depends":["docs/adr/0047-prominent-foley-rec-button-and-recorded-category.md","docs/adr/0098-node-editor-drag-move-group.md","docs/adr/0181-gui-view-switch-cpu-optimization.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0206-node-editor-context-menu-flip-and-dynamic-height.md","docs/adr/0231-node-frame-on-state-and-meter-label-clipping.md"]}
 
 ## 文脈
 

@@ -1490,6 +1490,7 @@ fn adr0181_i4_a4_eq_curve_cache_hit_and_invalidation() {
 
 #[gpui::test]
 fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppContext) {
+    use crate::node_editor::GraphView;
     use gpui::AppContext;
     use std::rc::Rc;
     use voxid::config::{
@@ -1509,8 +1510,10 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
     app.update(cx, |this, _cx| {
         // Empty graph must not panic and reuses cache.
         let empty_graph = AudioGraphConfig::default();
-        let c1 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
-        let c2 = this.get_or_build_graph_render_cache(&empty_graph, (0.0, 0.0), 1.0);
+        let c1 = this
+            .get_or_build_graph_render_cache(&empty_graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
+        let c2 = this
+            .get_or_build_graph_render_cache(&empty_graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert!(Rc::ptr_eq(&c1, &c2));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 1);
 
@@ -1530,7 +1533,8 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
             node_groups: Vec::new(),
         };
         this.bump_graph_revision();
-        let single = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        let single =
+            this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert_eq!(single.endpoint_rects.len(), 1);
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 2);
 
@@ -1567,7 +1571,7 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
             enabled: true,
         });
         this.bump_graph_revision();
-        let g1 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        let g1 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
         assert_eq!(g1.routed_edges.len(), 1);
 
@@ -1576,23 +1580,25 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
             from: graph.edges[0].from.clone(),
             to: graph.edges[0].to.clone(),
         });
-        let g2 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.0);
+        let g2 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert!(Rc::ptr_eq(&g1, &g2));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 3);
 
         // Zoom change invalidates.
-        let g3 = this.get_or_build_graph_render_cache(&graph, (0.0, 0.0), 1.5);
+        let g3 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g1, &g3));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 4);
 
         // Pan change invalidates.
-        let g4 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+        let g4 =
+            this.get_or_build_graph_render_cache(&graph, GraphView::new((10.0, -5.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g3, &g4));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 5);
 
         // Revision change invalidates.
         this.bump_graph_revision();
-        let g5 = this.get_or_build_graph_render_cache(&graph, (10.0, -5.0), 1.5);
+        let g5 =
+            this.get_or_build_graph_render_cache(&graph, GraphView::new((10.0, -5.0), 1.5, 1.0));
         assert!(!Rc::ptr_eq(&g4, &g5));
         assert_eq!(this.graph_cache_rebuild_count_for_test.get(), 6);
     });
