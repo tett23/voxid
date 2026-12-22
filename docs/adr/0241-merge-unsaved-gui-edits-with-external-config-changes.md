@@ -1,6 +1,6 @@
 # ADR 0241: 外から `config.toml` が変わっても、GUI の保存前の変更を失わない
 
-Status: accepted-pending {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0072-immediate-config-save-on-edit.md","docs/adr/0097-watch-config-toml-and-reload-gui.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: accepted {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0072-immediate-config-save-on-edit.md","docs/adr/0097-watch-config-toml-and-reload-gui.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
