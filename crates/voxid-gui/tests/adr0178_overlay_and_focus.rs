@@ -697,7 +697,7 @@ fn adr0178_i7_unified_quit_controller_and_no_duplicate_branches(cx: &mut gpui::T
             // Without a connected bridge and with stop_engine_on_exit == false,
             // finalize_app_exit preserves OS output mute (AttachedClient detach contract, I7).
             app.detach_bridge_for_test();
-            app.stop_engine_on_exit = false;
+            app.resident_mut_for_test().begin_exit(false);
             assert!(!app.should_restore_os_mute_on_exit());
             finalize_app_exit(app);
             assert!(
@@ -707,7 +707,7 @@ fn adr0178_i7_unified_quit_controller_and_no_duplicate_branches(cx: &mut gpui::T
             assert_eq!(set_calls.load(Ordering::SeqCst), calls_after_mute);
 
             // When stop_engine_on_exit == true, finalize_app_exit restores OS output mute.
-            app.stop_engine_on_exit = true;
+            app.resident_mut_for_test().begin_exit(true);
             assert!(app.should_restore_os_mute_on_exit());
             finalize_app_exit(app);
             assert!(

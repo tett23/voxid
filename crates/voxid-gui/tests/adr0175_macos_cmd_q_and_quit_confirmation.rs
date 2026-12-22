@@ -343,19 +343,19 @@ mod unix_integration {
 
             // Tray dispatch maps ShowConfirmation -> ShowQuitConfirmation and reveals window.
             this.quit_confirmation = None;
-            this.window_visible = false;
+            this.resident_mut_for_test().hide();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon),
                 TrayDispatchOutcome::ShowQuitConfirmation
             );
-            assert!(this.window_visible);
+            assert!(this.resident().is_visible());
             this.quit_confirmation = None;
-            this.window_visible = false;
+            this.resident_mut_for_test().hide();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::StopEngineAndQuit),
                 TrayDispatchOutcome::ShowQuitConfirmation
             );
-            assert!(this.window_visible);
+            assert!(this.resident().is_visible());
 
             assert!(this.bridge_for_test().unwrap().is_connected());
             assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 0);
@@ -394,7 +394,7 @@ mod unix_integration {
                 "DetachKeepDaemon must not restore OS mute"
             );
             assert!(mute_state_a.lock().unwrap().muted);
-            assert!(!this.stop_engine_on_exit);
+            assert!(!this.resident().stops_engine_on_exit());
         });
         drop(app_a);
         cx.run_until_parked();
@@ -438,7 +438,7 @@ mod unix_integration {
                 "StopEngine must restore OS mute once"
             );
             assert!(!mute_state_b.lock().unwrap().muted);
-            assert!(this.stop_engine_on_exit);
+            assert!(this.resident().stops_engine_on_exit());
         });
         assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 1);
         let saved_cfg_b = vfs::load_config(&daemon.cfg_path)

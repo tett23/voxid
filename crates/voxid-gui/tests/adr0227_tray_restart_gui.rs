@@ -206,13 +206,15 @@ mod app {
         with_detached_app("i4", cx, |app| {
             start_recording(app, 1_000);
             // A bridge reinitialization in flight projects `Restarting` (ADR 0174).
-            app.bridge_reinit_op_id = Some(1);
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(Some(1));
             assert!(!app.tray_menu_snapshot().restart_gui_enabled);
             assert_eq!(select_restart_gui(app), TrayDispatchOutcome::None);
             assert!(!app.is_quit_committed());
             assert!(app.bridge_mode().is_none());
             assert!(app.gui_restart_confirmation.is_none());
-            app.bridge_reinit_op_id = None;
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(None);
         });
     }
 
@@ -234,8 +236,7 @@ mod app {
     ) {
         with_detached_app("i9", cx, |app| {
             start_recording(app, 0);
-            app.window_visible = false;
-            app.tray_resident = true;
+            app.resident_mut_for_test().enter_tray_resident();
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
@@ -243,8 +244,8 @@ mod app {
             let plan = app.gui_restart_confirmation.clone().expect("confirmation");
             assert_eq!(plan.title, "Restart GUI While Recording?");
             assert!(plan.message.contains("00:00"), "{}", plan.message);
-            assert!(app.window_visible);
-            assert!(!app.tray_resident);
+            assert!(app.resident().is_visible());
+            assert!(!app.resident().is_tray_resident());
             assert!(!app.is_quit_committed());
         });
     }
@@ -264,13 +265,13 @@ mod app {
         with_detached_app("i13-self", cx, |app| {
             open_gui_restart_confirmation(app);
             let before = app.gui_restart_confirmation.clone();
-            app.window_visible = false;
+            app.resident_mut_for_test().hide();
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
             );
             assert_eq!(app.gui_restart_confirmation, before);
-            assert!(app.window_visible);
+            assert!(app.resident().is_visible());
         });
     }
 
@@ -390,13 +391,15 @@ mod app {
     fn root_adr0227_i12_confirm_skips_launch_when_restarting(cx: &mut gpui::TestAppContext) {
         with_detached_app("i12-restarting", cx, |app| {
             open_gui_restart_confirmation(app);
-            app.bridge_reinit_op_id = Some(1);
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(Some(1));
             let mut launcher = RecordingLauncher::default();
             assert!(!app.confirm_gui_restart(&mut launcher));
             assert!(launcher.calls.is_empty());
             assert!(app.gui_restart_confirmation.is_none());
             assert!(!app.is_quit_committed());
-            app.bridge_reinit_op_id = None;
+            app.bridge_link_mut_for_test()
+                .set_reinit_op_id_for_test(None);
         });
     }
 
@@ -406,7 +409,7 @@ mod app {
             let mut launcher = RecordingLauncher::default();
             assert!(app.execute_gui_restart(&mut launcher));
             assert_eq!(launcher.calls.len(), 1);
-            assert!(!app.stop_engine_on_exit);
+            assert!(!app.resident().stops_engine_on_exit());
             assert!(app.is_quit_committed());
         });
     }
@@ -456,7 +459,7 @@ mod app {
         with_attached_app("i5-attached", cx, |app, rt_dir| {
             let mut launcher = RecordingLauncher::default();
             assert!(app.execute_gui_restart(&mut launcher));
-            assert!(!app.stop_engine_on_exit);
+            assert!(!app.resident().stops_engine_on_exit());
             assert!(app.is_quit_committed());
             assert!(app.bridge().is_some());
             // The daemon still holds its runtime lock: no StopEngine was sent.

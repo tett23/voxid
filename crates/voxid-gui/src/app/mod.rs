@@ -86,7 +86,7 @@ use voxid::driver::{
     SystemAudioPermission, format_preflight_warning_for_gui,
 };
 use voxid::edit::{DuckingRuleUpdate, TrackDeck};
-use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
+use voxid::io::{OsOutputMuteBackend, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
@@ -137,18 +137,28 @@ fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> 
         .or_else(|| deck.tracks.first().map(|t| t.id.clone()))
 }
 
+mod bridge_link;
+mod bridge_link_adapter;
 mod channels;
 mod driver_assets;
+mod os_output_mute;
+mod os_output_mute_adapter;
 mod overlay_state;
 mod regions;
+mod resident_window;
 #[cfg(test)]
 mod tests;
 pub mod tray_controller;
 mod views;
 
+pub use self::bridge_link::BridgeLink;
+#[cfg(not(target_family = "wasm"))]
+use self::bridge_link::BridgeReinitCompletion;
 pub use self::driver_assets::VoiceCalibrationOutcome;
+pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions, WaveformFrameGate};
+pub use self::resident_window::ResidentWindow;
 pub use self::tray_controller::{
     TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS, apply_tray_resident_hide, apply_tray_resident_show,
 };
@@ -338,21 +348,7 @@ pub struct VoxidApp {
     producer: WaveformProducer,
     consumer: WaveformConsumer,
     pub(crate) bridge: Option<GuiEngineBridge>,
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    bridge_config_path: PathBuf,
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    bridge_runtime_dir: PathBuf,
-    /// Reinitialization restarts the in-process test daemon (root ADR 0226 section 11).
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    bridge_in_process_test_daemon: bool,
-    pub bridge_reinit_op_id: Option<OperationId>,
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) bridge_reinit_rx:
-        Option<std::sync::mpsc::Receiver<Result<crate::bridge::PreparedBridgeReinit, String>>>,
-    disconnected_daemon_lifecycle: crate::tray::DaemonLifecycleState,
-    #[cfg(not(target_family = "wasm"))]
-    bridge_reinit_spawner: Option<crate::bridge::DaemonSpawnerFn>,
-    daemon_log_opener_override: Option<Box<dyn crate::bridge::DaemonLogOpener>>,
+    bridge_link: BridgeLink,
     pub last_error: Option<String>,
     pub graph_pan: (f32, f32),
     pub graph_zoom: f32,
@@ -519,7 +515,6 @@ pub struct VoxidApp {
     pub selected_graph_group: Option<String>,
     pub(crate) marquee_select: Option<((f32, f32), (f32, f32))>,
     pub(crate) group_rename_input: Option<(String, String, gpui::FocusHandle)>,
-    window_activation_observed: bool,
     /// Number of `pump_engine_io` calls (root ADR 0228 `I2`, `I3`).
     engine_io_pump_count: u64,
     /// Set when the pump changes preview state; the next `tick_ui` redraws (root ADR 0230).
@@ -541,15 +536,8 @@ pub struct VoxidApp {
     started_at: std::time::Instant,
     #[cfg(target_family = "wasm")]
     loading_tick_ms: u64,
-    pub os_output_muted: bool,
-    pub os_output_mute_guard: OsOutputMuteGuard,
-    pub os_mute_tap_fallback: OsMuteTapFallbackGuard,
-    pub os_output_mute_supported: bool,
-    os_output_mute_backend: Box<dyn OsOutputMuteBackend>,
-    pub window_visible: bool,
-    pub tray_resident: bool,
-    pub tray_active: bool,
-    last_hidden_status_poll_ms: Option<u64>,
+    os_mute: OsOutputMute,
+    resident: ResidentWindow,
     pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
     pub quit_confirmation: Option<QuitConfirmationState>,
     /// Open restart-GUI-while-recording confirmation (root ADR 0227).
@@ -560,8 +548,6 @@ pub struct VoxidApp {
     pub onboarding_wizard: Option<OnboardingWizardState>,
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
-    pub stop_engine_on_exit: bool,
-    quit_committed: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
     cached_se_queue_statuses: Vec<voxid::engine::SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
@@ -673,8 +659,11 @@ impl Render for VoxidApp {
                     let outcome = this.request_quit(QuitRequestSource::CmdQ);
                     cx.notify();
                     cx.stop_propagation();
-                    let _ =
-                        quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
+                    let _ = quit_controller::handle_quit_request_outcome(
+                        outcome,
+                        this.resident.is_tray_active(),
+                        cx,
+                    );
                     return;
                 }
                 if is_settings_shortcut(&event.keystroke) {
@@ -1339,11 +1328,8 @@ impl VoxidApp {
         };
         let trial_banner = BrowserTrialBannerState::new(target);
 
-        let bridge_config_path = config_path.clone();
-        let bridge_runtime_dir = runtime_dir.clone();
-        let bridge_in_process_test_daemon = in_process_test_daemon;
-        #[cfg(not(target_family = "wasm"))]
-        let bridge_reinit_spawner = reinit_spawner;
+        let link_config_path = config_path.clone();
+        let link_runtime_dir = runtime_dir.clone();
 
         let mut last_error = None;
         #[cfg(not(target_family = "wasm"))]
@@ -1494,16 +1480,21 @@ impl VoxidApp {
         })
         .detach();
 
-        let os_output_mute_backend = default_os_output_mute_backend();
-        let (os_output_muted, os_output_mute_supported) =
-            Self::probe_os_output_mute_state(os_output_mute_backend.as_ref());
-
         let desired_config = bridge
             .as_ref()
             .map_or_else(VoxidConfig::default, |b| b.committed_config().clone());
         let session_audio = SessionAudioState {
             master_bypass: state.master_bypass,
         };
+
+        let bridge_link = BridgeLink::new(
+            link_config_path,
+            link_runtime_dir,
+            in_process_test_daemon,
+            #[cfg(not(target_family = "wasm"))]
+            reinit_spawner,
+            disconnected_daemon_lifecycle,
+        );
 
         let mut app = Self {
             state,
@@ -1517,16 +1508,7 @@ impl VoxidApp {
             producer,
             consumer,
             bridge,
-            bridge_config_path,
-            bridge_runtime_dir,
-            bridge_in_process_test_daemon,
-            bridge_reinit_op_id: None,
-            #[cfg(not(target_family = "wasm"))]
-            bridge_reinit_rx: None,
-            disconnected_daemon_lifecycle,
-            #[cfg(not(target_family = "wasm"))]
-            bridge_reinit_spawner,
-            daemon_log_opener_override: None,
+            bridge_link,
             last_error,
             graph_pan: (ui_layout.graph_pan_x, ui_layout.graph_pan_y),
             graph_zoom: ui_layout.graph_zoom,
@@ -1682,7 +1664,6 @@ impl VoxidApp {
             selected_graph_group: None,
             marquee_select: None,
             group_rename_input: None,
-            window_activation_observed: false,
             engine_io_pump_count: 0,
             preview_ui_dirty: false,
             last_recording_elapsed_sec,
@@ -1702,15 +1683,8 @@ impl VoxidApp {
             started_at: std::time::Instant::now(),
             #[cfg(target_family = "wasm")]
             loading_tick_ms: 0,
-            os_output_muted,
-            os_output_mute_guard: OsOutputMuteGuard::default(),
-            os_mute_tap_fallback: OsMuteTapFallbackGuard::default(),
-            os_output_mute_supported,
-            os_output_mute_backend,
-            window_visible: true,
-            tray_resident: false,
-            tray_active: false,
-            last_hidden_status_poll_ms: None,
+            os_mute: OsOutputMute::new(default_os_output_mute_backend()),
+            resident: ResidentWindow::default(),
             restart_confirmation: None,
             quit_confirmation: None,
             gui_restart_confirmation: None,
@@ -1720,8 +1694,6 @@ impl VoxidApp {
             onboarding_wizard: None,
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
-            stop_engine_on_exit: false,
-            quit_committed: false,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
@@ -1979,19 +1951,6 @@ impl VoxidApp {
         }
     }
 
-    /// Returns `true` when asynchronous bridge reinitialization is running (root ADR 0218).
-    #[must_use]
-    pub fn is_bridge_reinit_in_progress(&self) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.bridge_reinit_op_id.is_some() || self.bridge_reinit_rx.is_some()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.bridge_reinit_op_id.is_some()
-        }
-    }
-
     pub(crate) fn apply_reinitialized_bridge(&mut self, new_bridge: GuiEngineBridge) {
         new_bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
         self.bridge = Some(new_bridge);
@@ -2078,149 +2037,6 @@ impl VoxidApp {
         }
     }
 
-    /// Starts bridge reinitialization using the single shared path for both the diagnosis
-    /// modal (`RetryAudioIo`) and tray/modal `RestartDaemon` when `self.bridge` is `None`
-    /// (root ADR 0218, root ADR 0220).
-    pub(crate) fn start_bridge_reinit(
-        &mut self,
-        active_action: Option<DegradedAction>,
-        in_progress_message: Option<&str>,
-    ) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if self.is_bridge_reinit_in_progress() {
-                return false;
-            }
-            let op_id =
-                self.state
-                    .loading_tracker
-                    .start("Reconnecting audio engine", self.now_ms(), false);
-            self.bridge_reinit_op_id = Some(op_id);
-            if let Some(action) = active_action {
-                self.degraded_diagnosis_modal.active_action = Some(action);
-            }
-            if let Some(message) = in_progress_message {
-                self.degraded_diagnosis_modal.feedback =
-                    Some(DegradedRecoveryFeedback::InProgress {
-                        message: message.to_string(),
-                    });
-            }
-            let config_path = self.bridge_config_path.clone();
-            let runtime_dir = self.bridge_runtime_dir.clone();
-            let in_process_test_daemon = self.bridge_in_process_test_daemon;
-            let reinit_spawner = self.bridge_reinit_spawner;
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.bridge_reinit_rx = Some(rx);
-            std::thread::spawn(move || {
-                let res = if in_process_test_daemon {
-                    GuiEngineBridge::prepare_for_test(config_path, runtime_dir)
-                } else {
-                    GuiEngineBridge::prepare_reinit(
-                        config_path,
-                        runtime_dir,
-                        crate::bridge::DAEMON_AUTOSTART_TIMEOUT,
-                        reinit_spawner,
-                    )
-                };
-                let _ = tx.send(res.map_err(|e| e.to_string()));
-            });
-            true
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let update_modal = active_action.is_some() || in_progress_message.is_some();
-            if let Some(action) = active_action {
-                self.degraded_diagnosis_modal.active_action = Some(action);
-            }
-            match GuiEngineBridge::new_wasm(VoxidConfig::default()) {
-                Ok(new_bridge) => {
-                    self.disconnected_daemon_lifecycle =
-                        crate::tray::DaemonLifecycleState::Disconnected;
-                    self.apply_reinitialized_bridge(new_bridge);
-                    if update_modal {
-                        self.finalize_degraded_recovery_action(
-                            "Audio engine reconnected.",
-                            "Audio engine bridge is unavailable",
-                        );
-                    }
-                    true
-                }
-                Err(err) => {
-                    let detail = err.to_string();
-                    if update_modal {
-                        self.degraded_diagnosis_modal.active_action = None;
-                    }
-                    self.last_error = Some(detail.clone());
-                    self.disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Error {
-                        message: detail.clone(),
-                    };
-                    if update_modal {
-                        self.degraded_diagnosis_modal.feedback =
-                            Some(DegradedRecoveryFeedback::Failed {
-                                message: format!("Audio engine bridge is unavailable: {detail}"),
-                            });
-                    }
-                    false
-                }
-            }
-        }
-    }
-
-    pub(crate) fn poll_bridge_reinit(&mut self) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(rx) = &self.bridge_reinit_rx else {
-                return false;
-            };
-            let outcome = match rx.try_recv() {
-                Ok(res) => res,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(
-                    "Audio engine bridge reinitialization worker disconnected unexpectedly."
-                        .to_string(),
-                ),
-            };
-            self.bridge_reinit_rx = None;
-            if let Some(op_id) = self.bridge_reinit_op_id.take() {
-                self.state.loading_tracker.finish(op_id);
-            }
-            let should_update_modal = self.degraded_diagnosis_modal.open
-                || self.degraded_diagnosis_modal.active_action.is_some();
-            match outcome {
-                Ok(prepared) => {
-                    self.disconnected_daemon_lifecycle =
-                        crate::tray::DaemonLifecycleState::Disconnected;
-                    let new_bridge = GuiEngineBridge::finish_reinit(prepared);
-                    self.apply_reinitialized_bridge(new_bridge);
-                    if should_update_modal {
-                        self.finalize_degraded_recovery_action(
-                            "Audio engine reconnected.",
-                            "Audio engine bridge is unavailable",
-                        );
-                    }
-                }
-                Err(detail) => {
-                    self.degraded_diagnosis_modal.active_action = None;
-                    self.last_error = Some(detail.clone());
-                    self.disconnected_daemon_lifecycle = crate::tray::DaemonLifecycleState::Error {
-                        message: detail.clone(),
-                    };
-                    if should_update_modal {
-                        self.degraded_diagnosis_modal.feedback =
-                            Some(DegradedRecoveryFeedback::Failed {
-                                message: format!("Audio engine bridge is unavailable: {detail}"),
-                            });
-                    }
-                }
-            }
-            true
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            false
-        }
-    }
-
     pub fn tick_loading(&mut self) -> bool {
         let mut dirty = self.poll_bridge_reinit();
         dirty |= self.poll_buffer_switch();
@@ -2261,7 +2077,7 @@ impl VoxidApp {
     /// (`app_dirty`) and a waveform-region-only redraw (`waveform_dirty`) gated by
     /// [`voxid::config::WaveformRefreshRate`] (root ADR 0222).
     pub fn tick_ui_outcome(&mut self) -> UiTickOutcome {
-        if !self.window_visible {
+        if !self.resident.is_visible() {
             let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();
@@ -2501,7 +2317,6 @@ impl VoxidApp {
     }
 }
 
-pub use self::driver_assets::OsMuteTapFallbackGuard;
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::app) use self::driver_assets::pick_directory_via_system_dialog;
 #[cfg(test)]

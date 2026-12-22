@@ -20,14 +20,26 @@ pub fn apply_tray_resident_show(cx: &mut gpui::App) {
 }
 
 impl VoxidApp {
+    /// Returns the window visibility, tray residency, and exit state.
+    #[must_use]
+    pub const fn resident(&self) -> &ResidentWindow {
+        &self.resident
+    }
+
+    /// Returns the window visibility, tray residency, and exit state for integration tests to change.
+    pub const fn resident_mut_for_test(&mut self) -> &mut ResidentWindow {
+        &mut self.resident
+    }
+
+    /// Records that the tray icon is running, so closing the window keeps the app resident (ADR 0185).
+    pub fn activate_tray(&mut self) {
+        self.resident.activate_tray();
+    }
+
     /// Restores window visibility from hidden or tray-resident mode, discarding
     /// stale waveform buckets accumulated while hidden and refreshing preflight (ADR 0185).
     pub fn restore_window_from_hidden(&mut self) {
-        let was_hidden = !self.window_visible || self.tray_resident;
-        self.window_visible = true;
-        self.tray_resident = false;
-        self.last_hidden_status_poll_ms = None;
-        if was_hidden {
+        if self.resident.show() {
             if let Some(bridge) = &mut self.bridge {
                 bridge.drain_waveform_buckets(|_| {});
             }
@@ -48,7 +60,7 @@ impl VoxidApp {
                 let lifecycle = if self.is_bridge_reinit_in_progress() {
                     &crate::tray::DaemonLifecycleState::Restarting
                 } else {
-                    &self.disconnected_daemon_lifecycle
+                    self.bridge_link.disconnected_lifecycle()
                 };
                 (false, self.disconnected_runtime_mode(), lifecycle)
             }
@@ -60,8 +72,8 @@ impl VoxidApp {
             degraded: self.is_top_bar_degraded(),
             master_bypass: self.state.master_bypass,
             os_muted,
-            window_visible: self.window_visible,
-            tray_resident: self.tray_resident,
+            window_visible: self.resident.is_visible(),
+            tray_resident: self.resident.is_tray_resident(),
             runtime_mode,
             status: Some(&self.state.audio_status),
             cpu_usage_pct: self.state.cpu_usage_pct,
@@ -164,7 +176,7 @@ impl VoxidApp {
     /// remains active, so the GUI must not alter the OS mute state.
     #[must_use]
     pub fn should_restore_os_mute_on_exit(&self) -> bool {
-        self.stop_engine_on_exit
+        self.resident.stops_engine_on_exit()
     }
 
     /// Captures the live guard context evaluated before quitting (ADR 0175).
@@ -246,8 +258,8 @@ impl VoxidApp {
         predicates: &[QuitGuardPredicate],
     ) -> QuitRequestOutcome {
         let _ = self.cancel_gui_restart();
-        if self.quit_committed {
-            let mode = if self.stop_engine_on_exit {
+        if self.resident.is_quit_committed() {
+            let mode = if self.resident.stops_engine_on_exit() {
                 QuitTargetMode::StopEngine
             } else {
                 QuitTargetMode::DetachKeepDaemon
@@ -320,29 +332,6 @@ impl VoxidApp {
         }
     }
 
-    /// Replaces the fallback daemon log opener used when `self.bridge` is `None` (ADR 0182).
-    pub fn set_daemon_log_opener_for_test(
-        &mut self,
-        opener: Box<dyn crate::bridge::DaemonLogOpener>,
-    ) {
-        self.daemon_log_opener_override = Some(opener);
-    }
-
-    /// Opens the daemon diagnostic log file (or its parent directory) via the OS opener (ADR 0182).
-    pub fn open_daemon_logs(&mut self) -> Result<(), String> {
-        if let Some(bridge) = &mut self.bridge {
-            return bridge.open_daemon_logs();
-        }
-        let paths = voxid::diagnostics::default_daemon_log_paths(None).ok_or_else(|| {
-            "could not resolve daemon log directory (VOXID_LOG_DIR / HOME / XDG_STATE_HOME / LOCALAPPDATA unset)".to_string()
-        })?;
-        if let Some(opener) = &mut self.daemon_log_opener_override {
-            return opener.open_logs(&paths);
-        }
-        let mut os_opener = crate::bridge::OsDaemonLogOpener;
-        crate::bridge::DaemonLogOpener::open_logs(&mut os_opener, &paths)
-    }
-
     /// Dispatches a [`crate::tray::TrayAction`] through the same state update paths as the GUI top bar (ADR 0164, ADR 0174, ADR 0175).
     pub fn dispatch_tray_action(
         &mut self,
@@ -358,13 +347,11 @@ impl VoxidApp {
                 crate::tray::TrayDispatchOutcome::None
             }
             crate::tray::TrayAction::ToggleWindowVisibility => {
-                if self.window_visible {
-                    self.window_visible = false;
-                    self.tray_resident = false;
-                    self.last_hidden_status_poll_ms = None;
+                if self.resident.is_visible() {
+                    self.resident.hide();
                     crate::tray::TrayDispatchOutcome::SetWindowVisible(false)
                 } else {
-                    let was_tray_resident = self.tray_resident;
+                    let was_tray_resident = self.resident.is_tray_resident();
                     self.restore_window_from_hidden();
                     if was_tray_resident {
                         crate::tray::TrayDispatchOutcome::ShowWindowFromTray
@@ -388,7 +375,10 @@ impl VoxidApp {
                         crate::tray::TrayDispatchOutcome::ShowQuitConfirmation
                     }
                     QuitRequestOutcome::ProceedQuit(mode) => {
-                        quit_controller::tray_outcome_for_quit_mode(mode, self.tray_active)
+                        quit_controller::tray_outcome_for_quit_mode(
+                            mode,
+                            self.resident.is_tray_active(),
+                        )
                     }
                 }
             }
@@ -409,12 +399,12 @@ impl VoxidApp {
     /// Returns whether this process has committed to exit (ADR 0175, root ADR 0227).
     #[must_use]
     pub const fn is_quit_committed(&self) -> bool {
-        self.quit_committed
+        self.resident.is_quit_committed()
     }
 
     /// Whether `Restart GUI` may run now: not quitting, and enabled in the tray (root ADR 0227 section 2).
     fn can_restart_gui(&self) -> bool {
-        !self.quit_committed && self.tray_menu_snapshot().restart_gui_enabled
+        !self.resident.is_quit_committed() && self.tray_menu_snapshot().restart_gui_enabled
     }
 
     /// Tray `Restart GUI`: confirms while a quit guard is active, otherwise asks the tray
@@ -496,7 +486,7 @@ impl VoxidApp {
     /// `DetachAndExitProcess` does (root ADR 0227 section 4).
     #[cfg(not(target_family = "wasm"))]
     fn commit_restart_exit(&mut self) {
-        self.stop_engine_on_exit = false;
+        self.resident.begin_exit(false);
         if let Some(bridge) = &mut self.bridge
             && let Err(err) = bridge.shutdown()
         {
@@ -506,7 +496,7 @@ impl VoxidApp {
         self.restart_confirmation = None;
         self.gui_restart_confirmation = None;
         self.ui.close_overlay();
-        self.quit_committed = true;
+        self.resident.commit_quit();
     }
 
     /// Drains pending actions from `backend`, applies them to `VoxidApp`, and pushes the updated snapshot (ADR 0164, ADR 0174, ADR 0185).
@@ -520,19 +510,12 @@ impl VoxidApp {
         }
         let _ = self.poll_bridge_reinit();
         let _ = self.poll_daemon_restart();
-        if !self.window_visible {
-            let now_ms = self.now_ms();
-            let should_poll = self.last_hidden_status_poll_ms.is_none_or(|last| {
-                now_ms.saturating_sub(last) >= TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS
-            });
-            if should_poll {
-                self.last_hidden_status_poll_ms = Some(now_ms);
-                if let Some(bridge) = &mut self.bridge
-                    && let Some(status) = bridge.refresh_tray_status_lightweight()
-                {
-                    self.state.audio_status = status;
-                }
-            }
+        let now_ms = self.now_ms();
+        if self.resident.begin_hidden_status_poll(now_ms)
+            && let Some(bridge) = &mut self.bridge
+            && let Some(status) = bridge.refresh_tray_status_lightweight()
+        {
+            self.state.audio_status = status;
         }
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes

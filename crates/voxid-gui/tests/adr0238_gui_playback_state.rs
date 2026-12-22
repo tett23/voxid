@@ -505,10 +505,10 @@ fn adr0238_i9_poll_interval_and_no_ipc_in_render(cx: &mut TestAppContext) {
             app.bridge_mut()
                 .unwrap()
                 .set_daemon_lifecycle_state_for_test(lifecycle);
-            app.window_visible = false;
+            app.resident_mut_for_test().hide();
             tick_at(app, 40_000);
             assert_eq!(daemon.take_status_count(), 0);
-            app.window_visible = true;
+            app.resident_mut_for_test().show();
             tick_at(app, 40_001);
             assert_eq!(daemon.take_status_count(), 1);
         })

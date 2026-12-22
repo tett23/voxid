@@ -66,17 +66,15 @@ pub const fn tray_outcome_for_quit_mode(
 ///
 /// Returns `true` when the process is committed to exit (`false` when entering tray-resident mode).
 pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
-    match resolve_quit_execution_action(mode, app.tray_active) {
+    match resolve_quit_execution_action(mode, app.resident.is_tray_active()) {
         QuitExecutionAction::EnterTrayResident => {
-            app.window_visible = false;
-            app.tray_resident = true;
-            app.last_hidden_status_poll_ms = None;
+            app.resident.enter_tray_resident();
             app.quit_confirmation = None;
             app.ui.close_overlay();
             false
         }
         QuitExecutionAction::StopEngineAndExitProcess => {
-            app.stop_engine_on_exit = true;
+            app.resident.begin_exit(true);
             app.restore_os_output_mute_on_exit();
             if let Some(bridge) = &mut app.bridge
                 && let Err(err) = bridge.stop_engine_and_shutdown()
@@ -85,11 +83,11 @@ pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
             }
             app.quit_confirmation = None;
             app.ui.close_overlay();
-            app.quit_committed = true;
+            app.resident.commit_quit();
             true
         }
         QuitExecutionAction::DetachAndExitProcess => {
-            app.stop_engine_on_exit = false;
+            app.resident.begin_exit(false);
             if let Some(bridge) = &mut app.bridge
                 && let Err(err) = bridge.shutdown()
             {
@@ -97,7 +95,7 @@ pub fn apply_quit_execution(app: &mut VoxidApp, mode: QuitTargetMode) -> bool {
             }
             app.quit_confirmation = None;
             app.ui.close_overlay();
-            app.quit_committed = true;
+            app.resident.commit_quit();
             true
         }
     }

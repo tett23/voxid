@@ -574,7 +574,7 @@ CI の `test-gui` はヘッドレス PNG スナップショット（`target/tray
 `GuiEngineBridge::is_connected()` は `!self.shut_down && self.daemon_lifecycle_state.is_connected()` を返し、`self.bridge == None` 時も `disconnected_runtime_mode()` が接続ポリシーから想定 `RuntimeMode` を投影して再初期化停止中かつ `AttachedClient` 想定であれば `restart_daemon_enabled` を有効とし（再初期化中は `Daemon: Restarting...` / `Restarting Daemon...` で無効化）、`quit_gui_enabled` は `Restarting` 中に必ず無効とする（[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
 再起動の正本は共通 CLI サブコマンド `voxid daemon restart`（Unix では `Privilege::Root` を `EXIT_NOPERM` で拒否し、純粋関数 `plan_daemon_restart` の OS 別計画に従って `IpcRequest::Shutdown`、ロック／ソケット解放待機、サービスマネージャまたはデタッチ起動、`IPC_PROTOCOL_VERSION` を検証する `Hello` 待機を順に実行する）とし、GUI は `DaemonRestartController` を経由してバックグラウンドで非ブロッキング実行する。例外として `self.bridge == None` 時は不要な `IpcRequest::Shutdown` 送信と起動競合を避けるため `voxid daemon restart` CLI ではなく共通の `start_bridge_reinit` による再接続優先フローを用い（`engine.lock` 保持中は重複 `spawn_daemon` を呼ばず待機し、ロック保持のままタイムアウトした場合は `EngineError::AlreadyRunning`、解放時は `EngineError::NotRunning` を返す）、完了は `tick_loading`、`poll_tray_backend`、および非表示時 `tick_ui` の `poll_bridge_reinit()` で回収する（診断モーダル閉鎖中かつ `active_action == None` のときはモーダルの `feedback` を上書きしない、[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
 再起動開始前には `flush_pending_save()` で保留中の `config.toml` 保存をフラッシュして旧 `PersistentIpcClient` を閉じ、`os_output_mute_guard` を維持したまま、`Restarting` 中の二重実行を抑止する。
-再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は GUI 内のエンジンへフォールバックせず `DaemonLifecycleState::Error` へ遷移する。起動の時点で接続に失敗したときは、`protocol_mismatch` なら `disconnected_daemon_lifecycle` を `Error { message }` として診断の理由に `ProtocolMismatch` を出し、自動起動の失敗や待ちの時間切れ（`NotRunning`）とロックだけが握られている場合（`AlreadyRunning`）は `Disconnected` として理由を `DaemonDisconnected` とする（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。接続中の GUI は、他の IPC クライアントによる録音の開始と停止を、デーモンの `Status` を最短 250 ms（`RECORDING_STATE_POLL_INTERVAL`）ごとに問い合わせて知る。デーモンが起動時や I/O の切り替えで出したドライバーの警告は `IoDiagnostics.recent_warnings` に入り、GUI はそのうち未表示のものをエラーバナーへ出す（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。
+再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は GUI 内のエンジンへフォールバックせず `DaemonLifecycleState::Error` へ遷移する。起動の時点で接続に失敗したときは、`protocol_mismatch` なら `BridgeLink` の `disconnected_daemon_lifecycle` を `Error { message }` として診断の理由に `ProtocolMismatch` を出し、自動起動の失敗や待ちの時間切れ（`NotRunning`）とロックだけが握られている場合（`AlreadyRunning`）は `Disconnected` として理由を `DaemonDisconnected` とする（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。接続中の GUI は、他の IPC クライアントによる録音の開始と停止を、デーモンの `Status` を最短 250 ms（`RECORDING_STATE_POLL_INTERVAL`）ごとに問い合わせて知る。デーモンが起動時や I/O の切り替えで出したドライバーの警告は `IoDiagnostics.recent_warnings` に入り、GUI はそのうち未表示のものをエラーバナーへ出す（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。
 録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
 `request_daemon_restart` は評価の初めに `cancel_gui_restart` で開いている GUI の再起動の確認を閉じる（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
 CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
@@ -655,11 +655,27 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | パス | 役割 |
 | --- | --- |
 | `crates/voxid-gui/src/ui/` | 共通 UI 基盤（`tokens.rs`、`accessibility.rs`、`ia.rs`、`icons.rs`、`primitives.rs`、`controls.rs`、`overlay.rs`、`catalog.rs`） |
-| `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、`views/`） |
+| `crates/voxid-gui/src/app/` | `VoxidApp` 本体（`mod.rs`、`state.rs`、`overlay_state.rs`、`actions.rs`、`lifecycle.rs`、`quit_controller.rs`、`tray_controller.rs`、`channels.rs`、`driver_assets.rs`、状態の型とそのアダプタ、`views/`） |
 | `crates/voxid-gui/src/bridge/` | エンジン統合ファサード（`mod.rs`、`startup.rs`、`config_store.rs`、`ipc.rs`、`obs.rs`、`audio_io.rs`、`mixer.rs`、`graph.rs`、`profiles.rs`、`assets.rs`、`preview.rs`、`platform/`） |
 | `crates/voxid-gui/src/features/` | 機能モジュール（`node_editor/` の `mod.rs`、`layout.rs`、`geometry.rs`、`params.rs`、`foley_editor.rs`、`chain_ui.rs`） |
 | `crates/voxid-gui/src/app/views/node_editor/` | ノードエディタの `impl VoxidApp` アダプタ（`render.rs`、`interaction.rs`、`inspector.rs`） |
 | `crates/voxid-gui/src/platform/macos_dock.rs` | macOS Dock アイコン設定 FFI |
+
+`VoxidApp` の状態は、責務ごとの型へ段階を分けて移している（[root ADR 0240](adr/0240-split-voxid-app-state-by-responsibility.md)）。
+移した型を「状態の型」と呼び、`VoxidApp` はそれぞれを値として一つの欄に持つ。
+
+| 状態の型 | 欄の名前 | 置き場所 | 責務 |
+| --- | --- | --- | --- |
+| `OsOutputMute` | `os_mute` | `app/os_output_mute.rs` | OS の出力のミュートと、終了時の復帰に要る記録 |
+| `BridgeLink` | `bridge_link` | `app/bridge_link.rs` | 接続先のパスと、再接続の進行 |
+| `ResidentWindow` | `resident` | `app/resident_window.rs` | ウィンドウの表示、トレイ常駐、終了の確定 |
+
+状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
+状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
+状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs` に置く。
+結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
+欄の公開の範囲と参照の制限は、`crates/voxid-gui/tests/adr0240_app_state_boundaries.rs` が検査する。
 
 さらに、`bridge/platform/` は共通フィールドを `BridgeCore::new` で一括初期化する構造を採用しており、Unix、Windows、および WASM の各プラットフォーム実装は `BridgePlatformAdapter` トレイトで分離している。
 これにより、`obs_warnings` 初期化漏れのようなプラットフォーム片側欠落を型検査で防ぐ。

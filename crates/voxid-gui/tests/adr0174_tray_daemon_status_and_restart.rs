@@ -300,11 +300,14 @@ fn adr0174_i3_a1_restart_while_recording_requests_confirmation(cx: &mut TestAppC
             .set_daemon_restart_controller_for_test(controller);
         // Even if cached audio_status says false, live IPC Status says recording=true!
         this.state.audio_status.recording_active = false;
-        this.window_visible = false;
+        this.resident_mut_for_test().hide();
 
         let outcome = this.dispatch_tray_action(TrayAction::RestartDaemon);
         assert_eq!(outcome, TrayDispatchOutcome::ConfirmRestartWhileRecording);
-        assert!(this.window_visible, "window must be shown for confirmation");
+        assert!(
+            this.resident().is_visible(),
+            "window must be shown for confirmation"
+        );
         let confirm = this
             .restart_confirmation
             .expect("restart confirmation state must be set");

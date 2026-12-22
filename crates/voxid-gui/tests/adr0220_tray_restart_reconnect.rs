@@ -235,7 +235,7 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
         tray.push_action(TrayAction::RestartDaemon);
         let outcomes = app.poll_tray_backend(&mut tray);
         assert_eq!(outcomes, vec![TrayDispatchOutcome::RestartDaemonStarted]);
-        assert!(app.bridge_reinit_op_id.is_some());
+        assert!(app.bridge_link().reinit_op_id().is_some());
 
         let snap = tray.last_snapshot().expect("tray snapshot");
         assert_eq!(snap.daemon_status_label, "Daemon: Restarting...");
@@ -411,9 +411,9 @@ fn adr0220_i4_tray_restart_while_recording_when_bridge_none(cx: &mut gpui::TestA
             app.dispatch_tray_action(TrayAction::RestartDaemon),
             TrayDispatchOutcome::ConfirmRestartWhileRecording
         );
-        assert!(app.bridge_reinit_op_id.is_none());
+        assert!(app.bridge_link().reinit_op_id().is_none());
         assert!(app.confirm_restart_daemon());
-        assert!(app.bridge_reinit_op_id.is_some());
+        assert!(app.bridge_link().reinit_op_id().is_some());
     });
 
     // Drain worker thread before removing temp dir.

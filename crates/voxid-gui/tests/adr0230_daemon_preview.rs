@@ -402,7 +402,11 @@ fn adr0230_i10_no_preview_requests_while_idle(cx: &mut TestAppContext) {
     for visible in [true, false] {
         let before = fake.status_count();
         app.update(cx, |this, _| {
-            this.window_visible = visible;
+            if visible {
+                this.resident_mut_for_test().show();
+            } else {
+                this.resident_mut_for_test().hide();
+            }
             this.toggle_asset_preview(&a);
         });
         let started = Instant::now();

@@ -2345,7 +2345,11 @@ impl VoxidApp {
                 let outcome = this.request_quit(QuitRequestSource::CmdQ);
                 cx.notify();
                 cx.stop_propagation();
-                let _ = quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
+                let _ = quit_controller::handle_quit_request_outcome(
+                    outcome,
+                    this.resident.is_tray_active(),
+                    cx,
+                );
                 return;
             }
             if event.keystroke.key.as_str() == "escape" {

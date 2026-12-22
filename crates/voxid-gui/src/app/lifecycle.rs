@@ -36,10 +36,9 @@ pub fn persisted_window_bounds(
 /// Registers window-level lifecycle callbacks (`on_window_should_close`, activation, and bounds
 /// observers) once per window attachment so `Render::render` stays free of inline wiring.
 pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<VoxidApp>) {
-    if app.window_activation_observed {
+    if !app.resident.begin_window_attachment() {
         return;
     }
-    app.window_activation_observed = true;
     window.set_window_title("Voxid");
     let weak_app = cx.entity().downgrade();
     window.on_window_should_close(cx, move |_window, cx| {
@@ -48,8 +47,11 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
         };
         app_entity.update(cx, |this, cx| {
             let outcome = this.request_quit(QuitRequestSource::WindowClose);
-            let allow_close =
-                quit_controller::handle_quit_request_outcome(outcome, this.tray_active, cx);
+            let allow_close = quit_controller::handle_quit_request_outcome(
+                outcome,
+                this.resident.is_tray_active(),
+                cx,
+            );
             cx.notify();
             allow_close
         })

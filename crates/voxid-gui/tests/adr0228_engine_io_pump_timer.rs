@@ -52,7 +52,7 @@ fn pump_count(cx: &mut TestAppContext, app: &Entity<VoxidApp>) -> u64 {
 #[gpui::test]
 fn adr0228_i2_pump_runs_every_interval_while_visible(cx: &mut TestAppContext) {
     let app = new_app(cx, "visible");
-    assert!(app.read_with(cx, |this, _| this.window_visible));
+    assert!(app.read_with(cx, |this, _| this.resident().is_visible()));
 
     // n = 0: no clock advance, no pump.
     let start = pump_count(cx, &app);
@@ -70,7 +70,7 @@ fn adr0228_i2_pump_runs_every_interval_while_visible(cx: &mut TestAppContext) {
 #[gpui::test]
 fn adr0228_i2_pump_runs_while_window_hidden(cx: &mut TestAppContext) {
     let app = new_app(cx, "hidden");
-    app.update(cx, |this, _| this.window_visible = false);
+    app.update(cx, |this, _| this.resident_mut_for_test().hide());
 
     let before = pump_count(cx, &app);
     advance(cx, 10 * ENGINE_IO_PUMP_INTERVAL_MS);
@@ -88,7 +88,11 @@ fn adr0228_i3_ticks_do_not_pump(cx: &mut TestAppContext) {
     let app = new_app(cx, "ticks");
     for visible in [true, false] {
         app.update(cx, |this, _| {
-            this.window_visible = visible;
+            if visible {
+                this.resident_mut_for_test().show();
+            } else {
+                this.resident_mut_for_test().hide();
+            }
             let before = this.engine_io_pump_count();
             for _ in 0..10 {
                 let _ = this.tick_ui();
