@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{VisualTestContext, size};
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice,
-    SeQueueConfig, VoxidConfig,
+    AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig,
 };
 use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
@@ -50,20 +49,13 @@ fn asset_entry(id: &str, name: &str, path: &Path) -> AudioAssetEntry {
     }
 }
 
-fn base_config(oneshot_path: &Path) -> VoxidConfig {
+fn base_config() -> VoxidConfig {
     let mut cfg = VoxidConfig::default();
     let mut q_a = InputDevice::new("q-a", "Queue A");
     q_a.source_kind = InputSourceKind::SeQueue;
     let mut q_b = InputDevice::new("q-b", "Queue B");
     q_b.source_kind = InputSourceKind::SeQueue;
-    let mut oneshot = InputDevice::new("os-1", "OneShot 1");
-    oneshot.source_kind = InputSourceKind::OneShotAudio;
-    oneshot.audio_file = Some(AudioFileSourceConfig {
-        path: oneshot_path.display().to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs = vec![q_a, q_b, oneshot];
+    cfg.inputs = vec![q_a, q_b];
     cfg.outputs.push(OutputDevice::new("main", "Main"));
     cfg.se_queues = vec![
         SeQueueConfig {
@@ -105,15 +97,13 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
     let dir = temp_dir("async-add");
     let wav_a = dir.join("a.wav");
     let wav_b = dir.join("b.wav");
-    let wav_os = dir.join("os.wav");
     let wav_zero = dir.join("zero.wav");
     write_wav(&wav_a, &[[0.2, 0.2]; 256]);
     write_wav(&wav_b, &[[0.3, 0.3]; 256]);
-    write_wav(&wav_os, &[[0.4, 0.4]; 256]);
     write_wav(&wav_zero, &[]);
 
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config(&wav_os)).unwrap();
+    save_config(&cfg_path, &base_config()).unwrap();
 
     let window = cx.open_window(size(px_1280(), px_800()), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("run"))
@@ -162,23 +152,7 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
         })
         .unwrap();
 
-    // 3. start_add_oneshot_input_as_se_button
-    window
-        .update(&mut vcx, |app, _, _cx| {
-            app.start_add_oneshot_input_as_se_button("os-1");
-            assert!(app.is_se_add_in_progress());
-            assert!(app.state.loading_tracker.active_count() >= 1);
-        })
-        .unwrap();
-    wait_for_se_add_done(&mut vcx, window);
-    window
-        .update(&mut vcx, |app, _, _cx| {
-            assert_eq!(app.desired_config.se_buttons.len(), 2);
-            assert!(app.last_error.is_none());
-        })
-        .unwrap();
-
-    // 4. 0-frame WAV rejection leaves config and undo stack untouched and sets last_error
+    // 3. 0-frame WAV rejection leaves config and undo stack untouched and sets last_error
     let zero_entry = asset_entry("asset-zero", "Zero", &wav_zero);
     let (buttons_before, undo_before) = window
         .update(&mut vcx, |app, _, _cx| {
@@ -214,14 +188,12 @@ fn adr0210_i5_a5_duplicate_click_dedup_fifo_order_and_header_budget(cx: &mut gpu
     let wav_same = dir.join("same.wav");
     let wav_other1 = dir.join("other1.wav");
     let wav_other2 = dir.join("other2.wav");
-    let wav_os = dir.join("os.wav");
     write_wav(&wav_same, &[[0.2, 0.2]; 256]);
     write_wav(&wav_other1, &[[0.25, 0.25]; 256]);
     write_wav(&wav_other2, &[[0.3, 0.3]; 256]);
-    write_wav(&wav_os, &[[0.4, 0.4]; 256]);
 
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config(&wav_os)).unwrap();
+    save_config(&cfg_path, &base_config()).unwrap();
 
     let window = cx.open_window(size(px_1280(), px_800()), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("run"))

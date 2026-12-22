@@ -139,7 +139,7 @@ fn drag_selector_to_selector(
 }
 
 #[gpui::test]
-fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_and_supports_undo(
+fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_and_supports_undo(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = temp_dir("bgm");
@@ -177,26 +177,22 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
     // 1. Drop first track (Bgm) onto empty BGM deck card.
     drag_selector_to_selector(&mut vcx, "asset-row-a-bgm", "bgm-deck-card");
 
-    let first_id = window
+    window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
             assert_eq!(app.desired_config.inputs.len(), 1);
-            let dev = &app.desired_config.inputs[0];
-            assert_eq!(dev.source_kind, InputSourceKind::LoopAudio);
-            let af = dev.audio_file.as_ref().expect("audio_file must be set");
-            assert!(!af.auto_play, "BGM drop must persist auto_play = false");
+            assert_eq!(
+                app.desired_config.inputs[0].source_kind,
+                InputSourceKind::BgmDeck
+            );
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
+            let dev = &app.desired_config.bgm_deck.tracks[0];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
             assert!(!app.bgm_playing, "drop into empty deck must not auto-play");
-            assert_eq!(app.file_loop_playing.get(&dev.id), Some(&false));
             assert_eq!(app.undo_stack.len(), 1);
 
             let disk = load_config(&cfg_path).unwrap().unwrap();
-            assert_eq!(disk.inputs.len(), 1);
-            assert_eq!(
-                disk.inputs[0].audio_file.as_ref().map(|f| f.auto_play),
-                Some(false)
-            );
-            dev.id.clone()
+            assert_eq!(disk.bgm_deck.tracks.len(), 1);
         })
         .unwrap();
 
@@ -206,7 +202,6 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
             assert!(app.undo_config());
             assert!(app.desired_config.inputs.is_empty());
             assert_eq!(app.bgm_selected_track_id, None);
-            assert!(!app.file_loop_playing.contains_key(&first_id));
             assert!(app.bridge().unwrap().pending_save());
             app.flush_pending_save().unwrap();
             assert!(!app.bridge().unwrap().pending_save());
@@ -220,33 +215,29 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
     // 3. Drop Bgm (1st), Sfx (2nd), and Recorded (3rd) onto BGM deck card.
     drag_selector_to_selector(&mut vcx, "asset-row-a-bgm", "bgm-deck-card");
     let track1_id = window
-        .read_with(&vcx, |app, _| app.desired_config.inputs[0].id.clone())
+        .read_with(&vcx, |app, _| {
+            app.desired_config.bgm_deck.tracks[0].id.clone()
+        })
         .unwrap();
 
     // Verify existing track stays stopped when adding a second (Sfx) track.
     drag_selector_to_selector(&mut vcx, "asset-row-a-sfx", "bgm-deck-card");
-    let track2_first_id = window
+    window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
-            assert_eq!(app.desired_config.inputs.len(), 2);
-            let dev = &app.desired_config.inputs[1];
-            assert_eq!(dev.source_kind, InputSourceKind::LoopAudio);
-            assert_eq!(dev.audio_file.as_ref().map(|f| f.auto_play), Some(false));
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
+            let dev = &app.desired_config.bgm_deck.tracks[1];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
             assert!(!app.bgm_playing);
-            assert_eq!(app.file_loop_playing.get(&track1_id), Some(&false));
-            assert_eq!(app.file_loop_playing.get(&dev.id), Some(&false));
-            dev.id.clone()
         })
         .unwrap();
 
-    // Verify Undo with active_track_id == None falls back to the first enabled LoopAudio track.
+    // Verify Undo with active_track_id == None falls back to the first track.
     window
         .update(&mut vcx, |app, _, cx| {
             assert_eq!(app.desired_config.bgm_deck.active_track_id, None);
             assert!(app.undo_config());
-            assert_eq!(app.desired_config.inputs.len(), 1);
-            assert!(!app.file_loop_playing.contains_key(&track2_first_id));
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             assert_eq!(
                 app.bgm_selected_track_id.as_deref(),
                 Some(track1_id.as_str())
@@ -262,9 +253,8 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
     drag_selector_to_selector(&mut vcx, "asset-row-a-sfx", "bgm-deck-card");
     let track2_id = window
         .read_with(&vcx, |app, _| {
-            assert_eq!(app.desired_config.inputs.len(), 2);
-            assert_eq!(app.file_loop_playing.get(&track1_id), Some(&false));
-            app.desired_config.inputs[1].id.clone()
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
+            app.desired_config.bgm_deck.tracks[1].id.clone()
         })
         .unwrap();
 
@@ -284,18 +274,13 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
     let track3_id = window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
-            assert_eq!(app.desired_config.inputs.len(), 3);
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 3);
             assert_eq!(
-                app.desired_config.inputs[0]
-                    .audio_file
-                    .as_ref()
-                    .map(|f| f.path.as_str()),
-                Some(bgm_wav.to_string_lossy().as_ref()),
-                "existing LoopAudio track must not be overwritten"
+                app.desired_config.bgm_deck.tracks[0].path,
+                bgm_wav.to_string_lossy(),
+                "existing track must not be overwritten"
             );
-            let dev = &app.desired_config.inputs[2];
-            assert_eq!(dev.source_kind, InputSourceKind::LoopAudio);
-            assert_eq!(dev.audio_file.as_ref().map(|f| f.auto_play), Some(false));
+            let dev = &app.desired_config.bgm_deck.tracks[2];
             assert_eq!(app.bgm_selected_track_id.as_deref(), Some(dev.id.as_str()));
             assert!(
                 app.bgm_playing,
@@ -306,7 +291,6 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
                 Some(track1_id.as_str()),
                 "dropping another track must not invoke bgm_switch_track"
             );
-            assert_eq!(app.file_loop_playing.get(&dev.id), Some(&false));
             dev.id.clone()
         })
         .unwrap();
@@ -316,8 +300,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
     window
         .update(&mut vcx, |app, _, cx| {
             assert!(app.undo_config());
-            assert_eq!(app.desired_config.inputs.len(), 2);
-            assert!(!app.file_loop_playing.contains_key(&track3_id));
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
             assert_eq!(
                 app.bgm_selected_track_id.as_deref(),
                 Some(track1_id.as_str())
@@ -327,19 +310,18 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
             assert_eq!(app.last_error, None);
             app.flush_pending_save().unwrap();
             let disk = load_config(&cfg_path).unwrap().unwrap();
-            assert_eq!(disk.inputs.len(), 2);
-            assert!(disk.inputs.iter().any(|d| d.id == track2_id));
-            assert!(!disk.inputs.iter().any(|d| d.id == track3_id));
+            assert_eq!(disk.bgm_deck.tracks.len(), 2);
+            assert!(disk.bgm_deck.tracks.iter().any(|d| d.id == track2_id));
+            assert!(!disk.bgm_deck.tracks.iter().any(|d| d.id == track3_id));
             cx.notify();
         })
         .unwrap();
 
-    // 5. Undo 2nd track when active_track_id is cleared: falls back to first enabled LoopAudio (track1_id).
+    // 5. Undo 2nd track when active_track_id is cleared: falls back to first track (track1_id).
     window
         .update(&mut vcx, |app, _, _| {
             assert!(app.undo_config());
-            assert_eq!(app.desired_config.inputs.len(), 1);
-            assert!(!app.file_loop_playing.contains_key(&track2_id));
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             assert_eq!(
                 app.bgm_selected_track_id.as_deref(),
                 Some(track1_id.as_str())
@@ -349,7 +331,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_loop_without_autoplay_an
             assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();
             let disk = load_config(&cfg_path).unwrap().unwrap();
-            assert_eq!(disk.inputs.len(), 1);
+            assert_eq!(disk.bgm_deck.tracks.len(), 1);
         })
         .unwrap();
 

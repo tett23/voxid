@@ -2,6 +2,7 @@
 //! (root ADR 0178 Phase 4, invariants `I1` and `I3`).
 
 use voxid::config::GraphPortRef;
+use voxid::edit::TrackDeck;
 use voxid::ui_state::{ChannelId, ConsentPromptState};
 
 use super::{AssetTextField, PickerKind, SettingsTab};
@@ -300,8 +301,9 @@ pub enum ContextMenuState {
         x: f32,
         y: f32,
     },
-    /// Context menu for a BGM deck track pill (`bgm-track-{tid}`) (ADR 0215).
-    BgmTrack {
+    /// Context menu for a BGM track pill or foley loop row (ADR 0215, ADR 0223).
+    DeckTrack {
+        deck: TrackDeck,
         track_id: String,
         x: f32,
         y: f32,

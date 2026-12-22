@@ -1,6 +1,6 @@
 # ADR 0019: 音声アセット一覧ブラウザとドラッグ＆ドロップによる入力追加およびループ再生統合
 
-Status: superseded-pending [{"part":"実装すること / 2. GUI アセット一覧パネルとドラッグ＆ドロップによる Input 追加（Recorded 既定）、不変条件 / I3 と境界表、トレードオフ（Recorded 既定の判断）","by":["docs/adr/0211-recorded-foley-default-loop-playback.md"],"kind":"replace"}]
+Status: superseded-pending [{"part":"実装すること / 2. GUI アセット一覧パネルとドラッグ＆ドロップによる Input 追加（Recorded 既定）、不変条件 / I3 と境界表、トレードオフ（Recorded 既定の判断）","by":["docs/adr/0211-recorded-foley-default-loop-playback.md"],"kind":"replace"},{"part":"実装すること / 2.（ドロップによる入力の追加）、3. の LoopAudio の入力の Play / Stop と set_file_playback_loop_enabled、I3、A3、A4","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"}]
 
 ## 文脈
 

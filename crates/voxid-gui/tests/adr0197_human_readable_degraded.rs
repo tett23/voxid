@@ -3,6 +3,8 @@
 //! plain-language modal without duplicate titles, collapsible `Details / Advanced`,
 //! safe-buffer hiding at >= 512 frames, and one-click recovery via `dispatch_action`.
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -11,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, VisualTestContext, px, size};
 use voxid::config::{
-    AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice, OutputTargetKind,
-    SeButtonConfig, SeQueueConfig, VoxidConfig,
+    InputDevice, InputSourceKind, OutputDevice, OutputTargetKind, SeButtonConfig, SeQueueConfig,
+    VoxidConfig,
 };
 use voxid::driver::{Compatibility, MicrophonePermission, PreflightReport, SystemAudioPermission};
 use voxid::engine::{
@@ -212,14 +214,12 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
     // Runtime `load_file_sources` records missing Input and SeButton and clears disabled inputs.
     let dir = temp_dir("file-faults");
     let mut cfg = VoxidConfig::default();
-    let mut bgm = InputDevice::new("bgm-1", "BGM Loop");
-    bgm.source_kind = InputSourceKind::LoopAudio;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: dir.join("missing_bgm.wav").to_string_lossy().to_string(),
-        auto_play: true,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(bgm);
+    deck_support::add_bgm_track(
+        &mut cfg,
+        "bgm-1",
+        "BGM Loop",
+        dir.join("missing_bgm.wav").to_string_lossy().to_string(),
+    );
     cfg.se_queues.push(SeQueueConfig {
         id: "q1".to_string(),
         name: "Default Queue".to_string(),
@@ -240,8 +240,8 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
     assert_eq!(rt.file_source_faults().len(), 2);
     assert!(rt.file_source_faults().iter().any(|f| {
         f.device_id == "bgm-1"
-            && f.source_kind == FaultedSourceKind::Input
-            && f.direction == Some(FaultedDeviceDirection::Input)
+            && f.source_kind == FaultedSourceKind::BgmTrack
+            && f.direction.is_none()
             && f.reason_kind == FaultReasonKind::FileMissing
     }));
     assert!(rt.file_source_faults().iter().any(|f| {
@@ -685,14 +685,12 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
     airpods.driver_device = Some("30-A7-F5-2A-AD-E3:input".to_string());
     cfg.inputs.push(airpods);
 
-    let mut bgm = InputDevice::new("bgm-1", "BGM Loop");
-    bgm.source_kind = InputSourceKind::LoopAudio;
-    bgm.audio_file = Some(AudioFileSourceConfig {
-        path: dir.join("missing_bgm.wav").to_string_lossy().to_string(),
-        auto_play: true,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(bgm);
+    deck_support::add_bgm_track(
+        &mut cfg,
+        "bgm-1",
+        "BGM Loop",
+        dir.join("missing_bgm.wav").to_string_lossy().to_string(),
+    );
 
     let mut out = OutputDevice::new("out-1", "Studio Out");
     out.target_kind = OutputTargetKind::PhysicalDevice;
@@ -761,11 +759,11 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         assert_eq!(this.active_picker, None);
         assert_eq!(this.active_picker_replace_channel, None);
 
-        // 3. Choose Audio File for missing Input and SeButton clears file_source_faults.
+        // 3. Choose Audio File for missing BgmTrack and SeButton clears file_source_faults.
         assert!(
             this.trigger_degraded_action(DegradedAction::ChooseAudioFile {
                 source_id: "bgm-1".to_string(),
-                source_kind: FaultedSourceKind::Input,
+                source_kind: FaultedSourceKind::BgmTrack,
             })
         );
         assert!(
@@ -777,11 +775,11 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         assert_eq!(picker_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             this.desired_config
-                .inputs
+                .bgm_deck
+                .tracks
                 .iter()
-                .find(|d| d.id == "bgm-1")
-                .and_then(|d| d.audio_file.as_ref())
-                .map(|f| f.path.as_str()),
+                .find(|t| t.id == "bgm-1")
+                .map(|t| t.path.as_str()),
             Some(valid_wav_str.as_str())
         );
         assert_eq!(this.desired_config.se_buttons[0].asset_path, valid_wav_str);

@@ -242,6 +242,13 @@ fn examples_for_path(path: &[String]) -> Vec<&'static str> {
             "voxid bgm switch bgm_2 --mode fade",
         ],
         "voxid bgm switch" => vec!["voxid bgm switch bgm_2 --mode fade --fade-seconds 1.5"],
+        "voxid bgm add-track" => vec!["voxid bgm add-track --file music.mp3 --name \"Opening\""],
+        "voxid bgm remove-track" => vec!["voxid bgm remove-track bgm-1"],
+        "voxid foley" => vec![
+            "voxid foley add --file rain.wav",
+            "voxid foley play foley-1 on",
+        ],
+        "voxid foley play" => vec!["voxid foley play foley-1 on"],
         "voxid se" => vec!["voxid se trigger main applause"],
         "voxid se trigger" => vec!["voxid se trigger main applause"],
         "voxid perf" => vec!["voxid perf status", "voxid perf report"],

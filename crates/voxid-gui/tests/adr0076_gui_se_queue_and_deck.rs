@@ -1,5 +1,5 @@
 //! Integration tests for ADR 0076: input picker foley/SE queue options,
-//! always-visible bottom SE deck with empty states, and one-click asset/OneShot to SE pad
+//! always-visible bottom SE deck with empty states, and one-click asset to SE pad
 //! (docs/adr/0076-input-picker-foley-se-queue-and-deck-visibility.md).
 
 use std::fs;
@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, InputDevice, InputSourceKind, OutputDevice,
-    SeButtonConfig, SeQueueConfig, VoxidConfig,
+    AudioAssetCategory, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
+use voxid::edit::TrackDeck;
 use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{PickerKind, SeDeckContentState, VoxidApp};
 
@@ -52,7 +52,7 @@ fn write_test_wav(path: &Path) {
 }
 
 #[gpui::test]
-fn adr0076_i1_a1_picker_adds_foley_oneshot_and_se_queue(cx: &mut gpui::TestAppContext) {
+fn adr0076_i1_a1_picker_adds_foley_loops_and_se_queue(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("i1-a1");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -79,8 +79,8 @@ fn adr0076_i1_a1_picker_adds_foley_oneshot_and_se_queue(cx: &mut gpui::TestAppCo
             app.picker_search_query = "Foley".to_string();
             let labels = app.input_picker_visible_labels();
             assert!(
-                labels.iter().any(|l| l.contains("Foley / One-Shot Audio")),
-                "Foley query should match OneShotAudio option: {labels:?}"
+                labels.iter().any(|l| l == "Foley Loops"),
+                "Foley query should match Foley Loops option: {labels:?}"
             );
             assert!(
                 labels.iter().any(|l| l.contains("SE Queue (SFX / Foley)")),
@@ -102,13 +102,8 @@ fn adr0076_i1_a1_picker_adds_foley_oneshot_and_se_queue(cx: &mut gpui::TestAppCo
                 .expect("creating new SE queue should succeed");
             assert_eq!(new_id, "se-queue-2");
 
-            // Add OneShotAudio input via picker helper
-            app.add_picked_file_input(
-                "Foley One-Shot",
-                InputSourceKind::OneShotAudio,
-                "assets/sfx.wav",
-                false,
-            );
+            // Add the Foley Loops input via picker helper
+            app.add_picked_deck_input(TrackDeck::Foley);
             assert!(app.last_error.is_none());
 
             let _ = (window, cx);
@@ -133,7 +128,7 @@ fn adr0076_i1_a1_picker_adds_foley_oneshot_and_se_queue(cx: &mut gpui::TestAppCo
         persisted
             .inputs
             .iter()
-            .any(|d| d.source_kind == InputSourceKind::OneShotAudio)
+            .any(|d| d.source_kind == InputSourceKind::FoleyLoops)
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -160,24 +155,8 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
         .update(cx, |app, _, _| {
             assert_eq!(app.se_deck_empty_state(), SeDeckContentState::NoQueues);
             assert!(app.se_queue_statuses().is_empty());
-            assert!(app.oneshot_inputs().is_empty());
         })
         .unwrap();
-
-    // Add OneShotAudio input while still having 0 SE queues and 0 SE buttons
-    window
-        .update(cx, |app, _, _| {
-            app.add_picked_file_input(
-                "Foley Mic",
-                InputSourceKind::OneShotAudio,
-                "assets/foley.wav",
-                false,
-            );
-            assert_eq!(app.se_deck_empty_state(), SeDeckContentState::NoQueues);
-            assert_eq!(app.oneshot_inputs().len(), 1);
-        })
-        .unwrap();
-    cx.run_until_parked();
 
     // Add an SE queue -> NoSeButtons state
     window
@@ -232,16 +211,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
     write_test_wav(&rec_wav);
     write_test_wav(&sfx_wav);
 
-    let mut oneshot = InputDevice::new("in-foley", "Foley OneShot");
-    oneshot.source_kind = InputSourceKind::OneShotAudio;
-    oneshot.audio_file = Some(AudioFileSourceConfig {
-        path: sfx_wav.to_string_lossy().to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-
     let cfg = VoxidConfig {
-        inputs: vec![oneshot],
         outputs: vec![OutputDevice::new("main", "Main")],
         ..VoxidConfig::default()
     };
@@ -308,27 +278,19 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
                 assert_ne!(cfg.se_buttons[1].id, cfg.se_buttons[2].id);
             }
 
-            // 3. Register from OneShotAudio input
-            app.add_oneshot_input_as_se_button("in-foley");
-            assert!(app.last_error.is_none());
-            {
-                let cfg = app.bridge_mut().unwrap().config();
-                assert_eq!(cfg.se_buttons.len(), 4);
-            }
-
-            // 4. Invalid/missing WAV -> error set, config unchanged
+            // 3. Invalid/missing WAV -> error set, config unchanged
             app.add_asset_as_se_button(&bad_entry);
             assert!(app.last_error.is_some());
             {
                 let cfg = app.bridge_mut().unwrap().config();
                 assert_eq!(cfg.se_queues.len(), 1);
-                assert_eq!(cfg.se_buttons.len(), 4);
+                assert_eq!(cfg.se_buttons.len(), 3);
             }
         })
         .unwrap();
 
     let persisted = load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(persisted.se_queues.len(), 1);
-    assert_eq!(persisted.se_buttons.len(), 4);
+    assert_eq!(persisted.se_buttons.len(), 3);
     let _ = fs::remove_dir_all(&dir);
 }

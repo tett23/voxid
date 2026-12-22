@@ -8,6 +8,7 @@ use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, NodePosition, OutputDevice, VoxidConfig,
 };
+use voxid::edit::TrackDeck;
 use voxid::fs as vfs;
 use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::node_editor::place_or_move_channel_node_at;
@@ -50,7 +51,7 @@ fn write_test_wav(path: &Path) {
 }
 
 #[test]
-fn adr0211_i2_i4_a2_adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_group() {
+fn adr0211_i2_i4_a2_adr0019_i3_a3_asset_category_picks_the_deck_without_group_membership() {
     let dir = temp_dir("i3");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -87,53 +88,38 @@ fn adr0211_i2_i4_a2_adr0019_i3_a3_drop_asset_maps_category_to_input_kind_and_gro
     };
 
     let bgm_id = bridge
-        .add_file_audio_input_from_asset(&bgm_entry, None, None)
-        .unwrap();
-    let sfx_id = bridge
-        .add_file_audio_input_from_asset(&sfx_entry, Some("g1"), None)
+        .add_track_from_asset(&bgm_entry, TrackDeck::Bgm)
         .unwrap();
     let rec_id = bridge
-        .add_file_audio_input_from_asset(&rec_entry, Some("g1"), None)
+        .add_track_from_asset(&rec_entry, TrackDeck::Foley)
         .unwrap();
+    let sfx_button = bridge.add_se_button_from_asset(&sfx_entry, None).unwrap();
 
     let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-    let bgm_dev = saved.inputs.iter().find(|d| d.id == bgm_id).unwrap();
-    assert_eq!(bgm_dev.source_kind, InputSourceKind::LoopAudio);
-    assert!(bgm_dev.audio_file.as_ref().unwrap().auto_play);
-
-    let sfx_dev = saved.inputs.iter().find(|d| d.id == sfx_id).unwrap();
-    assert_eq!(sfx_dev.source_kind, InputSourceKind::OneShotAudio);
-    assert!(!sfx_dev.audio_file.as_ref().unwrap().auto_play);
-
-    let rec_dev = saved.inputs.iter().find(|d| d.id == rec_id).unwrap();
-    assert_eq!(rec_dev.source_kind, InputSourceKind::LoopAudio);
-    assert!(rec_dev.audio_file.as_ref().unwrap().auto_play);
-
+    assert_eq!(saved.bgm_deck.tracks.len(), 1);
+    assert_eq!(saved.bgm_deck.tracks[0].id, bgm_id);
+    assert_eq!(saved.bgm_deck.tracks[0].path, bgm_entry.path);
+    assert_eq!(saved.foley_loops.tracks.len(), 1);
+    assert_eq!(saved.foley_loops.tracks[0].id, rec_id);
+    assert_eq!(saved.se_buttons.len(), 1);
+    assert_eq!(saved.se_buttons[0], sfx_button);
+    assert_eq!(
+        saved
+            .inputs
+            .iter()
+            .map(|d| d.source_kind)
+            .collect::<Vec<_>>(),
+        vec![
+            InputSourceKind::BgmDeck,
+            InputSourceKind::FoleyLoops,
+            InputSourceKind::SeQueue,
+        ]
+    );
     let grp = saved.groups.iter().find(|g| g.id == "g1").unwrap();
-    assert!(grp.member_ids.contains(&sfx_id));
-    assert!(grp.member_ids.contains(&rec_id));
+    assert!(grp.member_ids.is_empty());
 
-    // Toggle loop disabled on recorded input (root ADR 0211)
-    bridge
-        .set_file_playback_loop_enabled(&rec_id, false)
-        .unwrap();
-    let saved_after = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-    let rec_after = saved_after.inputs.iter().find(|d| d.id == rec_id).unwrap();
-    assert_eq!(rec_after.source_kind, InputSourceKind::OneShotAudio);
-    assert!(!rec_after.audio_file.as_ref().unwrap().auto_play);
-
-    // Toggle loop back enabled on recorded input
-    bridge
-        .set_file_playback_loop_enabled(&rec_id, true)
-        .unwrap();
-    let saved_back = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-    let rec_back = saved_back.inputs.iter().find(|d| d.id == rec_id).unwrap();
-    assert_eq!(rec_back.source_kind, InputSourceKind::LoopAudio);
-    assert!(rec_back.audio_file.as_ref().unwrap().auto_play);
-
-    // Loop play / stop command succeeds
-    bridge.set_loop_playing(&bgm_id, true).unwrap();
-    bridge.set_loop_playing(&bgm_id, false).unwrap();
+    bridge.foley_play(&rec_id, true).unwrap();
+    bridge.foley_play(&rec_id, false).unwrap();
 }
 
 #[test]
@@ -155,7 +141,7 @@ fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
         is_manual: false,
     };
     bridge
-        .add_file_audio_input_from_asset(&valid_entry, None, None)
+        .add_track_from_asset(&valid_entry, TrackDeck::Bgm)
         .unwrap();
 
     let before_cfg = bridge.config().clone();
@@ -185,7 +171,7 @@ fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
     };
     assert!(
         bridge
-            .add_file_audio_input_from_asset(&corrupt_entry, None, None)
+            .add_track_from_asset(&corrupt_entry, TrackDeck::Bgm)
             .is_err()
     );
     assert_eq!(bridge.config(), &before_cfg);
@@ -201,7 +187,7 @@ fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
     };
     assert!(
         bridge
-            .add_file_audio_input_from_asset(&missing_entry, None, None)
+            .add_track_from_asset(&missing_entry, TrackDeck::Bgm)
             .is_err()
     );
     assert_eq!(bridge.config(), &before_cfg);

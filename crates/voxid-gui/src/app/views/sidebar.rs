@@ -138,23 +138,6 @@ impl VoxidApp {
                 }
                 cx.notify();
             }));
-        if group_dir == IoDirection::Input {
-            group_box = group_box
-                .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
-                })
-                .on_drop(cx.listener(move |this, dragged: &DraggedAsset, _, cx| {
-                    let entry = AudioAssetEntry {
-                        id: dragged.asset_id.clone(),
-                        name: dragged.name.clone(),
-                        path: dragged.path.clone(),
-                        category: dragged.category,
-                        is_manual: false,
-                    };
-                    this.add_asset_to_input(&entry, Some(gid));
-                    cx.notify();
-                }));
-        }
         group_box = group_box.child(
             div()
                 .id(SharedString::from(format!("group-row-{}", gid.0)))
@@ -457,23 +440,6 @@ impl VoxidApp {
                 }
                 cx.notify();
             }));
-        if direction == IoDirection::Input {
-            unassigned_zone = unassigned_zone
-                .drag_over::<DraggedAsset>(|style, _, _, _| {
-                    style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
-                })
-                .on_drop(cx.listener(|this, dragged: &DraggedAsset, _, cx| {
-                    let entry = AudioAssetEntry {
-                        id: dragged.asset_id.clone(),
-                        name: dragged.name.clone(),
-                        path: dragged.path.clone(),
-                        category: dragged.category,
-                        is_manual: false,
-                    };
-                    this.add_asset_to_input(&entry, None);
-                    cx.notify();
-                }));
-        }
         if bottom_ungrouped.is_empty() && !dir_groups.is_empty() {
             unassigned_zone = unassigned_zone.child(
                 div()
@@ -1052,34 +1018,7 @@ impl VoxidApp {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .when_some(source_info, |row, (str_id, kind, _)| match kind {
-                            InputSourceKind::LoopAudio => {
-                                let playing = self
-                                    .file_loop_playing
-                                    .get(&str_id)
-                                    .copied()
-                                    .unwrap_or(false);
-                                row.child(
-                                    small_toggle(
-                                        format!("ch-play-{}", cid.0),
-                                        if playing { "Stop" } else { "Play" },
-                                        playing,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.toggle_loop_channel(cid);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }
-                            InputSourceKind::OneShotAudio => row.child(
-                                small_toggle(format!("ch-trig-{}", cid.0), "Trigger", false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.trigger_one_shot_channel(cid);
-                                        cx.notify();
-                                    })),
-                            ),
+                        .when_some(source_info, |row, (str_id, kind)| match kind {
                             InputSourceKind::SeQueue => {
                                 let status = self
                                     .cached_se_queue_statuses

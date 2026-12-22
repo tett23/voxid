@@ -23,16 +23,6 @@ fn make_input(id: &str, kind: InputSourceKind, enabled: bool) -> InputDevice {
     let mut inp = InputDevice::new(id, id);
     inp.source_kind = kind;
     inp.enabled = enabled;
-    if matches!(
-        kind,
-        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-    ) {
-        inp.audio_file = Some(voxid::config::AudioFileSourceConfig {
-            path: "dummy.wav".to_string(),
-            auto_play: false,
-            role: voxid::config::LoopAudioRole::Bgm,
-        });
-    }
     inp
 }
 
@@ -59,12 +49,9 @@ fn adr0203_i1_a1_disabled_and_non_ring_inputs_never_increment_xruns() {
         false,
     ));
     cfg.inputs
-        .push(make_input("in-loop", InputSourceKind::LoopAudio, true));
-    cfg.inputs.push(make_input(
-        "in-oneshot",
-        InputSourceKind::OneShotAudio,
-        true,
-    ));
+        .push(make_input("in-loop", InputSourceKind::BgmDeck, true));
+    cfg.inputs
+        .push(make_input("in-oneshot", InputSourceKind::FoleyLoops, true));
     cfg.inputs
         .push(make_input("in-se-queue", InputSourceKind::SeQueue, true));
     cfg.outputs.push(OutputDevice::new("main", "Main"));

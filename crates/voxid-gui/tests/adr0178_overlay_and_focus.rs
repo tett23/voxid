@@ -181,7 +181,8 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
             x: 90.0,
             y: 100.0,
         },
-        ContextMenuState::BgmTrack {
+        ContextMenuState::DeckTrack {
+            deck: voxid::edit::TrackDeck::Bgm,
             track_id: "bgm-1".to_string(),
             x: 110.0,
             y: 120.0,
@@ -353,7 +354,8 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
             x: 200.0,
             y: 220.0,
         },
-        ContextMenuState::BgmTrack {
+        ContextMenuState::DeckTrack {
+            deck: voxid::edit::TrackDeck::Bgm,
             track_id: "bgm-1".to_string(),
             x: 220.0,
             y: 240.0,

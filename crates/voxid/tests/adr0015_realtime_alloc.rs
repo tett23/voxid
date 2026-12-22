@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use voxid::config::{
-    AudioFileSourceConfig, InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice,
+    AudioTrackConfig, InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice,
     OutputTargetKind, SendTap, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, EngineCommand, RuntimeMode};
-use voxid::file_source::{DecodedAudioClip, FilePlaybackMode};
+use voxid::file_source::DecodedAudioClip;
 use voxid::io::{AudioIoDriver, MemoryIoDriver};
-use voxid::mixer::{InputId, StereoFrame};
+use voxid::mixer::StereoFrame;
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
     thread_dealloc_count,
@@ -44,14 +44,10 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         id: "bgm".to_string(),
         name: "BGM".to_string(),
         enabled: true,
-        source_kind: InputSourceKind::LoopAudio,
+        source_kind: InputSourceKind::BgmDeck,
         app_selector: None,
         driver_device: None,
-        audio_file: Some(AudioFileSourceConfig {
-            path: "bgm.wav".to_string(),
-            auto_play: true,
-            role: voxid::config::LoopAudioRole::Bgm,
-        }),
+        audio_file: None,
         gain_db: 0.0,
         pan: 0.0,
         mute: false,
@@ -64,17 +60,13 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         mute_system_output: false,
     });
     cfg.inputs.push(InputDevice {
-        id: "sfx".to_string(),
-        name: "SFX".to_string(),
+        id: "foley".to_string(),
+        name: "Foley".to_string(),
         enabled: true,
-        source_kind: InputSourceKind::OneShotAudio,
+        source_kind: InputSourceKind::FoleyLoops,
         app_selector: None,
         driver_device: None,
-        audio_file: Some(AudioFileSourceConfig {
-            path: "sfx.wav".to_string(),
-            auto_play: false,
-            role: voxid::config::LoopAudioRole::Bgm,
-        }),
+        audio_file: None,
         gain_db: 0.0,
         pan: 0.0,
         mute: false,
@@ -97,7 +89,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         monitor: true,
         eq: Default::default(),
     });
-    for id in ["mic", "bgm", "sfx"] {
+    for id in ["mic", "bgm", "foley"] {
         cfg.sends.push(MixerSend {
             input_id: id.to_string(),
             output_id: "main".to_string(),
@@ -107,34 +99,39 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
         });
     }
 
+    let track = |id: &str| AudioTrackConfig {
+        id: id.to_string(),
+        name: id.to_string(),
+        path: format!("{id}.wav"),
+    };
+    cfg.bgm_deck.tracks.push(track("song"));
+    cfg.foley_loops.tracks.push(track("rain"));
+
     let bgm_clip = DecodedAudioClip {
         sample_rate_hz: 48_000,
         frames: Arc::from(vec![[0.1_f32, 0.1_f32]; 100]),
     };
-    let sfx_clip = DecodedAudioClip {
+    let foley_clip = DecodedAudioClip {
         sample_rate_hz: 48_000,
         frames: Arc::from(vec![[0.3_f32, 0.3_f32]; 64]),
     };
-    let sfx_replacement = DecodedAudioClip {
+    let foley_replacement = DecodedAudioClip {
         sample_rate_hz: 48_000,
         frames: Arc::from(vec![[0.4_f32, 0.4_f32]; 64]),
     };
 
     let mut runtime = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     runtime
-        .send_command(EngineCommand::LoadFileClip {
-            id: InputId(1),
-            mode: FilePlaybackMode::Loop,
+        .send_command(EngineCommand::BgmLoadClip {
+            track_idx: 0,
             clip: bgm_clip,
-            auto_play: true,
         })
         .unwrap();
+    runtime.bgm_play(Some("song"), None, None).unwrap();
     runtime
-        .send_command(EngineCommand::LoadFileClip {
-            id: InputId(2),
-            mode: FilePlaybackMode::OneShot,
-            clip: sfx_clip,
-            auto_play: false,
+        .send_command(EngineCommand::FoleyLoadClip {
+            track_idx: 0,
+            clip: foley_clip,
         })
         .unwrap();
 
@@ -144,16 +141,12 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
 
     // Pre-enqueue commands before measurement window (including clip replacement).
     runtime
-        .send_command(EngineCommand::LoadFileClip {
-            id: InputId(2),
-            mode: FilePlaybackMode::OneShot,
-            clip: sfx_replacement,
-            auto_play: false,
+        .send_command(EngineCommand::FoleyLoadClip {
+            track_idx: 0,
+            clip: foley_replacement,
         })
         .unwrap();
-    runtime
-        .send_command(EngineCommand::TriggerOneShot { id: InputId(2) })
-        .unwrap();
+    runtime.foley_play("rain", true).unwrap();
 
     let mic_frames: [StereoFrame; 128] = [[0.05, -0.05]; 128];
     driver.push_input_frames(0, &mic_frames);

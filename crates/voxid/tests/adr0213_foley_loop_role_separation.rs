@@ -1,5 +1,5 @@
-//! Integration tests for root ADR 0213: separating Foley-role `LoopAudio` inputs from the
-//! BGM deck, backwards-compatible `serde(default)` TOML loading, and concurrent Foley mixing.
+//! Integration tests for root ADR 0213: separating foley loops from the BGM deck, loading
+//! legacy TOML, and concurrent Foley mixing (on the ADR 0223 deck inputs).
 #![cfg(all(feature = "fs", not(target_arch = "wasm32")))]
 
 use std::fs;
@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::config::{
-    AudioFileSourceConfig, BgmTransitionMode, InputDevice, InputSourceKind, LoopAudioRole,
-    MixerSend, OutputDevice, SendTap, VoxidConfig,
+    AudioFileSourceConfig, AudioTrackConfig, BgmTransitionMode, InputDevice, InputSourceKind,
+    LoopAudioRole, MixerSend, OutputDevice, SendTap, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, EngineCommand, IpcRequest, IpcResponse, RuntimeMode};
-use voxid::file_source::{DecodedAudioClip, FilePlaybackMode};
+use voxid::file_source::DecodedAudioClip;
 use voxid::mixer::StereoFrame;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -57,74 +57,61 @@ fn make_const_clip(val: f32, frames: usize) -> DecodedAudioClip {
     }
 }
 
-fn make_loop_input(
-    id: &str,
-    name: &str,
-    path: &str,
-    auto_play: bool,
-    role: LoopAudioRole,
-) -> InputDevice {
-    let mut dev = InputDevice::new(id, name);
-    dev.source_kind = InputSourceKind::LoopAudio;
-    dev.audio_file = Some(AudioFileSourceConfig {
+fn track(id: &str, path: &str) -> AudioTrackConfig {
+    AudioTrackConfig {
+        id: id.to_string(),
+        name: id.to_string(),
         path: path.to_string(),
-        auto_play,
-        role,
-    });
+    }
+}
+
+fn deck_input(id: &str, kind: InputSourceKind) -> InputDevice {
+    let mut dev = InputDevice::new(id, id);
+    dev.source_kind = kind;
     dev
 }
 
 #[test]
 fn adr0213_i1_a1_legacy_toml_defaults_loop_audio_role_to_bgm() {
-    let mut seed = VoxidConfig::default();
-    seed.outputs.push(OutputDevice::new("main", "Main"));
-    seed.inputs.push(make_loop_input(
-        "bgm-legacy",
-        "Legacy BGM",
-        "legacy.wav",
-        false,
-        LoopAudioRole::Bgm,
-    ));
-    let serialized = seed.to_toml_string().expect("serialize config");
-    assert!(
-        !serialized.contains("role ="),
-        "default Bgm role must be omitted when serializing: {serialized}"
-    );
+    // `role` was omitted for BGM, and files older than ADR 0213 never had it.
+    let legacy = |role: LoopAudioRole| {
+        let mut input = InputDevice::new("loop", "Loop");
+        input.source_kind = InputSourceKind::LoopAudio;
+        input.audio_file = Some(AudioFileSourceConfig {
+            path: "a.wav".to_string(),
+            auto_play: false,
+            role,
+        });
+        let cfg = VoxidConfig {
+            inputs: vec![input],
+            ..VoxidConfig::default()
+        };
+        let text = toml::to_string(&cfg).unwrap();
+        assert_eq!(text.contains("role ="), role == LoopAudioRole::Foley);
+        text
+    };
+    let cfg =
+        VoxidConfig::from_toml_str(&legacy(LoopAudioRole::Bgm)).expect("legacy TOML must parse");
+    assert_eq!(cfg.bgm_deck.tracks.len(), 1);
+    assert!(cfg.foley_loops.tracks.is_empty());
+    assert!(cfg.has_enabled_bgm_deck_input());
 
-    let cfg = VoxidConfig::from_toml_str(&serialized).expect("legacy TOML must parse");
-    let dev = &cfg.inputs[0];
-    assert_eq!(dev.loop_audio_role(), Some(LoopAudioRole::Bgm));
-    assert!(dev.is_bgm_loop_audio());
-    assert!(!dev.is_foley_loop_audio());
-    assert!(cfg.has_enabled_loop_audio_input());
-    assert!(cfg.is_loop_audio_input_enabled("bgm-legacy"));
-    assert!(!cfg.has_enabled_foley_loop_audio_input());
-
-    let mut foley_cfg = cfg.clone();
-    foley_cfg.inputs[0].audio_file.as_mut().unwrap().role = LoopAudioRole::Foley;
-    let foley_toml = foley_cfg.to_toml_string().expect("serialize foley config");
-    assert!(foley_toml.contains("role = \"foley\""));
-    let reloaded = VoxidConfig::from_toml_str(&foley_toml).expect("reload foley TOML");
-    assert!(reloaded.inputs[0].is_foley_loop_audio());
-    assert!(!reloaded.has_enabled_loop_audio_input());
-    assert!(reloaded.has_enabled_foley_loop_audio_input());
+    let cfg = VoxidConfig::from_toml_str(&legacy(LoopAudioRole::Foley)).unwrap();
+    assert!(cfg.bgm_deck.tracks.is_empty());
+    assert_eq!(cfg.foley_loops.tracks.len(), 1);
+    assert!(!cfg.has_enabled_bgm_deck_input());
+    assert!(cfg.has_enabled_foley_loops_input());
 }
 
 #[test]
 fn adr0213_i2_a1_foley_loops_excluded_from_bgm_deck_and_commands() {
     let mut cfg = VoxidConfig::default();
     cfg.outputs.push(OutputDevice::new("main", "Main"));
-    cfg.inputs = vec![
-        make_loop_input("foley-1", "Rain", "rain.wav", false, LoopAudioRole::Foley),
-        make_loop_input("foley-2", "Wind", "wind.wav", false, LoopAudioRole::Foley),
-    ];
+    cfg.inputs = vec![deck_input("foley", InputSourceKind::FoleyLoops)];
+    cfg.foley_loops.tracks = vec![track("foley-1", "rain.wav"), track("foley-2", "wind.wav")];
 
-    assert!(!cfg.has_enabled_loop_audio_input());
-    assert!(!cfg.is_loop_audio_input_enabled("foley-1"));
-    assert!(!cfg.is_loop_audio_input_enabled("foley-2"));
-    assert!(cfg.has_enabled_foley_loop_audio_input());
-    assert!(cfg.is_foley_loop_audio_input_enabled("foley-1"));
-    assert!(cfg.is_foley_loop_audio_input_enabled("foley-2"));
+    assert!(!cfg.has_enabled_bgm_deck_input());
+    assert!(cfg.has_enabled_foley_loops_input());
 
     let mut rt = AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
     assert_eq!(rt.bgm_track_index("foley-1"), None);
@@ -192,29 +179,15 @@ fn adr0213_i3_a1_concurrent_foley_loops_mix_in_process_block_independent_of_bgm(
     let mut cfg = VoxidConfig::default();
     cfg.outputs.push(OutputDevice::new("main", "Main"));
     cfg.inputs = vec![
-        make_loop_input(
-            "foley-1",
-            "Rain",
-            &f1_wav.to_string_lossy(),
-            false,
-            LoopAudioRole::Foley,
-        ),
-        make_loop_input(
-            "foley-2",
-            "Wind",
-            &f2_wav.to_string_lossy(),
-            false,
-            LoopAudioRole::Foley,
-        ),
-        make_loop_input(
-            "bgm-1",
-            "Theme",
-            &bgm_wav.to_string_lossy(),
-            false,
-            LoopAudioRole::Bgm,
-        ),
+        deck_input("foley", InputSourceKind::FoleyLoops),
+        deck_input("bgm", InputSourceKind::BgmDeck),
     ];
-    for id in ["foley-1", "foley-2", "bgm-1"] {
+    cfg.foley_loops.tracks = vec![
+        track("foley-1", &f1_wav.to_string_lossy()),
+        track("foley-2", &f2_wav.to_string_lossy()),
+    ];
+    cfg.bgm_deck.tracks = vec![track("bgm-1", &bgm_wav.to_string_lossy())];
+    for id in ["foley", "bgm"] {
         cfg.sends.push(MixerSend {
             input_id: id.to_string(),
             output_id: "main".to_string(),
@@ -229,24 +202,16 @@ fn adr0213_i3_a1_concurrent_foley_loops_mix_in_process_block_independent_of_bgm(
     assert_eq!(rt.bgm_track_index("foley-2"), None);
     assert_eq!(rt.bgm_track_index("bgm-1"), Some(0));
 
-    let f1_id = rt.input_id("foley-1").unwrap();
-    let f2_id = rt.input_id("foley-2").unwrap();
-    let bgm_id = rt.input_id("bgm-1").unwrap();
-
     // Load exact constant clips directly so i16 quantization does not blur the assertions.
     let mut graph = rt.take_graph().unwrap();
-    rt.send_command(EngineCommand::LoadFileClip {
-        id: f1_id,
-        mode: FilePlaybackMode::Loop,
+    rt.send_command(EngineCommand::FoleyLoadClip {
+        track_idx: 0,
         clip: make_const_clip(0.2, 256),
-        auto_play: false,
     })
     .unwrap();
-    rt.send_command(EngineCommand::LoadFileClip {
-        id: f2_id,
-        mode: FilePlaybackMode::Loop,
+    rt.send_command(EngineCommand::FoleyLoadClip {
+        track_idx: 1,
         clip: make_const_clip(0.3, 256),
-        auto_play: false,
     })
     .unwrap();
     rt.send_command(EngineCommand::BgmLoadClip {
@@ -254,25 +219,10 @@ fn adr0213_i3_a1_concurrent_foley_loops_mix_in_process_block_independent_of_bgm(
         clip: make_const_clip(0.4, 256),
     })
     .unwrap();
-    rt.send_command(EngineCommand::LoadFileClip {
-        id: bgm_id,
-        mode: FilePlaybackMode::Loop,
-        clip: make_const_clip(0.4, 256),
-        auto_play: false,
-    })
-    .unwrap();
 
     // Enable both Foley loops concurrently.
-    rt.send_command(EngineCommand::SetLoopPlaying {
-        id: f1_id,
-        playing: true,
-    })
-    .unwrap();
-    rt.send_command(EngineCommand::SetLoopPlaying {
-        id: f2_id,
-        playing: true,
-    })
-    .unwrap();
+    rt.foley_play("foley-1", true).unwrap();
+    rt.foley_play("foley-2", true).unwrap();
 
     let mut bus_out = vec![StereoFrame::default(); 64];
     let mut monitor = vec![StereoFrame::default(); 64];

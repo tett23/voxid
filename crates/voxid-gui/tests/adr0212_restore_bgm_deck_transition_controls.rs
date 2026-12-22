@@ -3,6 +3,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,8 +14,8 @@ use gpui::{
     TouchPhase, VisualTestContext, point, px, size,
 };
 use voxid::config::{
-    AudioFileSourceConfig, BgmTransitionMode, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind,
-    OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
+    BgmTransitionMode, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, OutputDevice,
+    SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::fs::save_config;
 use voxid_gui::app::{ContextMenuState, VoxidApp};
@@ -40,26 +42,12 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn config_with_bgm_and_se() -> VoxidConfig {
-    let mut bgm1 = InputDevice::new("bgm-1", "Chill Lo-Fi");
-    bgm1.source_kind = InputSourceKind::LoopAudio;
-    bgm1.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm1.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    let mut bgm2 = InputDevice::new("bgm-2", "Battle Theme");
-    bgm2.source_kind = InputSourceKind::LoopAudio;
-    bgm2.audio_file = Some(AudioFileSourceConfig {
-        path: "bgm2.wav".to_string(),
-        auto_play: false,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
     let mut se_in = InputDevice::new("q-jingle", "Jingles");
     se_in.source_kind = InputSourceKind::SeQueue;
 
-    VoxidConfig {
+    let mut cfg = VoxidConfig {
         outputs: vec![OutputDevice::new("main", "Main")],
-        inputs: vec![bgm1, bgm2, se_in],
+        inputs: vec![se_in],
         se_queues: vec![SeQueueConfig {
             id: "q-jingle".to_string(),
             name: "Jingles".to_string(),
@@ -73,7 +61,10 @@ fn config_with_bgm_and_se() -> VoxidConfig {
             shortcut: Some("1".to_string()),
         }],
         ..VoxidConfig::default()
-    }
+    };
+    deck_support::add_bgm_track(&mut cfg, "bgm-1", "Chill Lo-Fi", "bgm1.wav");
+    deck_support::add_bgm_track(&mut cfg, "bgm-2", "Battle Theme", "bgm2.wav");
+    cfg
 }
 
 fn config_without_bgm() -> VoxidConfig {
@@ -255,7 +246,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     ));
     assert!(vcx.debug_bounds("se-queues-more-menu").is_some());
 
-    // Disabled state (no LoopAudio inputs): all 5 controls remain visible and disabled, clicks are no-ops.
+    // Disabled state (no BGM deck input): all 5 controls remain visible and disabled, clicks are no-ops.
     let disabled_cfg_path = dir.join("config-disabled.toml");
     save_config(&disabled_cfg_path, &config_without_bgm()).unwrap();
     let disabled_window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {

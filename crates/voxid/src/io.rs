@@ -149,6 +149,8 @@ pub fn build_asrc_slot_configs_for_policy(
                 InputSourceKind::LoopAudio
                     | InputSourceKind::OneShotAudio
                     | InputSourceKind::SeQueue
+                    | InputSourceKind::BgmDeck
+                    | InputSourceKind::FoleyLoops
             );
             let slot_fades = enable_fades && uses_capture_ring;
             let asrc = match policy {
@@ -1553,7 +1555,9 @@ fn open_macos_capture_stream(
         InputSourceKind::Virtual
         | InputSourceKind::LoopAudio
         | InputSourceKind::OneShotAudio
-        | InputSourceKind::SeQueue => Ok(None),
+        | InputSourceKind::SeQueue
+        | InputSourceKind::BgmDeck
+        | InputSourceKind::FoleyLoops => Ok(None),
     }
 }
 

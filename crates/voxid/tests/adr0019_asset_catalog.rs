@@ -5,12 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use voxid::asset_catalog::{
-    AssetBrowserEmptyState, AssetBrowserFilter, AudioAssetCatalog, resolve_drop_source_kind,
-};
+use voxid::asset_catalog::{AssetBrowserEmptyState, AssetBrowserFilter, AudioAssetCatalog};
 use voxid::config::{
-    AudioAssetCategory, AudioAssetDirsConfig, AudioAssetLibraryConfig, InputSourceKind,
-    ManualAudioAsset, VoxidConfig,
+    AudioAssetCategory, AudioAssetDirsConfig, AudioAssetLibraryConfig, ManualAudioAsset,
+    VoxidConfig,
 };
 use voxid::ui_state::{AudioEngineStatus, LOADING_THRESHOLD_MS, SnapshotId, VoxidShellState};
 
@@ -97,28 +95,6 @@ fn adr0019_i1_catalog_scans_three_categories_and_deduplicates() {
     let toml_str = cfg.to_toml_string().unwrap();
     let parsed = VoxidConfig::from_toml_str(&toml_str).unwrap();
     assert_eq!(parsed.assets, cfg.assets);
-
-    // Check drop source kind resolution
-    assert_eq!(
-        resolve_drop_source_kind(AudioAssetCategory::Bgm, None),
-        (InputSourceKind::LoopAudio, true)
-    );
-    assert_eq!(
-        resolve_drop_source_kind(AudioAssetCategory::Sfx, None),
-        (InputSourceKind::OneShotAudio, false)
-    );
-    assert_eq!(
-        resolve_drop_source_kind(AudioAssetCategory::Recorded, None),
-        (InputSourceKind::LoopAudio, true)
-    );
-    assert_eq!(
-        resolve_drop_source_kind(AudioAssetCategory::Recorded, Some(false)),
-        (InputSourceKind::OneShotAudio, false)
-    );
-    assert_eq!(
-        resolve_drop_source_kind(AudioAssetCategory::Recorded, Some(true)),
-        (InputSourceKind::LoopAudio, true)
-    );
 }
 
 #[test]

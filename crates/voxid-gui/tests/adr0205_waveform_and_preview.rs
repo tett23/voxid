@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui::VisualTestContext;
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
-    AudioAssetCategory, AudioFileSourceConfig, AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig,
+    AudioAssetCategory, AudioGraphConfig, AudioTrackConfig, GraphEdgeConfig, GraphNodeConfig,
     GraphNodeKind, GraphPortRef, InputDevice, InputSourceKind, NodePosition, OutputDevice,
     RecordingTarget, VoxidConfig,
 };
@@ -119,7 +119,7 @@ fn adr0205_i1_sync_config_into_shell_state_sets_has_graph_node() {
     assert_eq!(state.visible_waveform_channels().len(), 2);
 
     // 2. config.graph == Some -> missing graph nodes get false; disabled (ADR 0090) and
-    //    missing-file LoopAudio (ADR 0197) stay true while their nodes remain.
+    //    missing-file BGM deck (ADR 0197) stay true while their nodes remain.
     let mut graph_cfg = VoxidConfig::default();
     let mut in_present = InputDevice::new("in-1", "Mic Present");
     in_present.enabled = true;
@@ -131,11 +131,11 @@ fn adr0205_i1_sync_config_into_shell_state_sets_has_graph_node() {
     in_disabled.enabled = false;
 
     let mut in_missing_file = InputDevice::new("in-4", "Missing Loop");
-    in_missing_file.source_kind = InputSourceKind::LoopAudio;
-    in_missing_file.audio_file = Some(AudioFileSourceConfig {
+    in_missing_file.source_kind = InputSourceKind::BgmDeck;
+    graph_cfg.bgm_deck.tracks.push(AudioTrackConfig {
+        id: "bgm-1".to_string(),
+        name: "Missing Loop".to_string(),
         path: "/nonexistent/adr0205-missing.wav".to_string(),
-        auto_play: true,
-        role: voxid::config::LoopAudioRole::Bgm,
     });
 
     let out_present = OutputDevice::new("out-1", "Out Present");

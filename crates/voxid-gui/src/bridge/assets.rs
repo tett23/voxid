@@ -210,18 +210,18 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Adds a loop (`LoopAudio`) or one-shot (`OneShotAudio`) file audio source.
-    pub fn add_file_audio_input(
-        &mut self,
-        id: &str,
-        name: &str,
-        source_kind: InputSourceKind,
-        path: &str,
-        auto_play: bool,
-    ) -> Result<(), EngineError> {
-        let next = edit::add_file_audio_input(&self.config, id, name, source_kind, path, auto_play)
+    /// Adds the mixer input of `deck` unless it exists, and returns its id (ADR 0223).
+    pub fn add_deck_input(&mut self, deck: TrackDeck) -> Result<String, EngineError> {
+        let next = edit::ensure_deck_input(&self.config, deck)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)
+        let id = next
+            .inputs
+            .iter()
+            .find(|d| d.source_kind == deck.source_kind())
+            .map(|d| d.id.clone())
+            .ok_or_else(|| EngineError::InvalidConfig("deck input was not added".to_string()))?;
+        self.apply_structural_config(next)?;
+        Ok(id)
     }
 
     /// Returns `base_dir(&self.config_path)`, the asset library including the effective
@@ -317,98 +317,24 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
-    fn prepare_file_audio_input_from_asset(
+    /// Registers an asset as a track of `deck`, checking that the file decodes before changing any
+    /// state, and adding the deck's mixer input when it is missing. Never starts playback
+    /// (ADR 0209, ADR 0223).
+    pub fn add_track_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
-        group_id: Option<&str>,
-        source_kind: InputSourceKind,
-        auto_play: bool,
-        role: LoopAudioRole,
-    ) -> Result<(String, VoxidConfig), EngineError> {
+        deck: TrackDeck,
+    ) -> Result<String, EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        {
-            SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
-        }
-        let (id, _) = self.next_unique_input_id();
-        let mut next = edit::add_file_audio_input_with_role(
-            &self.config,
-            &id,
-            &asset.name,
-            source_kind,
-            &asset.path,
-            auto_play,
-            role,
-        )
-        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        if let Some(gid) = group_id {
-            next = edit::assign_device_group(&next, Some(DeviceKind::Input), &id, Some(gid))
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        }
-        Ok((id, next))
-    }
-
-    /// Adds a file audio input from a catalog asset entry, validating the audio file before mutating state (ADR 0019, ADR 0126, ADR 0213).
-    pub fn add_file_audio_input_from_asset(
-        &mut self,
-        asset: &AudioAssetEntry,
-        group_id: Option<&str>,
-        loop_override: Option<bool>,
-    ) -> Result<String, EngineError> {
-        let (source_kind, auto_play) = resolve_drop_source_kind(asset.category, loop_override);
-        let role = resolve_drop_loop_role(asset.category);
-        let (id, next) = self.prepare_file_audio_input_from_asset(
-            asset,
-            group_id,
-            source_kind,
-            auto_play,
-            role,
-        )?;
-        self.apply_structural_config(next)?;
-        Ok(id)
-    }
-
-    /// Adds an asset as a BGM-role `LoopAudio` input with `auto_play = false` for the BGM deck (ADR 0209, ADR 0213).
-    pub fn add_bgm_track_from_asset(
-        &mut self,
-        asset: &AudioAssetEntry,
-    ) -> Result<String, EngineError> {
-        let (id, next) = self.prepare_file_audio_input_from_asset(
-            asset,
-            None,
-            InputSourceKind::LoopAudio,
-            false,
-            LoopAudioRole::Bgm,
-        )?;
-        self.apply_structural_config(next)?;
-        Ok(id)
-    }
-
-    /// Adds an asset as a Foley-role `LoopAudio` input with `auto_play = false` for Foley Loops (ADR 0213).
-    pub fn add_foley_loop_from_asset(
-        &mut self,
-        asset: &AudioAssetEntry,
-    ) -> Result<String, EngineError> {
-        let (id, next) = self.prepare_file_audio_input_from_asset(
-            asset,
-            None,
-            InputSourceKind::LoopAudio,
-            false,
-            LoopAudioRole::Foley,
-        )?;
-        self.apply_structural_config(next)?;
-        Ok(id)
-    }
-
-    /// Switches a `LoopAudio` input between [`LoopAudioRole::Bgm`] and [`LoopAudioRole::Foley`] (ADR 0213).
-    pub fn set_loop_audio_role(
-        &mut self,
-        id: &str,
-        role: LoopAudioRole,
-    ) -> Result<(), EngineError> {
-        let next = edit::set_loop_audio_role(&self.config, id, role)
+        let clip = SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
+        let (next, id) = edit::add_track(&self.config, deck, &asset.name, &asset.path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(rt) = &mut self.runtime {
+            rt.stage_predecoded_clip(Path::new(&asset.path), clip);
+        }
         self.apply_structural_config(next)?;
-        self.set_loop_playing(id, false)
+        Ok(id)
     }
 
     /// Adds an `SeQueue` input channel, creating a new `SeQueueConfig` when `queue_id` is `None` or unconfigured (ADR 0076).
@@ -540,76 +466,19 @@ impl GuiEngineBridge {
         self.apply_structural_config(next)
     }
 
-    /// Switches a file audio input between loop (`LoopAudio`) and one-shot (`OneShotAudio`) mode (ADR 0019).
-    pub fn set_file_playback_loop_enabled(
-        &mut self,
-        id: &str,
-        loop_enabled: bool,
-    ) -> Result<(), EngineError> {
-        let next = edit::set_file_playback_loop_enabled(&self.config, id, loop_enabled)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)?;
-        self.set_loop_playing(id, loop_enabled)
-    }
-
-    /// Triggers playback from frame 0 for a file audio input (`OneShotAudio` or `LoopAudio`).
-    pub fn trigger_one_shot(&mut self, id: &str) -> Result<(), EngineError> {
-        if let Some(rt) = &mut self.runtime {
-            let Some(input_id) = rt.input_id(id) else {
-                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
-            };
-            return rt.send_command(EngineCommand::TriggerOneShot { id: input_id });
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self
-                .send_attached_request(&IpcRequest::InputTrigger { id: id.to_string() })?
-            {
-                IpcResponse::Ok => Ok(()),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
-        Ok(())
-    }
-
-    /// Stops playback for a file audio input (`OneShotAudio` or `LoopAudio`).
-    pub fn stop_file_source(&mut self, id: &str) -> Result<(), EngineError> {
-        if let Some(rt) = &mut self.runtime {
-            let Some(input_id) = rt.input_id(id) else {
-                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
-            };
-            return rt.send_command(EngineCommand::StopFileSource { id: input_id });
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self
-                .send_attached_request(&IpcRequest::InputStop { id: id.to_string() })?
-            {
-                IpcResponse::Ok => Ok(()),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
-        Ok(())
-    }
-
     pub(super) fn ensure_bgm_deck_enabled(&self) -> Result<(), EngineError> {
-        if !self.config.has_enabled_loop_audio_input() {
+        if !self.config.has_enabled_bgm_deck_input() {
             return Err(EngineError::InvalidConfig(
-                "no enabled LoopAudio input configured for BGM deck".to_string(),
+                "no enabled BGM Deck input configured".to_string(),
             ));
         }
         Ok(())
     }
 
-    pub(super) fn ensure_loop_audio_track_enabled(
-        &self,
-        track_id: &str,
-    ) -> Result<(), EngineError> {
-        if !self.config.is_loop_audio_input_enabled(track_id) {
+    pub(super) fn ensure_bgm_track_exists(&self, track_id: &str) -> Result<(), EngineError> {
+        if !self.config.bgm_deck.has_track(track_id) {
             return Err(EngineError::InvalidConfig(format!(
-                "BGM track `{track_id}` is disabled or not a LoopAudio input"
+                "unknown BGM track `{track_id}`"
             )));
         }
         Ok(())
@@ -633,7 +502,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
         if let Some(id) = track_id {
-            self.ensure_loop_audio_track_enabled(id)?;
+            self.ensure_bgm_track_exists(id)?;
         }
         if let Some(id) = track_id {
             self.config.bgm_deck.active_track_id = Some(id.to_string());
@@ -695,7 +564,7 @@ impl GuiEngineBridge {
         fade_seconds: Option<f32>,
     ) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
-        self.ensure_loop_audio_track_enabled(track_id)?;
+        self.ensure_bgm_track_exists(track_id)?;
         self.config.bgm_deck.active_track_id = Some(track_id.to_string());
         if let Some(m) = mode {
             self.config.bgm_deck.transition_mode = m;
@@ -835,24 +704,22 @@ impl GuiEngineBridge {
             .collect())
     }
 
-    /// Starts or stops loop playback for a `LoopAudio` input.
-    pub fn set_loop_playing(&mut self, id: &str, playing: bool) -> Result<(), EngineError> {
+    /// Starts or stops one foley loop track (ADR 0223).
+    pub fn foley_play(&mut self, track_id: &str, playing: bool) -> Result<(), EngineError> {
+        if !self.config.has_enabled_foley_loops_input() {
+            return Err(EngineError::InvalidConfig(
+                "no enabled Foley Loops input configured".to_string(),
+            ));
+        }
         if let Some(rt) = &mut self.runtime {
-            let Some(input_id) = rt.input_id(id) else {
-                return Err(EngineError::InvalidConfig(format!("unknown input `{id}`")));
-            };
-            return rt.send_command(EngineCommand::SetLoopPlaying {
-                id: input_id,
-                playing,
-            });
+            return rt.foley_play(track_id, playing);
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::InputLoopPlay {
-                id: id.to_string(),
+            return match self.send_attached_request(&IpcRequest::FoleyPlay {
+                track_id: track_id.to_string(),
                 playing,
             })? {
-                IpcResponse::Ok => Ok(()),
                 IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
                 _ => Ok(()),
             };
@@ -1078,7 +945,7 @@ impl GuiEngineBridge {
     }
 
     /// Persists edited audio bytes in `export_format` (`SaveAsNew` or `OverwriteWithBackup`)
-    /// and reloads any matching `LoopAudio` / `OneShotAudio` / `SeButton` file sources on
+    /// and reloads any matching deck tracks and SE pads on
     /// overwrite (ADR 0063, ADR 0126).
     pub fn save_edited_foley_audio(
         &mut self,
@@ -1097,19 +964,15 @@ impl GuiEngineBridge {
             let report = vfs::save_edited_audio(source_path, audio_bytes, export_format, mode)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
             if report.backup_path.is_some() {
-                let references_source = self.config.inputs.iter().any(|inp| {
-                    matches!(
-                        inp.source_kind,
-                        InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-                    ) && inp
-                        .audio_file
-                        .as_ref()
-                        .is_some_and(|f| Path::new(&f.path) == source_path)
-                }) || self
-                    .config
-                    .se_buttons
+                let references_source = [TrackDeck::Bgm, TrackDeck::Foley]
                     .iter()
-                    .any(|btn| Path::new(&btn.asset_path) == source_path);
+                    .flat_map(|deck| deck.tracks(&self.config))
+                    .any(|track| Path::new(&track.path) == source_path)
+                    || self
+                        .config
+                        .se_buttons
+                        .iter()
+                        .any(|btn| Path::new(&btn.asset_path) == source_path);
                 if references_source && let Some(rt) = &mut self.runtime {
                     rt.invalidate_file_source_cache(Some(source_path));
                     for (id, err) in rt.load_file_sources(&SymphoniaAudioDecoder) {

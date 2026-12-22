@@ -1308,24 +1308,32 @@ impl VoxidApp {
         self.close_picker();
     }
 
-    pub fn add_picked_file_input(
-        &mut self,
-        name: &str,
-        source_kind: InputSourceKind,
-        default_path: &str,
-        auto_play: bool,
-    ) {
+    /// Label of the input picker entry that adds the mixer input of `deck` (ADR 0223).
+    pub(crate) const fn deck_picker_label(deck: TrackDeck) -> &'static str {
+        match deck {
+            TrackDeck::Bgm => "BGM Deck",
+            TrackDeck::Foley => "Foley Loops",
+        }
+    }
+
+    /// Whether the mixer input of `deck` exists; only one may be added (ADR 0223).
+    pub(crate) fn has_deck_input(&self, deck: TrackDeck) -> bool {
+        self.desired_config
+            .inputs
+            .iter()
+            .any(|d| d.source_kind == deck.source_kind())
+    }
+
+    /// Adds the mixer input of `deck` from the input picker and selects it (ADR 0223).
+    pub fn add_picked_deck_input(&mut self, deck: TrackDeck) {
         if let Some(bridge) = &mut self.bridge {
-            let (str_id, _) = bridge.next_unique_input_id();
-            if let Err(err) =
-                bridge.add_file_audio_input(&str_id, name, source_kind, default_path, auto_play)
-            {
-                self.last_error = Some(err.to_string());
-                return;
-            }
-            if source_kind == InputSourceKind::LoopAudio {
-                self.file_loop_playing.insert(str_id.clone(), auto_play);
-            }
+            let str_id = match bridge.add_deck_input(deck) {
+                Ok(id) => id,
+                Err(err) => {
+                    self.last_error = Some(err.to_string());
+                    return;
+                }
+            };
             self.sync_desired_from_bridge();
             if let Some(cid) = self
                 .desired_config
@@ -1521,11 +1529,15 @@ impl VoxidApp {
         {
             labels.push("System Audio (Loopback)".to_string());
         }
-        if matches_query("Loop Audio (BGM)") {
-            labels.push("Loop Audio (BGM)".to_string());
-        }
-        if matches_query("Foley / One-Shot Audio (SFX)") {
-            labels.push("Foley / One-Shot Audio (SFX)".to_string());
+        for deck in [TrackDeck::Bgm, TrackDeck::Foley] {
+            let label = Self::deck_picker_label(deck);
+            if matches_query(label) {
+                labels.push(if self.has_deck_input(deck) {
+                    format!("{label} (already added)")
+                } else {
+                    label.to_string()
+                });
+            }
         }
         if matches_query("SE Queue (SFX / Foley)") || matches_query("+ New SE Queue (SFX / Foley)")
         {
@@ -1569,17 +1581,10 @@ impl VoxidApp {
         labels
     }
 
-    pub(super) fn input_source_info(
-        &self,
-        cid: ChannelId,
-    ) -> Option<(String, InputSourceKind, Option<String>)> {
+    pub(super) fn input_source_info(&self, cid: ChannelId) -> Option<(String, InputSourceKind)> {
         let bridge = self.bridge.as_ref()?;
         let dev = bridge.config().inputs.get(cid.0 as usize)?;
-        Some((
-            dev.id.clone(),
-            dev.source_kind,
-            dev.audio_file.as_ref().map(|f| f.path.clone()),
-        ))
+        Some((dev.id.clone(), dev.source_kind))
     }
 
     pub(super) fn probe_os_output_mute_state(backend: &dyn OsOutputMuteBackend) -> (bool, bool) {
@@ -1788,104 +1793,18 @@ impl VoxidApp {
         }
     }
 
-    pub(super) fn trigger_one_shot_channel(&mut self, cid: ChannelId) {
-        let Some((id, _, _)) = self.input_source_info(cid) else {
-            return;
-        };
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.trigger_one_shot(&id) {
-                self.last_error = Some(err.to_string());
-            } else {
-                self.last_error = None;
-            }
-        }
-    }
-
-    pub(super) fn stop_file_channel(&mut self, cid: ChannelId) {
-        let Some((id, _, _)) = self.input_source_info(cid) else {
-            return;
-        };
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.stop_file_source(&id) {
-                self.last_error = Some(err.to_string());
-            } else {
-                self.file_loop_playing.insert(id, false);
-                self.last_error = None;
-            }
-        }
-    }
-
-    pub(super) fn toggle_loop_channel(&mut self, cid: ChannelId) {
-        let Some((id, _, _)) = self.input_source_info(cid) else {
-            return;
-        };
-        let next_playing = !self.file_loop_playing.get(&id).copied().unwrap_or(false);
-        if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.set_loop_playing(&id, next_playing) {
-                self.last_error = Some(err.to_string());
-            } else {
-                self.file_loop_playing.insert(id, next_playing);
-                self.last_error = None;
-            }
-        }
-    }
-
-    pub fn toggle_file_loop_mode(&mut self, cid: ChannelId, loop_enabled: bool) {
-        let Some((id, _, _)) = self.input_source_info(cid) else {
-            return;
-        };
-        if let Some(bridge) = &mut self.bridge {
-            match bridge.set_file_playback_loop_enabled(&id, loop_enabled) {
-                Ok(()) => {
-                    self.file_loop_playing.insert(id, loop_enabled);
-                    self.sync_desired_from_bridge();
-                    self.last_error = None;
-                }
-                Err(err) => self.last_error = Some(err.to_string()),
-            }
-        }
-    }
-
-    /// Toggles a `LoopAudio` channel between `Bgm` and `Foley` roles (ADR 0213).
-    pub fn toggle_loop_audio_role(&mut self, cid: ChannelId) {
-        let Some((id, kind, _)) = self.input_source_info(cid) else {
-            return;
-        };
-        if kind != InputSourceKind::LoopAudio {
-            return;
-        }
-        let current_role = self
-            .desired_config
-            .inputs
-            .iter()
-            .find(|d| d.id == id)
-            .and_then(|d| d.loop_audio_role())
-            .unwrap_or(voxid::config::LoopAudioRole::Bgm);
-        let next_role = match current_role {
-            voxid::config::LoopAudioRole::Bgm => voxid::config::LoopAudioRole::Foley,
-            voxid::config::LoopAudioRole::Foley => voxid::config::LoopAudioRole::Bgm,
-        };
-        let prev = self.desired_config.clone();
+    /// Starts or stops one foley loop track (ADR 0213, ADR 0223).
+    pub fn toggle_foley_loop(&mut self, track_id: &str) {
+        let playing = !self.foley_playing.contains(track_id);
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        match bridge.set_loop_audio_role(&id, next_role) {
+        match bridge.foley_play(track_id, playing) {
             Ok(()) => {
-                self.file_loop_playing.insert(id.clone(), false);
-                self.sync_desired_from_bridge();
-                if prev != self.desired_config {
-                    self.push_config_undo(prev);
-                }
-                match next_role {
-                    voxid::config::LoopAudioRole::Foley => {
-                        // AudioGraph::rebuild_from_config recreates bgm_deck stopped.
-                        self.bgm_playing = false;
-                    }
-                    voxid::config::LoopAudioRole::Bgm => {
-                        if self.bgm_selected_track_id.is_none() {
-                            self.bgm_selected_track_id = Some(id);
-                        }
-                    }
+                if playing {
+                    self.foley_playing.insert(track_id.to_string());
+                } else {
+                    self.foley_playing.remove(track_id);
                 }
                 self.last_error = None;
             }
@@ -2065,83 +1984,47 @@ impl VoxidApp {
         }
     }
 
-    pub fn add_asset_to_input(&mut self, entry: &AudioAssetEntry, gid: Option<GroupId>) {
-        let Some(bridge) = &mut self.bridge else {
-            return;
-        };
-        let group_str_id = gid.and_then(|g| {
-            bridge
-                .config()
-                .groups
-                .get(g.0 as usize)
-                .map(|gr| gr.id.clone())
-        });
-        match bridge.add_file_audio_input_from_asset(entry, group_str_id.as_deref(), None) {
-            Ok(new_id) => {
-                let (source_kind, auto_play) =
-                    voxid::asset_catalog::resolve_drop_source_kind(entry.category, None);
-                if source_kind == InputSourceKind::LoopAudio {
-                    self.file_loop_playing.insert(new_id, auto_play);
-                }
-                self.sync_desired_from_bridge();
-                if let Some(cid) = self
-                    .desired_config
-                    .inputs
-                    .len()
-                    .checked_sub(1)
-                    .map(|idx| ChannelId(idx as u32))
-                {
-                    self.state.selected_target = Some(SelectionTarget::Channel(cid));
-                }
-                self.last_error = None;
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-            }
+    /// Registers an asset on the deck that plays its category (ADR 0223).
+    pub fn add_asset_to_default_deck(&mut self, entry: &AudioAssetEntry) {
+        match AssetDeck::for_category(entry.category) {
+            AssetDeck::Bgm => self.add_asset_to_bgm_deck(entry),
+            AssetDeck::Foley => self.add_asset_to_foley_loops(entry),
+            AssetDeck::SePad => self.start_add_asset_as_se_button(entry),
         }
     }
 
-    /// Adds an asset as a `LoopAudio` input, selects it on the BGM deck without auto-play,
-    /// and pushes an undo snapshot on success (ADR 0209).
+    /// Adds an asset as a BGM deck track and selects it without changing playback,
+    /// pushing an undo snapshot on success (ADR 0209, ADR 0223).
     pub fn add_asset_to_bgm_deck(&mut self, entry: &AudioAssetEntry) {
-        let prev = self.desired_config.clone();
-        let Some(bridge) = &mut self.bridge else {
-            return;
-        };
-        match bridge.add_bgm_track_from_asset(entry) {
-            Ok(created_id) => {
-                self.file_loop_playing.insert(created_id.clone(), false);
-                self.sync_desired_from_bridge();
-                if prev != self.desired_config {
-                    self.push_config_undo(prev);
-                }
-                self.bgm_selected_track_id = Some(created_id);
-                self.last_error = None;
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-            }
+        if let Some(id) = self.add_asset_to_track_deck(entry, TrackDeck::Bgm) {
+            self.bgm_selected_track_id = Some(id);
         }
     }
 
-    /// Adds an asset as a `LoopAudio` input with `role = Foley` and `auto_play = false`,
-    /// keeping `bgm_selected_track_id` unchanged and pushing an undo snapshot on success (ADR 0213).
+    /// Adds an asset as a stopped foley loop track, keeping the BGM selection and pushing an undo
+    /// snapshot on success (ADR 0213, ADR 0223).
     pub fn add_asset_to_foley_loops(&mut self, entry: &AudioAssetEntry) {
+        self.add_asset_to_track_deck(entry, TrackDeck::Foley);
+    }
+
+    fn add_asset_to_track_deck(
+        &mut self,
+        entry: &AudioAssetEntry,
+        deck: TrackDeck,
+    ) -> Option<String> {
         let prev = self.desired_config.clone();
-        let Some(bridge) = &mut self.bridge else {
-            return;
-        };
-        match bridge.add_foley_loop_from_asset(entry) {
-            Ok(created_id) => {
-                self.file_loop_playing.insert(created_id, false);
+        match self.bridge.as_mut()?.add_track_from_asset(entry, deck) {
+            Ok(id) => {
                 self.sync_desired_from_bridge();
                 if prev != self.desired_config {
                     self.push_config_undo(prev);
                 }
                 self.last_error = None;
+                Some(id)
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
+                None
             }
         }
     }
@@ -2177,35 +2060,6 @@ impl VoxidApp {
                 self.last_error = Some(err.to_string());
             }
         }
-    }
-
-    fn resolve_oneshot_input_asset(&self, input_id: &str) -> Result<AudioAssetEntry, String> {
-        let Some(entry) = self.bridge.as_ref().and_then(|b| {
-            b.config()
-                .inputs
-                .iter()
-                .find(|d| d.id == input_id && d.source_kind == InputSourceKind::OneShotAudio)
-                .map(|d| {
-                    (
-                        d.name.clone(),
-                        d.audio_file.as_ref().map(|f| f.path.clone()),
-                    )
-                })
-        }) else {
-            return Err(format!("OneShotAudio input `{input_id}` not found"));
-        };
-        let Some(path) = entry.1.filter(|p| !p.trim().is_empty()) else {
-            return Err(format!(
-                "OneShotAudio input `{input_id}` has no audio file configured"
-            ));
-        };
-        Ok(AudioAssetEntry {
-            id: input_id.to_string(),
-            name: entry.0,
-            path,
-            category: AudioAssetCategory::Sfx,
-            is_manual: false,
-        })
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -2277,14 +2131,6 @@ impl VoxidApp {
             } else {
                 self.se_add_queue.push_back(request);
             }
-        }
-    }
-
-    /// Starts adding a `OneShotAudio` input's WAV source as an SE pad button asynchronously (ADR 0210).
-    pub fn start_add_oneshot_input_as_se_button(&mut self, input_id: &str) {
-        match self.resolve_oneshot_input_asset(input_id) {
-            Ok(asset) => self.start_add_asset_as_se_button(&asset),
-            Err(err) => self.last_error = Some(err),
         }
     }
 
@@ -2362,24 +2208,6 @@ impl VoxidApp {
     #[must_use]
     pub fn is_se_add_in_progress(&self) -> bool {
         self.se_add_in_flight.is_some() || !self.se_add_queue.is_empty()
-    }
-
-    /// Registers a `OneShotAudio` input's WAV source as a bottom SE pad button (ADR 0076).
-    pub fn add_oneshot_input_as_se_button(&mut self, input_id: &str) {
-        match self.resolve_oneshot_input_asset(input_id) {
-            Ok(asset) => self.add_asset_as_se_button(&asset),
-            Err(err) => self.last_error = Some(err),
-        }
-    }
-
-    /// Triggers a `OneShotAudio` input by its string ID (ADR 0076).
-    pub fn trigger_one_shot_by_id(&mut self, input_id: &str) {
-        if let Some(ref mut bridge) = self.bridge {
-            match bridge.trigger_one_shot(input_id) {
-                Ok(()) => self.last_error = None,
-                Err(err) => self.last_error = Some(err.to_string()),
-            }
-        }
     }
 
     /// Starts, switches, or stops the preview of `entry` (root ADR 0205, root ADR 0230).

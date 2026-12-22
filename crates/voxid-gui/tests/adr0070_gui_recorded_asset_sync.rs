@@ -143,7 +143,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
                 .expect("recorded WAV must be immediately registered in asset_catalog");
             assert_eq!(entry.category, AudioAssetCategory::Recorded);
 
-            // Preview playback and adding to input are both accepted right after recording.
+            // Preview playback and adding to the foley loops are both accepted right after recording.
             // Without a monitor device `last_error` holds the notice of root ADR 0230.
             this.toggle_asset_preview(&entry);
             assert_eq!(
@@ -155,9 +155,11 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
             this.last_error = None;
 
             let inputs_before = this.state.channels.len();
-            this.add_asset_to_input(&entry, None);
+            this.add_asset_to_default_deck(&entry);
             assert_eq!(this.last_error, None);
+            // The first recorded loop also adds the Foley Loops input that plays it.
             assert_eq!(this.state.channels.len(), inputs_before + 1);
+            assert_eq!(this.foley_loop_tracks().len(), 1);
 
             entry
         })

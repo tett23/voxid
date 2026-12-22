@@ -1,0 +1,894 @@
+schema_version = 1
+active_snapshot = "default"
+active_profile = "custom-voice"
+monitor_device = "System Default"
+input_order = ["in-3", "in-11", "in-4", "in-7", "in-5", "in-6", "in-10", "se-queue-1", "se-queue-2", "in-8", "in-9"]
+
+[audio]
+sample_rate = 48000
+buffer_frames = 512
+capture_block_policy = "decoupled128"
+
+[[inputs]]
+id = "in-3"
+name = "System Audio"
+enabled = true
+source_kind = "system_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+mute_system_output = true
+
+[[inputs]]
+id = "in-4"
+name = "USB Interface"
+enabled = false
+source_kind = "physical_device"
+driver_device = "usb-interface-uid:1,2"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[inputs]]
+id = "in-5"
+name = "BGM Loop"
+enabled = false
+source_kind = "loop_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "assets/bgm_loop.wav"
+auto_play = true
+
+[[inputs]]
+id = "in-6"
+name = "SFX One-Shot"
+enabled = false
+source_kind = "one_shot_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "assets/sfx.wav"
+auto_play = false
+
+[[inputs]]
+id = "in-7"
+name = "Wireless Headset"
+enabled = false
+source_kind = "physical_device"
+driver_device = "00-00-00-00-00-01:input"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[inputs]]
+id = "in-8"
+name = "voxid-rec-20260101-000000"
+enabled = false
+source_kind = "one_shot_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "recordings/voxid-rec-20260101-000000.wav"
+auto_play = false
+
+[[inputs]]
+id = "in-10"
+name = "Song A (mp3)"
+enabled = true
+source_kind = "loop_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "/music/song-a.mp3"
+auto_play = false
+
+[[inputs]]
+id = "in-11"
+name = "Song B (mp3)"
+enabled = true
+source_kind = "loop_audio"
+gain_db = -6.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "/music/song-b.mp3"
+auto_play = false
+
+[[inputs]]
+id = "in-9"
+name = "Song B (mp3)"
+enabled = true
+source_kind = "one_shot_audio"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[inputs.audio_file]
+path = "/music/song-b.mp3"
+auto_play = false
+
+[[inputs]]
+id = "se-queue-1"
+name = "SE Queue 1"
+enabled = true
+source_kind = "se_queue"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[inputs]]
+id = "se-queue-2"
+name = "SE Queue 2"
+enabled = true
+source_kind = "se_queue"
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = "off"
+phase_invert = false
+delay_ms = 0.0
+bypass = false
+
+[[outputs]]
+id = "out-2"
+name = "USB DAC"
+enabled = true
+target_kind = "physical_device"
+driver_device = "usb-dac-uid:1"
+gain_db = 0.0
+mute = false
+monitor = true
+
+[[outputs]]
+id = "out-3"
+name = "Virtual Out 1"
+enabled = true
+target_kind = "virtual"
+gain_db = 0.0
+mute = false
+
+[[outputs]]
+id = "out-4"
+name = "Virtual Out 2"
+enabled = true
+target_kind = "virtual"
+gain_db = 0.0
+mute = false
+
+[[outputs]]
+id = "out-5"
+name = "Wireless Headset"
+enabled = false
+target_kind = "physical_device"
+driver_device = "00-00-00-00-00-01:output"
+gain_db = -19.0
+mute = false
+monitor = true
+
+[[groups]]
+id = "grp-1"
+name = "Mic"
+kind = "dca"
+member_ids = ["in-4", "in-7"]
+enabled = false
+gain_db = 0.0
+mute = false
+solo = false
+
+[[groups]]
+id = "grp-2"
+name = "BGM-SE"
+kind = "dca"
+member_ids = ["in-5", "in-6", "in-8", "se-queue-1", "se-queue-2"]
+enabled = true
+gain_db = 0.0
+mute = false
+solo = false
+
+[[groups]]
+id = "out-grp-1"
+name = "Out Group 1"
+kind = "output"
+member_ids = ["out-3", "out-4"]
+enabled = false
+gain_db = 0.0
+mute = false
+solo = false
+
+[[sends]]
+input_id = "in-3"
+output_id = "out-2"
+level_db = 0.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-3"
+output_id = "out-3"
+level_db = 0.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-3"
+output_id = "out-4"
+level_db = 0.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-3"
+output_id = "out-5"
+level_db = 0.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-4"
+output_id = "out-2"
+level_db = 0.0
+tap = "post_fader"
+enabled = false
+
+[[sends]]
+input_id = "in-5"
+output_id = "out-2"
+level_db = -3.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-6"
+output_id = "out-2"
+level_db = -9.0
+tap = "post_fader"
+enabled = true
+
+[[sends]]
+input_id = "in-11"
+output_id = "out-3"
+level_db = -1.0
+tap = "post_fader"
+enabled = true
+
+[[graph.nodes]]
+id = "in-in-3"
+kind = "input"
+label = "System Audio"
+device_id = "in-3"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 32.0
+y = 32.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-4"
+kind = "input"
+label = "USB Interface"
+device_id = "in-4"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 610.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-5"
+kind = "input"
+label = "BGM Loop"
+device_id = "in-5"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 268.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-6"
+kind = "input"
+label = "SFX One-Shot"
+device_id = "in-6"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 210.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-7"
+kind = "input"
+label = "Wireless Headset"
+device_id = "in-7"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 668.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-in-8"
+kind = "input"
+label = "SFX One-Shot"
+device_id = "in-8"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 442.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-se-queue-1"
+kind = "input"
+label = "SE Queue 1"
+device_id = "se-queue-1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 326.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "in-se-queue-2"
+kind = "input"
+label = "SE Queue 2"
+device_id = "se-queue-2"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 50.0
+y = 384.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "node-comp-1"
+kind = "compressor"
+label = "Compressor 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 274.0
+
+[graph.nodes.params]
+threshold_db = -40.0
+
+[[graph.nodes]]
+id = "node-eq-1"
+kind = "equalizer"
+label = "Equalizer 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 508.0
+
+[graph.nodes.params]
+high_gain_db = 0.0
+low_gain_db = 0.0
+mid_gain_db = 0.0
+
+[[graph.nodes]]
+id = "node-gate-2"
+kind = "noise_gate"
+label = "Noise Gate 2"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 352.0
+
+[graph.nodes.params]
+attack_ms = 2.0
+release_ms = 100.0
+threshold_db = -40.0
+
+[[graph.nodes]]
+id = "node-lim-3"
+kind = "limiter"
+label = "Limiter 3"
+enabled = true
+bypass = true
+
+[graph.nodes.position]
+x = 704.0
+y = 32.0
+
+[graph.nodes.params]
+ceiling_db = -1.0
+release_ms = 50.0
+
+[[graph.nodes]]
+id = "node-ns-1"
+kind = "noise_suppressor"
+label = "Noise Suppressor 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 430.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "node-split-1"
+kind = "splitter"
+label = "Splitter 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 944.0
+y = 32.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "node-vc-1"
+kind = "voice_conversion"
+label = "Voice Conversion 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 586.0
+
+[graph.nodes.params]
+baseline_f0_hz = 165.0
+breathiness_pct = 18.0
+formant_shift_st = 5.5
+latency_mode = "standard"
+mix_pct = 100.0
+pitch_semitones = 8.5
+spectral_tilt_db = 3.0
+stereo_width_pct = 100.0
+target_f0_hz = 110.0
+voice_tuning_mode = 1.0
+
+[[graph.nodes]]
+id = "node-vp-1"
+kind = "voice_profile"
+label = "Voice Profile 1"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 386.0
+y = 664.0
+
+[graph.nodes.params]
+breathiness_pct = 18.0
+formant_shift_st = 5.5
+mix_pct = 100.0
+pitch_semitones = 8.5
+profile_id = "custom-voice"
+profile_name = "Custom Voice"
+spectral_tilt_db = 3.0
+stereo_width_pct = 100.0
+voice_tuning_mode = 0.0
+
+[[graph.nodes]]
+id = "out-out-2"
+kind = "output"
+label = "USB DAC"
+device_id = "out-2"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 1184.0
+y = 256.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "out-out-3"
+kind = "output"
+label = "Virtual Out 1"
+device_id = "out-3"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 1202.0
+y = 98.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "out-out-4"
+kind = "output"
+label = "Virtual Out 2"
+device_id = "out-4"
+enabled = true
+bypass = false
+
+[graph.nodes.position]
+x = 1202.0
+y = 156.0
+
+[graph.nodes.params]
+
+[[graph.nodes]]
+id = "out-out-5"
+kind = "output"
+label = "Wireless Headset"
+device_id = "out-5"
+enabled = false
+bypass = false
+
+[graph.nodes.position]
+x = 1184.0
+y = 368.0
+
+[graph.nodes.params]
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "grp-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "grp-5"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "grp-2"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-lim-3"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "grp-5"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-lim-3"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "in-in-3"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-lim-3"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-lim-3"
+port = "out"
+
+[graph.edges.to]
+node_id = "node-split-1"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "out-grp-1"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "out-out-2"
+port = "in"
+
+[[graph.edges]]
+enabled = true
+
+[graph.edges.from]
+node_id = "node-split-1"
+port = "out"
+
+[graph.edges.to]
+node_id = "out-out-5"
+port = "in"
+
+[[graph.node_groups]]
+id = "grp-1"
+name = "Mic"
+node_ids = ["in-in-4", "in-in-7"]
+enabled = false
+bypass = false
+
+[graph.node_groups.position]
+x = 32.0
+y = 544.0
+
+[[graph.node_groups]]
+id = "grp-2"
+name = "BGM-SE"
+node_ids = ["in-in-6", "in-in-5", "in-se-queue-1", "in-se-queue-2", "in-in-8"]
+enabled = true
+bypass = false
+
+[graph.node_groups.position]
+x = 32.0
+y = 144.0
+
+[[graph.node_groups]]
+id = "grp-5"
+name = "Group 1"
+node_ids = ["node-comp-1", "node-gate-2", "node-ns-1", "node-eq-1", "node-vc-1", "node-vp-1"]
+enabled = false
+bypass = false
+
+[graph.node_groups.position]
+x = 368.0
+y = 208.0
+
+[[graph.node_groups]]
+id = "out-grp-1"
+name = "Out Group 1"
+node_ids = ["out-out-3", "out-out-4"]
+enabled = false
+bypass = false
+
+[graph.node_groups.position]
+x = 1184.0
+y = 32.0
+
+[assets]
+manual_assets = []
+
+[assets.asset_dirs]
+bgm = ["assets/bgm"]
+sfx = ["assets/sfx"]
+recorded = ["recordings"]
+
+[howling_guard]
+mode = "auto_disable"
+threshold_dbfs = -3.0
+sustain_ms = 80
+attenuation_db = -18.0
+safety_ceiling_dbfs = -1.0
+
+[window_bounds]
+x = 6.0
+y = 30.0
+width = 1772.0
+height = 2130.0
+display_uuid = "00000000-0000-0000-0000-000000000001"
+
+[ui_layout]
+split_ratio = 0.5702174
+eq_panel_height_px = 230.3164
+deck_height_px = 271.34766
+inspector_height_px = 563.21484
+center_pane_mode = "split"
+right_pane_collapsed = true
+sidebar_tab = "devices"
+show_eq_panel = false
+se_panel_collapsed = false
+waveform_scope = "enabled_only"
+timebase = "sec10"
+graph_zoom = 0.92546695
+graph_pan_x = 69.67704
+graph_pan_y = 62.116894
+waveform_zoom = 1.0
+waveform_time_zoom = 1.0
+ui_text_scale = 1.0
+waveform_refresh_rate = "fps10"
+
+[recording.target]
+kind = "monitor_output"
+
+[[ducking]]
+id = "duck-1"
+enabled = false
+trigger_source_id = "in-3"
+threshold_db = -30.0
+range_db = -18.0
+ratio = 4.0
+attack_ms = 10.0
+hold_ms = 150.0
+release_ms = 300.0
+
+[ducking.target_id]
+kind = "output_bus"
+id = "out-3"
+
+[[ducking]]
+id = "duck-2"
+enabled = false
+trigger_source_id = "in-3"
+threshold_db = -30.0
+range_db = -18.0
+ratio = 4.0
+attack_ms = 10.0
+hold_ms = 150.0
+release_ms = 300.0
+
+[ducking.target_id]
+kind = "output_bus"
+id = "out-4"
+
+[[ducking]]
+id = "duck-3"
+enabled = false
+trigger_source_id = "in-3"
+threshold_db = -30.0
+range_db = -18.0
+ratio = 4.0
+attack_ms = 10.0
+hold_ms = 150.0
+release_ms = 300.0
+
+[ducking.target_id]
+kind = "output_bus"
+id = "out-5"
+
+[[ducking]]
+id = "duck-4"
+enabled = false
+trigger_source_id = "in-3"
+threshold_db = -30.0
+range_db = -18.0
+ratio = 4.0
+attack_ms = 10.0
+hold_ms = 150.0
+release_ms = 300.0
+
+[ducking.target_id]
+kind = "output_bus"
+id = "out-2"
+
+[[ducking]]
+id = "duck-5"
+enabled = true
+trigger_source_id = "in-3"
+threshold_db = -30.0
+range_db = -18.0
+ratio = 4.0
+attack_ms = 10.0
+hold_ms = 150.0
+release_ms = 300.0
+
+[ducking.target_id]
+kind = "input"
+id = "in-4"
+
+[[se_buttons]]
+id = "song-b"
+label = "Song B"
+queue_id = "se-queue-2"
+asset_path = "/music/song-b.mp3"
+shortcut = "F1"
+
+[bgm_deck]
+active_track_id = "in-11"
+transition_mode = "fade"
+fade_seconds = 2.0
+
+[[se_queues]]
+id = "se-queue-1"
+name = "SE Queue 1"
+max_queue_len = 32
+
+[[se_queues]]
+id = "se-queue-2"
+name = "SE Queue 2"
+max_queue_len = 32
+
+[local_bridge]
+enabled = false
+port = 19840
+
+[obs_websocket]
+enabled = false
+url = "ws://127.0.0.1:4455"
+allow_insecure_remote = false
+crossfade_ms = 30.0
+on_disconnect = "keep_current"
+reconnect_initial_ms = 500
+reconnect_max_ms = 30000
+
+[logging]
+max_file_bytes = 5242880
+max_files = 5
+metrics_interval_ms = 1000

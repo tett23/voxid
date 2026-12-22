@@ -436,46 +436,7 @@ pub(super) fn handle_ipc_request(
                 },
             }
         }
-        IpcRequest::InputTrigger { id } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "device_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            match runtime.send_command(EngineCommand::TriggerOneShot { id: input_id }) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => engine_err_response(err),
-            }
-        }
-        IpcRequest::InputStop { id } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "device_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            match runtime.send_command(EngineCommand::StopFileSource { id: input_id }) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => engine_err_response(err),
-            }
-        }
-        IpcRequest::InputLoopPlay { id, playing } => {
-            let Some(input_id) = runtime.input_id(&id) else {
-                return IpcResponse::Error {
-                    code: "device_not_found".to_string(),
-                    message: format!("no input device with id `{id}`"),
-                };
-            };
-            match runtime.send_command(EngineCommand::SetLoopPlaying {
-                id: input_id,
-                playing,
-            }) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => engine_err_response(err),
-            }
-        }
-        IpcRequest::SendCommand(cmd) => match runtime.send_command(cmd) {
+        IpcRequest::SendCommand(cmd) => match runtime.send_client_command(cmd) {
             Ok(()) => IpcResponse::Ok,
             Err(err) => engine_err_response(err),
         },
@@ -545,6 +506,7 @@ pub(super) fn handle_ipc_request(
         | IpcRequest::BgmStop { .. }
         | IpcRequest::BgmSwitch { .. }
         | IpcRequest::BgmSetFade { .. }
+        | IpcRequest::FoleyPlay { .. }
         | IpcRequest::SeEnqueue { .. }
         | IpcRequest::SeClearQueue { .. }
         | IpcRequest::SeQueueStatus { .. } => unreachable!("handled above"),

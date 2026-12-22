@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::config::{
-    AudioFileSourceConfig, InputDevice, InputSourceKind, MixerSend, OutputDevice, SeButtonConfig,
+    AudioTrackConfig, InputDevice, InputSourceKind, MixerSend, OutputDevice, SeButtonConfig,
     SeQueueConfig, SendTap, VoxidConfig,
 };
 use voxid::engine::{AudioEngineRuntime, EngineCommand, FaultedSourceKind, RuntimeMode};
@@ -110,27 +110,23 @@ fn base_se_config(queue_id: &str) -> VoxidConfig {
     cfg
 }
 
-fn add_file_input(
-    cfg: &mut VoxidConfig,
-    id: &str,
-    path: &Path,
-    kind: InputSourceKind,
-    auto_play: bool,
-) {
-    let mut input = InputDevice::new(id, id);
-    input.source_kind = kind;
-    input.audio_file = Some(AudioFileSourceConfig {
+fn add_foley_track(cfg: &mut VoxidConfig, id: &str, path: &Path) {
+    if !cfg.has_enabled_foley_loops_input() {
+        let mut input = InputDevice::new("foley", "Foley Loops");
+        input.source_kind = InputSourceKind::FoleyLoops;
+        cfg.inputs.push(input);
+        cfg.sends.push(MixerSend {
+            input_id: "foley".to_string(),
+            output_id: "main".to_string(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+    }
+    cfg.foley_loops.tracks.push(AudioTrackConfig {
+        id: id.to_string(),
+        name: id.to_string(),
         path: path.display().to_string(),
-        auto_play,
-        role: voxid::config::LoopAudioRole::Bgm,
-    });
-    cfg.inputs.push(input);
-    cfg.sends.push(MixerSend {
-        input_id: id.to_string(),
-        output_id: "main".to_string(),
-        level_db: 0.0,
-        tap: SendTap::PostFader,
-        enabled: true,
     });
 }
 
@@ -180,28 +176,10 @@ fn adr0210_i1_a1_incremental_load_skips_unchanged_inputs_and_se_buttons() {
     write_const_wav(&one2, 0.4, 512);
 
     let mut cfg = base_se_config("q-main");
-    add_file_input(&mut cfg, "loop-1", &loop1, InputSourceKind::LoopAudio, true);
-    add_file_input(
-        &mut cfg,
-        "loop-2",
-        &loop2,
-        InputSourceKind::LoopAudio,
-        false,
-    );
-    add_file_input(
-        &mut cfg,
-        "one-1",
-        &one1,
-        InputSourceKind::OneShotAudio,
-        false,
-    );
-    add_file_input(
-        &mut cfg,
-        "one-2",
-        &one2,
-        InputSourceKind::OneShotAudio,
-        false,
-    );
+    add_foley_track(&mut cfg, "loop-1", &loop1);
+    add_foley_track(&mut cfg, "loop-2", &loop2);
+    add_foley_track(&mut cfg, "one-1", &one1);
+    add_foley_track(&mut cfg, "one-2", &one2);
 
     let mut se_paths = Vec::new();
     for i in 0..8 {
@@ -219,7 +197,7 @@ fn adr0210_i1_a1_incremental_load_skips_unchanged_inputs_and_se_buttons() {
     assert!(failures.is_empty(), "unexpected failures: {failures:?}");
     assert_eq!(decoder.total_calls(), 12);
     let stats = rt.last_file_source_load_stats();
-    assert_eq!(stats.decoded_inputs, 4);
+    assert_eq!(stats.decoded_tracks, 4);
     assert_eq!(stats.decoded_se_buttons, 8);
     assert_eq!(stats.reused_cached_clips, 0);
 
@@ -362,13 +340,7 @@ fn adr0210_i4_a3_se_buttons_only_reload_preserves_graph_up_to_256_and_falls_back
     write_const_wav(&se_a_path, 0.1, 1024);
 
     let mut cfg = base_se_config("q-main");
-    add_file_input(
-        &mut cfg,
-        "bgm-loop",
-        &loop_path,
-        InputSourceKind::LoopAudio,
-        true,
-    );
+    add_foley_track(&mut cfg, "rain-loop", &loop_path);
     cfg.se_buttons
         .push(make_se_button("se-m", "q-main", &se_m_path));
     cfg.se_buttons
@@ -384,7 +356,8 @@ fn adr0210_i4_a3_se_buttons_only_reload_preserves_graph_up_to_256_and_falls_back
     let slot_z_before = rt.se_button_clip_index("se-z").unwrap();
     let queue_idx = rt.se_queue_index("q-main").unwrap();
 
-    // Verify LoopAudio is actively playing.
+    // Verify the foley loop is actively playing.
+    rt.foley_play("rain-loop", true).unwrap();
     assert!(render_output_max_abs(&mut rt, 1) > 0.15);
 
     // Add lexicographically earlier "se-a" and remove "se-m".
@@ -413,8 +386,8 @@ fn adr0210_i4_a3_se_buttons_only_reload_preserves_graph_up_to_256_and_falls_back
     assert_eq!(decoder.total_calls(), 1);
     assert_eq!(decoder.count_for(&se_a_path), 1);
 
-    // Freed slot must have been cleared by SeClearClip (mute LoopAudio first by checking delta).
-    // Stop LoopAudio output contribution by checking against LoopAudio-only baseline.
+    // Freed slot must have been cleared by SeClearClip (mute foley loop first by checking delta).
+    // Stop foley loop output contribution by checking against foley loop-only baseline.
     let loop_only_max = render_output_max_abs(&mut rt, 1);
     rt.send_command(EngineCommand::SeEnqueue {
         queue_idx,
@@ -477,7 +450,7 @@ fn adr0210_i4_a3_se_buttons_only_reload_preserves_graph_up_to_256_and_falls_back
         "after rebuild_from_config, cached/predecoded clips must be resent with 0 decodes"
     );
 
-    // Both LoopAudio and SE playback must still work immediately after fallback rebuild.
+    // Both foley loop and SE playback must still work immediately after fallback rebuild.
     assert!(render_output_max_abs(&mut rt, 1) > 0.15);
     rt.se_enqueue("q-main", "se-z").unwrap();
     assert!(render_output_max_abs(&mut rt, 1) > 0.8);

@@ -1,6 +1,6 @@
 # ADR 0236: Windows の Rust キャッシュを通常 CI の 5 分の外で保存する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

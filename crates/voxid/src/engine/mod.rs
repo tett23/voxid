@@ -38,7 +38,7 @@ use crate::config::{
     BgmTransitionMode, HowlingProtectionMode, InputChannelMode, InputSoloMode, RecordingTarget,
     SendTap as ConfigSendTap, VoxidConfig,
 };
-use crate::file_source::{DecodedAudioClip, FilePlaybackMode};
+use crate::file_source::DecodedAudioClip;
 use crate::mixer::{BusId, GroupId, InputId, MixerError, MixerSnapshot, SendTap, SoloMode};
 use crate::recording::RecordingTap;
 use crate::telemetry::{AudioEngineStatus, WaveformBucket};
@@ -322,20 +322,12 @@ pub enum EngineCommand {
         bypass: bool,
     },
     #[serde(skip)]
-    LoadFileClip {
-        id: InputId,
-        mode: FilePlaybackMode,
+    FoleyLoadClip {
+        track_idx: usize,
         clip: DecodedAudioClip,
-        auto_play: bool,
     },
-    TriggerOneShot {
-        id: InputId,
-    },
-    StopFileSource {
-        id: InputId,
-    },
-    SetLoopPlaying {
-        id: InputId,
+    FoleyLoopPlay {
+        track_idx: usize,
         playing: bool,
     },
     SetHowlingProtectionMode(HowlingProtectionMode),
@@ -522,16 +514,6 @@ pub enum IpcRequest {
     Shutdown,
     GetConfig,
     CatalogList,
-    InputTrigger {
-        id: String,
-    },
-    InputStop {
-        id: String,
-    },
-    InputLoopPlay {
-        id: String,
-        playing: bool,
-    },
     SendCommand(EngineCommand),
     ProfilerStatus,
     ProfilerControl {
@@ -569,6 +551,11 @@ pub enum IpcRequest {
     },
     BgmSetFade {
         fade_seconds: f32,
+    },
+    /// Starts or stops one foley loop track (ADR 0223).
+    FoleyPlay {
+        track_id: String,
+        playing: bool,
     },
     SeEnqueue {
         queue_id: String,
@@ -636,6 +623,9 @@ pub enum FaultedSourceKind {
     OutputBus,
     MasterOutput,
     SeButton,
+    /// BGM deck track or foley loop; `device_id` is the track id (ADR 0223).
+    BgmTrack,
+    FoleyTrack,
 }
 
 /// Direction of a faulted audio device or source entry (ADR 0197).

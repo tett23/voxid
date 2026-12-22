@@ -25,7 +25,7 @@ use mixer_cmd::{
 use voxid::config::{
     BgmDeckConfig, BgmTransitionMode, InputSourceKind, RecordingTarget, VoxidConfig,
 };
-use voxid::edit::{self, DeviceKind};
+use voxid::edit::{self, DeviceKind, TrackDeck};
 use voxid::engine::{IpcRequest, IpcResponse};
 use voxid::fs as vfs;
 use voxid::telemetry::AudioEngineStatus;
@@ -174,6 +174,11 @@ enum Command {
         #[command(subcommand)]
         command: BgmCommand,
     },
+    #[command(about = "Manage foley loop tracks played through the Foley Loops input")]
+    Foley {
+        #[command(subcommand)]
+        command: FoleyCommand,
+    },
     #[command(about = "Trigger and inspect independent FIFO SE queues")]
     Se {
         #[command(subcommand)]
@@ -207,7 +212,7 @@ impl From<BgmModeArg> for BgmTransitionMode {
 enum BgmCommand {
     #[command(about = "Start or resume BGM playback")]
     Play {
-        #[arg(long, value_name = "ID", help = "BGM track input id")]
+        #[arg(long, value_name = "ID", help = "BGM track id")]
         track: Option<String>,
         #[arg(long, value_enum, help = "Transition mode")]
         mode: Option<BgmModeArg>,
@@ -231,7 +236,7 @@ enum BgmCommand {
     },
     #[command(about = "Switch active BGM track with instant or fade transition")]
     Switch {
-        #[arg(value_name = "TRACK_ID", help = "Target BGM track input id")]
+        #[arg(value_name = "TRACK_ID", help = "Target BGM track id")]
         track_id: String,
         #[arg(long, value_enum, help = "Transition mode")]
         mode: Option<BgmModeArg>,
@@ -246,6 +251,43 @@ enum BgmCommand {
     Fade {
         #[arg(value_name = "SECONDS", help = "Fade duration in seconds")]
         seconds: f32,
+    },
+    #[command(
+        about = "Add an audio file as a BGM deck track (creates the BGM Deck input if missing)"
+    )]
+    AddTrack(AddTrackArgs),
+    #[command(about = "Remove a BGM deck track by id")]
+    RemoveTrack {
+        #[arg(value_name = "TRACK_ID", help = "BGM track id")]
+        track_id: String,
+    },
+}
+
+#[derive(Debug, Args)]
+struct AddTrackArgs {
+    #[arg(long, value_name = "PATH", help = "Audio file to add")]
+    file: PathBuf,
+    #[arg(long, value_name = "NAME", help = "Track name (default: file stem)")]
+    name: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum FoleyCommand {
+    #[command(
+        about = "Add an audio file as a foley loop track (creates the Foley Loops input if missing)"
+    )]
+    Add(AddTrackArgs),
+    #[command(about = "Remove a foley loop track by id")]
+    Remove {
+        #[arg(value_name = "TRACK_ID", help = "Foley loop track id")]
+        track_id: String,
+    },
+    #[command(about = "Start or stop a foley loop track")]
+    Play {
+        #[arg(value_name = "TRACK_ID", help = "Foley loop track id")]
+        track_id: String,
+        #[arg(value_enum, help = "Start or stop the loop")]
+        state: ToggleState,
     },
 }
 
@@ -327,14 +369,6 @@ enum DevicesCommand {
         id: String,
         #[arg(long, help = "Display name (defaults to the id)")]
         name: Option<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            help = "Audio file path for loop_audio or one_shot_audio"
-        )]
-        file: Option<String>,
-        #[arg(long, help = "Start loop playback automatically when loaded")]
-        auto_play: bool,
     },
     #[command(about = "Remove a configured device")]
     Remove(Target),
@@ -399,23 +433,6 @@ enum DevicesCommand {
         #[arg(value_enum, help = "Enable or disable voice conversion bypass")]
         state: ToggleState,
     },
-    #[command(about = "Trigger playback from the beginning of a file audio source")]
-    Trigger {
-        #[arg(long, help = "Input device id")]
-        id: String,
-    },
-    #[command(about = "Stop playback of a file audio source")]
-    Stop {
-        #[arg(long, help = "Input device id")]
-        id: String,
-    },
-    #[command(about = "Start or stop a loop audio source")]
-    Play {
-        #[arg(long, help = "Input device id")]
-        id: String,
-        #[arg(value_enum, help = "Enable or disable loop playback")]
-        state: ToggleState,
-    },
 }
 
 #[derive(Debug, Args)]
@@ -445,10 +462,10 @@ enum AddKind {
     Application,
     #[value(name = "system_audio")]
     SystemAudio,
-    #[value(name = "loop_audio")]
-    LoopAudio,
-    #[value(name = "one_shot_audio")]
-    OneShotAudio,
+    #[value(name = "bgm_deck")]
+    BgmDeck,
+    #[value(name = "foley_loops")]
+    FoleyLoops,
 }
 
 impl Kind {
@@ -526,6 +543,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Record { command } => run_record(path, command),
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
         Command::Bgm { command } => run_bgm(path, command),
+        Command::Foley { command } => run_foley(path, command),
         Command::Se { command } => run_se(path, command),
         Command::Obs { command } => obs_cmd::run_obs(path, command),
         Command::Driver { .. }
@@ -550,16 +568,9 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
-                    if !config.has_enabled_loop_audio_input() {
-                        return Err("no enabled LoopAudio input configured for BGM deck".into());
-                    }
-                    if let Some(ref t) = track
-                        && !config.is_loop_audio_input_enabled(t)
-                    {
-                        return Err(format!(
-                            "BGM track `{t}` is disabled or not a LoopAudio input"
-                        )
-                        .into());
+                    require_bgm_deck(config)?;
+                    if let Some(ref t) = track {
+                        require_bgm_track(config, t)?;
                     }
                     let mut next = config.clone();
                     if let Some(ref t) = track {
@@ -596,15 +607,8 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
-                    if !config.has_enabled_loop_audio_input() {
-                        return Err("no enabled LoopAudio input configured for BGM deck".into());
-                    }
-                    if !config.is_loop_audio_input_enabled(&track_id) {
-                        return Err(format!(
-                            "BGM track `{track_id}` is disabled or not a LoopAudio input"
-                        )
-                        .into());
-                    }
+                    require_bgm_deck(config)?;
+                    require_bgm_track(config, &track_id)?;
                     let mut next = config.clone();
                     next.bgm_deck.active_track_id = Some(track_id.clone());
                     if let Some(m) = mode {
@@ -626,9 +630,7 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
             modify_and_sync(
                 path,
                 |config| {
-                    if !config.has_enabled_loop_audio_input() {
-                        return Err("no enabled LoopAudio input configured for BGM deck".into());
-                    }
+                    require_bgm_deck(config)?;
                     let mut next = config.clone();
                     next.bgm_deck.fade_seconds = clamped;
                     Ok(next)
@@ -638,7 +640,71 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
                 },
             )
         }
+        BgmCommand::AddTrack(args) => add_track(path, TrackDeck::Bgm, &args),
+        BgmCommand::RemoveTrack { track_id } => remove_track(path, TrackDeck::Bgm, &track_id),
     }
+}
+
+fn require_bgm_deck(config: &VoxidConfig) -> CliResult<()> {
+    if config.has_enabled_bgm_deck_input() {
+        Ok(())
+    } else {
+        Err("no enabled BGM Deck input configured".into())
+    }
+}
+
+fn require_bgm_track(config: &VoxidConfig, track_id: &str) -> CliResult<()> {
+    if config.bgm_deck.has_track(track_id) {
+        Ok(())
+    } else {
+        Err(format!("no BGM track with id `{track_id}`").into())
+    }
+}
+
+fn run_foley(path: &Path, command: FoleyCommand) -> CliResult<()> {
+    match command {
+        FoleyCommand::Add(args) => add_track(path, TrackDeck::Foley, &args),
+        FoleyCommand::Remove { track_id } => remove_track(path, TrackDeck::Foley, &track_id),
+        FoleyCommand::Play { track_id, state } => send_live_ipc_or_ok(IpcRequest::FoleyPlay {
+            track_id,
+            playing: state.as_bool(),
+        }),
+    }
+}
+
+/// Adds a track and prints its id, which the other track commands take.
+fn add_track(path: &Path, deck: TrackDeck, args: &AddTrackArgs) -> CliResult<()> {
+    // The engine runs in another process, so a path relative to this one would not resolve.
+    let file = std::path::absolute(&args.file)?;
+    let name = args.name.clone().unwrap_or_else(|| {
+        file.file_stem()
+            .unwrap_or(file.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    });
+    let file = file.display().to_string();
+    let mut added = None;
+    modify_and_sync(
+        path,
+        |config| {
+            let (next, id) = edit::add_track(config, deck, &name, &file)?;
+            added = Some(id);
+            Ok(next)
+        },
+        IpcRequest::ReloadConfig,
+    )?;
+    if let Some(id) = added {
+        println!("{id}");
+    }
+    Ok(())
+}
+
+fn remove_track(path: &Path, deck: TrackDeck, track_id: &str) -> CliResult<()> {
+    modify_and_sync(
+        path,
+        |config| Ok(edit::remove_track(config, deck, track_id)?),
+        IpcRequest::ReloadConfig,
+    )
 }
 
 fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
@@ -735,13 +801,7 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             Ok(())
         }
         DevicesCommand::Discover { json } => discover_devices(json),
-        DevicesCommand::Add {
-            kind,
-            id,
-            name,
-            file,
-            auto_play,
-        } => modify_and_sync(
+        DevicesCommand::Add { kind, id, name } => modify_and_sync(
             path,
             |config| {
                 let name = name.as_deref().unwrap_or(&id);
@@ -771,22 +831,12 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
                         }
                         Ok(next)
                     }
-                    AddKind::LoopAudio => Ok(edit::add_file_audio_input(
-                        config,
-                        &id,
-                        name,
-                        InputSourceKind::LoopAudio,
-                        file.as_deref().unwrap_or(""),
-                        auto_play,
-                    )?),
-                    AddKind::OneShotAudio => Ok(edit::add_file_audio_input(
-                        config,
-                        &id,
-                        name,
-                        InputSourceKind::OneShotAudio,
-                        file.as_deref().unwrap_or(""),
-                        auto_play,
-                    )?),
+                    AddKind::BgmDeck => {
+                        Ok(edit::add_deck_input(config, TrackDeck::Bgm, &id, name)?)
+                    }
+                    AddKind::FoleyLoops => {
+                        Ok(edit::add_deck_input(config, TrackDeck::Foley, &id, name)?)
+                    }
                 }
             },
             IpcRequest::ReloadConfig,
@@ -961,16 +1011,6 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
                     bypass,
                 },
             )
-        }
-        DevicesCommand::Trigger { id } => {
-            engine_cmd::send_live_command(IpcRequest::InputTrigger { id })
-        }
-        DevicesCommand::Stop { id } => engine_cmd::send_live_command(IpcRequest::InputStop { id }),
-        DevicesCommand::Play { id, state } => {
-            engine_cmd::send_live_command(IpcRequest::InputLoopPlay {
-                id,
-                playing: state.as_bool(),
-            })
         }
     }
 }

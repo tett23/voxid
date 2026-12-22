@@ -1,8 +1,6 @@
 //! Unit and integration tests for ADR 0078 (`VoxidConfig::input_order` and `edit::reorder_input_and_group`).
 
-use voxid::config::{
-    ChannelGroup, GroupKind, InputDevice, InputSourceKind, OutputDevice, VoxidConfig,
-};
+use voxid::config::{ChannelGroup, GroupKind, InputDevice, OutputDevice, VoxidConfig};
 use voxid::edit::{self, DeviceKind, EditError, InputReorderTarget};
 
 fn sample_config() -> VoxidConfig {
@@ -130,29 +128,22 @@ fn adr0078_i2_a1_edit_reorder_to_top_before_after_and_group_transfer() {
         Err(EditError::GroupNotFound { id }) if id == "missing-grp"
     ));
 
-    // 7. add_device / add_file_audio_input / remove_device keep input_order consistent.
+    // 7. add_device / add_deck_input / remove_device keep input_order consistent.
     let added = edit::add_device(&moved_top, DeviceKind::Input, "mic-4", "Mic 4").unwrap();
     assert_eq!(
         added.effective_input_order(),
         vec!["mic-2", "mic-1", "mic-3", "mic-4"]
     );
-    let added_file = edit::add_file_audio_input(
-        &added,
-        "file-1",
-        "BGM File",
-        InputSourceKind::LoopAudio,
-        "/tmp/bgm.wav",
-        false,
-    )
-    .unwrap();
+    let added_deck =
+        edit::add_deck_input(&added, edit::TrackDeck::Bgm, "deck-1", "BGM Deck").unwrap();
     assert_eq!(
-        added_file.effective_input_order(),
-        vec!["mic-2", "mic-1", "mic-3", "mic-4", "file-1"]
+        added_deck.effective_input_order(),
+        vec!["mic-2", "mic-1", "mic-3", "mic-4", "deck-1"]
     );
-    let removed = edit::remove_device(&added_file, Some(DeviceKind::Input), "mic-2").unwrap();
+    let removed = edit::remove_device(&added_deck, Some(DeviceKind::Input), "mic-2").unwrap();
     assert_eq!(
         removed.effective_input_order(),
-        vec!["mic-1", "mic-3", "mic-4", "file-1"]
+        vec!["mic-1", "mic-3", "mic-4", "deck-1"]
     );
 }
 

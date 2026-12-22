@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use voxid::config::{InputSourceKind, VoxidConfig};
+use voxid::asset_catalog::AudioAssetEntry;
+use voxid::config::{AudioAssetCategory, InputSourceKind, VoxidConfig};
+use voxid::edit::TrackDeck;
 use voxid::engine::IpcRequest;
 use voxid_gui::bridge::GuiEngineBridge;
 
@@ -45,62 +47,66 @@ fn write_test_wav(path: &Path) {
 }
 
 #[test]
-fn adr0015_a4_cli_and_gui_bridge_control_loop_and_oneshot_sources() {
+fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
     let dir = temp_dir("a4");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
     let bgm_wav = dir.join("bgm.wav");
-    let sfx_wav = dir.join("sfx.wav");
+    let rain_wav = dir.join("rain.wav");
     write_test_wav(&bgm_wav);
-    write_test_wav(&sfx_wav);
+    write_test_wav(&rain_wav);
+    let entry = |name: &str, path: &Path, category| AudioAssetEntry {
+        id: name.to_string(),
+        name: name.to_string(),
+        path: path.to_string_lossy().to_string(),
+        category,
+        is_manual: false,
+    };
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
-    bridge
-        .add_file_audio_input(
-            "bgm-main",
-            "Stream BGM",
-            InputSourceKind::LoopAudio,
-            bgm_wav.to_string_lossy().as_ref(),
-            true,
+    let bgm_id = bridge
+        .add_track_from_asset(
+            &entry("Stream BGM", &bgm_wav, AudioAssetCategory::Bgm),
+            TrackDeck::Bgm,
         )
         .unwrap();
-    bridge
-        .add_file_audio_input(
-            "sfx-chime",
-            "Alert Chime",
-            InputSourceKind::OneShotAudio,
-            sfx_wav.to_string_lossy().as_ref(),
-            false,
+    let rain_id = bridge
+        .add_track_from_asset(
+            &entry("Rain", &rain_wav, AudioAssetCategory::Recorded),
+            TrackDeck::Foley,
         )
         .unwrap();
 
     // Control via GuiEngineBridge
-    bridge.set_loop_playing("bgm-main", false).unwrap();
-    bridge.set_loop_playing("bgm-main", true).unwrap();
-    bridge.trigger_one_shot("sfx-chime").unwrap();
-    bridge.stop_file_source("sfx-chime").unwrap();
+    bridge.bgm_play(Some(&bgm_id), None, None).unwrap();
+    bridge.bgm_stop(None, None).unwrap();
+    bridge.foley_play(&rain_id, true).unwrap();
+    bridge.foley_play(&rain_id, false).unwrap();
+    assert!(bridge.foley_play("missing", true).is_err());
 
+    bridge.flush_pending_save().unwrap();
     let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-    assert_eq!(saved.inputs.len(), 2);
-    assert_eq!(saved.inputs[0].source_kind, InputSourceKind::LoopAudio);
-    assert_eq!(saved.inputs[1].source_kind, InputSourceKind::OneShotAudio);
+    assert_eq!(
+        saved
+            .inputs
+            .iter()
+            .map(|d| d.source_kind)
+            .collect::<Vec<_>>(),
+        vec![InputSourceKind::BgmDeck, InputSourceKind::FoleyLoops]
+    );
+    assert_eq!(saved.bgm_deck.tracks.len(), 1);
+    assert_eq!(saved.foley_loops.tracks.len(), 1);
 
     // Control via IPC requests handled by bridge/server
-    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputTrigger {
-        id: "sfx-chime".to_string(),
-    });
-    assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
-    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputLoopPlay {
-        id: "bgm-main".to_string(),
-        playing: false,
-    });
-    assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
-    let resp = bridge.send_ipc_request_for_test(IpcRequest::InputStop {
-        id: "bgm-main".to_string(),
-    });
-    assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
+    for playing in [true, false] {
+        let resp = bridge.send_ipc_request_for_test(IpcRequest::FoleyPlay {
+            track_id: rain_id.clone(),
+            playing,
+        });
+        assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
+    }
 
-    // Also verify CLI binary parses `devices add --kind loop_audio` on a separate config
+    // Also verify the CLI binary adds a track on a separate config
     let cli_cfg = dir.join("cli.toml");
     let voxid_bin = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -110,20 +116,20 @@ fn adr0015_a4_cli_and_gui_bridge_control_loop_and_oneshot_sources() {
         .join("target/debug/voxid");
     if voxid_bin.exists() {
         let out = Command::new(&voxid_bin)
+            // Keep the CLI away from the resident daemon (root ADR 0224).
+            .env_remove("VOXID_CONFIG")
+            .env("HOME", dir.join("home"))
+            .env("VOXID_RUNTIME_DIR", dir.join("rt-cli"))
+            .env("VOXID_SERVICE_COMMAND_LOG", dir.join("service.log"))
             .arg("--config")
             .arg(&cli_cfg)
             .args([
-                "devices",
-                "add",
-                "--kind",
-                "loop_audio",
-                "--id",
-                "bgm-cli",
+                "bgm",
+                "add-track",
                 "--name",
                 "CLI BGM",
                 "--file",
                 bgm_wav.to_str().unwrap(),
-                "--auto-play",
             ])
             .output()
             .unwrap();

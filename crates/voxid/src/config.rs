@@ -5,6 +5,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::config_migration::{
+    BGM_DECK_INPUT_ID, BGM_DECK_INPUT_NAME, FOLEY_LOOPS_INPUT_ID, FOLEY_LOOPS_INPUT_NAME,
+    MigrationReport, has_file_audio_inputs, migrate_file_audio_inputs,
+};
 use crate::ui_layout::{CenterPaneMode, SidebarTab, Timebase, WaveformScope};
 
 pub use crate::graph::{
@@ -59,6 +63,8 @@ pub struct VoxidConfig {
     pub master_eq: ParametricEqConfig,
     #[serde(default)]
     pub bgm_deck: BgmDeckConfig,
+    #[serde(default, skip_serializing_if = "FoleyLoopsConfig::is_empty")]
+    pub foley_loops: FoleyLoopsConfig,
     #[serde(default)]
     pub se_queues: Vec<SeQueueConfig>,
     #[serde(default)]
@@ -193,15 +199,41 @@ pub enum BgmTransitionMode {
     Fade,
 }
 
-/// Persistent configuration for the bottom BGM deck (ADR 0041).
+/// Audio file registered as a BGM deck track or a foley loop (ADR 0223).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioTrackConfig {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+/// Foley loop tracks played through the `FoleyLoops` input (ADR 0223).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FoleyLoopsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<AudioTrackConfig>,
+}
+
+impl FoleyLoopsConfig {
+    /// Returns `true` when no track is registered, used to omit the table from TOML.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+}
+
+/// Persistent configuration for the bottom BGM deck (ADR 0041, ADR 0223).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BgmDeckConfig {
+    /// `id` of the selected entry in `tracks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_track_id: Option<String>,
     #[serde(default)]
     pub transition_mode: BgmTransitionMode,
     #[serde(default = "default_bgm_fade_seconds")]
     pub fade_seconds: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<AudioTrackConfig>,
 }
 
 impl Default for BgmDeckConfig {
@@ -210,6 +242,7 @@ impl Default for BgmDeckConfig {
             active_track_id: None,
             transition_mode: BgmTransitionMode::Fade,
             fade_seconds: DEFAULT_BGM_FADE_SECONDS,
+            tracks: Vec::new(),
         }
     }
 }
@@ -222,6 +255,24 @@ impl BgmDeckConfig {
             DEFAULT_BGM_FADE_SECONDS
         } else {
             seconds.clamp(BGM_FADE_SECONDS_MIN, BGM_FADE_SECONDS_MAX)
+        }
+    }
+
+    /// Returns `true` if `track_id` is a registered track (ADR 0223).
+    #[must_use]
+    pub fn has_track(&self, track_id: &str) -> bool {
+        self.tracks.iter().any(|t| t.id == track_id)
+    }
+
+    /// Clears `active_track_id` when it names no track. Files written before ADR 0223 could keep
+    /// the id of a removed input, which must not make the whole file unreadable.
+    fn clear_dangling_active_track(&mut self) {
+        if self
+            .active_track_id
+            .as_deref()
+            .is_some_and(|id| !self.has_track(id))
+        {
+            self.active_track_id = None;
         }
     }
 }
@@ -1643,12 +1694,26 @@ pub enum InputSourceKind {
     PhysicalDevice,
     Application,
     SystemAudio,
+    /// Legacy; accepted only as migration input (ADR 0223).
     LoopAudio,
+    /// Legacy; accepted only as migration input (ADR 0223).
     OneShotAudio,
     SeQueue,
+    /// Output of the BGM deck (ADR 0223).
+    BgmDeck,
+    /// Sum of all playing foley loops (ADR 0223).
+    FoleyLoops,
 }
 
-/// Role separating single-active BGM deck tracks from concurrently playable foley loops (ADR 0213).
+impl InputSourceKind {
+    /// Returns `true` for inputs fed by an in-app deck or queue instead of a device or app.
+    #[must_use]
+    pub const fn is_deck(self) -> bool {
+        matches!(self, Self::SeQueue | Self::BgmDeck | Self::FoleyLoops)
+    }
+}
+
+/// Legacy role of a `LoopAudio` input, read only as migration input (ADR 0213, ADR 0223).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopAudioRole {
@@ -1665,7 +1730,7 @@ impl LoopAudioRole {
     }
 }
 
-/// Configuration for a pre-decoded loop or one-shot audio file source (ADR 0015, ADR 0213).
+/// Legacy per-input audio file, read only as migration input (ADR 0015, ADR 0213, ADR 0223).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AudioFileSourceConfig {
     pub path: String,
@@ -2572,6 +2637,8 @@ pub struct ConfigProfile {
     pub master_eq: ParametricEqConfig,
     #[serde(default)]
     pub bgm_deck: BgmDeckConfig,
+    #[serde(default, skip_serializing_if = "FoleyLoopsConfig::is_empty")]
+    pub foley_loops: FoleyLoopsConfig,
     #[serde(default)]
     pub se_queues: Vec<SeQueueConfig>,
     #[serde(default)]
@@ -2606,6 +2673,7 @@ pub fn merge_config_profile(base: &VoxidConfig, profile: &ConfigProfile) -> Voxi
     merged.ducking = profile.ducking.clone();
     merged.master_eq = profile.master_eq.clone();
     merged.bgm_deck = profile.bgm_deck.clone();
+    merged.foley_loops = profile.foley_loops.clone();
     merged.se_queues = profile.se_queues.clone();
     merged.se_buttons = profile.se_buttons.clone();
     merged
@@ -2640,17 +2708,21 @@ impl ConfigProfile {
             ducking: config.ducking.clone(),
             master_eq: config.master_eq.clone(),
             bgm_deck: config.bgm_deck.clone(),
+            foley_loops: config.foley_loops.clone(),
             se_queues: config.se_queues.clone(),
             se_buttons: config.se_buttons.clone(),
         }
     }
 
-    /// Parses TOML text without validating it, migrating any legacy node groups in `[graph]`.
+    /// Parses TOML text without validating it, migrating any legacy node groups in `[graph]`
+    /// and any per-asset file inputs (ADR 0223).
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
         let mut profile: Self = parse(text)?;
         if let Some(ref mut graph) = profile.graph {
             graph.migrate_legacy_node_groups();
         }
+        let mut profile = crate::config_migration::migrate_config_profile(profile);
+        profile.bgm_deck.clear_dangling_active_track();
         Ok(profile)
     }
 
@@ -2719,6 +2791,7 @@ impl ConfigProfile {
         check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
         check_bgm_and_se_config(
             &self.bgm_deck,
+            &self.foley_loops,
             &self.se_queues,
             &self.se_buttons,
             &LocalBridgeConfig::default(),
@@ -2887,6 +2960,8 @@ pub enum Collection {
     Ducking,
     SeQueues,
     SeButtons,
+    BgmTracks,
+    FoleyTracks,
 }
 
 impl fmt::Display for Collection {
@@ -2898,6 +2973,8 @@ impl fmt::Display for Collection {
             Collection::Ducking => "ducking",
             Collection::SeQueues => "se_queues",
             Collection::SeButtons => "se_buttons",
+            Collection::BgmTracks => "bgm_deck.tracks",
+            Collection::FoleyTracks => "foley_loops.tracks",
         })
     }
 }
@@ -2952,8 +3029,20 @@ pub enum ValidationError {
     EmptyAppAudioSelector {
         id: String,
     },
-    EmptyAudioFilePath {
+    /// A `loop_audio` / `one_shot_audio` input outside of migration (ADR 0223).
+    LegacyFileAudioInput {
         id: String,
+    },
+    /// More than one input for a deck that has exactly one (ADR 0223).
+    DuplicateDeckInput {
+        source_kind: InputSourceKind,
+    },
+    EmptyTrackPath {
+        collection: Collection,
+        id: String,
+    },
+    DanglingActiveBgmTrack {
+        track_id: String,
     },
     InvalidGraph(GraphValidationError),
     InvalidHowlingGuardConfig {
@@ -3118,10 +3207,27 @@ impl fmt::Display for ValidationError {
                     "application input `{id}` requires a non-empty bundle_id or process_name"
                 )
             }
-            ValidationError::EmptyAudioFilePath { id } => {
+            ValidationError::LegacyFileAudioInput { id } => {
                 write!(
                     f,
-                    "file audio input `{id}` requires a non-empty audio_file.path"
+                    "input `{id}` uses a removed file source kind; register the file as a BGM deck track, foley loop, or SE pad"
+                )
+            }
+            ValidationError::DuplicateDeckInput { source_kind } => {
+                let label = match source_kind {
+                    InputSourceKind::BgmDeck => "bgm_deck",
+                    InputSourceKind::FoleyLoops => "foley_loops",
+                    _ => "deck",
+                };
+                write!(f, "only one `{label}` input is allowed")
+            }
+            ValidationError::EmptyTrackPath { collection, id } => {
+                write!(f, "{collection} entry `{id}` requires a non-empty path")
+            }
+            ValidationError::DanglingActiveBgmTrack { track_id } => {
+                write!(
+                    f,
+                    "bgm_deck.active_track_id refers to unknown track `{track_id}`"
                 )
             }
             ValidationError::InvalidGraph(err) => write!(f, "invalid audio graph: {err}"),
@@ -3315,28 +3421,6 @@ impl InputDevice {
             mute_system_output: false,
         }
     }
-
-    /// Returns the loop audio role for `LoopAudio` inputs, or `None` for other source kinds (ADR 0213).
-    #[must_use]
-    pub fn loop_audio_role(&self) -> Option<LoopAudioRole> {
-        (self.source_kind == InputSourceKind::LoopAudio).then(|| {
-            self.audio_file
-                .as_ref()
-                .map_or(LoopAudioRole::Bgm, |f| f.role)
-        })
-    }
-
-    /// Returns `true` if this input is a `LoopAudio` track assigned to the BGM deck (ADR 0213).
-    #[must_use]
-    pub fn is_bgm_loop_audio(&self) -> bool {
-        self.loop_audio_role() == Some(LoopAudioRole::Bgm)
-    }
-
-    /// Returns `true` if this input is a `LoopAudio` track assigned to Foley Loops (ADR 0213).
-    #[must_use]
-    pub fn is_foley_loop_audio(&self) -> bool {
-        self.loop_audio_role() == Some(LoopAudioRole::Foley)
-    }
 }
 
 impl ChannelGroup {
@@ -3410,6 +3494,7 @@ impl Default for VoxidConfig {
             ducking: Vec::new(),
             master_eq: ParametricEqConfig::default(),
             bgm_deck: BgmDeckConfig::default(),
+            foley_loops: FoleyLoopsConfig::default(),
             se_queues: Vec::new(),
             se_buttons: Vec::new(),
             local_bridge: LocalBridgeConfig::default(),
@@ -3420,36 +3505,22 @@ impl Default for VoxidConfig {
 }
 
 impl VoxidConfig {
-    /// Returns `true` if at least one enabled BGM-role `LoopAudio` input is configured (ADR 0058, ADR 0213).
+    /// Returns `true` if an enabled `BgmDeck` input is configured (ADR 0058, ADR 0223).
     #[must_use]
-    pub fn has_enabled_loop_audio_input(&self) -> bool {
-        self.inputs
-            .iter()
-            .any(|d| d.enabled && d.is_bgm_loop_audio())
+    pub fn has_enabled_bgm_deck_input(&self) -> bool {
+        self.has_enabled_input_of(InputSourceKind::BgmDeck)
     }
 
-    /// Returns `true` if `track_id` matches an enabled BGM-role `LoopAudio` input (ADR 0058, ADR 0213).
+    /// Returns `true` if an enabled `FoleyLoops` input is configured (ADR 0223).
     #[must_use]
-    pub fn is_loop_audio_input_enabled(&self, track_id: &str) -> bool {
-        self.inputs
-            .iter()
-            .any(|d| d.id == track_id && d.enabled && d.is_bgm_loop_audio())
+    pub fn has_enabled_foley_loops_input(&self) -> bool {
+        self.has_enabled_input_of(InputSourceKind::FoleyLoops)
     }
 
-    /// Returns `true` if at least one enabled Foley-role `LoopAudio` input is configured (ADR 0213).
-    #[must_use]
-    pub fn has_enabled_foley_loop_audio_input(&self) -> bool {
+    fn has_enabled_input_of(&self, kind: InputSourceKind) -> bool {
         self.inputs
             .iter()
-            .any(|d| d.enabled && d.is_foley_loop_audio())
-    }
-
-    /// Returns `true` if `id` matches an enabled Foley-role `LoopAudio` input (ADR 0213).
-    #[must_use]
-    pub fn is_foley_loop_audio_input_enabled(&self, id: &str) -> bool {
-        self.inputs
-            .iter()
-            .any(|d| d.id == id && d.enabled && d.is_foley_loop_audio())
+            .any(|d| d.enabled && d.source_kind == kind)
     }
 
     /// Returns `true` if at least one enabled `SeQueue` input is configured (ADR 0058).
@@ -3469,13 +3540,25 @@ impl VoxidConfig {
     }
 
     /// Parses TOML text without validating it, migrating any legacy ADR 0061
-    /// node groups in `[graph]` to ADR 0091 format.
+    /// node groups in `[graph]` to ADR 0091 format and any per-asset file inputs
+    /// into deck tracks and SE pads (ADR 0223).
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
+        Self::from_toml_str_with_report(text).map(|(config, _)| config)
+    }
+
+    /// Same as [`Self::from_toml_str`], also returning what the ADR 0223 migration moved.
+    /// The report is `None` when `text` had nothing to migrate.
+    pub fn from_toml_str_with_report(
+        text: &str,
+    ) -> Result<(Self, Option<MigrationReport>), TomlError> {
         let mut config: Self = parse(text)?;
         if let Some(ref mut graph) = config.graph {
             graph.migrate_legacy_node_groups();
         }
-        Ok(config)
+        let needs_migration = has_file_audio_inputs(&config.inputs);
+        let (mut config, report) = migrate_file_audio_inputs(config);
+        config.bgm_deck.clear_dangling_active_track();
+        Ok((config, needs_migration.then_some(report)))
     }
 
     /// Returns the effective UI display order of input device IDs: valid entries
@@ -3550,6 +3633,7 @@ impl VoxidConfig {
         check_ducking_rules(&self.ducking, &self.inputs, &self.outputs)?;
         check_bgm_and_se_config(
             &self.bgm_deck,
+            &self.foley_loops,
             &self.se_queues,
             &self.se_buttons,
             &self.local_bridge,
@@ -3575,9 +3659,10 @@ impl VoxidConfig {
 }
 
 impl MixerSnapshot {
-    /// Parses TOML text without validating it.
+    /// Parses TOML text without validating it, re-pointing or removing any per-asset
+    /// file inputs (ADR 0223).
     pub fn from_toml_str(text: &str) -> Result<Self, TomlError> {
-        parse(text)
+        parse(text).map(crate::config_migration::migrate_snapshot)
     }
 
     /// Serializes to TOML in canonical order.
@@ -3957,6 +4042,7 @@ fn check_ducking_rules(
 
 fn check_bgm_and_se_config(
     bgm_deck: &BgmDeckConfig,
+    foley_loops: &FoleyLoopsConfig,
     se_queues: &[SeQueueConfig],
     se_buttons: &[SeButtonConfig],
     local_bridge: &LocalBridgeConfig,
@@ -3965,6 +4051,25 @@ fn check_bgm_and_se_config(
         || !(BGM_FADE_SECONDS_MIN..=BGM_FADE_SECONDS_MAX).contains(&bgm_deck.fade_seconds)
     {
         return Err(ValidationError::InvalidBgmFadeSeconds);
+    }
+    for (collection, tracks) in [
+        (Collection::BgmTracks, &bgm_deck.tracks),
+        (Collection::FoleyTracks, &foley_loops.tracks),
+    ] {
+        check_ids(collection, tracks.iter().map(|t| t.id.as_str()))?;
+        if let Some(track) = tracks.iter().find(|t| t.path.trim().is_empty()) {
+            return Err(ValidationError::EmptyTrackPath {
+                collection,
+                id: track.id.clone(),
+            });
+        }
+    }
+    if let Some(track_id) = &bgm_deck.active_track_id
+        && !bgm_deck.has_track(track_id)
+    {
+        return Err(ValidationError::DanglingActiveBgmTrack {
+            track_id: track_id.clone(),
+        });
     }
     let queue_ids = check_ids(
         Collection::SeQueues,
@@ -4068,16 +4173,22 @@ fn check_mixer_state(
         } else if matches!(
             d.source_kind,
             InputSourceKind::LoopAudio | InputSourceKind::OneShotAudio
-        ) && !d
-            .audio_file
-            .as_ref()
-            .is_some_and(|f| !f.path.trim().is_empty())
-        {
-            Err(ValidationError::EmptyAudioFilePath { id: d.id.clone() })
+        ) {
+            Err(ValidationError::LegacyFileAudioInput { id: d.id.clone() })
         } else {
             Ok(())
         }
     })?;
+    for source_kind in [InputSourceKind::BgmDeck, InputSourceKind::FoleyLoops] {
+        if inputs
+            .iter()
+            .filter(|d| d.source_kind == source_kind)
+            .count()
+            > 1
+        {
+            return Err(ValidationError::DuplicateDeckInput { source_kind });
+        }
+    }
 
     outputs.iter().try_for_each(|o| {
         if !o.gain_db.is_finite() {

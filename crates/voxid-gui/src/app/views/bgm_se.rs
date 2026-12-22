@@ -222,18 +222,32 @@ pub enum SeDeckContentState {
 }
 
 impl VoxidApp {
-    /// Returns `true` when at least one enabled `LoopAudio` input is configured (ADR 0058).
+    /// Returns `true` when an enabled `BgmDeck` input is configured (ADR 0058, ADR 0223).
     #[must_use]
     pub fn is_bgm_deck_enabled(&self) -> bool {
         self.bridge
             .as_ref()
-            .is_some_and(|b| b.config().has_enabled_loop_audio_input())
+            .is_some_and(|b| b.config().has_enabled_bgm_deck_input())
     }
 
     /// Returns the reason the BGM deck is disabled, or `None` when enabled (ADR 0058).
     #[must_use]
     pub fn bgm_deck_disabled_reason(&self) -> Option<&'static str> {
-        (!self.is_bgm_deck_enabled()).then_some("Add a Loop Audio input to enable BGM Deck")
+        (!self.is_bgm_deck_enabled()).then_some("Add a BGM Deck input to enable BGM Deck")
+    }
+
+    /// Returns `true` when an enabled `FoleyLoops` input is configured (ADR 0223).
+    #[must_use]
+    pub fn is_foley_deck_enabled(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|b| b.config().has_enabled_foley_loops_input())
+    }
+
+    /// Returns the reason foley loops cannot play, or `None` when they can (ADR 0223).
+    #[must_use]
+    pub fn foley_deck_disabled_reason(&self) -> Option<&'static str> {
+        (!self.is_foley_deck_enabled()).then_some("Add a Foley Loops input to enable Foley Loops")
     }
 
     /// Returns `true` when at least one enabled `SeQueue` input is configured (ADR 0058).
@@ -258,36 +272,25 @@ impl VoxidApp {
         (!self.is_se_deck_enabled()).then_some("Add an SE Queue input to enable SE Pads")
     }
 
-    /// Returns configured BGM-role `LoopAudio` tracks as `(id, display_name)` pairs (ADR 0041, ADR 0213).
+    /// Returns the BGM deck tracks as `(id, display_name)` pairs (ADR 0041, ADR 0223).
     #[must_use]
     pub fn bgm_tracks(&self) -> Vec<(String, String)> {
-        self.bridge
-            .as_ref()
-            .map(|b| {
-                b.config()
-                    .inputs
-                    .iter()
-                    .filter(|d| d.is_bgm_loop_audio())
-                    .map(|d| (d.id.clone(), d.name.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.deck_tracks(TrackDeck::Bgm)
     }
 
-    /// Returns configured Foley-role `LoopAudio` tracks as `(id, display_name, enabled)` triples (ADR 0213).
+    /// Returns the foley loop tracks as `(id, display_name)` pairs (ADR 0213, ADR 0223).
     #[must_use]
-    pub fn foley_loop_tracks(&self) -> Vec<(String, String, bool)> {
-        self.bridge
-            .as_ref()
-            .map(|b| {
-                b.config()
-                    .inputs
-                    .iter()
-                    .filter(|d| d.is_foley_loop_audio())
-                    .map(|d| (d.id.clone(), d.name.clone(), d.enabled))
-                    .collect()
-            })
-            .unwrap_or_default()
+    pub fn foley_loop_tracks(&self) -> Vec<(String, String)> {
+        self.deck_tracks(TrackDeck::Foley)
+    }
+
+    fn deck_tracks(&self, deck: TrackDeck) -> Vec<(String, String)> {
+        self.bridge.as_ref().map_or_else(Vec::new, |b| {
+            deck.tracks(b.config())
+                .iter()
+                .map(|t| (t.id.clone(), t.name.clone()))
+                .collect()
+        })
     }
 
     /// Starts or resumes the bottom BGM deck playback (ADR 0041, ADR 0058).
@@ -306,6 +309,7 @@ impl VoxidApp {
             match res {
                 Ok(()) => {
                     self.bgm_playing = true;
+                    self.bgm_playing_track_id = track_id;
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -329,6 +333,7 @@ impl VoxidApp {
             match res {
                 Ok(()) => {
                     self.bgm_playing = false;
+                    self.bgm_playing_track_id = None;
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -339,11 +344,7 @@ impl VoxidApp {
 
     /// Switches the active BGM track on the bottom BGM deck (ADR 0041, ADR 0058).
     pub fn bgm_switch_track(&mut self, track_id: &str) {
-        if !self
-            .bridge
-            .as_ref()
-            .is_some_and(|b| b.config().is_loop_audio_input_enabled(track_id))
-        {
+        if !self.is_bgm_deck_enabled() || !self.desired_config.bgm_deck.has_track(track_id) {
             return;
         }
         self.bgm_selected_track_id = Some(track_id.to_string());
@@ -357,6 +358,7 @@ impl VoxidApp {
             match res {
                 Ok(()) => {
                     self.bgm_playing = true;
+                    self.bgm_playing_track_id = Some(track_id.to_string());
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -408,21 +410,61 @@ impl VoxidApp {
         }
     }
 
-    /// Removes a BGM track input by `track_id` via `dispatch_with_undo`, closing its context menu
-    /// and syncing `bgm_playing` to stopped after the engine stream rebuild (ADR 0215).
+    /// Removes a BGM deck track as one undo step, closing its context menu. Playback stops only
+    /// when the removed track was playing (ADR 0215, ADR 0223).
     pub fn remove_bgm_track(&mut self, track_id: &str) -> bool {
-        if !self.dispatch_with_undo(StateAction::RemoveInput {
-            id: track_id.to_string(),
-        }) {
+        self.edit_deck_track(
+            track_id,
+            StateAction::RemoveBgmTrack {
+                id: track_id.to_string(),
+            },
+        )
+    }
+
+    /// Removes a foley loop track as one undo step (ADR 0223).
+    pub fn remove_foley_track(&mut self, track_id: &str) -> bool {
+        self.edit_deck_track(
+            track_id,
+            StateAction::RemoveFoleyTrack {
+                id: track_id.to_string(),
+            },
+        )
+    }
+
+    /// Moves a track to the other deck as one undo step, leaving it stopped there (ADR 0223).
+    pub fn move_deck_track(&mut self, from: TrackDeck, track_id: &str) -> bool {
+        self.edit_deck_track(
+            track_id,
+            StateAction::MoveTrack {
+                from,
+                id: track_id.to_string(),
+            },
+        )
+    }
+
+    /// Whether `event` is an unmodified Delete or Backspace meant for the focused track.
+    fn is_deck_track_delete_key(&self, event: &gpui::KeyDownEvent) -> bool {
+        let mods = event.keystroke.modifiers;
+        !self.is_text_input_focused()
+            && self.active_overlay_kind() == OverlayKind::None
+            && !mods.control
+            && !mods.platform
+            && !mods.alt
+            && !mods.shift
+            && !mods.function
+            && matches!(event.keystroke.key.as_str(), "delete" | "backspace")
+    }
+
+    fn edit_deck_track(&mut self, track_id: &str, action: StateAction) -> bool {
+        if !self.dispatch_with_undo(action) {
             return false;
         }
         if matches!(
             self.active_context_menu(),
-            Some(ContextMenuState::BgmTrack { track_id: ref open_id, .. }) if open_id == track_id
+            Some(ContextMenuState::DeckTrack { track_id: ref open_id, .. }) if open_id == track_id
         ) {
             self.close_all_context_menus();
         }
-        self.bgm_playing = false;
         true
     }
 
@@ -547,28 +589,6 @@ impl VoxidApp {
         }
     }
 
-    /// Returns configured `OneShotAudio` inputs as `(id, name, path)` tuples (ADR 0076).
-    #[must_use]
-    pub fn oneshot_inputs(&self) -> Vec<(String, String, Option<String>)> {
-        self.bridge
-            .as_ref()
-            .map(|b| {
-                b.config()
-                    .inputs
-                    .iter()
-                    .filter(|d| d.source_kind == InputSourceKind::OneShotAudio)
-                    .map(|d| {
-                        (
-                            d.id.clone(),
-                            d.name.clone(),
-                            d.audio_file.as_ref().map(|f| f.path.clone()),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Handles a global keyboard shortcut matching `SeButtonConfig.shortcut` (ADR 0041, ADR 0058).
     pub fn handle_se_shortcut(&mut self, key: &str) -> bool {
         let normalized = key.trim();
@@ -683,10 +703,6 @@ impl VoxidApp {
 
         let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
         for (tid, tname) in tracks {
-            let track_enabled = self
-                .bridge
-                .as_ref()
-                .is_some_and(|b| b.config().is_loop_audio_input_enabled(&tid));
             let tid_ctx = tid.clone();
             let on_right_click =
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -694,10 +710,10 @@ impl VoxidApp {
                     this.root_focus.focus(window, cx);
                     let x: f32 = event.position.x.into();
                     let y: f32 = event.position.y.into();
-                    this.open_bgm_track_context_menu(tid_ctx.clone(), x, y);
+                    this.open_deck_track_context_menu(TrackDeck::Bgm, tid_ctx.clone(), x, y);
                     cx.notify();
                 });
-            if bgm_enabled && track_enabled {
+            if bgm_enabled {
                 let selected = active_track.as_deref() == Some(tid.as_str());
                 let tid_click = tid.clone();
                 let tid_key = tid.clone();
@@ -712,17 +728,7 @@ impl VoxidApp {
                         .on_mouse_down(MouseButton::Right, on_right_click)
                         .on_key_down(cx.listener(
                             move |this, event: &gpui::KeyDownEvent, _, cx| {
-                                let key = event.keystroke.key.as_str();
-                                let mods = event.keystroke.modifiers;
-                                if !this.is_text_input_focused()
-                                    && this.active_overlay_kind() == OverlayKind::None
-                                    && !mods.control
-                                    && !mods.platform
-                                    && !mods.alt
-                                    && !mods.shift
-                                    && !mods.function
-                                    && matches!(key, "delete" | "backspace")
-                                {
+                                if this.is_deck_track_delete_key(event) {
                                     this.remove_bgm_track(&tid_key);
                                     cx.stop_propagation();
                                     cx.notify();
@@ -957,13 +963,15 @@ impl VoxidApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tracks = self.foley_loop_tracks();
-        let any_enabled = tracks.iter().any(|(_, _, enabled)| *enabled);
-        let playing_count = tracks
+        let foley_enabled = self.is_foley_deck_enabled();
+        let playing_count = self.foley_playing.len();
+        // The mixer input that carries every foley loop, so that its strip is one click away.
+        let deck_cid = self
+            .desired_config
+            .inputs
             .iter()
-            .filter(|(id, _, enabled)| {
-                *enabled && self.file_loop_playing.get(id).copied().unwrap_or(false)
-            })
-            .count();
+            .position(|d| d.source_kind == InputSourceKind::FoleyLoops)
+            .map(|idx| ChannelId(idx as u32));
 
         let header_row = div()
             .id("foley-loops-header")
@@ -977,7 +985,7 @@ impl VoxidApp {
                 div()
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(if any_enabled {
+                    .text_color(rgb(if foley_enabled {
                         TEXT_PRIMARY
                     } else {
                         TEXT_MUTED
@@ -1018,49 +1026,61 @@ impl VoxidApp {
                     .child("Drop audio assets here or add Recorded audio to loop concurrently."),
             );
         } else {
-            for (id, name, enabled) in tracks {
-                let cid_opt = self
-                    .desired_config
-                    .inputs
-                    .iter()
-                    .position(|d| d.id == id)
-                    .map(|idx| ChannelId(idx as u32));
-                let playing = enabled && self.file_loop_playing.get(&id).copied().unwrap_or(false);
-                let selected = cid_opt.is_some()
-                    && self.state.selected_target == cid_opt.map(SelectionTarget::Channel);
-
+            for (id, name) in tracks {
+                let playing = self.foley_playing.contains(&id);
                 let row_dbg = id.clone();
                 let select_dbg = id.clone();
                 let play_dbg = id.clone();
+                let key_id = id.clone();
+                let ctx_id = id.clone();
 
-                let mut select_btn = small_toggle(format!("foley-select-{id}"), name, selected)
-                    .debug_selector(move || format!("foley-select-{select_dbg}"));
-                if let Some(cid) = cid_opt {
-                    select_btn = select_btn.on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.selected_target = Some(SelectionTarget::Channel(cid));
+                let select_btn = small_toggle(format!("foley-select-{id}"), name, false)
+                    .debug_selector(move || format!("foley-select-{select_dbg}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(cid) = deck_cid {
+                            this.state.selected_target = Some(SelectionTarget::Channel(cid));
+                        }
                         cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.root_focus.focus(window, cx);
+                            let x: f32 = event.position.x.into();
+                            let y: f32 = event.position.y.into();
+                            this.open_deck_track_context_menu(
+                                TrackDeck::Foley,
+                                ctx_id.clone(),
+                                x,
+                                y,
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if this.is_deck_track_delete_key(event) {
+                            this.remove_foley_track(&key_id);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
                     }));
-                }
 
-                let play_btn = if enabled {
-                    let mut btn = small_toggle(
+                let play_btn = if foley_enabled {
+                    let play_id = id.clone();
+                    small_toggle(
                         format!("foley-play-{id}"),
                         if playing { "Stop" } else { "Play" },
                         playing,
                     )
-                    .debug_selector(move || format!("foley-play-{play_dbg}"));
-                    if let Some(cid) = cid_opt {
-                        btn = btn.on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_loop_channel(cid);
-                            cx.notify();
-                        }));
-                    }
-                    btn.into_any_element()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_foley_loop(&play_id);
+                        cx.notify();
+                    }))
                 } else {
                     small_toggle_disabled(format!("foley-play-{id}"), "Play")
-                        .debug_selector(move || format!("foley-play-{play_dbg}"))
-                        .into_any_element()
-                };
+                }
+                .debug_selector(move || format!("foley-play-{play_dbg}"));
 
                 list = list.child(
                     div()
@@ -1114,7 +1134,18 @@ impl VoxidApp {
                 cx.notify();
             }))
             .child(header_row)
-            .child(list);
+            .child(list)
+            .when_some(self.foley_deck_disabled_reason(), |card, reason| {
+                card.child(
+                    div()
+                        .id("foley-loops-disabled-reason")
+                        .debug_selector(|| "foley-loops-disabled-reason".to_string())
+                        .w_full()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(reason),
+                )
+            });
 
         if let Some(width_px) = fixed_width_px {
             card.w(px(width_px)).flex_shrink_0()
@@ -1532,7 +1563,6 @@ impl VoxidApp {
             } else {
                 SeDeckContentState::ButtonsVisible
             };
-            let oneshots = self.oneshot_inputs();
 
             match content_state {
                 SeDeckContentState::NoQueues => {
@@ -1777,50 +1807,6 @@ impl VoxidApp {
                     card = card.child(pad_list);
                 }
             }
-
-            if !oneshots.is_empty() {
-                let mut strip = div()
-                    .id("se-oneshot-strip")
-                    .debug_selector(|| "se-oneshot-strip".to_string())
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Foley / One-Shot:"),
-                    );
-                for (id, name, _) in oneshots {
-                    let trig_id = id.clone();
-                    let trig_dbg = id.clone();
-                    let pad_id = id.clone();
-                    strip = strip.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                small_toggle(format!("se-oneshot-trig-{id}"), name, false)
-                                    .debug_selector(move || format!("se-oneshot-trig-{trig_dbg}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.trigger_one_shot_by_id(&trig_id);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                small_toggle(format!("se-oneshot-to-pad-{id}"), "+ Pad", false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.start_add_oneshot_input_as_se_button(&pad_id);
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                }
-                card = card.child(strip);
-            }
         }
 
         if two_columns {
@@ -1987,9 +1973,10 @@ impl VoxidApp {
         }
     }
 
-    /// Renders the `bgm-track-context-menu` right-click popover for a BGM track pill (ADR 0215).
-    pub(in crate::app) fn render_bgm_track_context_menu(
+    /// Renders the right-click menu of a BGM track pill or foley loop row (ADR 0215, ADR 0223).
+    pub(in crate::app) fn render_deck_track_context_menu(
         &self,
+        deck: TrackDeck,
         track_id: String,
         x: f32,
         y: f32,
@@ -2000,19 +1987,47 @@ impl VoxidApp {
         let vw: f32 = vp.width.into();
         let vh: f32 = vp.height.into();
         let menu_w = 180.0_f32;
-        let menu_h = 50.0_f32;
+        let menu_h = 84.0_f32;
         let mx = x.clamp(4.0, (vw - menu_w - 4.0).max(4.0));
         let my = y.clamp(4.0, (vh - menu_h - 4.0).max(4.0));
-        let tid = track_id;
+        let (menu_id, move_id, move_label, remove_id, remove_label) = match deck {
+            TrackDeck::Bgm => (
+                "bgm-track-context-menu",
+                "ctx-bgm-track-move",
+                "Move to Foley Loops",
+                "ctx-bgm-track-remove",
+                "Remove BGM Track",
+            ),
+            TrackDeck::Foley => (
+                "foley-track-context-menu",
+                "ctx-foley-track-move",
+                "Move to BGM Deck",
+                "ctx-foley-track-remove",
+                "Remove Foley Loop",
+            ),
+        };
+        let move_track_id = track_id.clone();
 
-        ContextMenuFrame::new("bgm-track-context-menu", mx, my)
+        ContextMenuFrame::new(menu_id, mx, my)
             .width_px(menu_w)
             .child(
-                pill_button_danger("ctx-bgm-track-remove", "Remove BGM Track")
-                    .role(gpui::Role::MenuItem)
-                    .debug_selector(|| "ctx-bgm-track-remove".to_string())
+                pill_button_menu_item(move_id, move_label)
+                    .debug_selector(move || move_id.to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_bgm_track(&tid);
+                        this.move_deck_track(deck, &move_track_id);
+                        this.close_all_context_menus();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill_button_danger(remove_id, remove_label)
+                    .role(gpui::Role::MenuItem)
+                    .debug_selector(move || remove_id.to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match deck {
+                            TrackDeck::Bgm => this.remove_bgm_track(&track_id),
+                            TrackDeck::Foley => this.remove_foley_track(&track_id),
+                        };
                         this.close_all_context_menus();
                         cx.notify();
                     })),

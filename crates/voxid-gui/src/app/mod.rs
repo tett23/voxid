@@ -20,7 +20,7 @@ pub use self::state::{
 use crate::degraded::redact_diagnostic_text;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -62,7 +62,7 @@ use gpui::{
     Window, canvas, div, point, px, quad, rgb, rgba, size,
 };
 use voxid::asset_catalog::{
-    AssetBrowserEmptyState, AssetBrowserFilter, AssetScanOptions, AudioAssetCatalog,
+    AssetBrowserEmptyState, AssetBrowserFilter, AssetDeck, AssetScanOptions, AudioAssetCatalog,
     AudioAssetEntry,
 };
 use voxid::catalog::CatalogSnapshot;
@@ -84,7 +84,7 @@ use voxid::driver::{
     GuiDriverUninstallOutcome, MicrophonePermission, Platform, PreflightReport, PreflightWarning,
     SystemAudioPermission, format_preflight_warning_for_gui,
 };
-use voxid::edit::DuckingRuleUpdate;
+use voxid::edit::{DuckingRuleUpdate, TrackDeck};
 use voxid::io::{OsOutputMuteBackend, OsOutputMuteGuard, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
@@ -125,6 +125,15 @@ pub(crate) use crate::ui::controls::{
     pill_button_with_icon, render_zoom_controls, route_column_toggle, route_column_widths_px,
     small_icon_toggle, small_toggle, small_toggle_disabled, small_toggle_with_icon, toolbar_group,
 };
+
+/// Track selected on the BGM deck when the user has not chosen one: the last active track, or the
+/// first one.
+fn initial_bgm_selection(deck: &voxid::config::BgmDeckConfig) -> Option<String> {
+    deck.active_track_id
+        .clone()
+        .filter(|id| deck.has_track(id))
+        .or_else(|| deck.tracks.first().map(|t| t.id.clone()))
+}
 
 mod channels;
 mod driver_assets;
@@ -359,7 +368,7 @@ pub struct VoxidApp {
     pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
     pub(crate) group_context_menu: Option<(String, f32, f32)>,
     pub(crate) se_pad_context_menu: Option<(String, f32, f32)>,
-    pub(crate) bgm_track_context_menu: Option<(String, f32, f32)>,
+    pub(crate) deck_track_context_menu: Option<(TrackDeck, String, f32, f32)>,
     pub channel_context_menu: Option<(ChannelId, f32, f32)>,
     pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
     pub(crate) add_node_palette_menu: Option<(f32, f32)>,
@@ -398,7 +407,8 @@ pub struct VoxidApp {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sync_buffer_switch: bool,
     now_ms_override: Option<u64>,
-    pub file_loop_playing: HashMap<String, bool>,
+    /// Ids of the foley loop tracks that are playing.
+    pub foley_playing: BTreeSet<String>,
     pub sidebar_tab: SidebarTab,
     pub asset_catalog: AudioAssetCatalog,
     pub asset_filter: AssetBrowserFilter,
@@ -484,6 +494,8 @@ pub struct VoxidApp {
     pub pipeline_add_kind: GraphNodeKind,
     pub profile_rename: Option<(String, String, gpui::FocusHandle)>,
     pub bgm_playing: bool,
+    /// Track started last; may differ from the selection after a drop (ADR 0209).
+    pub(crate) bgm_playing_track_id: Option<String>,
     pub bgm_selected_track_id: Option<String>,
     pub bgm_transition_mode: voxid::config::BgmTransitionMode,
     pub bgm_fade_seconds: f32,
@@ -996,8 +1008,14 @@ impl Render for VoxidApp {
             Some(ContextMenuState::SePad { button_id, x, y }) => {
                 root = root.child(self.render_se_pad_context_menu(button_id, x, y, window, cx));
             }
-            Some(ContextMenuState::BgmTrack { track_id, x, y }) => {
-                root = root.child(self.render_bgm_track_context_menu(track_id, x, y, window, cx));
+            Some(ContextMenuState::DeckTrack {
+                deck,
+                track_id,
+                x,
+                y,
+            }) => {
+                root = root
+                    .child(self.render_deck_track_context_menu(deck, track_id, x, y, window, cx));
             }
             Some(
                 ContextMenuState::Node { .. }
@@ -1435,26 +1453,9 @@ impl VoxidApp {
             None
         };
 
-        let bgm_selected_track_id = bridge.as_ref().and_then(|b| {
-            let cfg = b.config();
-            cfg.bgm_deck
-                .active_track_id
-                .as_deref()
-                .filter(|id| cfg.is_loop_audio_input_enabled(id))
-                .map(str::to_string)
-                .or_else(|| {
-                    cfg.inputs
-                        .iter()
-                        .find(|d| d.enabled && d.is_bgm_loop_audio())
-                        .map(|d| d.id.clone())
-                })
-                .or_else(|| {
-                    cfg.inputs
-                        .iter()
-                        .find(|d| d.is_bgm_loop_audio())
-                        .map(|d| d.id.clone())
-                })
-        });
+        let bgm_selected_track_id = bridge
+            .as_ref()
+            .and_then(|b| initial_bgm_selection(&b.config().bgm_deck));
         let bgm_transition_mode = bridge
             .as_ref()
             .map_or(voxid::config::BgmTransitionMode::Fade, |b| {
@@ -1532,7 +1533,7 @@ impl VoxidApp {
             edge_context_menu: None,
             group_context_menu: None,
             se_pad_context_menu: None,
-            bgm_track_context_menu: None,
+            deck_track_context_menu: None,
             channel_context_menu: None,
             overflow_menu: None,
             add_node_palette_menu: None,
@@ -1569,7 +1570,7 @@ impl VoxidApp {
             buffer_switch_target_frames: None,
             sync_buffer_switch: false,
             now_ms_override: None,
-            file_loop_playing: HashMap::new(),
+            foley_playing: BTreeSet::new(),
             sidebar_tab: ui_layout.sidebar_tab,
             asset_catalog,
             asset_filter: AssetBrowserFilter::default(),
@@ -1649,6 +1650,7 @@ impl VoxidApp {
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             bgm_playing: false,
+            bgm_playing_track_id: None,
             bgm_selected_track_id,
             bgm_transition_mode,
             bgm_fade_seconds,
@@ -2005,24 +2007,7 @@ impl VoxidApp {
         self.refresh_preflight();
         let sync_data = self.bridge.as_ref().map(|b| {
             let cfg = b.config();
-            let bgm_selected_track_id = cfg
-                .bgm_deck
-                .active_track_id
-                .as_deref()
-                .filter(|id| cfg.is_loop_audio_input_enabled(id))
-                .map(str::to_string)
-                .or_else(|| {
-                    cfg.inputs
-                        .iter()
-                        .find(|d| d.enabled && d.is_bgm_loop_audio())
-                        .map(|d| d.id.clone())
-                })
-                .or_else(|| {
-                    cfg.inputs
-                        .iter()
-                        .find(|d| d.is_bgm_loop_audio())
-                        .map(|d| d.id.clone())
-                });
+            let bgm_selected_track_id = initial_bgm_selection(&cfg.bgm_deck);
             (
                 cfg.inputs.len() as u32 + 1,
                 cfg.groups.len() as u32 + 1,

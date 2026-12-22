@@ -8,14 +8,17 @@ use std::fmt;
 
 use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
-    AudioAssetCategory, AudioAssetDirsConfig, AudioFileSourceConfig, AudioGraphConfig,
-    BuiltInVoicePreset, ChannelGroup, DuckingTarget, GraphEdgeConfig, GraphNodeConfig,
-    GraphNodeKind, GraphPortRef, GroupKind, InputChannelMode, InputDevice, InputSoloMode,
-    InputSourceKind, LoopAudioRole, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
-    OutputDevice, SeButtonConfig, SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline,
-    ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
+    AudioAssetCategory, AudioAssetDirsConfig, AudioGraphConfig, AudioTrackConfig,
+    BGM_DECK_INPUT_ID, BGM_DECK_INPUT_NAME, BuiltInVoicePreset, ChannelGroup, DuckingTarget,
+    FOLEY_LOOPS_INPUT_ID, FOLEY_LOOPS_INPUT_NAME, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind,
+    GraphPortRef, GroupKind, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
+    ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice, SeButtonConfig,
+    SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
     normalize_and_validate_asset_dir,
 };
+
+use crate::config_migration::unique_id;
 
 /// Input or output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub enum EditError {
         to: GraphPortRef,
     },
     DuckingRuleNotFound {
+        id: String,
+    },
+    TrackNotFound {
         id: String,
     },
     SeButtonNotFound {
@@ -184,6 +190,7 @@ impl fmt::Display for EditError {
                 write!(f, "no ducking rule with id `{id}`")
             }
             EditError::SeButtonNotFound { id } => write!(f, "no SE button with id `{id}`"),
+            EditError::TrackNotFound { id } => write!(f, "no track with id `{id}`"),
             EditError::EmptyName => write!(f, "name must not be empty"),
             EditError::EmptyAssetPath => write!(f, "asset path must not be empty"),
             EditError::Invalid(error) => write!(f, "invalid configuration: {error}"),
@@ -279,88 +286,186 @@ fn ensure_input_graph_node(graph: &mut AudioGraphConfig, id: &str, name: &str) {
     }
 }
 
-/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with its path, auto-play
-/// flag, and default [`LoopAudioRole::Bgm`] role.
-pub fn add_file_audio_input(
-    config: &VoxidConfig,
-    id: &str,
-    name: &str,
-    source_kind: InputSourceKind,
-    path: &str,
-    auto_play: bool,
-) -> Result<VoxidConfig, EditError> {
-    add_file_audio_input_with_role(
-        config,
-        id,
-        name,
-        source_kind,
-        path,
-        auto_play,
-        LoopAudioRole::Bgm,
-    )
+/// Deck whose tracks are played through one shared mixer input (ADR 0223).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrackDeck {
+    Bgm,
+    Foley,
 }
 
-/// Adds a pre-decoded file audio input (`LoopAudio` or `OneShotAudio`) with an explicit
-/// [`LoopAudioRole`] (ADR 0213).
-pub fn add_file_audio_input_with_role(
+impl TrackDeck {
+    /// Mixer input kind that carries this deck.
+    #[must_use]
+    pub const fn source_kind(self) -> InputSourceKind {
+        match self {
+            Self::Bgm => InputSourceKind::BgmDeck,
+            Self::Foley => InputSourceKind::FoleyLoops,
+        }
+    }
+
+    /// The deck a track moves to when it leaves this one.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Bgm => Self::Foley,
+            Self::Foley => Self::Bgm,
+        }
+    }
+
+    const fn default_input(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Bgm => (BGM_DECK_INPUT_ID, BGM_DECK_INPUT_NAME),
+            Self::Foley => (FOLEY_LOOPS_INPUT_ID, FOLEY_LOOPS_INPUT_NAME),
+        }
+    }
+
+    const fn track_id_prefix(self) -> &'static str {
+        match self {
+            Self::Bgm => "bgm",
+            Self::Foley => "foley",
+        }
+    }
+
+    /// Tracks registered on this deck.
+    #[must_use]
+    pub fn tracks(self, config: &VoxidConfig) -> &[AudioTrackConfig] {
+        match self {
+            Self::Bgm => &config.bgm_deck.tracks,
+            Self::Foley => &config.foley_loops.tracks,
+        }
+    }
+
+    fn tracks_mut(self, config: &mut VoxidConfig) -> &mut Vec<AudioTrackConfig> {
+        match self {
+            Self::Bgm => &mut config.bgm_deck.tracks,
+            Self::Foley => &mut config.foley_loops.tracks,
+        }
+    }
+
+    fn next_track_id(self, config: &VoxidConfig) -> String {
+        let tracks = self.tracks(config);
+        let prefix = self.track_id_prefix();
+        (tracks.len() + 1..)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|id| !tracks.iter().any(|t| t.id == *id))
+            .expect("unbounded id sequence")
+    }
+}
+
+/// Adds the mixer input that carries `deck`. Returns `config` unchanged when it already has one,
+/// because a deck never has more than one input (ADR 0223).
+pub fn ensure_deck_input(config: &VoxidConfig, deck: TrackDeck) -> Result<VoxidConfig, EditError> {
+    if config
+        .inputs
+        .iter()
+        .any(|d| d.source_kind == deck.source_kind())
+    {
+        return Ok(config.clone());
+    }
+    let (base_id, name) = deck.default_input();
+    let taken = config
+        .inputs
+        .iter()
+        .map(|d| d.id.clone())
+        .chain(config.outputs.iter().map(|d| d.id.clone()))
+        .collect();
+    add_deck_input(config, deck, &unique_id(base_id, &taken), name)
+}
+
+/// Adds the mixer input that carries `deck` under a caller-chosen id. Fails validation when the
+/// deck already has an input.
+pub fn add_deck_input(
     config: &VoxidConfig,
+    deck: TrackDeck,
     id: &str,
     name: &str,
-    source_kind: InputSourceKind,
-    path: &str,
-    auto_play: bool,
-    role: LoopAudioRole,
 ) -> Result<VoxidConfig, EditError> {
-    let mut next = config.clone();
-    let mut dev = InputDevice::new(id, name);
-    dev.source_kind = source_kind;
-    dev.audio_file = Some(AudioFileSourceConfig {
-        path: path.to_string(),
-        auto_play,
-        role,
-    });
-    next.inputs.push(dev);
-    if !next.input_order.is_empty() && !next.input_order.iter().any(|existing| existing == id) {
-        next.input_order.push(id.to_string());
-    }
-    if let Some(ref mut g) = next.graph {
-        ensure_input_graph_node(g, id, name);
+    let mut next = add_device(config, DeviceKind::Input, id, name)?;
+    for input in next.inputs.iter_mut().filter(|d| d.id == id) {
+        input.source_kind = deck.source_kind();
     }
     validated(next)
 }
 
-/// Switches a `LoopAudio` input between [`LoopAudioRole::Bgm`] and [`LoopAudioRole::Foley`]
-/// (ADR 0213). Resets `auto_play` to `false` to prevent double playback and updates
-/// `bgm_deck.active_track_id` when moving the active BGM track to `Foley`.
-pub fn set_loop_audio_role(
+/// Registers `path` as a track of `deck`, adding the deck's mixer input when it is missing.
+/// Returns the new configuration and the track id.
+pub fn add_track(
     config: &VoxidConfig,
+    deck: TrackDeck,
+    name: &str,
+    path: &str,
+) -> Result<(VoxidConfig, String), EditError> {
+    let mut next = ensure_deck_input(config, deck)?;
+    let id = deck.next_track_id(&next);
+    deck.tracks_mut(&mut next).push(AudioTrackConfig {
+        id: id.clone(),
+        name: name.to_string(),
+        path: path.to_string(),
+    });
+    Ok((validated(next)?, id))
+}
+
+fn take_track(
+    config: &VoxidConfig,
+    deck: TrackDeck,
     id: &str,
-    role: LoopAudioRole,
+) -> Result<(VoxidConfig, AudioTrackConfig), EditError> {
+    let mut next = config.clone();
+    let tracks = deck.tracks_mut(&mut next);
+    let index = tracks
+        .iter()
+        .position(|t| t.id == id)
+        .ok_or_else(|| EditError::TrackNotFound { id: id.to_string() })?;
+    let track = tracks.remove(index);
+    if deck == TrackDeck::Bgm && next.bgm_deck.active_track_id.as_deref() == Some(id) {
+        next.bgm_deck.active_track_id = None;
+    }
+    Ok((next, track))
+}
+
+/// Removes a track from `deck`, clearing `bgm_deck.active_track_id` when it named the track.
+/// The deck's mixer input stays (ADR 0215, ADR 0223).
+pub fn remove_track(
+    config: &VoxidConfig,
+    deck: TrackDeck,
+    id: &str,
+) -> Result<VoxidConfig, EditError> {
+    let (next, _) = take_track(config, deck, id)?;
+    validated(next)
+}
+
+/// Moves a track from `from` to the other deck, adding that deck's mixer input when it is missing.
+/// Returns the new configuration and the track id on the destination deck.
+pub fn move_track(
+    config: &VoxidConfig,
+    from: TrackDeck,
+    id: &str,
+) -> Result<(VoxidConfig, String), EditError> {
+    let to = from.other();
+    let (next, mut track) = take_track(config, from, id)?;
+    let mut next = ensure_deck_input(&next, to)?;
+    if to.tracks(&next).iter().any(|t| t.id == track.id) {
+        track.id = to.next_track_id(&next);
+    }
+    let id = track.id.clone();
+    to.tracks_mut(&mut next).push(track);
+    Ok((validated(next)?, id))
+}
+
+/// Points an existing track of `deck` at another file (used to relink a missing file).
+pub fn set_track_path(
+    config: &VoxidConfig,
+    deck: TrackDeck,
+    id: &str,
+    path: &str,
 ) -> Result<VoxidConfig, EditError> {
     let mut next = config.clone();
-    let dev =
-        next.inputs
-            .iter_mut()
-            .find(|d| d.id == id)
-            .ok_or_else(|| EditError::DeviceNotFound {
-                kind: Some(DeviceKind::Input),
-                id: id.to_string(),
-            })?;
-    if dev.source_kind != InputSourceKind::LoopAudio {
-        return Err(EditError::InputOnlyOperation { id: id.to_string() });
-    }
-    let Some(ref mut audio_file) = dev.audio_file else {
-        return Err(EditError::InputOnlyOperation { id: id.to_string() });
-    };
-    audio_file.role = role;
-    audio_file.auto_play = false;
-    if role == LoopAudioRole::Foley && next.bgm_deck.active_track_id.as_deref() == Some(id) {
-        next.bgm_deck.active_track_id = next
-            .inputs
-            .iter()
-            .find(|d| d.enabled && d.is_bgm_loop_audio())
-            .map(|d| d.id.clone());
-    }
+    let track = deck
+        .tracks_mut(&mut next)
+        .iter_mut()
+        .find(|t| t.id == id)
+        .ok_or_else(|| EditError::TrackNotFound { id: id.to_string() })?;
+    track.path = path.to_string();
     validated(next)
 }
 
@@ -435,9 +540,6 @@ pub fn remove_device(
             if matches!(&next.recording.target, crate::config::RecordingTarget::Input { id: t } if t == id)
             {
                 next.recording.target = crate::config::RecordingTarget::MonitorOutput;
-            }
-            if next.bgm_deck.active_track_id.as_deref() == Some(id) {
-                next.bgm_deck.active_track_id = None;
             }
         }
         DeviceKind::Output => {
@@ -1546,34 +1648,6 @@ pub fn unregister_manual_asset(config: &VoxidConfig, path: &str) -> Result<Voxid
     next.assets
         .manual_assets
         .retain(|a| normalize_asset_path(&a.path) != norm && a.path.trim() != path.trim());
-    validated(next)
-}
-
-/// Switches a file audio input between `LoopAudio` (`auto_play = true`) and
-/// `OneShotAudio` (`auto_play = false`) (ADR 0019).
-pub fn set_file_playback_loop_enabled(
-    config: &VoxidConfig,
-    id: &str,
-    loop_enabled: bool,
-) -> Result<VoxidConfig, EditError> {
-    let mut next = config.clone();
-    let dev =
-        next.inputs
-            .iter_mut()
-            .find(|d| d.id == id)
-            .ok_or_else(|| EditError::DeviceNotFound {
-                kind: Some(DeviceKind::Input),
-                id: id.to_string(),
-            })?;
-    let Some(ref mut audio_file) = dev.audio_file else {
-        return Err(EditError::InputOnlyOperation { id: id.to_string() });
-    };
-    dev.source_kind = if loop_enabled {
-        InputSourceKind::LoopAudio
-    } else {
-        InputSourceKind::OneShotAudio
-    };
-    audio_file.auto_play = loop_enabled;
     validated(next)
 }
 

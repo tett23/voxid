@@ -185,6 +185,9 @@ pub fn describe_faulted_device(
     };
     let title = match (entry.source_kind, entry.direction) {
         (FaultedSourceKind::SeButton, _) => format!("SE Button: {safe_name}"),
+        (FaultedSourceKind::BgmTrack | FaultedSourceKind::FoleyTrack, _) => {
+            format!("{safe_name} (Audio File)")
+        }
         (FaultedSourceKind::MasterOutput, _) => format!("{safe_name} (Main Output)"),
         (_, Some(FaultedDeviceDirection::Input)) => {
             if entry.reason_kind == FaultReasonKind::FileMissing {
