@@ -1,21 +1,24 @@
 //! Host filesystem and OS inspection helpers for `voxid::driver` (non-wasm32 only).
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+use super::{
+    BundleMatch, CoreAudioLoad, DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError,
+    DriverInstallState, DriverStatus, InstallStep, MicrophonePermission,
+    MicrophonePermissionProvider, Platform, Privilege, PrivilegedOps, SHM_PROTOCOL_VERSION,
+    SystemAudioPermission, compatibility_for, coreaudio_load, parse_info_plist,
+};
 pub use super::{
     BundleSearchContext, DriverBundleResolution, ElevationAction, ElevationLaunchOutcome,
     ElevationLaunchRequest, GuiDriverInstallOutcome, GuiDriverInstaller, GuiDriverUninstallOutcome,
     MockWindowsDriverProbe, PipeWireStatus, SystemAudioPermissionProvider, SystemSettingsOpener,
     SystemSettingsPane, WINDOWS_DRIVER_HELPER_NAME, WINDOWS_INSTALLER_MSI_NAME,
     Win32WindowsDriverProbe, WindowsDriverProbe, WindowsElevationLauncher,
-};
-use super::{
-    DRIVER_BUNDLE_NAME, DriverBundleInfo, DriverError, DriverInstallState, DriverStatus,
-    InstallStep, MicrophonePermission, MicrophonePermissionProvider, Platform, Privilege,
-    PrivilegedOps, SHM_PROTOCOL_VERSION, SystemAudioPermission, compatibility_for,
-    parse_info_plist,
 };
 use crate::VERSION;
 
@@ -170,6 +173,277 @@ pub fn inspect_installed_bundle(hal_dir: &Path) -> DriverInstallState {
         Ok(info) => DriverInstallState::Installed(info),
         Err(_) => DriverInstallState::NotInstalled,
     }
+}
+
+/// Owner and group that an installed bundle must have (root ADR 0248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl BundleOwner {
+    /// `root:wheel`, as set by [`InstallStep::NormalizeOwnershipAndModes`].
+    pub const ROOT_WHEEL: Self = Self { uid: 0, gid: 0 };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Dir,
+    File,
+}
+
+/// Compares the installed bundle with `new_bundle` (root ADR 0248).
+///
+/// `read_cdhash` verifies the signature of a bundle and returns its CDHash. It is called
+/// only when nothing but the main executable differs. Any failure yields `Different`.
+#[must_use]
+pub fn compare_bundles(
+    installed_bundle: &Path,
+    new_bundle: &Path,
+    owner: BundleOwner,
+    read_cdhash: &dyn Fn(&Path) -> io::Result<String>,
+) -> BundleMatch {
+    match bundles_are_same(installed_bundle, new_bundle, owner, read_cdhash) {
+        Ok(true) => BundleMatch::Same,
+        Ok(false) | Err(_) => BundleMatch::Different,
+    }
+}
+
+fn bundles_are_same(
+    installed_bundle: &Path,
+    new_bundle: &Path,
+    owner: BundleOwner,
+    read_cdhash: &dyn Fn(&Path) -> io::Result<String>,
+) -> io::Result<bool> {
+    let entries = bundle_entries(installed_bundle)?;
+    if entries != bundle_entries(new_bundle)?
+        || !is_placed_as_installed(installed_bundle, &entries, owner)?
+    {
+        return Ok(false);
+    }
+
+    let mut differing = Vec::new();
+    for (rel, kind) in &entries {
+        if *kind == EntryKind::File
+            && fs::read(installed_bundle.join(rel))? != fs::read(new_bundle.join(rel))?
+        {
+            differing.push(rel);
+        }
+    }
+    match differing.as_slice() {
+        [] => Ok(true),
+        [rel] if **rel == main_executable(new_bundle)? => {
+            Ok(read_cdhash(installed_bundle)? == read_cdhash(new_bundle)?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Lists the bundle itself (as an empty path) and everything below it.
+/// Fails on anything other than a regular file or a directory, such as a symbolic link.
+fn bundle_entries(bundle: &Path) -> io::Result<BTreeMap<PathBuf, EntryKind>> {
+    fn visit(
+        bundle: &Path,
+        rel: PathBuf,
+        entries: &mut BTreeMap<PathBuf, EntryKind>,
+    ) -> io::Result<()> {
+        let path = bundle.join(&rel);
+        let file_type = fs::symlink_metadata(&path)?.file_type();
+        if file_type.is_dir() {
+            for child in fs::read_dir(&path)? {
+                visit(bundle, rel.join(child?.file_name()), entries)?;
+            }
+            entries.insert(rel, EntryKind::Dir);
+        } else if file_type.is_file() {
+            entries.insert(rel, EntryKind::File);
+        } else {
+            return Err(io::Error::other(format!(
+                "{} is neither a regular file nor a directory",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    let mut entries = BTreeMap::new();
+    visit(bundle, PathBuf::new(), &mut entries)?;
+    Ok(entries)
+}
+
+/// Path of the file named by `CFBundleExecutable`, relative to the bundle.
+fn main_executable(bundle: &Path) -> io::Result<PathBuf> {
+    let plist_xml = fs::read_to_string(bundle.join("Contents").join("Info.plist"))?;
+    let (_, executable) = parse_info_plist(bundle, &plist_xml).map_err(io::Error::other)?;
+    Ok(Path::new("Contents").join("MacOS").join(executable))
+}
+
+#[cfg(unix)]
+fn is_placed_as_installed(
+    bundle: &Path,
+    entries: &BTreeMap<PathBuf, EntryKind>,
+    owner: BundleOwner,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    for (rel, kind) in entries {
+        let meta = fs::symlink_metadata(bundle.join(rel))?;
+        let mode = match kind {
+            EntryKind::Dir => INSTALLED_DIR_MODE,
+            EntryKind::File => installed_file_mode(rel),
+        };
+        if meta.uid() != owner.uid || meta.gid() != owner.gid || meta.mode() & 0o7777 != mode {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+fn is_placed_as_installed(
+    _bundle: &Path,
+    _entries: &BTreeMap<PathBuf, EntryKind>,
+    _owner: BundleOwner,
+) -> io::Result<bool> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// Verifies the signature of `bundle` and returns its CDHash.
+fn codesign_cdhash(bundle: &Path) -> io::Result<String> {
+    let run = |args: &[&str]| -> io::Result<String> {
+        let output = Command::new("/usr/bin/codesign")
+            .args(args)
+            .arg(bundle)
+            .output()?;
+        // `codesign` writes its report to standard error.
+        let report = String::from_utf8_lossy(&output.stderr).into_owned();
+        if output.status.success() {
+            Ok(report)
+        } else {
+            Err(io::Error::other(report))
+        }
+    };
+    run(&["--verify", "--strict"])?;
+    run(&["-dvvv"])?
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| io::Error::other("codesign did not report a CDHash"))
+}
+
+/// Compares the installed driver with `new_bundle` using `root:wheel` and `codesign`.
+#[must_use]
+pub fn inspect_bundle_match(installed: &DriverInstallState, new_bundle: &Path) -> BundleMatch {
+    match installed {
+        DriverInstallState::Installed(info) => compare_bundles(
+            &info.path,
+            new_bundle,
+            BundleOwner::ROOT_WHEEL,
+            &codesign_cdhash,
+        ),
+        DriverInstallState::NotInstalled | DriverInstallState::NotApplicable => {
+            BundleMatch::Different
+        }
+    }
+}
+
+/// Determines whether the running `coreaudiod` started after `hal_dir/Voxid.driver` was placed.
+#[must_use]
+pub fn inspect_coreaudio_load(hal_dir: &Path) -> CoreAudioLoad {
+    coreaudio_load(
+        process_start_times("coreaudiod").ok().as_deref(),
+        latest_ctime(&hal_dir.join(DRIVER_BUNDLE_NAME)).ok(),
+    )
+}
+
+/// Latest ctime of the bundle and everything below it, since the Unix epoch.
+#[cfg(unix)]
+pub(super) fn latest_ctime(bundle: &Path) -> io::Result<Duration> {
+    use std::os::unix::fs::MetadataExt;
+    bundle_entries(bundle)?
+        .keys()
+        .map(|rel| {
+            let meta = fs::symlink_metadata(bundle.join(rel))?;
+            let secs = u64::try_from(meta.ctime()).map_err(io::Error::other)?;
+            let nanos = u32::try_from(meta.ctime_nsec()).map_err(io::Error::other)?;
+            Ok(Duration::new(secs, nanos))
+        })
+        .try_fold(Duration::ZERO, |latest, ctime: io::Result<Duration>| {
+            Ok(latest.max(ctime?))
+        })
+}
+
+#[cfg(not(unix))]
+fn latest_ctime(_bundle: &Path) -> io::Result<Duration> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// Start times of all processes named `name`, since the Unix epoch.
+///
+/// Reads `KERN_PROC_ALL`, which reports processes of other users without root.
+#[cfg(target_os = "macos")]
+pub(super) fn process_start_times(name: &str) -> io::Result<Vec<Duration>> {
+    // Layout of `struct kinfo_proc` in <sys/sysctl.h> on 64-bit macOS. `libc` does not define it.
+    const RECORD_SIZE: usize = 648;
+    const START_SECS: usize = 0; // kp_proc.p_un.__p_starttime.tv_sec (i64)
+    const START_MICROS: usize = 8; // kp_proc.p_un.__p_starttime.tv_usec (i32)
+    const COMM: usize = 243; // kp_proc.p_comm
+    const COMM_LEN: usize = 17;
+
+    let table = read_process_table()?;
+    let (records, rest) = table.as_chunks::<RECORD_SIZE>();
+    if !rest.is_empty() {
+        return Err(io::Error::other("unexpected size of struct kinfo_proc"));
+    }
+    records
+        .iter()
+        .filter(|record| {
+            record[COMM..COMM + COMM_LEN]
+                .split(|&byte| byte == 0)
+                .next()
+                .is_some_and(|comm| comm == name.as_bytes())
+        })
+        .map(|record| {
+            let secs = i64::from_ne_bytes(field(record, START_SECS));
+            let micros = i32::from_ne_bytes(field(record, START_MICROS));
+            let secs = u64::try_from(secs).map_err(io::Error::other)?;
+            let micros = u64::try_from(micros).map_err(io::Error::other)?;
+            Ok(Duration::from_secs(secs) + Duration::from_micros(micros))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_start_times(_name: &str) -> io::Result<Vec<Duration>> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[cfg(target_os = "macos")]
+fn field<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {
+    std::array::from_fn(|i| record[offset + i])
+}
+
+#[cfg(target_os = "macos")]
+fn read_process_table() -> io::Result<Vec<u8>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL];
+    let mut query = |buf: *mut libc::c_void, len: &mut usize| -> io::Result<()> {
+        // SAFETY: `mib` holds 3 elements, and `buf` is null or points to `*len` writable bytes.
+        let rc = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf, len, std::ptr::null_mut(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+
+    let mut size = 0;
+    query(std::ptr::null_mut(), &mut size)?;
+    // Leave room for processes that start between the two calls.
+    let mut table = vec![0_u8; size * 2];
+    let mut len = table.len();
+    query(table.as_mut_ptr().cast(), &mut len)?;
+    table.truncate(len);
+    Ok(table)
 }
 
 /// Determines whether the current process has effective UID 0.
@@ -943,11 +1217,14 @@ fn wrap_osascript_admin_shell(shell_cmd: &str) -> String {
 }
 
 /// Builds the AppleScript `do shell script "..." with administrator privileges` expression
-/// that invokes `voxid driver install --bundle <bundle_path>`.
+/// that invokes `voxid driver install --bundle <bundle_path> --force`.
+///
+/// `--force` keeps the GUI a way to repair the driver: it always reinstalls the driver and
+/// restarts `coreaudiod` (root ADR 0248).
 #[must_use]
 pub fn build_osascript_install_script(voxid_bin: &Path, bundle_path: &Path) -> String {
     let shell_cmd = format!(
-        "{} driver install --bundle {}",
+        "{} driver install --bundle {} --force",
         shell_single_quote(&voxid_bin.to_string_lossy()),
         shell_single_quote(&bundle_path.to_string_lossy()),
     );
@@ -1309,21 +1586,34 @@ fn normalize_tree(root: &Path) -> std::io::Result<()> {
             )));
         }
     }
-    normalize_modes_recursive(root, false)
+    normalize_modes_recursive(root, Path::new(""))
 }
 
-fn normalize_modes_recursive(dir: &Path, in_macos_bin: bool) -> std::io::Result<()> {
-    set_mode(dir, 0o755)?;
-    for entry in fs::read_dir(dir)? {
+/// Mode of every directory in an installed bundle.
+const INSTALLED_DIR_MODE: u32 = 0o755;
+
+/// Mode of the file at `rel` (relative to the bundle) in an installed bundle:
+/// `755` under a `Contents/MacOS` directory and `644` elsewhere.
+fn installed_file_mode(rel: &Path) -> u32 {
+    let parents: Vec<_> = rel.parent().into_iter().flat_map(Path::iter).collect();
+    if parents.windows(2).any(|pair| pair == ["Contents", "MacOS"]) {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+fn normalize_modes_recursive(root: &Path, rel_dir: &Path) -> std::io::Result<()> {
+    let dir = root.join(rel_dir);
+    set_mode(&dir, INSTALLED_DIR_MODE)?;
+    for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         let path = entry.path();
+        let rel = rel_dir.join(entry.file_name());
         if path.is_dir() {
-            let is_macos = in_macos_bin
-                || path.file_name().and_then(|n| n.to_str()) == Some("MacOS")
-                    && dir.file_name().and_then(|n| n.to_str()) == Some("Contents");
-            normalize_modes_recursive(&path, is_macos)?;
+            normalize_modes_recursive(root, &rel)?;
         } else {
-            set_mode(&path, if in_macos_bin { 0o755 } else { 0o644 })?;
+            set_mode(&path, installed_file_mode(&rel))?;
         }
     }
     Ok(())

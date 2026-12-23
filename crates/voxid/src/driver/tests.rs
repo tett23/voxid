@@ -84,7 +84,13 @@ fn adr0008_i1_user_privilege_never_calls_privileged_ops() {
     let bundle = sample_bundle("/tmp/build/Voxid.driver", "0.1.0", SHM_PROTOCOL_VERSION);
     let retry = "sudo /usr/local/bin/voxid driver install --bundle /tmp/build/Voxid.driver";
 
-    let install_plan = plan_install(&bundle, hal_dir, &DriverInstallState::NotInstalled, true);
+    let install_plan = plan_install(
+        &bundle,
+        hal_dir,
+        &DriverInstallState::NotInstalled,
+        InstallAction::Replace,
+        true,
+    );
     let mut ops = MockOps::default();
     let err = execute(&install_plan, Privilege::User, &mut ops, retry).unwrap_err();
     assert_eq!(ops.applied.len(), 0);
@@ -142,7 +148,13 @@ fn adr0008_i3_i6_failure_at_each_step_restores_previous_state() {
     let bundle = sample_bundle("/tmp/build/Voxid.driver", "0.2.0", SHM_PROTOCOL_VERSION);
 
     // Case 1: fresh install failing at every step.
-    let fresh_plan = plan_install(&bundle, hal_dir, &DriverInstallState::NotInstalled, true);
+    let fresh_plan = plan_install(
+        &bundle,
+        hal_dir,
+        &DriverInstallState::NotInstalled,
+        InstallAction::Replace,
+        true,
+    );
     for fail_idx in 0..fresh_plan.steps.len() {
         let mut ops = MockOps {
             fail_on_step_index: Some(fail_idx),
@@ -180,6 +192,7 @@ fn adr0008_i3_i6_failure_at_each_step_restores_previous_state() {
         &bundle,
         hal_dir,
         &DriverInstallState::Installed(existing),
+        InstallAction::Replace,
         true,
     );
     for fail_idx in 0..update_plan.steps.len() {
@@ -225,7 +238,13 @@ fn adr0008_i4_install_and_update_leave_single_bundle() {
 
     // Fresh install
     let mut ops = MockOps::default();
-    let p1 = plan_install(&b1, hal_dir, &DriverInstallState::NotInstalled, true);
+    let p1 = plan_install(
+        &b1,
+        hal_dir,
+        &DriverInstallState::NotInstalled,
+        InstallAction::Replace,
+        true,
+    );
     execute(&p1, Privilege::Root, &mut ops, "sudo voxid").unwrap();
     assert_eq!(ops.entries.len(), 1);
     assert_eq!(
@@ -237,7 +256,13 @@ fn adr0008_i4_install_and_update_leave_single_bundle() {
     assert_eq!(ops.restart_count, 1);
 
     // Update
-    let p2 = plan_install(&b2, hal_dir, &DriverInstallState::Installed(b1), true);
+    let p2 = plan_install(
+        &b2,
+        hal_dir,
+        &DriverInstallState::Installed(b1),
+        InstallAction::Replace,
+        true,
+    );
     execute(&p2, Privilege::Root, &mut ops, "sudo voxid").unwrap();
     assert_eq!(ops.entries.len(), 1);
     assert_eq!(
@@ -253,6 +278,7 @@ fn adr0008_i4_install_and_update_leave_single_bundle() {
         &b2,
         hal_dir,
         &DriverInstallState::Installed(b2.clone()),
+        InstallAction::Replace,
         true,
     );
     execute(&p3, Privilege::Root, &mut ops, "sudo voxid").unwrap();
@@ -271,7 +297,13 @@ fn adr0008_i6_no_restart_skips_coreaudio_restart() {
     let hal_dir = Path::new("/tmp/hal-norestart");
     let bundle = sample_bundle("/tmp/build/Voxid.driver", "0.1.0", SHM_PROTOCOL_VERSION);
 
-    let install_plan = plan_install(&bundle, hal_dir, &DriverInstallState::NotInstalled, false);
+    let install_plan = plan_install(
+        &bundle,
+        hal_dir,
+        &DriverInstallState::NotInstalled,
+        InstallAction::Replace,
+        false,
+    );
     assert!(!install_plan.steps.contains(&InstallStep::RestartCoreAudio));
 
     let mut ops = MockOps::default();
@@ -709,10 +741,10 @@ fn adr0115_i4_a4_restore_os_audio_defaults_skips_disappeared_uid_without_error()
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 struct TestTempDir(PathBuf);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl TestTempDir {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("voxid_{name}_{}", std::process::id()));
@@ -726,7 +758,7 @@ impl TestTempDir {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for TestTempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -808,6 +840,7 @@ fn adr0157_a1_driver_inspect_uses_absolute_command_paths() {
         "Command::new(\"open\")",
         "Command::new(\"killall\")",
         "Command::new(\"chown\")",
+        "Command::new(\"codesign\")",
         "PathBuf::from(\"voxid\")",
     ] {
         assert!(
@@ -1167,4 +1200,474 @@ fn adr0189_a2_no_sudo_guidance_in_gui_sources() {
             file.display()
         );
     }
+}
+
+const ALL_LOADS: [CoreAudioLoad; 3] = [
+    CoreAudioLoad::StartedAfterInstall,
+    CoreAudioLoad::StartedBeforeOrUnknown,
+    CoreAudioLoad::NotRunning,
+];
+
+/// Plans and executes an installation over an existing bundle, recording the applied steps.
+fn adr0248_apply(
+    matched: BundleMatch,
+    load: CoreAudioLoad,
+    force: bool,
+    restart: bool,
+) -> Vec<InstallStep> {
+    let hal_dir = Path::new("/tmp/hal-0248");
+    let bundle = sample_bundle("/tmp/build/Voxid.driver", "0.1.0", SHM_PROTOCOL_VERSION);
+    let installed = DriverInstallState::Installed(sample_bundle(
+        "/tmp/hal-0248/Voxid.driver",
+        "0.1.0",
+        SHM_PROTOCOL_VERSION,
+    ));
+    let action = decide_install_action(matched, load, force);
+    let plan = plan_install(&bundle, hal_dir, &installed, action, restart);
+    let mut ops = MockOps::with_installed(hal_dir, "old");
+    execute(&plan, Privilege::Root, &mut ops, "sudo voxid").unwrap();
+    assert_eq!(ops.applied, plan.steps);
+    ops.applied
+}
+
+#[test]
+fn adr0248_i1_same_and_loaded_driver_changes_nothing() {
+    for load in [
+        CoreAudioLoad::StartedAfterInstall,
+        CoreAudioLoad::NotRunning,
+    ] {
+        assert_eq!(
+            decide_install_action(BundleMatch::Same, load, false),
+            InstallAction::Nothing
+        );
+        for restart in [true, false] {
+            assert_eq!(
+                adr0248_apply(BundleMatch::Same, load, false, restart),
+                Vec::new(),
+                "{load:?}, restart={restart}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0248_i2_different_or_forced_driver_is_replaced_as_before() {
+    let hal_dir = Path::new("/tmp/hal-0248");
+    let target = hal_dir.join("Voxid.driver");
+    let staging = hal_dir.join(".Voxid.driver.staging");
+    let previous = hal_dir.join(".Voxid.driver.previous");
+    // The plan that `plan_install` made before root ADR 0248.
+    let replace = vec![
+        InstallStep::EnsureDir {
+            path: hal_dir.to_path_buf(),
+            mode: 0o755,
+        },
+        InstallStep::CopyTree {
+            from: PathBuf::from("/tmp/build/Voxid.driver"),
+            to: staging.clone(),
+        },
+        InstallStep::NormalizeOwnershipAndModes {
+            path: staging.clone(),
+        },
+        InstallStep::Rename {
+            from: target.clone(),
+            to: previous.clone(),
+        },
+        InstallStep::Rename {
+            from: staging.clone(),
+            to: target.clone(),
+        },
+        InstallStep::RemoveTree { path: previous },
+    ];
+    let replace_and_restart: Vec<_> = replace
+        .iter()
+        .cloned()
+        .chain([InstallStep::RestartCoreAudio])
+        .collect();
+
+    for load in ALL_LOADS {
+        for (matched, force) in [
+            (BundleMatch::Different, false),
+            (BundleMatch::Different, true),
+            (BundleMatch::Same, true),
+        ] {
+            let label = format!("{matched:?}, {load:?}, force={force}");
+            assert_eq!(
+                decide_install_action(matched, load, force),
+                InstallAction::Replace,
+                "{label}"
+            );
+            assert_eq!(
+                adr0248_apply(matched, load, force, true),
+                replace_and_restart,
+                "{label}"
+            );
+            assert_eq!(
+                adr0248_apply(matched, load, force, false),
+                replace,
+                "{label}"
+            );
+        }
+    }
+
+    let fresh = plan_install(
+        &sample_bundle("/tmp/build/Voxid.driver", "0.1.0", SHM_PROTOCOL_VERSION),
+        hal_dir,
+        &DriverInstallState::NotInstalled,
+        InstallAction::Replace,
+        true,
+    );
+    assert_eq!(
+        fresh.steps,
+        vec![
+            replace[0].clone(),
+            replace[1].clone(),
+            replace[2].clone(),
+            InstallStep::Rename {
+                from: staging,
+                to: target,
+            },
+            InstallStep::RestartCoreAudio,
+        ]
+    );
+}
+
+#[test]
+fn adr0248_i3_same_but_not_loaded_driver_only_restarts() {
+    let load = CoreAudioLoad::StartedBeforeOrUnknown;
+    assert_eq!(
+        decide_install_action(BundleMatch::Same, load, false),
+        InstallAction::RestartOnly
+    );
+    assert_eq!(
+        adr0248_apply(BundleMatch::Same, load, false, true),
+        vec![InstallStep::RestartCoreAudio]
+    );
+    assert_eq!(
+        adr0248_apply(BundleMatch::Same, load, false, false),
+        Vec::new()
+    );
+}
+
+/// An installed bundle and a new bundle with equal contents, owned by the current user.
+#[cfg(unix)]
+struct BundlePair {
+    _tmp: TestTempDir,
+    installed: PathBuf,
+    new: PathBuf,
+}
+
+#[cfg(unix)]
+impl BundlePair {
+    const MAIN: &str = "Contents/MacOS/Voxid";
+
+    fn new(name: &str) -> Self {
+        let tmp = TestTempDir::new(name);
+        let [installed, new] = ["hal", "build"].map(|dir| {
+            let bundle =
+                create_dummy_bundle(&tmp.path().join(dir), "0.1.0", SHM_PROTOCOL_VERSION, true);
+            std::fs::create_dir_all(bundle.join("Contents/_CodeSignature")).unwrap();
+            std::fs::write(
+                bundle.join("Contents/_CodeSignature/CodeResources"),
+                "resources",
+            )
+            .unwrap();
+            for (rel, mode) in [
+                ("", 0o755),
+                ("Contents", 0o755),
+                ("Contents/MacOS", 0o755),
+                ("Contents/_CodeSignature", 0o755),
+                (Self::MAIN, 0o755),
+                ("Contents/Info.plist", 0o644),
+                ("Contents/_CodeSignature/CodeResources", 0o644),
+            ] {
+                chmod(&bundle.join(rel), mode);
+            }
+            bundle
+        });
+        Self {
+            _tmp: tmp,
+            installed,
+            new,
+        }
+    }
+
+    fn owner(&self) -> super::inspect::BundleOwner {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&self.installed).unwrap();
+        super::inspect::BundleOwner {
+            uid: meta.uid(),
+            gid: meta.gid(),
+        }
+    }
+
+    fn compare(&self, read_cdhash: &dyn Fn(&Path) -> std::io::Result<String>) -> BundleMatch {
+        super::inspect::compare_bundles(&self.installed, &self.new, self.owner(), read_cdhash)
+    }
+
+    fn compare_without_cdhash(&self) -> BundleMatch {
+        self.compare(&|bundle| panic!("CDHash of {} must not be read", bundle.display()))
+    }
+}
+
+#[cfg(unix)]
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i4_equal_bundles_are_the_same_without_codesign() {
+    let pair = BundlePair::new("adr0248_i4_equal");
+    assert_eq!(pair.compare_without_cdhash(), BundleMatch::Same);
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i4_main_executable_falls_back_to_cdhash() {
+    let pair = BundlePair::new("adr0248_i4_main");
+    std::fs::write(pair.new.join(BundlePair::MAIN), "signed at another time").unwrap();
+
+    assert_eq!(
+        pair.compare(&|_| Ok("cdhash".to_string())),
+        BundleMatch::Same
+    );
+    assert_eq!(
+        pair.compare(&|bundle| Ok(bundle.display().to_string())),
+        BundleMatch::Different
+    );
+
+    // Another difference is not excused by an equal CDHash.
+    std::fs::write(
+        pair.new.join("Contents/_CodeSignature/CodeResources"),
+        "changed",
+    )
+    .unwrap();
+    assert_eq!(pair.compare_without_cdhash(), BundleMatch::Different);
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i4_any_other_difference_is_different() {
+    type Change = fn(&BundlePair);
+    let changes: [(&str, Change); 10] = [
+        ("one byte of Info.plist", |pair| {
+            let plist = pair.new.join("Contents/Info.plist");
+            let mut bytes = std::fs::read(&plist).unwrap();
+            bytes.push(b'\n');
+            std::fs::write(&plist, bytes).unwrap();
+        }),
+        ("an extra file", |pair| {
+            std::fs::write(pair.new.join("Contents/extra"), "").unwrap();
+        }),
+        ("a missing file", |pair| {
+            std::fs::remove_file(pair.new.join("Contents/_CodeSignature/CodeResources")).unwrap();
+        }),
+        ("an extra empty directory", |pair| {
+            std::fs::create_dir(pair.new.join("Contents/Resources")).unwrap();
+        }),
+        ("a file in place of a directory", |pair| {
+            std::fs::create_dir(pair.installed.join("Contents/entry")).unwrap();
+            chmod(&pair.installed.join("Contents/entry"), 0o755);
+            std::fs::write(pair.new.join("Contents/entry"), "").unwrap();
+        }),
+        ("the mode of the main executable", |pair| {
+            chmod(&pair.installed.join(BundlePair::MAIN), 0o644);
+        }),
+        ("the mode of another file", |pair| {
+            chmod(&pair.installed.join("Contents/Info.plist"), 0o755);
+        }),
+        ("the mode of the bundle directory", |pair| {
+            chmod(&pair.installed, 0o775);
+        }),
+        ("a symbolic link in the new bundle", |pair| {
+            std::os::unix::fs::symlink("Info.plist", pair.new.join("Contents/link")).unwrap();
+        }),
+        ("the same symbolic link in both bundles", |pair| {
+            for bundle in [&pair.installed, &pair.new] {
+                std::os::unix::fs::symlink("Info.plist", bundle.join("Contents/link")).unwrap();
+            }
+        }),
+    ];
+    for (index, (label, change)) in changes.into_iter().enumerate() {
+        let pair = BundlePair::new(&format!("adr0248_i4_other_{index}"));
+        assert_eq!(pair.compare_without_cdhash(), BundleMatch::Same);
+        change(&pair);
+        assert_eq!(
+            pair.compare_without_cdhash(),
+            BundleMatch::Different,
+            "{label}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i4_unexpected_owner_is_different() {
+    use super::inspect::{BundleOwner, compare_bundles};
+    let pair = BundlePair::new("adr0248_i4_owner");
+    let owner = pair.owner();
+    for unexpected in [
+        BundleOwner {
+            uid: owner.uid + 1,
+            ..owner
+        },
+        BundleOwner {
+            gid: owner.gid + 1,
+            ..owner
+        },
+    ] {
+        assert_eq!(
+            compare_bundles(&pair.installed, &pair.new, unexpected, &|_| Ok(
+                String::new()
+            )),
+            BundleMatch::Different
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i5_failed_comparison_is_different() {
+    let pair = BundlePair::new("adr0248_i5_cdhash");
+    std::fs::write(pair.new.join(BundlePair::MAIN), "signed at another time").unwrap();
+    let failure = || Err(std::io::Error::other("codesign failed"));
+    assert_eq!(pair.compare(&|_| failure()), BundleMatch::Different);
+    for failing in [&pair.installed, &pair.new] {
+        assert_eq!(
+            pair.compare(&|bundle| {
+                if bundle == failing {
+                    failure()
+                } else {
+                    Ok("cdhash".to_string())
+                }
+            }),
+            BundleMatch::Different
+        );
+    }
+
+    let missing = BundlePair::new("adr0248_i5_missing");
+    std::fs::remove_dir_all(&missing.new).unwrap();
+    assert_eq!(missing.compare_without_cdhash(), BundleMatch::Different);
+
+    let unreadable = BundlePair::new("adr0248_i5_unreadable");
+    let file = unreadable.new.join("Contents/Info.plist");
+    chmod(&file, 0o000);
+    // root can read the file regardless of its mode.
+    if std::fs::read(&file).is_err() {
+        assert_eq!(unreadable.compare_without_cdhash(), BundleMatch::Different);
+    }
+}
+
+#[test]
+fn adr0248_i6_load_requires_every_coreaudiod_to_start_after_the_last_change() {
+    use std::time::Duration;
+    let ctime = Duration::new(1_798_013_583, 67_326_000);
+    let micro = Duration::from_micros(1);
+    let (before, after) = (ctime - micro, ctime + micro);
+
+    for (starts, latest, expected) in [
+        (vec![after], Some(ctime), CoreAudioLoad::StartedAfterInstall),
+        (
+            vec![ctime],
+            Some(ctime),
+            CoreAudioLoad::StartedBeforeOrUnknown,
+        ),
+        (
+            vec![before],
+            Some(ctime),
+            CoreAudioLoad::StartedBeforeOrUnknown,
+        ),
+        (
+            vec![after, before],
+            Some(ctime),
+            CoreAudioLoad::StartedBeforeOrUnknown,
+        ),
+        (
+            vec![before, after],
+            Some(ctime),
+            CoreAudioLoad::StartedBeforeOrUnknown,
+        ),
+        (vec![after], None, CoreAudioLoad::StartedBeforeOrUnknown),
+        (vec![], Some(ctime), CoreAudioLoad::NotRunning),
+    ] {
+        assert_eq!(
+            coreaudio_load(Some(&starts), latest),
+            expected,
+            "{starts:?}, {latest:?}"
+        );
+    }
+    assert_eq!(
+        coreaudio_load(None, Some(ctime)),
+        CoreAudioLoad::StartedBeforeOrUnknown
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0248_i6_latest_ctime_covers_every_entry() {
+    use super::inspect::latest_ctime;
+    let pair = BundlePair::new("adr0248_i6_ctime");
+    let mut latest = latest_ctime(&pair.installed).unwrap();
+    for rel in ["", "Contents", BundlePair::MAIN, "Contents/Info.plist"] {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let path = pair.installed.join(rel);
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&path).unwrap().permissions(),
+        );
+        chmod(&path, mode & 0o7777 ^ 0o001);
+        let changed = latest_ctime(&pair.installed).unwrap();
+        assert!(changed > latest, "{rel:?}: {changed:?} <= {latest:?}");
+        latest = changed;
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0248_i6_process_start_times_reads_the_kernel_process_table() {
+    use super::inspect::process_start_times;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_str().unwrap();
+    // The kernel keeps the first 16 bytes of the name.
+    let starts = process_start_times(&name[..name.len().min(16)]).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    assert!(
+        starts
+            .iter()
+            .any(|start| *start <= now && now - *start < Duration::from_secs(3600)),
+        "{starts:?}, now {now:?}"
+    );
+    assert_eq!(process_start_times("no-such-process").unwrap(), Vec::new());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adr0248_i7_gui_forces_the_installation_and_the_pkg_does_not() {
+    use super::inspect::build_osascript_install_script;
+
+    assert_eq!(
+        build_osascript_install_script(
+            Path::new("/Applications/Voxid.app/Contents/MacOS/voxid"),
+            Path::new("/Applications/Voxid.app/Contents/Resources/Voxid.driver"),
+        ),
+        "do shell script \"'/Applications/Voxid.app/Contents/MacOS/voxid' driver install \
+         --bundle '/Applications/Voxid.app/Contents/Resources/Voxid.driver' --force\" \
+         with administrator privileges"
+    );
+
+    let pkg_script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/macos/build-macos-pkg.sh");
+    let pkg_script = std::fs::read_to_string(pkg_script).unwrap();
+    let install_lines: Vec<_> = pkg_script
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("driver install"))
+        .collect();
+    assert_eq!(
+        install_lines,
+        ["\"$VOXID_BIN\" driver install --bundle \"$DRIVER_SRC\""]
+    );
 }

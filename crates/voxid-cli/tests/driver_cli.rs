@@ -1,5 +1,6 @@
 //! Integration tests of `voxid driver` and `voxid service` for ADR 0008
-//! (docs/adr/0008-native-driver-install-and-permissions.md).
+//! (docs/adr/0008-native-driver-install-and-permissions.md) and root ADR 0248
+//! (docs/adr/0248-skip-reinstalling-identical-hal-driver.md).
 
 mod common;
 
@@ -109,39 +110,6 @@ Options:
 "
     );
 
-    let install = voxid()
-        .args(["driver", "install", "--help"])
-        .output()
-        .unwrap();
-    assert_success(&install);
-    assert_eq!(
-        stdout(&install),
-        "\
-Install or update the HAL driver bundle (macOS, requires sudo)
-
-Copies the bundle to /Library/Audio/Plug-Ins/HAL/Voxid.driver, sets
-root:wheel ownership, and restarts coreaudiod. Audio in all apps stops
-briefly while coreaudiod restarts.
-
-Usage: voxid driver install [OPTIONS] --bundle <PATH>
-
-Options:
-      --bundle <PATH>  Path to the built Voxid.driver bundle
-      --dry-run        Print the steps without changing anything
-      --no-restart     Do not restart coreaudiod (restart or reboot later)
-  -h, --help           Print help
-
-Exit status:
-  0   installed or updated (or nothing to do on Linux)
-  65  the bundle is not a valid Voxid driver bundle
-  66  the bundle path does not exist
-  69  not supported on this platform
-  74  a file operation failed; the previous driver was restored
-  76  the bundle's shared-memory protocol version differs from this voxid
-  77  administrator rights are required; nothing was changed
-"
-    );
-
     let uninstall = voxid()
         .args(["driver", "uninstall", "--help"])
         .output()
@@ -208,6 +176,82 @@ Options:
   -h, --help  Print help
 "
     );
+}
+
+#[test]
+fn adr0248_a2_driver_install_help_output() {
+    let install = voxid()
+        .args(["driver", "install", "--help"])
+        .output()
+        .unwrap();
+    assert_success(&install);
+    assert_eq!(
+        stdout(&install),
+        "\
+Install or update the HAL driver bundle (macOS, requires sudo)
+
+Copies the bundle to /Library/Audio/Plug-Ins/HAL/Voxid.driver, sets
+root:wheel ownership, and restarts coreaudiod. Audio in all apps stops
+briefly while coreaudiod restarts.
+If the same driver is already installed and loaded, changes nothing and
+does not restart coreaudiod.
+
+Usage: voxid driver install [OPTIONS] --bundle <PATH>
+
+Options:
+      --bundle <PATH>  Path to the built Voxid.driver bundle
+      --force          Reinstall and restart coreaudiod even if the driver is unchanged
+      --dry-run        Print the steps without changing anything
+      --no-restart     Do not restart coreaudiod (restart or reboot later)
+  -h, --help           Print help
+
+Exit status:
+  0   installed, updated, or already up to date (or nothing to do on Linux)
+  65  the bundle is not a valid Voxid driver bundle
+  66  the bundle path does not exist
+  69  not supported on this platform
+  74  a file operation failed; the previous driver was restored
+  76  the bundle's shared-memory protocol version differs from this voxid
+  77  administrator rights are required; nothing was changed
+"
+    );
+}
+
+#[test]
+fn adr0248_i2_force_dry_run_prints_the_replacement_steps() {
+    let dir = TempDir::new("force-dry-run");
+    let build_dir = dir.path().join("build");
+    let hal_dir = dir.path().join("hal");
+    let bundle = create_test_bundle(&build_dir, "0.1.0", voxid::driver::SHM_PROTOCOL_VERSION);
+    let installed = create_test_bundle(&hal_dir, "0.1.0", voxid::driver::SHM_PROTOCOL_VERSION);
+
+    let out = voxid()
+        .env("VOXID_HAL_DIR", &hal_dir)
+        .args(["driver", "install", "--force", "--dry-run", "--bundle"])
+        .arg(&bundle)
+        .output()
+        .unwrap();
+    assert_success(&out);
+    let staging = hal_dir.join(".Voxid.driver.staging");
+    let previous = hal_dir.join(".Voxid.driver.previous");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "ensure directory {} (mode 755)\n\
+             copy {} -> {staging}\n\
+             set root:wheel ownership and modes on {staging}\n\
+             rename {installed} -> {previous}\n\
+             rename {staging} -> {installed}\n\
+             remove {previous}\n\
+             killall coreaudiod\n",
+            hal_dir.display(),
+            bundle.display(),
+            staging = staging.display(),
+            installed = installed.display(),
+            previous = previous.display(),
+        )
+    );
+    assert_eq!(fs::read_dir(&hal_dir).unwrap().count(), 1);
 }
 
 #[test]
