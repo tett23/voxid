@@ -5,7 +5,7 @@
 
 ## リポジトリ構成
 
-リポジトリは、5 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
+リポジトリは、6 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
 コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、レベルおよびラウドネスメーター、UI 状態モデル、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
 `voxid-hal-driver` と `voxid-pipewire` はそれぞれ macOS と Linux 向けのプラットフォームバックエンドクレートである。
 
@@ -13,6 +13,7 @@
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
 | `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、レベルおよびラウドネスメーター、仮想音声デバイスバックエンド） |
+| `crates/voxid-shm/` | 共有メモリの配置とリングバッファのクレート `voxid-shm`。`voxid` と `voxid-hal-driver` が使う（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
 | `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`、ブラウザ試用エントリ `Trunk.toml`、`index.html`、および `audio-worklet.js`（生成するバイナリ名は `voxid-gui`） |
 | `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
@@ -72,6 +73,7 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、`MemoryAudioBackend`、および macOS 共有メモリバックエンド `MacOsShmAudioBackend` を提供する。
+このうち、`AudioBackend` と共通の型、`SharedRing`、`MemoryAudioBackend`、および共有メモリの配置と `ShmArena` は `voxid-shm` クレートにあり、`voxid` は同じパスで再公開する（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)）。
 `voxid::telemetry` モジュールは、エンジンが出すテレメトリと状態の型（`ChannelId`、`WaveformBucket`、SPSC ロックフリーリングバッファ `WaveformRing`、`IoClockMode`、`DeviceLatencyMetrics`、`AudioEngineStatus`）を提供し、エンジン、I/O、メータリング、IPC はこのモジュールに依存する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。`RECORDING_CHANNEL_ID`（`ChannelId(u32::MAX)`）は、録音に書いたサンプルから作るバケットの ID で、入力（0 から）と出力バス（10,000 から）の番号と重ならない（[root ADR 0237](adr/0237-live-recording-waveform-row.md)）。`voxid::ui_layout` モジュールは、`config.toml` に保存する GUI レイアウトの列挙型（`CenterPaneMode`、`SidebarTab`、`WaveformScope`、`Timebase`）を提供し、設定モデルはこのモジュールに依存する（[ADR 0094](adr/0094-persist-and-restore-ui-state.md)）。コアのモジュールは `voxid::host` → `voxid::engine`・`voxid::io` → `voxid::telemetry` → `voxid::config` → `voxid::ui_layout` の向きにだけ依存する（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、チャンネルごとの 2D 波形履歴 `TrackWaveformHistory`、500 ms しきい値付き非ブロッキングローディング追跡器 `LoadingTracker`、およびユーザー同意確認専用モーダル状態 `ConsentPromptState` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。`ui_state` は `voxid::telemetry` と `voxid::ui_layout` の型を GUI 向けに再エクスポートし、コアのほかのモジュールは `ui_state` に依存しない（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
@@ -225,6 +227,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス文字列（`$TMPDIR` や `/tmp` 配下であること）による SHM 隔離判定を行わず、常に `MacOsShmAudioBackend::open_default()` でシステム既定の POSIX `/voxid-shm-v1` を開く（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 ファイルベースの隔離 SHM は、`cfg!(test)`、テスト専用コンストラクタ（`GuiEngineBridge::startup_for_test` / `VoxidApp::new_with_config_and_runtime_dir_for_test`）、または環境変数 `VOXID_TEST_SHM_FILE` が明示指定された場合のみ使用する。
 `VOXID_TEST_SHM_FILE` にパスが指定された場合はそのパスを `MacOsShmAudioBackend::open_file` で開き、`1` または `true` が指定された場合およびテストビルド時は `runtime_dir/voxid-shm-v1` を開く（未設定または空文字は `open_default()`）。
+動作中の Voxid の仮想デバイスを消さないために、既定の `/voxid-shm-v1` を初期化するテストは、環境変数 `VOXID_TEST_DEFAULT_SHM` が `1` のときだけ動き、ほかのときは理由を標準エラー出力に出して終える。CI は、`ci.yml` と `release-and-nightly.yml` の `build-and-test` でこの変数を設定する。
 また、`GuiEngineBridge` は `MacOsShmAudioBackend::shared_arena()` で得た `Arc<ShmArena>` を保持し、起動・バッファサイズ切替・モニタ切替再起動・設定リロードのすべての経路で `PlatformAudioIoDriver::set_virtual_shm_arena` に引き渡す（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
@@ -965,8 +968,18 @@ Windows の `SettingsTab::Driver` によるドライバ単体削除（`Elevation
 `Voxid.driver` の版は、本体の版と別に `crates/voxid-hal-driver/Cargo.toml` の `version` で管理し、ドライバーの振る舞いを変えたときに上げる（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)）。
 `crates/voxid-hal-driver/build.rs` は、ビルドした場所とシンボル名のハッシュをドライバーに残さないために、install name を `@rpath/Voxid` に固定し、ローカルシンボルを除いてリンクする。
 `release-and-nightly.yml` の macOS のジョブは、`otool -D` と `nm` でこの二つを確かめる。
-同じソースから作ったドライバーのバイト列は、リポジトリの置き場所によらない。
-ただし、本体の版か `voxid` クレートのコードを変えると、ドライバーが使わない部分の変更でも、機械語の配置が変わってバイト列が変わることがある。そのときの `voxid driver install` は、違うドライバーとして置き換える。
+`voxid-shm` の版は `0.1.0` に固定し、リリースでは上げない。`voxid-shm` の変更でドライバーの振る舞いが変わったときは、ドライバーの版を上げる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)）。
+
+アドホック署名のドライバーのバイト列は、次のどれかが変わったときに限って変わりうる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md) `I3`）。
+
+- `voxid-hal-driver` と `voxid-shm` のソース
+- `scripts/macos/build-driver-bundle.sh`
+- `libc` の版と feature
+- ツールチェーンとプロファイル
+
+リポジトリの置き場所、`--target` の有無、`--workspace` でビルドしたか、本体の版、および `voxid` クレートのコードは、バイト列に影響しない。
+この性質を保つために、`voxid-hal-driver` は `voxid` に依存せず、`voxid-shm` だけに依存する。
+バイト列が変わったドライバーは、`voxid driver install` が違うドライバーとして置き換える。
 
 ## 技術前提
 
