@@ -527,16 +527,22 @@ impl GuiEngineBridge {
             .as_ref()
             .map_or_else(|| candidate.normalized(), |rt| rt.config().clone());
         #[cfg(not(target_family = "wasm"))]
-        match self.plan_save(&norm).and_then(|plan| {
-            write_save_plan(
-                &self.lock_config()?,
-                plan,
-                &mut self.last_written_toml,
-                &mut self.config_save_count,
-            )
-        }) {
+        let saved = self
+            .lock_config()
+            .map_err(EngineError::from)
+            .and_then(|lock| {
+                let plan = self.plan_save(&norm)?;
+                write_save_plan(
+                    &lock,
+                    plan,
+                    &mut self.last_written_toml,
+                    &mut self.config_save_count,
+                )
+            });
+        #[cfg(not(target_family = "wasm"))]
+        match saved {
             Ok(saved) => {
-                self.schedule_reload_after_merge(&saved);
+                self.finish_save(&saved);
                 if self.mode == RuntimeMode::AttachedClient {
                     // A daemon that does not run reads the file when it starts.
                     let _ = self.commit_saved_config(saved.config);
@@ -624,11 +630,21 @@ impl GuiEngineBridge {
         new_name: Option<&str>,
     ) -> Result<ConfigProfile, EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        let (renamed, updated_cfg) =
-            vfs::rename_config_profile(&self.lock_config()?, old_id, new_id, new_name)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let (renamed, updated_cfg, file_was_own) = {
+            let lock = self.lock_config()?;
+            let file_was_own =
+                std::fs::read_to_string(&self.config_path).ok() == self.last_written_toml;
+            let (renamed, updated_cfg) =
+                vfs::rename_config_profile(&lock, old_id, new_id, new_name)
+                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            (renamed, updated_cfg, file_was_own)
+        };
         #[cfg(not(target_family = "wasm"))]
         if let Some(cfg) = updated_cfg {
+            // The next save must not take the new id for an external change (root ADR 0241).
+            if file_was_own && let Ok(text) = cfg.to_toml_string() {
+                self.last_written_toml = Some(text);
+            }
             self.config = cfg.normalized();
             if let Some(rt) = self.runtime.as_mut() {
                 rt.sync_config(self.config.clone());
@@ -677,15 +693,11 @@ impl GuiEngineBridge {
         fallback_inline: bool,
     ) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        let updated_cfg =
-            vfs::delete_config_profile(&self.lock_config()?, id, &self.config, fallback_inline)
+        if fallback_inline && self.config.active_config_profile.as_deref() == Some(id) {
+            self.delete_active_config_profile(id)?;
+        } else {
+            vfs::delete_config_profile(&self.lock_config()?, id, &self.config, false)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(updated_cfg) = updated_cfg {
-            self.config = updated_cfg.normalized();
-            if let Some(rt) = self.runtime.as_mut() {
-                rt.sync_config(self.config.clone());
-            }
         }
         #[cfg(target_family = "wasm")]
         {
@@ -699,6 +711,36 @@ impl GuiEngineBridge {
             }
         }
         self.config_profiles.retain(|p| p.id != id);
+        Ok(())
+    }
+
+    /// Leaves the active profile, keeping external changes of `config.toml` (root ADR 0247), and
+    /// deletes its file under the same lock.
+    #[cfg(not(target_family = "wasm"))]
+    fn delete_active_config_profile(&mut self, id: &str) -> Result<(), EngineError> {
+        let fs_error = |e: vfs::FsError| EngineError::InvalidConfig(e.to_string());
+        let path = vfs::config_profile_path(&self.config_path, id).map_err(fs_error)?;
+        let mut next = self.config.clone();
+        next.active_config_profile = None;
+        let next = next.normalized();
+
+        let lock = self.lock_config()?;
+        if !path.exists() {
+            let id = id.to_string();
+            return Err(fs_error(vfs::FsError::ConfigProfileNotFound { id, path }));
+        }
+        let plan = self.plan_save(&next)?;
+        let saved = write_save_plan(
+            &lock,
+            plan,
+            &mut self.last_written_toml,
+            &mut self.config_save_count,
+        )?;
+        // Edits stay pending, because the daemon has not got them yet.
+        self.config = next;
+        self.sync_runtime_config();
+        self.finish_save(&saved);
+        vfs::delete_config_profile(&lock, id, &saved.config, false).map_err(fs_error)?;
         Ok(())
     }
 

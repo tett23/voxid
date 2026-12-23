@@ -169,7 +169,7 @@ const CONFIG_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 pub struct ConfigLock {
     config_path: PathBuf,
     /// `None` when the file system has no locks, or when [`Self::acquire_or_unlocked`] gave up.
-    _file: Option<File>,
+    file: Option<File>,
 }
 
 impl ConfigLock {
@@ -216,7 +216,7 @@ impl ConfigLock {
     fn new(config_path: &Path, file: Option<File>) -> Self {
         Self {
             config_path: config_path.to_path_buf(),
-            _file: file,
+            file,
         }
     }
 
@@ -236,6 +236,16 @@ impl ConfigLock {
     /// over the target. A file written before the ADR 0223 migration is backed up first.
     pub fn save_config(&self, config: &VoxidConfig) -> Result<(), FsError> {
         write_config(&self.config_path, config)
+    }
+}
+
+impl Drop for ConfigLock {
+    /// Closing the file is not enough: a child process that another thread is starting has a copy
+    /// of it until it runs its program, and the lock would last as long.
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -1545,6 +1555,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("config.toml")
+    }
+
+    /// A child process that another thread starts has a copy of the open lock file until it runs
+    /// its program.
+    #[test]
+    fn adr0247_i1_drop_releases_the_lock_while_a_copy_of_the_file_is_open() {
+        let dir = std::env::temp_dir().join(format!("vx247-copy-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let lock = ConfigLock::acquire(&path, Duration::ZERO).unwrap();
+        let _copy = lock.file.as_ref().unwrap().try_clone().unwrap();
+
+        drop(lock);
+
+        assert!(!is_busy(&ConfigLock::acquire(&path, Duration::ZERO)));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn is_busy(result: &Result<ConfigLock, FsError>) -> bool {

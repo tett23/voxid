@@ -524,6 +524,7 @@ impl GuiEngineBridge {
             #[cfg(test)]
             attached_request_count: std::sync::atomic::AtomicUsize::new(0),
             last_written_toml,
+            sent_before_busy: None,
             config_watcher,
             config_watch_rx,
             pending_config_reload_at: None,
@@ -639,6 +640,8 @@ impl GuiEngineBridge {
             #[cfg(test)]
             attached_request_count: std::sync::atomic::AtomicUsize::new(0),
             last_written_toml,
+            #[cfg(not(target_family = "wasm"))]
+            sent_before_busy: None,
             #[cfg(not(target_family = "wasm"))]
             config_watcher: None,
             #[cfg(not(target_family = "wasm"))]

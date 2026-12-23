@@ -1,0 +1,387 @@
+//! Tests for root ADR 0247: the GUI holds the configuration lock from the read to the write.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use voxid::config::{InputDevice, OutputDevice, UiLayoutConfig, VoxidConfig};
+use voxid::engine::{
+    AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
+    engine_endpoint, negotiate_hello_response,
+};
+use voxid::fs::{ConfigLock, load_config, save_config};
+use voxid_gui::bridge::{ConfigReloadOutcome, GuiEngineBridge, SAVE_DEBOUNCE};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn base_config() -> VoxidConfig {
+    let mut cfg = VoxidConfig::default();
+    cfg.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+    cfg.inputs.push(InputDevice::new("mic-2", "Mic 2"));
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    cfg.ui_layout.show_bottom_deck = true;
+    cfg.normalized()
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(label: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        // Unix socket paths have a short limit.
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = base.join(format!("vx247g-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("conf")).unwrap();
+        save_config(&dir.join("conf/config.toml"), &base_config()).unwrap();
+        Self(dir)
+    }
+
+    fn config(&self) -> PathBuf {
+        self.0.join("conf/config.toml")
+    }
+
+    fn runtime(&self) -> PathBuf {
+        self.0.join("run")
+    }
+
+    fn file(&self) -> VoxidConfig {
+        load_config(&self.config()).unwrap().unwrap()
+    }
+
+    /// A bridge whose only configuration events are those that it schedules itself.
+    fn bridge(&self) -> GuiEngineBridge {
+        let mut bridge = GuiEngineBridge::startup_for_test(self.config(), self.runtime()).unwrap();
+        let (_, no_events) = mpsc::channel();
+        bridge.inject_config_watch_rx_for_test(no_events);
+        bridge
+    }
+
+    /// The change of the GUI and the one of another program are both in the file.
+    fn assert_both_changes(&self) {
+        let file = self.file();
+        assert!(!file.ui_layout.show_bottom_deck, "the GUI change is lost");
+        assert!(file.inputs[1].mute, "the external change is lost");
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn close_deck(bridge: &mut GuiEngineBridge) {
+    let layout = UiLayoutConfig {
+        show_bottom_deck: false,
+        ..bridge.config().ui_layout.clone()
+    };
+    bridge.set_ui_layout(layout);
+}
+
+fn lock(path: &Path) -> ConfigLock {
+    ConfigLock::acquire(path, Duration::ZERO).unwrap()
+}
+
+/// Mutes `mic-2` as another program does.
+fn mute_mic_2(lock: &ConfigLock) {
+    let mut cfg = lock.load_config().unwrap().unwrap();
+    cfg.inputs[1].mute = true;
+    lock.save_config(&cfg).unwrap();
+}
+
+/// A daemon that runs `on_get_config` before it answers `GetConfig` with the first
+/// configuration, and accepts every other request.
+struct FakeDaemon {
+    stop: Arc<AtomicBool>,
+    get_config: Arc<AtomicUsize>,
+    commit_config: Arc<AtomicUsize>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeDaemon {
+    fn start(dir: &Dir, on_get_config: impl Fn(usize) + Send + 'static) -> Self {
+        let runtime_dir = dir.runtime();
+        let runtime_lock = RuntimeLock::acquire(&runtime_dir).unwrap();
+        let server = IpcServer::bind(engine_endpoint(&runtime_dir)).unwrap();
+        let cfg = base_config();
+        let mut status =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+                .unwrap()
+                .status();
+        status.running = true;
+        let stop = Arc::new(AtomicBool::new(false));
+        let get_config = Arc::new(AtomicUsize::new(0));
+        let commit_config = Arc::new(AtomicUsize::new(0));
+        let thread = std::thread::spawn({
+            let stop = Arc::clone(&stop);
+            let get_config = Arc::clone(&get_config);
+            let commit_config = Arc::clone(&commit_config);
+            move || {
+                let _runtime_lock = runtime_lock;
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = server.poll(|req| match req {
+                        IpcRequest::Hello { protocol_version } => {
+                            negotiate_hello_response(protocol_version, None, 0)
+                        }
+                        IpcRequest::Status => IpcResponse::Status(status.clone()),
+                        IpcRequest::GetConfig => {
+                            on_get_config(get_config.fetch_add(1, Ordering::Relaxed));
+                            IpcResponse::Config(cfg.clone())
+                        }
+                        IpcRequest::CommitConfig { config } => {
+                            commit_config.fetch_add(1, Ordering::Relaxed);
+                            IpcResponse::Config(*config)
+                        }
+                        _ => IpcResponse::Ok,
+                    });
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        Self {
+            stop,
+            get_config,
+            commit_config,
+            thread: Some(thread),
+        }
+    }
+
+    fn requests(&self) -> (usize, usize) {
+        (
+            self.get_config.load(Ordering::Relaxed),
+            self.commit_config.load(Ordering::Relaxed),
+        )
+    }
+}
+
+impl Drop for FakeDaemon {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// Another program saves while the GUI, on its way to a save, asks the daemon. It gets the lock
+/// without a wait (`I3`), and its change stays (`I1`).
+fn assert_change_during_request_stays(label: &str, save: impl FnOnce(&mut GuiEngineBridge)) {
+    let dir = Dir::new(label);
+    let armed = Arc::new(AtomicBool::new(false));
+    let was_free = Arc::new(AtomicBool::new(false));
+    let _daemon = FakeDaemon::start(&dir, {
+        let (armed, was_free, path) = (Arc::clone(&armed), Arc::clone(&was_free), dir.config());
+        move |_| {
+            if armed.swap(false, Ordering::Relaxed)
+                && let Ok(lock) = ConfigLock::acquire(&path, Duration::ZERO)
+            {
+                mute_mic_2(&lock);
+                was_free.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let mut bridge = dir.bridge();
+    close_deck(&mut bridge);
+    armed.store(true, Ordering::Relaxed);
+
+    save(&mut bridge);
+
+    assert!(
+        was_free.load(Ordering::Relaxed),
+        "{label}: no request, or the lock was held"
+    );
+    dir.assert_both_changes();
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i1_i3_change_made_while_the_gui_asks_the_daemon_stays() {
+    assert_change_during_request_stays("debounced", |bridge| {
+        bridge.backdate_dirty_for_test(SAVE_DEBOUNCE);
+        bridge.flush_debounced_save().unwrap();
+        assert!(!bridge.pending_save());
+    });
+    assert_change_during_request_stays("flush", |bridge| bridge.flush_pending_save().unwrap());
+    assert_change_during_request_stays("now", |bridge| bridge.save_config_now().unwrap());
+    assert_change_during_request_stays("shutdown", |bridge| bridge.shutdown().unwrap());
+}
+
+/// Another program holds the lock when `save` begins, and writes before it releases the lock.
+/// A save that gives up is tried again, so a slow machine cannot fail the test.
+fn assert_save_waits_for_the_other_writer(
+    label: &str,
+    mut save: impl FnMut(&mut GuiEngineBridge) -> bool,
+) {
+    let dir = Dir::new(label);
+    let mut bridge = dir.bridge();
+    close_deck(&mut bridge);
+    let held = lock(&dir.config());
+    let mut muted = held.load_config().unwrap().unwrap();
+    muted.inputs[1].mute = true;
+    let muted = muted.to_toml_string().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(dir.config(), &muted).unwrap();
+            drop(held);
+        });
+        while !save(&mut bridge) {}
+    });
+    dir.assert_both_changes();
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i1_immediate_saves_read_the_file_after_they_get_the_lock() {
+    assert_save_waits_for_the_other_writer("wait-flush", |b| b.flush_pending_save().is_ok());
+    assert_save_waits_for_the_other_writer("wait-shutdown", |b| b.shutdown().is_ok());
+    assert_save_waits_for_the_other_writer("wait-structural", |b| {
+        let mut next = b.config().clone();
+        next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+        b.apply_structural_config_for_test(next).is_ok()
+    });
+}
+
+#[test]
+fn adr0247_i1_deleting_the_active_profile_keeps_an_external_change() {
+    let dir = Dir::new("delete");
+    let mut bridge = dir.bridge();
+    bridge
+        .save_config_profile_as("show", "Show", None, false, true, false)
+        .unwrap();
+    close_deck(&mut bridge);
+    mute_mic_2(&lock(&dir.config()));
+
+    bridge.delete_config_profile("show", true).unwrap();
+
+    dir.assert_both_changes();
+    assert_eq!(dir.file().active_config_profile, None);
+    assert_eq!(bridge.config().active_config_profile, None);
+    assert!(!dir.0.join("conf/config-profiles/show.toml").exists());
+
+    // The external change reaches the GUI with the reload that the save schedules.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(matches!(
+        bridge.poll_config_watch(),
+        Some(ConfigReloadOutcome::Applied { .. })
+    ));
+    assert!(bridge.config().inputs[1].mute);
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i4_missing_active_profile_file_changes_nothing() {
+    let dir = Dir::new("delete-missing");
+    let mut bridge = dir.bridge();
+    bridge
+        .save_config_profile_as("show", "Show", None, false, true, false)
+        .unwrap();
+    fs::remove_file(dir.0.join("conf/config-profiles/show.toml")).unwrap();
+    let before = fs::read(dir.config()).unwrap();
+
+    assert!(bridge.delete_config_profile("show", true).is_err());
+
+    assert_eq!(fs::read(dir.config()).unwrap(), before);
+    assert_eq!(
+        bridge.config().active_config_profile.as_deref(),
+        Some("show")
+    );
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i6_debounced_save_tries_again_without_an_error_or_a_second_request() {
+    let dir = Dir::new("busy-debounced");
+    let daemon = FakeDaemon::start(&dir, |_| {});
+    let mut bridge = dir.bridge();
+    close_deck(&mut bridge);
+    bridge.backdate_dirty_for_test(SAVE_DEBOUNCE);
+    let before = fs::read(dir.config()).unwrap();
+    let (gets, commits) = daemon.requests();
+
+    let held = lock(&dir.config());
+    for _ in 0..5 {
+        bridge.flush_debounced_save().unwrap();
+        assert!(bridge.pending_save());
+    }
+    assert_eq!(fs::read(dir.config()).unwrap(), before);
+    assert_eq!(daemon.requests(), (gets + 1, commits + 1));
+
+    mute_mic_2(&held);
+    drop(held);
+    bridge.flush_debounced_save().unwrap();
+    assert!(!bridge.pending_save());
+    dir.assert_both_changes();
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i6_new_edit_while_waiting_is_sent() {
+    let dir = Dir::new("busy-edit");
+    let daemon = FakeDaemon::start(&dir, |_| {});
+    let mut bridge = dir.bridge();
+    let _held = lock(&dir.config());
+    close_deck(&mut bridge);
+    bridge.backdate_dirty_for_test(SAVE_DEBOUNCE);
+    bridge.flush_debounced_save().unwrap();
+    let (_, commits) = daemon.requests();
+
+    let layout = UiLayoutConfig {
+        show_eq_panel: !bridge.config().ui_layout.show_eq_panel,
+        ..bridge.config().ui_layout.clone()
+    };
+    bridge.set_ui_layout(layout);
+    bridge.backdate_dirty_for_test(SAVE_DEBOUNCE);
+    bridge.flush_debounced_save().unwrap();
+
+    assert_eq!(daemon.requests().1, commits + 1);
+}
+
+#[test]
+fn adr0247_i4_i6_immediate_saves_give_up_and_keep_the_edits() {
+    let dir = Dir::new("busy-now");
+    let mut bridge = dir.bridge();
+    let before = fs::read(dir.config()).unwrap();
+    let held = lock(&dir.config());
+
+    // The edit is in the GUI already, so it waits for the next save.
+    close_deck(&mut bridge);
+    assert!(bridge.flush_pending_save().is_err());
+    assert!(bridge.pending_save());
+    bridge.save_config_now().unwrap();
+    assert!(bridge.pending_save());
+
+    // An operation fails and leaves the configuration of the GUI as it was.
+    let config = bridge.config().clone();
+    let mut next = config.clone();
+    next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+    assert!(bridge.apply_structural_config_for_test(next).is_err());
+    assert_eq!(bridge.config(), &config);
+    assert!(bridge.pending_save());
+    assert_eq!(fs::read(dir.config()).unwrap(), before);
+
+    drop(held);
+    bridge.flush_pending_save().unwrap();
+    assert!(!dir.file().ui_layout.show_bottom_deck);
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i6_shutdown_writes_without_the_lock_after_its_wait() {
+    let dir = Dir::new("busy-shutdown");
+    let mut bridge = dir.bridge();
+    close_deck(&mut bridge);
+    let held = lock(&dir.config());
+    mute_mic_2(&held);
+
+    let started = Instant::now();
+    bridge.shutdown().unwrap();
+
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    dir.assert_both_changes();
+}
