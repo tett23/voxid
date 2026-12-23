@@ -1,6 +1,6 @@
 # ADR 0167: 複数の構成プロファイル管理と宣言的切替
 
-Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0161-obs-websocket-scene-preset-switching.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3.（構成プロファイルの保存、名前の変更、削除の手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0161-obs-websocket-scene-preset-switching.md"]}
 
 ## 文脈
 

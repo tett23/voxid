@@ -42,6 +42,25 @@ CI は、この 2 つのターゲットで `voxid` をビルドする。
 `fs` フィーチャーは既定では無効であり、CLI クレートだけが有効にする。
 `voxid` の依存グラフには GPUI と `clap` が含まれない。
 
+`config.toml` と `config-profiles/` を書くプログラムは、設定ロック `voxid::fs::ConfigLock` を取ってから書く（[root ADR 0247](adr/0247-lock-config-read-modify-write.md)）。
+設定ロックは、`config.toml` と同じディレクトリの空のファイル `.config.toml.lock`（`.<設定ファイル名>.lock`）を `File::try_lock` で取る排他のロックである。
+
+- ほかの書き手が持っていれば 5 ms ごとに試し、渡された上限の時間で諦めて `FsError::ConfigBusy` を返す。
+- ロックファイルは消さない。持ち主が落ちれば、OS がロックを放す。
+- ファイルシステムがロックに対応しなければ、ロックなしで書く。
+- 読むだけのコマンドと、デーモンの読み直しは、設定ロックを取らない。
+- 設定ロックを持ったまま、デーモンの応答、標準入力、音声ファイルを待たない。`save_config(path, config)` は自分で設定ロックを取るので、持ったまま呼ばない。
+- 声プロファイルの `profiles/` を書くときは、まだ設定ロックを取らない。
+
+設定を変える CLI のコマンドは、`config.toml` の読み込みから書き込みまで設定ロックを持つ。
+待つ上限は 5 秒である。取れなければ、何も変えずに終了コード 1 で終わる。
+書いた後に設定ロックを放し、デーモンに伝える。
+
+デーモンが変更を断ったとき、CLI はもう一度設定ロックを取り、自分の変更だけを取り消す。
+ただし、`devices rename`、`record dir`、および `config-profile` の `save`、`rename`、`delete` は、断られても取り消さない。
+ファイルが自分の書いた内容のままなら元の内容に戻し、ほかのプログラムが変えていれば、`merge_unsaved` で自分の変えた項目だけを元の値に戻す。
+取り消せなければ、変更が残っていることを標準エラーに出す。
+
 `voxid::config` モジュールは、設定ファイルの型とその検証を提供する。
 `voxid::config_merge` モジュールは、入出力を持たない関数 `merge_unsaved` を提供する。この関数は、基準の設定から変わった項目を、外のプログラムが変えた設定に重ねる（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
 `voxid::edit` モジュールは、デバイスの追加、削除、有効化、無効化、ゲインの変更、およびスナップショットの適用を、新しい設定を返す純粋な関数として提供する。
@@ -396,6 +415,11 @@ GUI は、保存の直前に読んだファイルの文面によって、次の�
 | 不正 | 5 秒後の保存は書かずに 5 秒延ばす。終了時などのすぐに書く保存は上書きする |
 
 GUI の設定をそのまま書くときは、書く前に `GetConfig` でデーモンの設定と比べ、違えば `CommitConfig` で送る。配置や並び順など、ほかの要求では届かない変更を、デーモンにも持たせるためである。送信に失敗しても保存は行う。構造の変更の保存と構成プロファイルの切り替えでは、書く前の送信を省き、書いた後にファイルと同じ内容を `CommitConfig` で送る。`ReloadConfig` では、デーモンが GUI の新しい値を外の変更とみなし、自分の未保存の値を残しうるためである。
+
+GUI は、`config.toml` と使用中の構成プロファイルを、一つの設定ロックの中で書く（[root ADR 0247](adr/0247-lock-config-read-modify-write.md)）。
+ロックを待つ上限は 250 ms で、取れなければ保存の失敗として扱う。終了時は 1 秒待ち、取れなければロックなしで書く。
+書く直前の読み込みは、まだロックの外にある。そのため、読み込みと書き込みの間に入った外の変更は消えうる。
+
 `ChannelMixerState::pan`（`[-1.0, 1.0]`）と `InputDevice::pan`（`[-100.0, 100.0]`）の変換はクランプと 100 倍スケーリングで行う。
 右ペインの `Voice Profiles` ヘッダ直下にはビルトインプリセット行（`right-pane-profile-presets`、`prof-preset-moe-voice`、`prof-preset-ikemen-voice`、`prof-preset-ikemen-sampled`）を常時表示する。起動時に `profiles/<preset_id>.toml` を自動生成せず既存の並び順と `active_profile` を維持し、未作成時は 1 クリックで作成・適用、既存時は既存設定を上書きせず切り替えのみを行う（[ADR 0069](adr/0069-voice-profile-moe-preset.md)、[ADR 0083](adr/0083-voice-profile-ikemen-preset.md)）。
 右ペインおよびノードエディタ内インラインパネルの `VoiceConversion` コントロールが備える `Calibrate 3s` 操作（`start_voice_calibration`）は、非 `wasm` 環境では 3 秒分のサンプル生成と YIN 基本周波数（F0）解析（`calibrate_speaker_baseline`）をバックグラウンドスレッドで非同期実行し、進行中は `LoadingTracker`（500 ms しきい値）へ登録して双方のボタンを `"Calibrating..."` 無効状態に保って多重起動を防ぎつつ、33 ms 周期の `tick_loading()`（`poll_voice_calibration`）で結果を回収して `SetGraphNodeParam` 経由のライブパラメータ更新とアクティブプロファイル保存を行う（[ADR 0046](adr/0046-right-pane-voice-conversion-panel.md)、[ADR 0067](adr/0067-async-voice-calibration-nonblocking-ui.md)）。

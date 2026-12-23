@@ -26,6 +26,10 @@ use voxid::fs as vfs;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn lock(config_path: &std::path::Path) -> vfs::ConfigLock {
+    vfs::ConfigLock::acquire(config_path, vfs::CONFIG_LOCK_WAIT).unwrap()
+}
+
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir =
@@ -171,16 +175,16 @@ fn adr0167_i2_a1_crud_export_import_and_path_traversal_rejected() {
 
     // Save As and collision check.
     let prof = ConfigProfile::from_config("stream", "Stream", None, false, &cfg);
-    vfs::save_config_profile_with_overwrite(&cfg_path, &prof, false).unwrap();
+    vfs::save_config_profile_with_overwrite(&lock(&cfg_path), &prof, false).unwrap();
     assert!(matches!(
-        vfs::save_config_profile_with_overwrite(&cfg_path, &prof, false),
+        vfs::save_config_profile_with_overwrite(&lock(&cfg_path), &prof, false),
         Err(vfs::FsError::ConfigProfileAlreadyExists { .. })
     ));
-    vfs::save_config_profile_with_overwrite(&cfg_path, &prof, true).unwrap();
+    vfs::save_config_profile_with_overwrite(&lock(&cfg_path), &prof, true).unwrap();
 
     // Duplicate does not change active_config_profile.
     let dup = vfs::duplicate_config_profile(
-        &cfg_path,
+        &lock(&cfg_path),
         "stream",
         "stream-copy",
         Some("Stream Copy"),
@@ -204,11 +208,19 @@ fn adr0167_i2_a1_crud_export_import_and_path_traversal_rejected() {
 
     // Importing same id without force fails.
     assert!(matches!(
-        vfs::import_config_profile(&cfg_path, &exported, None, None, false),
+        vfs::import_config_profile(
+            &cfg_path,
+            vfs::CONFIG_LOCK_WAIT,
+            &exported,
+            None,
+            None,
+            false
+        ),
         Err(vfs::FsError::ConfigProfileAlreadyExists { .. })
     ));
     let imported = vfs::import_config_profile(
         &cfg_path,
+        vfs::CONFIG_LOCK_WAIT,
         &exported,
         Some("imported"),
         Some("Imported"),
@@ -345,7 +357,7 @@ fn adr0167_i4_a2_failed_switch_rolls_back_completely() {
     let mut base = base_config();
     base.active_config_profile = Some("orig".to_string());
     let orig_prof = ConfigProfile::from_config("orig", "Orig", None, false, &base);
-    vfs::save_config_profile(&cfg_path, &orig_prof).unwrap();
+    vfs::save_config_profile(&lock(&cfg_path), &orig_prof).unwrap();
     vfs::save_config(&cfg_path, &base).unwrap();
     let orig_toml = fs::read_to_string(&cfg_path).unwrap();
 
@@ -353,25 +365,25 @@ fn adr0167_i4_a2_failed_switch_rolls_back_completely() {
         AudioEngineRuntime::new_in_process(base.clone(), RuntimeMode::HeadlessDaemon).unwrap();
 
     // Missing profile.
-    assert!(vfs::switch_active_config_profile(&cfg_path, &base, "missing").is_err());
+    assert!(vfs::switch_active_config_profile(&lock(&cfg_path), &base, "missing").is_err());
 
     // Invalid TOML.
     let bad_toml_path = vfs::config_profile_path(&cfg_path, "broken").unwrap();
     fs::write(&bad_toml_path, "not valid toml === [[[").unwrap();
-    assert!(vfs::switch_active_config_profile(&cfg_path, &base, "broken").is_err());
+    assert!(vfs::switch_active_config_profile(&lock(&cfg_path), &base, "broken").is_err());
 
     // ID mismatch.
     let mismatch_path = vfs::config_profile_path(&cfg_path, "mismatch").unwrap();
     fs::write(&mismatch_path, orig_prof.to_toml_string().unwrap()).unwrap();
-    assert!(vfs::switch_active_config_profile(&cfg_path, &base, "mismatch").is_err());
+    assert!(vfs::switch_active_config_profile(&lock(&cfg_path), &base, "mismatch").is_err());
 
     // Dangling recording.target ("mic" removed while base.recording.target points to "mic").
     let mut dangling_cfg = base.clone();
     dangling_cfg.inputs = vec![InputDevice::new("other", "Other")];
     let dangling_prof =
         ConfigProfile::from_config("dangling", "Dangling", None, false, &dangling_cfg);
-    vfs::save_config_profile(&cfg_path, &dangling_prof).unwrap();
-    assert!(vfs::switch_active_config_profile(&cfg_path, &base, "dangling").is_err());
+    vfs::save_config_profile(&lock(&cfg_path), &dangling_prof).unwrap();
+    assert!(vfs::switch_active_config_profile(&lock(&cfg_path), &base, "dangling").is_err());
 
     let candidate_dangling = merge_config_profile(rt.config(), &dangling_prof);
     assert!(
@@ -400,19 +412,19 @@ fn adr0167_i5_a1_delete_guard_and_rename_updates_references() {
     });
     assert!(validate_obs_websocket_config(&cfg.obs_websocket).is_ok());
     let prof_a = ConfigProfile::from_config("a", "Profile A", None, false, &cfg);
-    vfs::save_config_profile(&cfg_path, &prof_a).unwrap();
+    vfs::save_config_profile(&lock(&cfg_path), &prof_a).unwrap();
     vfs::save_config(&cfg_path, &cfg).unwrap();
 
     // Deleting active profile without fallback_inline must fail with ConfigProfileInUse.
     assert!(matches!(
-        vfs::delete_config_profile(&cfg_path, "a", &cfg, false),
+        vfs::delete_config_profile(&lock(&cfg_path), "a", &cfg, false),
         Err(vfs::FsError::ConfigProfileInUse { .. })
     ));
     assert!(vfs::config_profile_path(&cfg_path, "a").unwrap().exists());
 
     // Rename updates file, active_config_profile, and obs_websocket.scene_bindings.
     let (renamed, updated_cfg) =
-        vfs::rename_config_profile(&cfg_path, "a", "b", Some("Profile B")).unwrap();
+        vfs::rename_config_profile(&lock(&cfg_path), "a", "b", Some("Profile B")).unwrap();
     assert_eq!(renamed.id, "b");
     assert_eq!(renamed.name, "Profile B");
     assert!(!vfs::config_profile_path(&cfg_path, "a").unwrap().exists());
@@ -427,7 +439,7 @@ fn adr0167_i5_a1_delete_guard_and_rename_updates_references() {
     );
 
     // Deleting active profile with fallback_inline clears active_config_profile and deletes file.
-    let after_del = vfs::delete_config_profile(&cfg_path, "b", &updated_cfg, true)
+    let after_del = vfs::delete_config_profile(&lock(&cfg_path), "b", &updated_cfg, true)
         .unwrap()
         .unwrap();
     assert!(after_del.active_config_profile.is_none());

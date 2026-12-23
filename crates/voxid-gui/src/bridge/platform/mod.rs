@@ -93,8 +93,13 @@ impl BridgeCore {
                     &self.config,
                     self.last_written_toml.as_deref(),
                 )?;
-                crate::bridge::write_save_plan(
+                let lock = voxid::fs::ConfigLock::acquire_or_unlocked(
                     &self.config_path,
+                    crate::bridge::SHUTDOWN_LOCK_WAIT,
+                )
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                crate::bridge::write_save_plan(
+                    &lock,
                     plan,
                     &mut self.last_written_toml,
                     &mut self.config_save_count,

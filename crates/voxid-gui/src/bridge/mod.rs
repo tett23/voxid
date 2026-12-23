@@ -104,7 +104,8 @@ pub use self::config_store::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::config_store::{
-    SavePlan, plan_save, save_plan_and_record_parts, start_config_watcher, write_save_plan,
+    SAVE_LOCK_WAIT, SHUTDOWN_LOCK_WAIT, SavePlan, plan_save, save_plan_and_record_parts,
+    start_config_watcher, write_save_plan,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use self::ipc::CliDaemonRestartController;
@@ -716,8 +717,13 @@ impl GuiEngineBridge {
                             &core.config,
                             core.last_written_toml.as_deref(),
                         )?;
-                        save_plan_and_record_parts(
+                        let lock = vfs::ConfigLock::acquire_or_unlocked(
                             &core.config_path,
+                            SHUTDOWN_LOCK_WAIT,
+                        )
+                        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                        save_plan_and_record_parts(
+                            &lock,
                             plan,
                             &mut config_profiles,
                             &mut core.last_written_toml,

@@ -30,6 +30,11 @@ static GLOBAL: CountingAllocator = CountingAllocator;
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "fs")]
+fn lock(config_path: &std::path::Path) -> vfs::ConfigLock {
+    vfs::ConfigLock::acquire(config_path, vfs::CONFIG_LOCK_WAIT).unwrap()
+}
+
+#[cfg(feature = "fs")]
 fn temp_config_path(label: &str) -> (PathBuf, PathBuf) {
     let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir =
@@ -337,7 +342,7 @@ fn adr0038_i4_a3_profile_toml_crud_and_atomic_rollback() {
 
     // Atomic switch to `warm`
     let (switched_cfg, loaded_warm) =
-        vfs::switch_active_profile(&cfg_path, &base_cfg, "warm").unwrap();
+        vfs::switch_active_profile(&lock(&cfg_path), &base_cfg, "warm").unwrap();
     assert_eq!(switched_cfg.active_profile.as_deref(), Some("warm"));
     assert_eq!(loaded_warm.id, "warm");
 
@@ -347,7 +352,7 @@ fn adr0038_i4_a3_profile_toml_crud_and_atomic_rollback() {
     // 2) Path traversal / invalid ID
     assert!(vfs::profile_path(&cfg_path, "../escape").is_err());
     // 3) Switch to nonexistent ID leaves config.toml untouched
-    assert!(vfs::switch_active_profile(&cfg_path, &switched_cfg, "missing").is_err());
+    assert!(vfs::switch_active_profile(&lock(&cfg_path), &switched_cfg, "missing").is_err());
     let reloaded = vfs::load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(reloaded.active_profile.as_deref(), Some("warm"));
     // 4) Delete active profile is rejected and file remains

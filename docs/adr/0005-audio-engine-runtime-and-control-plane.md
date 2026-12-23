@@ -1,6 +1,6 @@
 # ADR 0005: オーディオエンジンランタイムと制御プレーンの設計
 
-Status: superseded-pending [{"part":"実装すること / 4.（未保存の変更を残す読み直し）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"}]
+Status: superseded-pending {"changes":[{"part":"実装すること / 4.（未保存の変更を残す読み直し）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"},{"part":"実装すること / 5.（CLI が config.toml を更新する手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}]}
 
 ## 文脈
 

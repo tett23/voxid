@@ -360,11 +360,11 @@ enabled = true
     assert_success(&via_env);
     assert!(stdout(&via_env).contains("mic-main"));
 
-    // No temporary files are left next to config.toml.
+    // No temporary files are left next to config.toml. The lock file stays (root ADR 0247).
     let leftovers: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "config.toml" && name != "snapshots")
+        .filter(|name| !["config.toml", ".config.toml.lock", "snapshots"].contains(&name.as_str()))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
