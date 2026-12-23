@@ -1,6 +1,6 @@
 # ADR 0158: 宣言的状態管理と Reconciler アーキテクチャへの移行
 
-Status: accepted {"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3. 最小差分コミット（`EngineReconciler::diff`）","by":["docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md"],"kind":"supplement","note":"BGM とフォーリーの曲の一覧だけが変わるときは、requires_stream_rebuild を偽にし、音声機器を開き直さずに一覧を差し替える。"}],"depends":["docs/adr/0155-fix-graph-node-index-offset-and-group-live-ops.md","docs/adr/0156-fix-compiled-node-ramping-binaural-reset-and-ipc-sync.md"]}
 
 ## 文脈
 
