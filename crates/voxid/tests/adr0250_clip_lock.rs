@@ -643,6 +643,40 @@ fn adr0250_i5_i6_removed_track_stays_locked_until_the_audio_thread_returns_it() 
     locker.assert_locked(&[]);
 }
 
+/// While the devices run, a removed track comes back inside the replaced list (root ADR 0252).
+#[test]
+fn adr0250_i5_i6_swapped_track_list_keeps_removed_clips_locked_until_returned() {
+    let assets = Assets::new();
+    let mut cfg = deck_config();
+    cfg.bgm_deck.tracks = vec![
+        track("b0", assets.file("b0", 4096)),
+        track("b1", assets.file("b1", 8192)),
+    ];
+    let locker = RecordingLocker::new(PAGE);
+    let mut rt = runtime(cfg.clone());
+    rt.enable_clip_locks(locker.locks(CLIP_LOCK_BUDGET_BYTES));
+    assert!(rt.load_file_sources(&LengthDecoder).is_empty());
+    render(&mut rt, 1);
+    let locked = rt.clip_lock_report().unwrap().locked_bytes;
+
+    let graph = rt.take_graph().unwrap();
+    cfg.bgm_deck.tracks.remove(0);
+    rt.reload_config(cfg).unwrap();
+    assert!(rt.load_file_sources(&LengthDecoder).is_empty());
+    assert_eq!(rt.clip_lock_report().unwrap().locked_bytes, locked, "I6");
+    assert_eq!(locker.record().unlock_calls, 0);
+
+    rt.restore_graph(graph);
+    render(&mut rt, 1);
+    assert_eq!(locker.record().unlock_calls, 0);
+    rt.drain_returned_clips();
+    assert_eq!(locker.record().unlock_calls, 1);
+    assert!(rt.load_file_sources(&LengthDecoder).is_empty());
+    let left = rt.clip_lock_report().unwrap();
+    assert!((1..locked).contains(&left.locked_bytes));
+    assert!(left.unlocked.is_empty());
+}
+
 /// Plays a cross-fade, loop ends, and SE pads, and returns the load failures with the samples.
 fn play_everything(assets: &Assets, locks: Option<ClipLocks>) -> (Vec<String>, Vec<StereoFrame>) {
     let mut cfg = deck_config();

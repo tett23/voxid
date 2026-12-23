@@ -97,7 +97,7 @@ pub use compiled_graph::{
     GraphNodeParamKey, GraphReturnConsumer, GraphReturnProducer, GraphReturnQueue,
     MAX_DUCKING_RULES, compile_ducking_rules,
 };
-pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap};
+pub use graph::{AudioGraph, BasicWaveformTap, Bs1770MeteringTap, MeteringTap, TrackListState};
 pub use howling_guard::{HowlingGuard, HowlingGuardTelemetry};
 #[cfg(all(unix, feature = "ipc"))]
 pub use ipc::read_peer_credentials;
@@ -291,6 +291,9 @@ pub enum EngineCommand {
     #[serde(skip)]
     SwapCompiledGraph(Box<CompiledAudioGraph>),
     ClearCompiledGraph,
+    /// Replaces the BGM and foley track lists (root ADR 0252).
+    #[serde(skip)]
+    SwapTrackLists(Box<graph::TrackListState>),
     SetGraphNodeEnabled {
         node_index: usize,
         enabled: bool,

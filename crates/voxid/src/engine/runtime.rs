@@ -37,9 +37,10 @@ use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, Wave
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
-use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry};
+use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry, TrackListState};
 use super::howling_guard::HowlingGuardTelemetry;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
+use super::reconciler::{only_track_lists_differ, track_lists_differ};
 use super::{
     AudioGraphStats, EngineCommand, EngineError, IpcRequest, IpcResponse, PlaybackSnapshot,
     RuntimeMode, SeQueueStatusEntry,
@@ -176,6 +177,9 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
 
 const SE_FIXED_SLOT_CAPACITY: usize = 256;
 
+/// Track list swaps that may be on the way to the audio thread and back (root ADR 0252).
+const TRACK_LIST_RETURN_CAPACITY: usize = 32;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileSourceCacheKey {
     canonical_path: PathBuf,
@@ -296,6 +300,11 @@ pub struct AudioEngineRuntime {
     sent_deck_commands: u64,
     cmd_tx: EngineCommandProducer,
     graph_return_rx: GraphReturnConsumer,
+    track_list_return_rx: GraphReturnConsumer<Box<TrackListState>>,
+    /// Serial number of the last track list swap queued (root ADR 0252).
+    track_list_seq: u64,
+    /// Swaps queued and not yet returned.
+    track_lists_in_flight: usize,
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     /// Buckets of the running or last recording (root ADR 0237).
@@ -333,6 +342,8 @@ impl AudioEngineRuntime {
         let norm = config.normalized();
         let (cmd_tx, cmd_rx) = EngineCommandQueue::new(DEFAULT_COMMAND_QUEUE_CAPACITY);
         let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
+        let (track_list_return_tx, track_list_return_rx) =
+            GraphReturnQueue::new(TRACK_LIST_RETURN_CAPACITY);
         let (file_return_tx, file_return_rx) =
             FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
         let (wf_tx, wf_rx) = WaveformRing::new(crate::telemetry::WAVEFORM_RING_CAPACITY);
@@ -340,6 +351,7 @@ impl AudioEngineRuntime {
             RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
         graph.set_graph_return_producer(return_tx);
+        graph.set_track_list_return_producer(track_list_return_tx);
         graph.set_file_return_producer(file_return_tx);
         graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
@@ -387,6 +399,9 @@ impl AudioEngineRuntime {
             sent_deck_commands: 0,
             cmd_tx,
             graph_return_rx,
+            track_list_return_rx,
+            track_list_seq: 0,
+            track_lists_in_flight: 0,
             file_return_rx,
             wf_rx,
             recording_wf_rx: None,
@@ -601,8 +616,10 @@ impl AudioEngineRuntime {
         self.graph_return_rx.drain_drop()
     }
 
-    /// Reclaims and drops any old [`DecodedAudioClip`]s returned by the audio thread.
+    /// Reclaims and drops any old [`DecodedAudioClip`]s returned by the audio thread, including
+    /// those in replaced track lists. Returns how many came back outside of a list.
     pub fn drain_returned_clips(&mut self) -> usize {
+        self.track_lists_in_flight -= self.track_list_return_rx.drain_drop();
         let drained = self.file_return_rx.drain_drop();
         if let Some(locks) = self.clip_locks.as_mut() {
             locks.release_unused();
@@ -1131,6 +1148,25 @@ impl AudioEngineRuntime {
         Ok(())
     }
 
+    /// Queues the track lists of `next` for the audio thread; `load_file_sources` must follow, as
+    /// the new lists have no clips except those that are playing (root ADR 0252). Changes nothing
+    /// when a queue is full.
+    fn swap_track_lists(&mut self, next: &VoxidConfig) -> Result<(), EngineError> {
+        if self.track_lists_in_flight >= TRACK_LIST_RETURN_CAPACITY {
+            return Err(EngineError::CommandQueueFull);
+        }
+        let seq = self.track_list_seq + 1;
+        let lists = TrackListState::new(seq, &self.config, next, &self.deck_playback);
+        let deck_playback = lists.deck_playback();
+        self.cmd_tx
+            .push(EngineCommand::SwapTrackLists(Box::new(lists)))?;
+        self.track_list_seq = seq;
+        self.track_lists_in_flight += 1;
+        self.deck_playback = deck_playback;
+        self.loaded_track_slots.clear();
+        Ok(())
+    }
+
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
     pub fn reload_config(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
         self.drain_returned_graphs();
@@ -1154,10 +1190,14 @@ impl AudioEngineRuntime {
         let next_node_group_map = build_graph_node_group_index_map(&norm);
         let rebuilt_graph = if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&norm)?;
+            g.discard_track_lists_through(self.track_list_seq);
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
             self.deck_playback = g.deck_playback();
             self.graph_generation = self.graph_generation.wrapping_add(1);
             true
+        } else if only_track_lists_differ(&self.config, &norm) {
+            self.swap_track_lists(&norm)?;
+            false
         } else {
             if norm.graph.is_some() {
                 let compiled =
@@ -1172,6 +1212,11 @@ impl AudioEngineRuntime {
             for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
                 self.cmd_tx
                     .push(EngineCommand::SetDuckingRule { index, rule })?;
+            }
+            // The driver kept the graph, as while it restarts. The next swap maps the tracks from
+            // the lists of `self.config`, so the graph must have the same lists.
+            if track_lists_differ(&self.config, &norm) {
+                self.swap_track_lists(&norm)?;
             }
             false
         };
