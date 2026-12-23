@@ -189,8 +189,34 @@ pub(in crate::bridge) fn plan_save(
     })
 }
 
-/// Writes `plan` to `config.toml`. `last_written_toml` keeps its text after a merge, so that the
-/// next reload still brings the external changes to the GUI and the daemon.
+/// Why a save did not happen.
+#[derive(Debug)]
+pub(in crate::bridge) enum SaveError {
+    /// Another writer held the configuration lock for the whole wait (root ADR 0247).
+    #[cfg(not(target_family = "wasm"))]
+    Busy(EngineError),
+    Failed(EngineError),
+}
+
+impl From<EngineError> for SaveError {
+    fn from(err: EngineError) -> Self {
+        Self::Failed(err)
+    }
+}
+
+impl From<SaveError> for EngineError {
+    fn from(err: SaveError) -> Self {
+        match err {
+            #[cfg(not(target_family = "wasm"))]
+            SaveError::Busy(err) => err,
+            SaveError::Failed(err) => err,
+        }
+    }
+}
+
+/// Writes `plan`, which was made under the same `lock`, to `config.toml`. `last_written_toml`
+/// keeps its text after a merge, so that the next reload still brings the external changes to the
+/// GUI and the daemon.
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) fn write_save_plan(
     lock: &ConfigLock,
@@ -291,12 +317,22 @@ impl GuiEngineBridge {
         &self.config_path
     }
 
-    /// Takes the lock for one write. It must be dropped before the next save or request to the
-    /// daemon (root ADR 0247).
+    /// Takes the lock for one save, from its [`Self::plan_save`] to its write. It must be dropped
+    /// before the next save or request to the daemon (root ADR 0247).
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn lock_config(&self) -> Result<ConfigLock, EngineError> {
-        ConfigLock::acquire(&self.config_path, SAVE_LOCK_WAIT)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))
+    pub(super) fn lock_config(&self) -> Result<ConfigLock, SaveError> {
+        self.lock_config_within(SAVE_LOCK_WAIT)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn lock_config_within(&self, wait: Duration) -> Result<ConfigLock, SaveError> {
+        ConfigLock::acquire(&self.config_path, wait).map_err(|err| {
+            let message = EngineError::InvalidConfig(err.to_string());
+            match err {
+                vfs::FsError::ConfigBusy { .. } => SaveError::Busy(message),
+                _ => SaveError::Failed(message),
+            }
+        })
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -304,8 +340,9 @@ impl GuiEngineBridge {
         &mut self,
         cfg: &VoxidConfig,
     ) -> Result<VoxidConfig, EngineError> {
+        let lock = self.lock_config()?;
         let plan = self.plan_save(cfg)?;
-        self.save_plan_and_record(plan)
+        self.save_plan_and_record(&lock, plan)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -314,15 +351,19 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn save_plan_and_record(&mut self, plan: SavePlan) -> Result<VoxidConfig, EngineError> {
+    fn save_plan_and_record(
+        &mut self,
+        lock: &ConfigLock,
+        plan: SavePlan,
+    ) -> Result<VoxidConfig, EngineError> {
         let saved = save_plan_and_record_parts(
-            &self.lock_config()?,
+            lock,
             plan,
             &mut self.config_profiles,
             &mut self.last_written_toml,
             &mut self.config_save_count,
         )?;
-        self.schedule_reload_after_merge(&saved);
+        self.finish_save(&saved);
         Ok(saved.config)
     }
 
@@ -342,9 +383,11 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Schedules taking in the external changes that a save merged (root ADR 0241).
+    /// Runs after every write of a [`SavePlan`]. Schedules taking in the external changes that the
+    /// save merged (root ADR 0241).
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn schedule_reload_after_merge(&mut self, saved: &SavedConfig) {
+    pub(super) fn finish_save(&mut self, saved: &SavedConfig) {
+        self.sent_before_busy = None;
         if let Some(dropped_keys) = &saved.merged {
             self.pending_config_reload_at = Some(Instant::now());
             self.announce_dropped_edits(dropped_keys);
@@ -590,13 +633,32 @@ impl GuiEngineBridge {
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE
             {
-                let plan = self.plan_save(&self.config)?;
+                // A hand edit may be unfinished; look again after the next interval.
+                let postpone = |bridge: &mut Self| bridge.last_dirty_at = Some(Instant::now());
+                let cfg = self.config.clone();
+                match self.plan_save(&cfg)? {
+                    SavePlan::OverInvalid(_) => {
+                        postpone(self);
+                        return Ok(());
+                    }
+                    SavePlan::Own(_) if self.sent_before_busy.as_ref() != Some(&cfg) => {
+                        self.send_unsent_edits(&cfg);
+                        self.sent_before_busy = Some(cfg.clone());
+                    }
+                    SavePlan::Own(_) | SavePlan::Merged { .. } => {}
+                }
+                let lock = match self.lock_config_within(Duration::ZERO) {
+                    Ok(lock) => lock,
+                    // The edits stay pending for the next call (root ADR 0247).
+                    Err(SaveError::Busy(_)) => return Ok(()),
+                    Err(SaveError::Failed(err)) => return Err(err),
+                };
+                let plan = self.plan_save(&cfg)?;
                 if matches!(plan, SavePlan::OverInvalid(_)) {
-                    // A hand edit may be unfinished; look again after the next interval.
-                    self.last_dirty_at = Some(Instant::now());
+                    postpone(self);
                     return Ok(());
                 }
-                self.save_edits(plan)?;
+                self.save_plan_and_record(&lock, plan)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
             }
@@ -609,8 +671,8 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.pending_save {
-                let plan = self.plan_save(&self.config)?;
-                self.save_edits(plan)?;
+                let cfg = self.config.clone();
+                self.save_edits(&cfg)?;
                 self.pending_save = false;
                 self.last_dirty_at = None;
             }
@@ -620,18 +682,40 @@ impl GuiEngineBridge {
 
     /// Saves edits that no reload of the daemon follows, sending it what it does not have yet.
     #[cfg(not(target_family = "wasm"))]
-    fn save_edits(&mut self, plan: SavePlan) -> Result<(), EngineError> {
-        if let SavePlan::Own(cfg) = &plan {
+    fn save_edits(&mut self, cfg: &VoxidConfig) -> Result<(), SaveError> {
+        self.send_unsent_edits_of_save(cfg)?;
+        let lock = self.lock_config()?;
+        let plan = self.plan_save(cfg)?;
+        self.save_plan_and_record(&lock, plan)?;
+        Ok(())
+    }
+
+    /// The part of a save that asks the daemon, which must not happen under the lock
+    /// (root ADR 0247). The save reads the file again when it has the lock.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn send_unsent_edits_of_save(
+        &mut self,
+        cfg: &VoxidConfig,
+    ) -> Result<(), EngineError> {
+        if matches!(self.plan_save(cfg)?, SavePlan::Own(_)) {
             self.send_unsent_edits(cfg);
         }
-        self.save_plan_and_record(plan).map(|_| ())
+        Ok(())
     }
 
     /// Persists the current in-memory configuration to `config.toml` immediately
-    /// without restarting the audio engine.
+    /// without restarting the audio engine. While another program changes the file, the
+    /// configuration stays pending for the debounced save (root ADR 0247).
     pub fn save_config_now(&mut self) -> Result<(), EngineError> {
         let next = self.config.clone();
-        self.persist_metadata_only(next)
+        match self.persist(next) {
+            #[cfg(not(target_family = "wasm"))]
+            Err(SaveError::Busy(_)) => {
+                self.mark_dirty();
+                Ok(())
+            }
+            result => Ok(result?),
+        }
     }
 
     /// Updates desktop window bounds in memory and schedules debounced save (ADR 0072).
@@ -698,14 +782,15 @@ impl GuiEngineBridge {
     }
 
     pub(super) fn persist_metadata_only(&mut self, next: VoxidConfig) -> Result<(), EngineError> {
+        Ok(self.persist(next)?)
+    }
+
+    fn persist(&mut self, next: VoxidConfig) -> Result<(), SaveError> {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
         #[cfg(not(target_family = "wasm"))]
-        {
-            let plan = self.plan_save(&norm)?;
-            self.save_edits(plan)?;
-        }
+        self.save_edits(&norm)?;
         self.config = norm;
         self.sync_runtime_config();
         self.pending_save = false;

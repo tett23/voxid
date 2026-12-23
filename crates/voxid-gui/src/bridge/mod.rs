@@ -104,7 +104,7 @@ pub use self::config_store::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::config_store::{
-    SAVE_LOCK_WAIT, SHUTDOWN_LOCK_WAIT, SavePlan, plan_save, save_plan_and_record_parts,
+    SAVE_LOCK_WAIT, SHUTDOWN_LOCK_WAIT, plan_save, save_plan_and_record_parts,
     start_config_watcher, write_save_plan,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -163,6 +163,10 @@ pub struct GuiEngineBridge {
     attached_request_count: std::sync::atomic::AtomicUsize,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     last_written_toml: Option<String>,
+    /// Configuration that a debounced save has sent to the daemon, kept until the save gets the
+    /// lock so that its next tries do not send it again (root ADR 0247).
+    #[cfg(not(target_family = "wasm"))]
+    sent_before_busy: Option<VoxidConfig>,
     #[cfg(not(target_family = "wasm"))]
     config_watcher: Option<notify::RecommendedWatcher>,
     #[cfg(not(target_family = "wasm"))]
@@ -691,10 +695,9 @@ impl GuiEngineBridge {
             self.config_watcher.take();
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;
-            if self.pending_save
-                && let Ok(SavePlan::Own(cfg)) = self.plan_save(&self.config)
-            {
-                self.send_unsent_edits(&cfg);
+            if self.pending_save {
+                let cfg = self.config.clone();
+                let _ = self.send_unsent_edits_of_save(&cfg);
             }
         }
         let mut core = self.take_core();
@@ -712,16 +715,16 @@ impl GuiEngineBridge {
                 })
                 .with_flush_hook(|core| {
                     if core.pending_save {
-                        let plan = plan_save(
-                            &core.config_path,
-                            &core.config,
-                            core.last_written_toml.as_deref(),
-                        )?;
                         let lock = vfs::ConfigLock::acquire_or_unlocked(
                             &core.config_path,
                             SHUTDOWN_LOCK_WAIT,
                         )
                         .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                        let plan = plan_save(
+                            &core.config_path,
+                            &core.config,
+                            core.last_written_toml.as_deref(),
+                        )?;
                         save_plan_and_record_parts(
                             &lock,
                             plan,
