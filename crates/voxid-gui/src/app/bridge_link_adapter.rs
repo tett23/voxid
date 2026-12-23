@@ -130,7 +130,7 @@ impl VoxidApp {
             if let Some(op_id) = op_id {
                 self.state.loading_tracker.finish(op_id);
             }
-            let should_update_modal = self.degraded_diagnosis_modal.open
+            let should_update_modal = self.ui.is_degraded_diagnosis_open()
                 || self.degraded_diagnosis_modal.active_action.is_some();
             match result {
                 Ok(prepared) => {

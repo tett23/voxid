@@ -2991,3 +2991,135 @@ fn adr0240_eq_curve_drag_moves_the_nearest_band(cx: &mut gpui::TestAppContext) {
     assert_eq!((dragging, after), (None, pressed));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod adr0246 {
+    use super::super::*;
+
+    fn adr0246_app(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+    ) -> (std::path::PathBuf, gpui::Entity<VoxidApp>) {
+        use gpui::AppContext as _;
+        let dir = std::env::temp_dir().join(format!("vxg-0246-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let config = super::adr0119_sample_config(256);
+        voxid::fs::save_config(&cfg_path, &config).unwrap();
+        let app = cx.new(|cx| {
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
+        });
+        (dir, app)
+    }
+
+    #[gpui::test]
+    fn adr0246_i2_a1_settings_open_after_failed_quit(cx: &mut gpui::TestAppContext) {
+        let (dir, app) = adr0246_app(cx, "failed-quit");
+        app.update(cx, |app, _| {
+            let outcome = app.request_quit_with_predicates(
+                QuitRequestSource::CmdQ,
+                &[|_| Some(QuitGuardReason::RecordingActive { elapsed_ms: 1 })],
+            );
+            assert!(matches!(outcome, QuitRequestOutcome::ShowConfirmation(_)));
+            app.open_settings_panel();
+            assert_eq!(
+                app.active_overlay_kind(),
+                OverlayKind::QuitConfirmation,
+                "a confirmation blocks the settings"
+            );
+
+            // Nothing is recording, so stopping the recording fails and the quit is given up.
+            let outcome = app.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit);
+            assert_eq!(outcome, QuitRequestOutcome::Ignored);
+            assert!(app.last_error.is_some());
+            assert_eq!(app.active_overlay_kind(), OverlayKind::None);
+
+            app.open_settings_panel();
+            assert_eq!(app.active_overlay_kind(), OverlayKind::Settings);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0246_i6_settings_backed_consent_returns_to_settings(cx: &mut gpui::TestAppContext) {
+        let (dir, app) = adr0246_app(cx, "consent");
+        app.update(cx, |app, _| {
+            let settings = |app: &VoxidApp| match app.active_overlay() {
+                OverlayState::Settings { tab } => Some(tab),
+                _ => None,
+            };
+            app.open_settings_panel();
+
+            app.set_settings_tab(SettingsTab::Driver);
+            app.request_uninstall_driver_consent();
+            assert_eq!(app.active_overlay_kind(), OverlayKind::Consent);
+            app.cancel_consent_prompt();
+            assert_eq!(settings(app), Some(SettingsTab::Driver));
+
+            // Confirming this one only shows a notice.
+            app.set_settings_tab(SettingsTab::Advanced);
+            app.request_uninstall_application_consent();
+            assert_eq!(app.active_overlay_kind(), OverlayKind::Consent);
+            app.confirm_consent_prompt();
+            assert_eq!(settings(app), Some(SettingsTab::Advanced));
+
+            // Closing the settings under the consent leaves nothing to return to.
+            app.request_uninstall_application_consent();
+            app.toggle_settings_panel();
+            assert_eq!(app.active_overlay_kind(), OverlayKind::Consent);
+            app.cancel_consent_prompt();
+            assert_eq!(app.active_overlay_kind(), OverlayKind::None);
+
+            // The consents that do not come from the settings close them.
+            let channel = app.state.channels[0].id;
+            for settings_open in [false, true] {
+                if settings_open {
+                    app.open_settings_panel();
+                }
+                app.request_delete_channel_consent(channel);
+                assert_eq!(app.active_overlay_kind(), OverlayKind::Consent);
+                app.cancel_consent_prompt();
+                assert_eq!(app.active_overlay_kind(), OverlayKind::None);
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0246_preview_stops_however_the_foley_editor_closes(cx: &mut gpui::TestAppContext) {
+        let (dir, app) = adr0246_app(cx, "foley");
+        app.update(cx, |app, _| {
+            let closers: [fn(&mut VoxidApp); 4] = [
+                VoxidApp::close_foley_editor_force,
+                VoxidApp::open_settings_panel,
+                |app| {
+                    app.request_quit_with_predicates(
+                        QuitRequestSource::CmdQ,
+                        &[|_| Some(QuitGuardReason::RecordingActive { elapsed_ms: 1 })],
+                    );
+                },
+                |app| {
+                    app.handle_escape_key();
+                },
+            ];
+            for (index, close) in closers.into_iter().enumerate() {
+                app.cancel_quit_confirmation();
+                app.close_settings_panel();
+                let session = WaveformEditorSession::from_clip(
+                    "sample.wav".into(),
+                    "sample.wav".to_string(),
+                    voxid::file_source::DecodedAudioClip {
+                        sample_rate_hz: 48_000,
+                        frames: std::sync::Arc::from(vec![[0.1_f32, 0.1_f32]; 16]),
+                    },
+                );
+                app.prepare_overlay_transition(OverlayState::FoleyEditor(Box::new(session)));
+                app.assets.start_preview("asset-1".to_string());
+                close(app);
+                assert!(app.ui.foley_editor().is_none(), "closer {index}");
+                assert_eq!(app.assets.stop_preview(), None, "closer {index}");
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

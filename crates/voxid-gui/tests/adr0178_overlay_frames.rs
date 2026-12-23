@@ -500,9 +500,10 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             "restart-confirm-card",
             false,
             Box::new(|app, _| {
-                app.restart_confirmation = Some(RestartConfirmationState {
-                    recording_elapsed_ms: 12_000,
-                });
+                app.ui.overlay =
+                    voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
+                        recording_elapsed_ms: 12_000,
+                    });
             }),
         ),
         (
@@ -516,10 +517,11 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     vec![QuitGuardReason::RecordingActive { elapsed_ms: 5_000 }],
                 )
                 .unwrap();
-                app.quit_confirmation = Some(QuitConfirmationState {
-                    source: QuitRequestSource::CmdQ,
-                    plan,
-                });
+                app.ui.overlay =
+                    voxid_gui::app::OverlayState::QuitConfirmation(QuitConfirmationState {
+                        source: QuitRequestSource::CmdQ,
+                        plan,
+                    });
             }),
         ),
         (
@@ -529,7 +531,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             false,
             Box::new(|app, _| {
                 app.request_uninstall_driver_consent();
-                assert!(app.state.consent_prompt.is_some());
+                assert!(app.ui.consent_prompt().is_some());
             }),
         ),
         (
@@ -566,10 +568,8 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     sample_rate_hz: 48_000,
                     frames: Arc::from(vec![[0.1_f32, 0.1_f32]; 1024]),
                 };
-                app.foley_editor = Some(WaveformEditorSession::from_clip(
-                    wav.clone(),
-                    "sample.wav".to_string(),
-                    clip,
+                app.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                    WaveformEditorSession::from_clip(wav.clone(), "sample.wav".to_string(), clip),
                 ));
             }),
         ),
@@ -582,10 +582,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                 app.show_settings_panel = false;
                 app.close_config_profile_menu();
                 app.config_profile_manage_open = false;
-                app.degraded_diagnosis_modal.open = false;
-                app.restart_confirmation = None;
-                app.quit_confirmation = None;
-                app.state.consent_prompt = None;
+                app.ui.close_overlay();
                 app.close_chain_export_modal();
                 app.close_chain_import_modal();
                 app.chain_import.preview = None;
@@ -617,7 +614,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             window
                 .read_with(&vcx, |app, _| {
                     assert!(
-                        app.degraded_diagnosis_modal.open,
+                        app.ui.is_degraded_diagnosis_open(),
                         "{name}: non-left-down events must not dismiss modal"
                     );
                     assert!(
@@ -636,7 +633,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             vcx.run_until_parked();
             window
                 .read_with(&vcx, |app, _| {
-                    assert!(!app.degraded_diagnosis_modal.open);
+                    assert!(!app.ui.is_degraded_diagnosis_open());
                     assert!(
                         app.active_context_menu().is_none(),
                         "{name}: backdrop left click leaked to config-profile-selector beneath"

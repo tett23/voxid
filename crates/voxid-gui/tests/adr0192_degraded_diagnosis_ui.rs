@@ -856,11 +856,11 @@ fn adr0192_i7_a4_recovery_actions_prevent_double_trigger_and_clear_on_success(
         // Recording active check triggers RestartConfirmation and closes diagnosis modal.
         this.state.audio_status.recording_active = true;
         this.open_degraded_diagnosis_modal();
-        assert!(this.degraded_diagnosis_modal.open);
+        assert!(this.ui.is_degraded_diagnosis_open());
         let outcome = this.dispatch_tray_action(TrayAction::RestartDaemon);
         if outcome == TrayDispatchOutcome::ConfirmRestartWhileRecording {
-            assert!(!this.degraded_diagnosis_modal.open);
-            assert!(this.restart_confirmation.is_some());
+            assert!(!this.ui.is_degraded_diagnosis_open());
+            assert!(this.ui.restart_confirmation().is_some());
             this.cancel_restart_daemon();
         }
     });
@@ -911,7 +911,7 @@ fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpu
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _w, _cx| {
-            assert!(app.degraded_diagnosis_modal.open);
+            assert!(app.ui.is_degraded_diagnosis_open());
         })
         .unwrap();
 
@@ -924,7 +924,7 @@ fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpu
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _w, _cx| {
-            assert!(!app.degraded_diagnosis_modal.open);
+            assert!(!app.ui.is_degraded_diagnosis_open());
         })
         .unwrap();
 
@@ -936,7 +936,7 @@ fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpu
     let _ = Keystroke::parse("escape");
     window
         .update(&mut vcx, |app, _w, _cx| {
-            assert!(!app.degraded_diagnosis_modal.open);
+            assert!(!app.ui.is_degraded_diagnosis_open());
         })
         .unwrap();
 
@@ -948,7 +948,7 @@ fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpu
     vcx.run_until_parked();
     window
         .update(&mut vcx, |app, _w, _cx| {
-            assert!(!app.degraded_diagnosis_modal.open);
+            assert!(!app.ui.is_degraded_diagnosis_open());
         })
         .unwrap();
 
@@ -970,7 +970,7 @@ fn adr0192_i8_a3_a5_top_bar_pill_modal_lifecycle_logs_and_clipboard(cx: &mut gpu
             // QuitConfirmation closes diagnosis modal.
             app.state.audio_status.recording_active = true;
             let _ = app.request_quit(QuitRequestSource::WindowClose);
-            assert!(!app.degraded_diagnosis_modal.open);
+            assert!(!app.ui.is_degraded_diagnosis_open());
         })
         .unwrap();
 

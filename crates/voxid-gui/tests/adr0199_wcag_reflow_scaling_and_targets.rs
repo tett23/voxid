@@ -612,7 +612,7 @@ fn adr0199_i5_a4_modals_and_toasts_clamp_within_320x640_viewport(cx: &mut gpui::
     app.update(cx, |this, cx| {
         this.close_settings_panel();
         this.open_foley_editor_for_path(&wav_path, Some("Test Foley".to_string()));
-        assert!(this.foley_editor.is_some(), "foley editor must open");
+        assert!(this.ui.foley_editor().is_some(), "foley editor must open");
         cx.notify();
     });
     vcx.run_until_parked();
@@ -620,7 +620,7 @@ fn adr0199_i5_a4_modals_and_toasts_clamp_within_320x640_viewport(cx: &mut gpui::
 
     // 3. Chain export modal
     app.update(cx, |this, cx| {
-        this.foley_editor = None;
+        this.ui.close_overlay();
         this.open_chain_export_modal();
         cx.notify();
     });

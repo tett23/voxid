@@ -136,7 +136,7 @@ fn adr0207_i5_a3_open_foley_editor_on_zero_frame_wav_shows_explicit_notice(
     app.update(cx, |this, _| {
         this.open_foley_editor_for_path(&zero_wav_path, Some("zero".to_string()));
         assert!(
-            this.foley_editor.is_none(),
+            this.ui.foley_editor().is_none(),
             "foley editor must not open for a 0-frame WAV"
         );
         let notice = this
@@ -155,7 +155,7 @@ fn adr0207_i5_a3_open_foley_editor_on_zero_frame_wav_shows_explicit_notice(
         // 1-frame valid WAV opens cleanly in the foley editor.
         this.open_foley_editor_for_path(&one_frame_wav_path, Some("one".to_string()));
         assert!(
-            this.foley_editor.is_some(),
+            this.ui.foley_editor().is_some(),
             "foley editor must open for a 1-frame valid WAV"
         );
     });

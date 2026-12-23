@@ -7,6 +7,7 @@ use voxid::ui_state::{ChannelId, ConsentPromptState};
 
 use super::{AssetTextField, SettingsTab};
 use crate::chain_ui::{ChainExportDialogState, ChainImportDialogState, ChainImportPreviewState};
+use crate::foley_editor::WaveformEditorSession;
 use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
 use crate::tray::RestartConfirmationState;
 
@@ -162,6 +163,20 @@ impl OverlayKind {
         )
     }
 
+    /// Returns `true` when a field of `VoxidApp` holds the overlay until stage 3 of root ADR 0246.
+    #[must_use]
+    pub(crate) const fn is_held_by_app_fields(self) -> bool {
+        matches!(
+            self,
+            Self::None
+                | Self::Settings
+                | Self::ConfigProfileManage
+                | Self::ChainExport
+                | Self::ChainImport
+                | Self::ChainPreview
+        )
+    }
+
     /// Returns `true` when this overlay represents any confirmation dialog.
     #[must_use]
     pub const fn is_confirmation(self) -> bool {
@@ -219,10 +234,16 @@ pub enum OverlayState {
     ChainExport(ChainExportDialogState),
     ChainImport(ChainImportDialogState),
     ChainPreview(ChainImportPreviewState),
-    FoleyEditor,
+    FoleyEditor(Box<WaveformEditorSession>),
+    /// The progress and the result of a recovery stay in `VoxidApp::degraded_diagnosis_modal`,
+    /// since they are shown when the modal opens again (ADR 0192).
     DegradedDiagnosis,
     GroupSyncConflict(GroupSyncConflictModalState),
-    Consent(ConsentPromptState),
+    Consent {
+        prompt: ConsentPromptState,
+        /// The settings stay behind the prompt and open again when it closes (ADR 0189).
+        return_to_settings: bool,
+    },
     OnboardingWizard(OnboardingWizardState),
     RestartConfirmation(RestartConfirmationState),
     QuitConfirmation(QuitConfirmationState),
@@ -240,10 +261,10 @@ impl OverlayState {
             Self::ChainExport(_) => OverlayKind::ChainExport,
             Self::ChainImport(_) => OverlayKind::ChainImport,
             Self::ChainPreview(_) => OverlayKind::ChainPreview,
-            Self::FoleyEditor => OverlayKind::FoleyEditor,
+            Self::FoleyEditor(_) => OverlayKind::FoleyEditor,
             Self::DegradedDiagnosis => OverlayKind::DegradedDiagnosis,
             Self::GroupSyncConflict(_) => OverlayKind::GroupSyncConflict,
-            Self::Consent(_) => OverlayKind::Consent,
+            Self::Consent { .. } => OverlayKind::Consent,
             Self::OnboardingWizard(_) => OverlayKind::OnboardingWizard,
             Self::RestartConfirmation(_) => OverlayKind::RestartConfirmation,
             Self::QuitConfirmation(_) => OverlayKind::QuitConfirmation,

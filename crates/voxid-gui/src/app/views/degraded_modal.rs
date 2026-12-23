@@ -12,10 +12,10 @@ pub enum DegradedRecoveryFeedback {
     Failed { message: String },
 }
 
-/// UI state for the top-bar audio status diagnosis and recovery modal (ADR 0192, ADR 0197).
+/// Progress and result of a recovery, shown in the audio status diagnosis modal (ADR 0192, ADR 0197).
+/// They outlive the modal, which `OverlayState::DegradedDiagnosis` shows (root ADR 0246).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DegradedDiagnosisModalState {
-    pub open: bool,
     pub active_action: Option<DegradedAction>,
     pub feedback: Option<DegradedRecoveryFeedback>,
     pub details_expanded: bool,
@@ -30,15 +30,11 @@ impl VoxidApp {
         if let Some(bridge) = &mut self.bridge {
             bridge.refresh_io_diagnostics();
         }
-        self.degraded_diagnosis_modal.open = true;
     }
 
     /// Closes the audio status diagnosis modal without canceling in-flight background recovery (ADR 0192).
     pub fn close_degraded_diagnosis_modal(&mut self) {
-        self.degraded_diagnosis_modal.open = false;
-        if matches!(self.ui.overlay, OverlayState::DegradedDiagnosis) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::DegradedDiagnosis);
     }
 
     /// Evaluates the current audio diagnosis purely from cached UI and bridge state (ADR 0192, ADR 0197).

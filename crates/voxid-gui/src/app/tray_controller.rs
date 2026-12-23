@@ -108,7 +108,7 @@ impl VoxidApp {
             self.invalidate_playback_state();
         }
         if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
-            || self.degraded_diagnosis_modal.open
+            || self.ui.is_degraded_diagnosis_open()
         {
             match &outcome {
                 crate::bridge::DaemonRestartOutcome::Restarted(_) => {
@@ -157,19 +157,13 @@ impl VoxidApp {
 
     /// Confirms restarting the resident daemon while recording is active (ADR 0174).
     pub fn confirm_restart_daemon(&mut self) -> bool {
-        self.restart_confirmation = None;
-        if matches!(self.ui.overlay, OverlayState::RestartConfirmation(_)) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::RestartConfirmation);
         self.start_daemon_restart_now()
     }
 
     /// Dismisses the restart-while-recording confirmation prompt without restarting (ADR 0174).
     pub fn cancel_restart_daemon(&mut self) {
-        self.restart_confirmation = None;
-        if matches!(self.ui.overlay, OverlayState::RestartConfirmation(_)) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::RestartConfirmation);
     }
 
     /// Returns the [`voxid::engine::RuntimeMode`] of the connected bridge, if any (ADR 0175).
@@ -207,11 +201,8 @@ impl VoxidApp {
 
     /// Dismisses any open quit confirmation dialog without stopping active tasks (ADR 0175).
     pub fn cancel_quit_confirmation(&mut self) -> bool {
-        let had = self.quit_confirmation.take().is_some();
-        if had && matches!(self.ui.overlay, OverlayState::QuitConfirmation(_)) {
-            self.ui.close_overlay();
-        }
-        had
+        self.close_overlay_of(OverlayKind::QuitConfirmation)
+            .is_some()
     }
 
     /// Stops all active quit guards before finalizing shutdown (ADR 0175).
@@ -238,14 +229,14 @@ impl VoxidApp {
     ) -> Result<(), String> {
         if stop_guards_first {
             let reasons = self
-                .quit_confirmation
-                .as_ref()
+                .ui
+                .quit_confirmation()
                 .map(|state| state.plan.reasons.clone())
                 .unwrap_or_else(|| {
                     evaluate_quit_guards(DEFAULT_QUIT_GUARD_PREDICATES, &self.quit_guard_context())
                 });
             if let Err(err) = self.stop_active_guards(&reasons) {
-                self.quit_confirmation = None;
+                self.cancel_quit_confirmation();
                 self.last_error = Some(err.clone());
                 return Err(err);
             }
@@ -275,7 +266,7 @@ impl VoxidApp {
             };
             return QuitRequestOutcome::ProceedQuit(mode);
         }
-        if let Some(existing) = &self.quit_confirmation {
+        if let Some(existing) = self.ui.quit_confirmation() {
             let mode = existing.plan.target_mode;
             self.restore_window_from_hidden();
             return QuitRequestOutcome::ShowConfirmation(mode);
@@ -312,7 +303,7 @@ impl VoxidApp {
         &mut self,
         choice: QuitConfirmationChoice,
     ) -> QuitRequestOutcome {
-        let Some(state) = self.quit_confirmation.clone() else {
+        let Some(state) = self.ui.quit_confirmation().cloned() else {
             return QuitRequestOutcome::Ignored;
         };
         let target_mode = state.plan.target_mode;
@@ -422,11 +413,11 @@ impl VoxidApp {
         if !self.can_restart_gui() {
             return crate::tray::TrayDispatchOutcome::None;
         }
-        if self.gui_restart_confirmation.is_some() {
+        if self.ui.gui_restart_confirmation().is_some() {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation;
         }
-        if self.quit_confirmation.is_some() || self.restart_confirmation.is_some() {
+        if self.ui.quit_confirmation().is_some() || self.ui.restart_confirmation().is_some() {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowWindowFromTray;
         }
@@ -442,11 +433,8 @@ impl VoxidApp {
 
     /// Dismisses the restart-GUI confirmation (root ADR 0227). Returns `true` when one was open.
     pub fn cancel_gui_restart(&mut self) -> bool {
-        let had = self.gui_restart_confirmation.take().is_some();
-        if had && matches!(self.ui.overlay, OverlayState::GuiRestartConfirmation(_)) {
-            self.ui.close_overlay();
-        }
-        had
+        self.close_overlay_of(OverlayKind::GuiRestartConfirmation)
+            .is_some()
     }
 
     /// Flushes pending `config.toml` changes, launches the replacement GUI, and commits
@@ -501,10 +489,13 @@ impl VoxidApp {
         {
             self.last_error = Some(err.to_string());
         }
-        self.quit_confirmation = None;
-        self.restart_confirmation = None;
-        self.gui_restart_confirmation = None;
-        self.ui.close_overlay();
+        for kind in [
+            OverlayKind::QuitConfirmation,
+            OverlayKind::RestartConfirmation,
+            OverlayKind::GuiRestartConfirmation,
+        ] {
+            self.close_overlay_of(kind);
+        }
         self.resident.commit_quit();
     }
 

@@ -211,11 +211,7 @@ fn adr0189_i4_uninstall_requires_consent_prompt_and_respects_cancel(cx: &mut gpu
                 Compatibility::Compatible
             );
             app.request_uninstall_driver_consent();
-            let prompt = app
-                .state
-                .consent_prompt
-                .as_ref()
-                .expect("consent modal should open");
+            let prompt = app.ui.consent_prompt().expect("consent modal should open");
             assert_eq!(prompt.action, ConsentAction::UninstallDriver);
             cx.notify();
         });
@@ -235,7 +231,7 @@ fn adr0189_i4_uninstall_requires_consent_prompt_and_respects_cancel(cx: &mut gpu
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
-            assert!(app.state.consent_prompt.is_none());
+            assert!(app.ui.consent_prompt().is_none());
             assert_eq!(
                 app.driver().status().compatibility,
                 Compatibility::Compatible

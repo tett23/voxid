@@ -201,11 +201,7 @@ impl VoxidApp {
         }
         if let Some(ch) = self.state.channel(cid) {
             let name = ch.name.clone();
-            self.clear_other_overlays_for(OverlayKind::Consent);
-            self.state.request_delete_channel_consent(cid, name);
-            if let Some(prompt) = self.state.consent_prompt.clone() {
-                self.ui.open_overlay(OverlayState::Consent(prompt));
-            }
+            self.open_consent_prompt(ConsentPromptState::delete_channel(cid, name));
         }
     }
 
@@ -215,46 +211,24 @@ impl VoxidApp {
         }
         if let Some(grp) = self.state.group(gid) {
             let name = grp.name.clone();
-            self.clear_other_overlays_for(OverlayKind::Consent);
-            self.state.request_delete_group_consent(gid, name);
-            if let Some(prompt) = self.state.consent_prompt.clone() {
-                self.ui.open_overlay(OverlayState::Consent(prompt));
-            }
+            self.open_consent_prompt(ConsentPromptState::delete_group(gid, name));
         }
     }
 
-    pub(super) fn is_settings_backed_consent(action: &ConsentAction) -> bool {
-        matches!(
-            action,
-            ConsentAction::UninstallDriver | ConsentAction::UninstallApplication { .. }
-        )
-    }
-
     pub fn toggle_uninstall_remove_user_data(&mut self) {
-        if let Some(prompt) = &mut self.state.consent_prompt
-            && let ConsentAction::UninstallApplication { remove_user_data } = &mut prompt.action
+        if let Some(ConsentPromptState {
+            action: ConsentAction::UninstallApplication { remove_user_data },
+            ..
+        }) = self.ui.consent_prompt_mut()
         {
             *remove_user_data = !*remove_user_data;
-            let updated = prompt.clone();
-            if matches!(self.ui.overlay, OverlayState::Consent(_)) {
-                self.ui.overlay = OverlayState::Consent(updated);
-            }
         }
     }
 
     pub(super) fn confirm_consent_prompt(&mut self) {
-        let Some(action) = self.state.confirm_consent() else {
+        let Some(ConsentPromptState { action, .. }) = self.close_consent_prompt() else {
             return;
         };
-        if matches!(self.ui.overlay, OverlayState::Consent(_)) {
-            if self.show_settings_panel && Self::is_settings_backed_consent(&action) {
-                self.ui.open_overlay(OverlayState::Settings {
-                    tab: self.forms.settings_tab(),
-                });
-            } else {
-                self.ui.close_overlay();
-            }
-        }
         match action {
             ConsentAction::DeleteChannel { channel_id, .. } => self.remove_channel(channel_id),
             ConsentAction::DeleteGroup { group_id, .. } => self.remove_group(group_id),
@@ -269,21 +243,7 @@ impl VoxidApp {
     }
 
     pub(super) fn cancel_consent_prompt(&mut self) {
-        let was_settings_backed = self
-            .state
-            .consent_prompt
-            .as_ref()
-            .is_some_and(|p| Self::is_settings_backed_consent(&p.action));
-        self.state.cancel_consent();
-        if matches!(self.ui.overlay, OverlayState::Consent(_)) {
-            if self.show_settings_panel && was_settings_backed {
-                self.ui.open_overlay(OverlayState::Settings {
-                    tab: self.forms.settings_tab(),
-                });
-            } else {
-                self.ui.close_overlay();
-            }
-        }
+        self.close_consent_prompt();
     }
 
     pub(super) fn remove_channel(&mut self, cid: ChannelId) {

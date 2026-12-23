@@ -278,7 +278,7 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |this, cx| {
             this.open_foley_editor_for_path(&wav_path, Some("foley.wav".to_string()));
-            let session = this.foley_editor.as_mut().unwrap_or_else(|| {
+            let session = this.ui.foley_editor_mut().unwrap_or_else(|| {
                 panic!(
                     "foley editor did not open: notice={:?} err={:?}",
                     this.recording_status_notice, this.last_error

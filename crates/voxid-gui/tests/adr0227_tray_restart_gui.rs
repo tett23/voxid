@@ -175,7 +175,7 @@ mod app {
             app.dispatch_tray_action(TrayAction::RestartGui),
             TrayDispatchOutcome::ShowGuiRestartConfirmation
         );
-        assert!(app.gui_restart_confirmation.is_some());
+        assert!(app.ui.gui_restart_confirmation().is_some());
     }
 
     /// Builds a `VoxidApp` whose bridge is `None` (no daemon answers).
@@ -215,7 +215,7 @@ mod app {
             assert_eq!(select_restart_gui(app), TrayDispatchOutcome::None);
             assert!(!app.is_quit_committed());
             assert!(app.bridge_mode().is_none());
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             app.bridge_link_mut_for_test()
                 .set_reinit_op_id_for_test(None);
         });
@@ -228,7 +228,7 @@ mod app {
             assert!(app.execute_gui_restart(&mut launcher));
             start_recording(app, 1_000);
             assert_eq!(select_restart_gui(app), TrayDispatchOutcome::None);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert_eq!(launcher.calls.len(), 1);
         });
     }
@@ -244,7 +244,11 @@ mod app {
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
             );
-            let plan = app.gui_restart_confirmation.clone().expect("confirmation");
+            let plan = app
+                .ui
+                .gui_restart_confirmation()
+                .cloned()
+                .expect("confirmation");
             assert_eq!(plan.title, "Restart GUI While Recording?");
             assert!(plan.message.contains("00:00"), "{}", plan.message);
             assert!(app.resident().is_visible());
@@ -258,7 +262,7 @@ mod app {
         with_detached_app("i10", cx, |app| {
             assert!(!app.state.audio_status.recording_active);
             assert_eq!(select_restart_gui(app), TrayDispatchOutcome::RestartGui);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
         });
     }
@@ -267,13 +271,13 @@ mod app {
     fn root_adr0227_i13_reselecting_keeps_single_confirmation(cx: &mut gpui::TestAppContext) {
         with_detached_app("i13-self", cx, |app| {
             open_gui_restart_confirmation(app);
-            let before = app.gui_restart_confirmation.clone();
+            let before = app.ui.gui_restart_confirmation().cloned();
             app.resident_mut_for_test().hide();
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowGuiRestartConfirmation
             );
-            assert_eq!(app.gui_restart_confirmation, before);
+            assert_eq!(app.ui.gui_restart_confirmation(), before.as_ref());
             assert!(app.resident().is_visible());
         });
     }
@@ -283,14 +287,14 @@ mod app {
         with_detached_app("i13-quit", cx, |app| {
             start_recording(app, 3_000);
             let _ = app.request_quit(QuitRequestSource::CmdQ);
-            let quit_before = app.quit_confirmation.clone();
+            let quit_before = app.ui.quit_confirmation().cloned();
             assert!(quit_before.is_some());
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowWindowFromTray
             );
-            assert_eq!(app.quit_confirmation, quit_before);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert_eq!(app.ui.quit_confirmation(), quit_before.as_ref());
+            assert!(app.ui.gui_restart_confirmation().is_none());
         });
     }
 
@@ -302,14 +306,14 @@ mod app {
                 app.dispatch_tray_action(TrayAction::RestartDaemon),
                 TrayDispatchOutcome::ConfirmRestartWhileRecording
             );
-            let restart_before = app.restart_confirmation;
+            let restart_before = app.ui.restart_confirmation();
             assert!(restart_before.is_some());
             assert_eq!(
                 select_restart_gui(app),
                 TrayDispatchOutcome::ShowWindowFromTray
             );
-            assert_eq!(app.restart_confirmation, restart_before);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert_eq!(app.ui.restart_confirmation(), restart_before);
+            assert!(app.ui.gui_restart_confirmation().is_none());
         });
     }
 
@@ -328,7 +332,7 @@ mod app {
                 let _ = app.cancel_quit_confirmation();
                 open_gui_restart_confirmation(app);
                 let _ = app.request_quit_with_predicates(source, DEFAULT_QUIT_GUARD_PREDICATES);
-                assert!(app.gui_restart_confirmation.is_none(), "{source:?}");
+                assert!(app.ui.gui_restart_confirmation().is_none(), "{source:?}");
             }
         });
     }
@@ -340,7 +344,7 @@ mod app {
         with_detached_app("i14-daemon", cx, |app| {
             open_gui_restart_confirmation(app);
             let _ = app.dispatch_tray_action(TrayAction::RestartDaemon);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
         });
     }
 
@@ -349,7 +353,7 @@ mod app {
         with_detached_app("i11", cx, |app| {
             open_gui_restart_confirmation(app);
             assert!(app.cancel_gui_restart());
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
             assert!(!app.cancel_gui_restart());
         });
@@ -360,7 +364,7 @@ mod app {
         with_detached_app("i11-esc", cx, |app| {
             open_gui_restart_confirmation(app);
             assert_ne!(app.handle_escape_key(), voxid_gui::app::EscapeOutcome::None);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
         });
     }
@@ -372,7 +376,7 @@ mod app {
             let mut launcher = RecordingLauncher::default();
             assert!(app.confirm_gui_restart(&mut launcher));
             assert_eq!(launcher.calls.len(), 1);
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(app.is_quit_committed());
             let command = &launcher.calls[0];
             assert_eq!(command.program, std::env::current_exe().unwrap());
@@ -399,7 +403,7 @@ mod app {
             let mut launcher = RecordingLauncher::default();
             assert!(!app.confirm_gui_restart(&mut launcher));
             assert!(launcher.calls.is_empty());
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
             app.bridge_link_mut_for_test()
                 .set_reinit_op_id_for_test(None);
@@ -486,12 +490,14 @@ mod app {
     fn root_adr0227_i11_cancel_keeps_bridge_connected(cx: &mut gpui::TestAppContext) {
         with_attached_app("i11-attached", cx, |app, _rt_dir| {
             // The test daemon is not recording, so place the confirmation directly.
-            app.gui_restart_confirmation =
+            app.ui.overlay = voxid_gui::app::OverlayState::GuiRestartConfirmation(
                 voxid_gui::quit_guard::build_gui_restart_confirmation_plan(vec![
                     voxid_gui::quit_guard::QuitGuardReason::RecordingActive { elapsed_ms: 0 },
-                ]);
+                ])
+                .unwrap(),
+            );
             assert!(app.cancel_gui_restart());
-            assert!(app.gui_restart_confirmation.is_none());
+            assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
             assert!(app.bridge().is_some_and(|b| b.is_connected()));
         });

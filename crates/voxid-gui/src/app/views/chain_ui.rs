@@ -36,12 +36,7 @@ impl VoxidApp {
     pub fn close_chain_export_modal(&mut self) {
         self.chain_export.open = false;
         self.chain_export.error = None;
-        if matches!(
-            self.ui.overlay,
-            crate::app::state::OverlayState::ChainExport(_)
-        ) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(crate::app::state::OverlayKind::ChainExport);
     }
 
     pub fn open_chain_import_modal(&mut self) {
@@ -57,13 +52,8 @@ impl VoxidApp {
         self.chain_import.open = false;
         self.chain_import.error = None;
         self.chain_import.preview = None;
-        if matches!(
-            self.ui.overlay,
-            crate::app::state::OverlayState::ChainImport(_)
-                | crate::app::state::OverlayState::ChainPreview(_)
-        ) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(crate::app::state::OverlayKind::ChainImport);
+        self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
     }
 
     /// Builds and self-validates a shareable [`PortableChainPreset`] from current config.
@@ -169,7 +159,6 @@ impl VoxidApp {
         if !self.can_open_non_confirmation_overlay() {
             return Err("cannot open chain preview while confirmation modal is active".to_string());
         }
-        self.clear_other_overlays_for(crate::app::state::OverlayKind::ChainPreview);
         self.chain_import.error = None;
         self.chain_import.open = false;
         let preview = ChainImportPreviewState {
@@ -183,10 +172,10 @@ impl VoxidApp {
             profile_conflicts,
             apply_error: None,
         };
-        self.chain_import.preview = Some(preview.clone());
-        let _ = self
-            .ui
-            .open_overlay(crate::app::state::OverlayState::ChainPreview(preview));
+        self.prepare_overlay_transition(crate::app::state::OverlayState::ChainPreview(
+            preview.clone(),
+        ));
+        self.chain_import.preview = Some(preview);
         Ok(())
     }
 
@@ -328,12 +317,7 @@ impl VoxidApp {
             self.save_non_conflicting_embedded_profiles(&preview.preset);
             self.sync_desired_from_bridge();
             self.chain_import.preview = None;
-            if matches!(
-                self.ui.overlay,
-                crate::app::state::OverlayState::ChainPreview(_)
-            ) {
-                self.ui.close_overlay();
-            }
+            self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
             self.last_error = None;
             self.chain_toast = Some(ChainToastState {
                 message: format!(
@@ -354,12 +338,7 @@ impl VoxidApp {
         let _ = prev;
         let profile_save_err = self.save_non_conflicting_embedded_profiles(&preview.preset);
         self.chain_import.preview = None;
-        if matches!(
-            self.ui.overlay,
-            crate::app::state::OverlayState::ChainPreview(_)
-        ) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
         if let Some(err) = profile_save_err {
             self.last_error = Some(err);
         }
@@ -869,12 +848,7 @@ impl VoxidApp {
                                 pill_button("chain-preview-cancel", "Cancel", false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.chain_import.preview = None;
-                                        if matches!(
-                                            this.ui.overlay,
-                                            crate::app::state::OverlayState::ChainPreview(_)
-                                        ) {
-                                            this.ui.close_overlay();
-                                        }
+                                        this.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
                                         cx.notify();
                                     }),
                                 ),

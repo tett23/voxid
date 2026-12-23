@@ -3,35 +3,15 @@
 use super::*;
 
 impl VoxidApp {
-    /// Derives the single active [`OverlayKind`] with strict priority so at most one modal
-    /// overlay renders simultaneously (root ADR 0178, invariant `I1`).
+    /// Returns the kind of the shown overlay (root ADR 0178, invariant `I1`).
+    ///
+    /// Until stage 3 of root ADR 0246, fields of the app hold the settings, the configuration
+    /// profiles, and the chain dialogs, and `ui.overlay` holds the others, which go first.
     #[must_use]
     pub fn active_overlay_kind(&self) -> OverlayKind {
-        if self.quit_confirmation.is_some() {
-            return OverlayKind::QuitConfirmation;
-        }
-        if self.restart_confirmation.is_some() {
-            return OverlayKind::RestartConfirmation;
-        }
-        if self.gui_restart_confirmation.is_some() {
-            return OverlayKind::GuiRestartConfirmation;
-        }
-        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired)
-            && self.state.consent_prompt.is_some()
-        {
-            return OverlayKind::Consent;
-        }
-        if self.onboarding_wizard.is_some() {
-            return OverlayKind::OnboardingWizard;
-        }
-        if self.group_sync_conflict_modal.is_some() {
-            return OverlayKind::GroupSyncConflict;
-        }
-        if self.degraded_diagnosis_modal.open {
-            return OverlayKind::DegradedDiagnosis;
-        }
-        if self.foley_editor.is_some() {
-            return OverlayKind::FoleyEditor;
+        let kind = self.ui.overlay.kind();
+        if !kind.is_held_by_app_fields() {
+            return kind;
         }
         if self.chain_import.preview.is_some() {
             return OverlayKind::ChainPreview;
@@ -51,7 +31,7 @@ impl VoxidApp {
         OverlayKind::None
     }
 
-    /// Derives the single active [`OverlayState`] with strict priority (root ADR 0178, `I1`).
+    /// Returns the shown overlay (root ADR 0178, `I1`).
     #[must_use]
     pub fn active_overlay(&self) -> OverlayState {
         match self.active_overlay_kind() {
@@ -67,32 +47,7 @@ impl VoxidApp {
                 .preview
                 .clone()
                 .map_or(OverlayState::None, OverlayState::ChainPreview),
-            OverlayKind::FoleyEditor => OverlayState::FoleyEditor,
-            OverlayKind::DegradedDiagnosis => OverlayState::DegradedDiagnosis,
-            OverlayKind::GroupSyncConflict => self
-                .group_sync_conflict_modal
-                .clone()
-                .map_or(OverlayState::None, OverlayState::GroupSyncConflict),
-            OverlayKind::Consent => self
-                .state
-                .consent_prompt
-                .clone()
-                .map_or(OverlayState::None, OverlayState::Consent),
-            OverlayKind::OnboardingWizard => self
-                .onboarding_wizard
-                .clone()
-                .map_or(OverlayState::None, OverlayState::OnboardingWizard),
-            OverlayKind::RestartConfirmation => self
-                .restart_confirmation
-                .map_or(OverlayState::None, OverlayState::RestartConfirmation),
-            OverlayKind::QuitConfirmation => self
-                .quit_confirmation
-                .clone()
-                .map_or(OverlayState::None, OverlayState::QuitConfirmation),
-            OverlayKind::GuiRestartConfirmation => self
-                .gui_restart_confirmation
-                .clone()
-                .map_or(OverlayState::None, OverlayState::GuiRestartConfirmation),
+            _ => self.ui.overlay.clone(),
         }
     }
 
@@ -156,8 +111,7 @@ impl VoxidApp {
             return false;
         }
         self.close_picker();
-        self.ui.replace_popups_with_menu(menu);
-        true
+        self.ui.open_context_menu(menu)
     }
 
     /// Toggles an overflow menu exclusively (ADR 0201).
@@ -227,7 +181,9 @@ impl VoxidApp {
         self.forms.stop_editing_settings();
     }
 
-    pub(crate) fn clear_other_overlays_for(&mut self, keep: OverlayKind) {
+    /// Closes the overlays that fields of the app hold, except `keep`. Stage 3 of root ADR 0246
+    /// moves them to `ui.overlay` and their cleanup to [`Self::clean_up_after_overlay`].
+    pub(crate) fn close_overlays_in_fields_except(&mut self, keep: OverlayKind) {
         if keep != OverlayKind::Settings && self.show_settings_panel {
             self.show_settings_panel = false;
             self.clear_settings_asset_text_field();
@@ -247,68 +203,91 @@ impl VoxidApp {
         if keep != OverlayKind::ChainPreview {
             self.chain_import.preview = None;
         }
-        if keep != OverlayKind::FoleyEditor && self.foley_editor.is_some() {
-            self.close_foley_editor_force();
-        }
-        if keep != OverlayKind::DegradedDiagnosis {
-            self.degraded_diagnosis_modal.open = false;
-        }
-        if keep != OverlayKind::GroupSyncConflict {
-            self.group_sync_conflict_modal = None;
-        }
-        if keep != OverlayKind::Consent {
-            self.state.consent_prompt = None;
-        }
-        if keep != OverlayKind::OnboardingWizard {
-            self.onboarding_wizard = None;
-        }
-        if keep.is_high_priority_confirmation() {
-            if keep != OverlayKind::RestartConfirmation {
-                self.restart_confirmation = None;
-            }
-            if keep != OverlayKind::QuitConfirmation {
-                self.quit_confirmation = None;
-            }
-            if keep != OverlayKind::GuiRestartConfirmation {
-                self.gui_restart_confirmation = None;
-            }
-        }
-        if keep != OverlayKind::None {
-            self.close_all_context_menus();
-            self.ui.close_picker();
+    }
+
+    /// Does what closing `closed` needs outside of `ui`, however it was closed (root ADR 0246).
+    fn clean_up_after_overlay(&mut self, closed: &OverlayState) {
+        if matches!(closed, OverlayState::FoleyEditor(_)) {
+            let _ = self.dispatch_effect(BridgeEffect::StopFoleyPreview);
+            self.assets.stop_preview();
         }
     }
 
+    /// Opens `next` in place of any other overlay. Returns `false` when a confirmation modal
+    /// blocks it.
     pub(crate) fn prepare_overlay_transition(&mut self, next: OverlayState) -> bool {
         let kind = next.kind();
         if !kind.is_high_priority_confirmation() && !self.can_open_non_confirmation_overlay() {
             return false;
         }
-        self.clear_other_overlays_for(kind);
-        self.ui.open_overlay(next)
+        self.close_overlays_in_fields_except(kind);
+        self.open_overlay_over_fields(next)
+    }
+
+    /// Opens `next` and leaves the overlays in the fields of the app as they are.
+    fn open_overlay_over_fields(&mut self, next: OverlayState) -> bool {
+        let kind = next.kind();
+        let Ok(replaced) = self.ui.open_overlay(next) else {
+            return false;
+        };
+        if replaced.kind() != kind {
+            self.clean_up_after_overlay(&replaced);
+        }
+        true
     }
 
     /// Explicitly overwrites any open overlay (such as `Settings` or `DegradedDiagnosis`) with
     /// a high-priority confirmation modal (root ADR 0178, ADR 0174, ADR 0175).
     pub(crate) fn open_confirmation_overlay(&mut self, next: OverlayState) {
-        let kind = next.kind();
-        self.clear_other_overlays_for(kind);
-        match &next {
-            OverlayState::RestartConfirmation(state) => {
-                self.restart_confirmation = Some(*state);
-            }
-            OverlayState::QuitConfirmation(state) => {
-                self.quit_confirmation = Some(state.clone());
-            }
-            OverlayState::GuiRestartConfirmation(plan) => {
-                self.gui_restart_confirmation = Some(plan.clone());
-            }
-            OverlayState::Consent(prompt) => {
-                self.state.consent_prompt = Some(prompt.clone());
-            }
-            _ => {}
+        self.close_overlays_in_fields_except(next.kind());
+        let replaced = self.ui.open_confirmation_overlay(next);
+        self.clean_up_after_overlay(&replaced);
+    }
+
+    /// Closes the overlay in `ui` when it is of `kind`, and returns it.
+    pub(crate) fn close_overlay_of(&mut self, kind: OverlayKind) -> Option<OverlayState> {
+        if kind == OverlayKind::None || self.ui.overlay.kind() != kind {
+            return None;
         }
-        self.ui.open_confirmation_overlay(next);
+        let closed = self.ui.close_overlay();
+        self.clean_up_after_overlay(&closed);
+        Some(closed)
+    }
+
+    /// Opens `prompt`. The settings stay open behind a prompt that they ask for (ADR 0189).
+    pub(super) fn open_consent_prompt(&mut self, prompt: ConsentPromptState) {
+        let return_to_settings = self.show_settings_panel
+            && matches!(
+                prompt.action,
+                ConsentAction::UninstallDriver | ConsentAction::UninstallApplication { .. }
+            );
+        let next = OverlayState::Consent {
+            prompt,
+            return_to_settings,
+        };
+        if return_to_settings {
+            self.close_picker();
+            self.open_overlay_over_fields(next);
+        } else {
+            self.prepare_overlay_transition(next);
+        }
+    }
+
+    /// Closes the consent prompt, goes back to the settings behind it, and returns it.
+    pub(super) fn close_consent_prompt(&mut self) -> Option<ConsentPromptState> {
+        let OverlayState::Consent {
+            prompt,
+            return_to_settings,
+        } = self.close_overlay_of(OverlayKind::Consent)?
+        else {
+            return None;
+        };
+        if return_to_settings {
+            self.open_overlay_over_fields(OverlayState::Settings {
+                tab: self.forms.settings_tab(),
+            });
+        }
+        Some(prompt)
     }
 
     /// Derives the currently focused text input target, including `se_search_focused` and
@@ -356,9 +335,8 @@ impl VoxidApp {
     pub fn close_settings_panel(&mut self) {
         self.show_settings_panel = false;
         self.clear_settings_asset_text_field();
-        if matches!(self.ui.overlay, OverlayState::Settings { .. }) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::Settings);
+        self.ui.close_settings_behind_consent();
     }
 
     /// Applies unified `Escape` precedence across confirmations, menus, pickers, text inputs,
@@ -368,8 +346,10 @@ impl VoxidApp {
         if self.cancel_quit_confirmation() {
             return EscapeOutcome::ClosedConfirmation;
         }
-        if self.restart_confirmation.take().is_some() {
-            self.ui.close_overlay();
+        if self
+            .close_overlay_of(OverlayKind::RestartConfirmation)
+            .is_some()
+        {
             return EscapeOutcome::ClosedConfirmation;
         }
         if self.cancel_gui_restart() {

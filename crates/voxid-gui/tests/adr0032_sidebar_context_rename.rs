@@ -365,7 +365,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
             assert_eq!(this.active_context_menu(), None);
             assert!(this.state.channel(input_cid).is_some());
             assert_eq!(
-                this.state.blocking_reason(),
+                this.ui.consent_prompt().map(|prompt| prompt.reason),
                 Some(UiBlockingReason::UserConsentRequired)
             );
         })

@@ -83,7 +83,7 @@ fn adr0202_a2_onboarding_wizard_runs_and_skips_when_ready(cx: &mut gpui::TestApp
             assert!(app.maybe_open_onboarding_wizard(false, None));
             assert_eq!(app.active_overlay_kind(), OverlayKind::OnboardingWizard);
             assert_eq!(
-                app.onboarding_wizard.as_ref().unwrap().step,
+                app.ui.onboarding_wizard().unwrap().step,
                 OnboardingStep::WelcomeAndDriver
             );
             cx.notify();
@@ -102,14 +102,14 @@ fn adr0202_a2_onboarding_wizard_runs_and_skips_when_ready(cx: &mut gpui::TestApp
         app.update(cx, |app, cx| {
             app.advance_onboarding_step();
             assert_eq!(
-                app.onboarding_wizard.as_ref().unwrap().step,
+                app.ui.onboarding_wizard().unwrap().step,
                 OnboardingStep::ResidentDaemonOption
             );
             app.toggle_onboarding_install_daemon();
-            assert!(app.onboarding_wizard.as_ref().unwrap().install_daemon);
+            assert!(app.ui.onboarding_wizard().unwrap().install_daemon);
             app.advance_onboarding_step();
             assert_eq!(
-                app.onboarding_wizard.as_ref().unwrap().step,
+                app.ui.onboarding_wizard().unwrap().step,
                 OnboardingStep::HealthCheckResult
             );
             app.advance_onboarding_step();
@@ -214,7 +214,7 @@ fn adr0202_a2_settings_advanced_uninstall_route_and_settings_restore(
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
-            assert!(app.state.consent_prompt.is_none());
+            assert!(app.ui.consent_prompt().is_none());
             assert!(matches!(
                 app.active_overlay(),
                 OverlayState::Settings {
@@ -249,9 +249,8 @@ fn adr0202_i8_a2_uninstall_application_modal_defaults_to_preserve_user_data(
             app.set_settings_tab(SettingsTab::Advanced);
             app.request_uninstall_application_consent();
             let prompt = app
-                .state
-                .consent_prompt
-                .as_ref()
+                .ui
+                .consent_prompt()
                 .expect("consent prompt should be present");
             assert_eq!(
                 prompt.action,
@@ -276,7 +275,7 @@ fn adr0202_i8_a2_uninstall_application_modal_defaults_to_preserve_user_data(
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
-            let prompt = app.state.consent_prompt.as_ref().unwrap();
+            let prompt = app.ui.consent_prompt().unwrap();
             assert_eq!(
                 prompt.action,
                 ConsentAction::UninstallApplication {
@@ -294,7 +293,7 @@ fn adr0202_i8_a2_uninstall_application_modal_defaults_to_preserve_user_data(
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
-            let prompt = app.state.consent_prompt.as_ref().unwrap();
+            let prompt = app.ui.consent_prompt().unwrap();
             assert_eq!(
                 prompt.action,
                 ConsentAction::UninstallApplication {

@@ -55,9 +55,7 @@ impl VoxidApp {
     pub fn close_config_profile_manage_modal(&mut self) {
         self.config_profile_manage_open = false;
         self.profile_form.close();
-        if matches!(self.ui.overlay, OverlayState::ConfigProfileManage) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::ConfigProfileManage);
     }
 
     pub fn save_active_config_profile(&mut self) -> Result<(), String> {

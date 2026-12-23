@@ -309,14 +309,14 @@ mod unix_integration {
                 QuitRequestSource::WindowClose,
                 QuitRequestSource::TrayQuitGui,
             ] {
-                this.quit_confirmation = None;
+                this.ui.close_overlay();
                 let outcome = this.request_quit(source);
                 assert_eq!(
                     outcome,
                     QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon),
                     "source={source:?}"
                 );
-                let state = this.quit_confirmation.as_ref().expect("confirmation open");
+                let state = this.ui.quit_confirmation().expect("confirmation open");
                 assert_eq!(state.plan.target_mode, QuitTargetMode::DetachKeepDaemon);
                 assert_eq!(state.plan.cancel_label, "Cancel");
                 assert_eq!(
@@ -331,25 +331,25 @@ mod unix_integration {
             }
 
             // TrayStopEngineAndQuit => StopEngine 2-choice plan (keep_running_label == None).
-            this.quit_confirmation = None;
+            this.ui.close_overlay();
             let outcome = this.request_quit(QuitRequestSource::TrayStopEngineAndQuit);
             assert_eq!(
                 outcome,
                 QuitRequestOutcome::ShowConfirmation(QuitTargetMode::StopEngine)
             );
-            let state = this.quit_confirmation.as_ref().expect("confirmation open");
+            let state = this.ui.quit_confirmation().expect("confirmation open");
             assert_eq!(state.plan.keep_running_label, None);
             assert_eq!(state.plan.stop_and_quit_label, "Stop Recording & Quit");
 
             // Tray dispatch maps ShowConfirmation -> ShowQuitConfirmation and reveals window.
-            this.quit_confirmation = None;
+            this.ui.close_overlay();
             this.resident_mut_for_test().hide();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon),
                 TrayDispatchOutcome::ShowQuitConfirmation
             );
             assert!(this.resident().is_visible());
-            this.quit_confirmation = None;
+            this.ui.close_overlay();
             this.resident_mut_for_test().hide();
             assert_eq!(
                 this.dispatch_tray_action(TrayAction::StopEngineAndQuit),
@@ -462,7 +462,11 @@ mod unix_integration {
                 first,
                 QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
             );
-            let first_snapshot = this.quit_confirmation.clone().expect("confirmation open");
+            let first_snapshot = this
+                .ui
+                .quit_confirmation()
+                .cloned()
+                .expect("confirmation open");
 
             // Repeat Cmd+Q and other quit sources keep the existing confirmation intact.
             let repeat = this.request_quit(QuitRequestSource::CmdQ);
@@ -470,18 +474,18 @@ mod unix_integration {
                 repeat,
                 QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
             );
-            assert_eq!(this.quit_confirmation.as_ref(), Some(&first_snapshot));
+            assert_eq!(this.ui.quit_confirmation(), Some(&first_snapshot));
 
             let repeat_stop = this.request_quit(QuitRequestSource::TrayStopEngineAndQuit);
             assert_eq!(
                 repeat_stop,
                 QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
             );
-            assert_eq!(this.quit_confirmation.as_ref(), Some(&first_snapshot));
+            assert_eq!(this.ui.quit_confirmation(), Some(&first_snapshot));
 
             // Cancel via Escape helper clears confirmation and keeps recording running.
             assert!(this.cancel_quit_confirmation());
-            assert!(this.quit_confirmation.is_none());
+            assert!(this.ui.quit_confirmation().is_none());
             assert!(this.bridge_for_test().unwrap().is_connected());
             assert!(daemon.recording_active.load(Ordering::Relaxed));
             assert_eq!(daemon.stop_recording_calls.load(Ordering::SeqCst), 0);
@@ -496,7 +500,7 @@ mod unix_integration {
                 this.resolve_quit_confirmation(QuitConfirmationChoice::Cancel),
                 QuitRequestOutcome::Ignored
             );
-            assert!(this.quit_confirmation.is_none());
+            assert!(this.ui.quit_confirmation().is_none());
             assert!(daemon.recording_active.load(Ordering::Relaxed));
             assert_eq!(daemon.stop_recording_calls.load(Ordering::SeqCst), 0);
         });
@@ -520,7 +524,7 @@ mod unix_integration {
             );
             let outcome = this.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit);
             assert_eq!(outcome, QuitRequestOutcome::Ignored);
-            assert!(this.quit_confirmation.is_none());
+            assert!(this.ui.quit_confirmation().is_none());
             let err = this.last_error.as_deref().expect("last_error must be set");
             assert!(
                 err.contains("simulated disk write failure"),
@@ -566,7 +570,7 @@ mod unix_integration {
                 outcome,
                 QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
             );
-            let state = this.quit_confirmation.as_ref().expect("confirmation open");
+            let state = this.ui.quit_confirmation().expect("confirmation open");
             assert_eq!(
                 state.plan.reasons,
                 vec![QuitGuardReason::RecordingActive { elapsed_ms: 99_000 }]
@@ -575,7 +579,7 @@ mod unix_integration {
             assert_eq!(daemon.shutdown_calls.load(Ordering::SeqCst), 0);
 
             // Empty predicate list proceeds immediately without confirmation.
-            this.quit_confirmation = None;
+            this.ui.close_overlay();
             let open_outcome = this.request_quit_with_predicates(QuitRequestSource::CmdQ, &[]);
             assert_eq!(
                 open_outcome,
