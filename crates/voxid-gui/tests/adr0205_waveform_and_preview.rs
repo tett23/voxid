@@ -404,9 +404,11 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
                 sample_rate_hz: 48_000,
                 frames: Arc::from(vec![[0.2_f32, -0.2_f32]; 1_024]),
             };
-            this.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
-                WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip),
-            ));
+            this.ui
+                .open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                    WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip),
+                )))
+                .unwrap();
             this.toggle_asset_preview(&entry_a);
             assert_eq!(this.assets().previewing(), Some("asset-a"));
             assert!(!this.ui.foley_editor().unwrap().preview_playing);
@@ -434,7 +436,9 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
             let mut session =
                 WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip2);
             session.preview_playing = true;
-            this.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(session));
+            this.ui
+                .open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(session)))
+                .unwrap();
             this.assets_mut_for_test().start_preview("asset-a");
             this.toggle_foley_editor_preview();
             assert!(!this.ui.foley_editor().unwrap().preview_playing);

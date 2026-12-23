@@ -45,7 +45,6 @@ impl VoxidApp {
         if !self.prepare_overlay_transition(OverlayState::ConfigProfileManage) {
             return;
         }
-        self.config_profile_manage_open = true;
         self.profile_form.clear_error();
         if let Some(bridge) = &mut self.bridge {
             bridge.refresh_config_profiles();
@@ -53,8 +52,6 @@ impl VoxidApp {
     }
 
     pub fn close_config_profile_manage_modal(&mut self) {
-        self.config_profile_manage_open = false;
-        self.profile_form.close();
         self.close_overlay_of(OverlayKind::ConfigProfileManage);
     }
 
@@ -537,7 +534,6 @@ impl VoxidApp {
                     )
                     .debug_selector(|| "config-profile-chain-export".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.config_profile_manage_open = false;
                         this.open_chain_export_modal();
                         cx.notify();
                     })),
@@ -550,7 +546,6 @@ impl VoxidApp {
                     )
                     .debug_selector(|| "config-profile-chain-import".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.config_profile_manage_open = false;
                         this.open_chain_import_modal();
                         cx.notify();
                     })),

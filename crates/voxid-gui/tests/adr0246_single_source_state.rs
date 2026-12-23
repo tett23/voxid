@@ -6,11 +6,19 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::AppContext as _;
-use voxid::config::{GraphPortRef, VoxidConfig};
+use voxid::config::{GraphPortRef, InputDevice, OutputDevice, VoxidConfig};
 use voxid::edit::TrackDeck;
-use voxid::ui_state::ChannelId;
-use voxid_gui::app::state::ContextMenuState;
-use voxid_gui::app::{PickerKind, VoxidApp};
+use voxid::file_source::DecodedAudioClip;
+use voxid::ui_state::{ChannelId, ConsentPromptState};
+use voxid_gui::app::state::{ContextMenuState, OverlayKind, OverlayState};
+use voxid_gui::app::{PickerKind, SettingsTab, VoxidApp};
+use voxid_gui::chain_ui::ChainImportPreviewState;
+use voxid_gui::foley_editor::WaveformEditorSession;
+use voxid_gui::quit_guard::{
+    QuitConfirmationState, QuitGuardReason, QuitRequestSource, QuitTargetMode,
+    build_gui_restart_confirmation_plan, build_quit_confirmation_plan,
+};
+use voxid_gui::tray::RestartConfirmationState;
 
 fn port(node_id: &str, port: &str) -> GraphPortRef {
     GraphPortRef {
@@ -92,6 +100,134 @@ fn adr0246_i1_every_menu_opens_and_closes_through_workspace_state(cx: &mut gpui:
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Every kind of overlay. `overlay_of` fails to compile when a kind is added.
+const OVERLAY_KINDS: [OverlayKind; 14] = [
+    OverlayKind::None,
+    OverlayKind::Settings,
+    OverlayKind::ConfigProfileManage,
+    OverlayKind::ChainExport,
+    OverlayKind::ChainImport,
+    OverlayKind::ChainPreview,
+    OverlayKind::FoleyEditor,
+    OverlayKind::DegradedDiagnosis,
+    OverlayKind::GroupSyncConflict,
+    OverlayKind::Consent,
+    OverlayKind::OnboardingWizard,
+    OverlayKind::RestartConfirmation,
+    OverlayKind::QuitConfirmation,
+    OverlayKind::GuiRestartConfirmation,
+];
+
+fn overlay_of(kind: OverlayKind, preview: &ChainImportPreviewState) -> OverlayState {
+    let reasons = vec![QuitGuardReason::RecordingActive { elapsed_ms: 1 }];
+    match kind {
+        OverlayKind::None => OverlayState::None,
+        OverlayKind::Settings => OverlayState::Settings,
+        OverlayKind::ConfigProfileManage => OverlayState::ConfigProfileManage,
+        OverlayKind::ChainExport => OverlayState::ChainExport,
+        OverlayKind::ChainImport => OverlayState::ChainImport,
+        OverlayKind::ChainPreview => OverlayState::ChainPreview(Box::new(preview.clone())),
+        OverlayKind::FoleyEditor => {
+            OverlayState::FoleyEditor(Box::new(WaveformEditorSession::from_clip(
+                "sample.wav".into(),
+                "sample.wav".to_string(),
+                DecodedAudioClip {
+                    sample_rate_hz: 48_000,
+                    frames: std::sync::Arc::from(vec![[0.1_f32, 0.1_f32]; 16]),
+                },
+            )))
+        }
+        OverlayKind::DegradedDiagnosis => OverlayState::DegradedDiagnosis,
+        OverlayKind::GroupSyncConflict => OverlayState::GroupSyncConflict(Default::default()),
+        OverlayKind::Consent => OverlayState::Consent {
+            prompt: ConsentPromptState::delete_channel(ChannelId(1), "Mic"),
+            return_to_settings: false,
+        },
+        OverlayKind::OnboardingWizard => OverlayState::OnboardingWizard(Default::default()),
+        OverlayKind::RestartConfirmation => {
+            OverlayState::RestartConfirmation(RestartConfirmationState {
+                recording_elapsed_ms: 1,
+            })
+        }
+        OverlayKind::QuitConfirmation => OverlayState::QuitConfirmation(QuitConfirmationState {
+            source: QuitRequestSource::CmdQ,
+            plan: build_quit_confirmation_plan(QuitTargetMode::DetachKeepDaemon, reasons).unwrap(),
+        }),
+        OverlayKind::GuiRestartConfirmation => OverlayState::GuiRestartConfirmation(
+            build_gui_restart_confirmation_plan(reasons).unwrap(),
+        ),
+    }
+}
+
+#[gpui::test]
+fn adr0246_i1_overlay_kind_is_the_workspace_state(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vxg-0246-kinds-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.toml");
+    let mut config = VoxidConfig::default();
+    config.inputs.push(InputDevice::new("mic", "Mic"));
+    config.outputs.push(OutputDevice::new("main", "Main"));
+    voxid::fs::save_config(&cfg_path, &config).unwrap();
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
+
+    app.update(cx, |app, _| {
+        // Opened through the app.
+        let (_, toml) = app.build_portable_chain_export().unwrap();
+        app.stage_portable_chain_import_str(&toml).unwrap();
+        let OverlayState::ChainPreview(preview) = app.ui.overlay().clone() else {
+            panic!("{:?}", app.ui.overlay());
+        };
+        // A failure to apply shows in the open preview.
+        for slot in &preview.preset.slots.inputs {
+            app.set_chain_slot_mapping_input(&slot.id, None);
+        }
+        app.apply_staged_portable_chain().unwrap_err();
+        assert!(matches!(
+            app.ui.overlay(),
+            OverlayState::ChainPreview(preview) if preview.apply_error.is_some()
+        ));
+        type Opener = (OverlayKind, fn(&mut VoxidApp));
+        let openers: [Opener; 5] = [
+            (OverlayKind::Settings, |app| {
+                app.set_settings_tab(SettingsTab::Advanced);
+                app.open_settings_panel();
+            }),
+            (
+                OverlayKind::ConfigProfileManage,
+                VoxidApp::open_config_profile_manage_modal,
+            ),
+            (OverlayKind::ChainExport, VoxidApp::open_chain_export_modal),
+            (OverlayKind::ChainImport, VoxidApp::open_chain_import_modal),
+            (
+                OverlayKind::DegradedDiagnosis,
+                VoxidApp::open_degraded_diagnosis_modal,
+            ),
+        ];
+        for (kind, open) in openers {
+            open(app);
+            assert_eq!(app.active_overlay_kind(), kind);
+            assert_eq!(app.ui.overlay().kind(), kind);
+        }
+        // The tab outlives the settings, which another overlay closed.
+        assert_eq!(
+            app.forms_mut_for_test().settings_tab(),
+            SettingsTab::Advanced
+        );
+        app.ui.close_overlay();
+
+        // Opened and closed in the state itself.
+        for kind in OVERLAY_KINDS {
+            app.ui.open_overlay(overlay_of(kind, &preview)).unwrap();
+            assert_eq!(app.ui.overlay().kind(), kind);
+            assert_eq!(app.active_overlay_kind(), kind);
+            assert_eq!(app.ui.close_overlay().kind(), kind);
+            assert_eq!(app.active_overlay_kind(), OverlayKind::None, "{kind:?}");
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Fields that held a second copy. Each stage adds the ones it removes.
 const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
     (
@@ -117,7 +253,16 @@ const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
             "foley_editor",
             "group_sync_conflict_modal",
             "onboarding_wizard",
+            // Stage 3
+            "show_settings_panel",
+            "config_profile_manage_open",
         ],
+    ),
+    ("features/chain_ui.rs", "ChainExportDialogState", &["open"]),
+    (
+        "features/chain_ui.rs",
+        "ChainImportDialogState",
+        &["open", "preview"],
     ),
     (
         "app/views/degraded_modal.rs",

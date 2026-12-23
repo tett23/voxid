@@ -233,7 +233,7 @@ async fn adr0170_i5_a3_gui_export_import_preview_mapping_and_single_undo(
         app.update(cx, |app, cx| {
             app.stage_portable_chain_import_from_path(&export_path)
                 .unwrap();
-            let preview = app.chain_import.preview.as_ref().unwrap();
+            let preview = app.ui.chain_preview().unwrap();
             assert!(!preview.all_slots_mapped());
             cx.notify();
         });
@@ -280,7 +280,7 @@ async fn adr0170_i5_a3_gui_export_import_preview_mapping_and_single_undo(
 
                 // Valid TOML transitions to Preview & Slot Mapping with auto-selected devices.
                 app.stage_portable_chain_import_str(&copied_toml).unwrap();
-                let preview = app.chain_import.preview.as_ref().unwrap();
+                let preview = app.ui.chain_preview().unwrap();
                 assert!(preview.all_slots_mapped());
                 assert_eq!(
                     preview.slot_mapping.inputs.get("mic-1").map(String::as_str),
@@ -350,8 +350,7 @@ async fn adr0170_i5_a3_gui_export_import_preview_mapping_and_single_undo(
             // Also verify "Save as new Configuration Profile" path preserves machine-local settings.
             app.stage_portable_chain_import_str(&copied_toml).unwrap();
             app.set_chain_import_apply_mode(ChainApplyMode::ReplaceGraph, true);
-            app.chain_import.preview.as_mut().unwrap().new_profile_id =
-                "agency-mic-gui".to_string();
+            app.ui.chain_preview_mut().unwrap().new_profile_id = "agency-mic-gui".to_string();
             app.apply_staged_portable_chain().unwrap();
             assert_eq!(app.config_profile_label(), "Agency Mic Chain");
             assert_eq!(app.desired_config.window_bounds, before_cfg.window_bounds);

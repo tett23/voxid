@@ -3045,7 +3045,7 @@ mod adr0246 {
         let (dir, app) = adr0246_app(cx, "consent");
         app.update(cx, |app, _| {
             let settings = |app: &VoxidApp| match app.active_overlay() {
-                OverlayState::Settings { tab } => Some(tab),
+                OverlayState::Settings => Some(app.forms.settings_tab()),
                 _ => None,
             };
             app.open_settings_panel();
@@ -3081,6 +3081,65 @@ mod adr0246 {
                 app.cancel_consent_prompt();
                 assert_eq!(app.active_overlay_kind(), OverlayKind::None);
             }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn adr0246_drafts_stay_and_errors_go_however_an_overlay_closes(cx: &mut gpui::TestAppContext) {
+        let (dir, app) = adr0246_app(cx, "cleanup");
+        app.update(cx, |app, _| {
+            let closers: [fn(&mut VoxidApp); 3] = [
+                |app| {
+                    app.handle_escape_key();
+                },
+                VoxidApp::open_degraded_diagnosis_modal,
+                |app| {
+                    app.request_quit_with_predicates(
+                        QuitRequestSource::CmdQ,
+                        &[|_| Some(QuitGuardReason::RecordingActive { elapsed_ms: 1 })],
+                    );
+                },
+            ];
+            app.chain_export.name = "Mine".to_string();
+            app.chain_import.raw_input = "draft".to_string();
+            for (index, close) in closers.into_iter().enumerate() {
+                let close_after = |app: &mut VoxidApp| {
+                    close(app);
+                    app.cancel_quit_confirmation();
+                    app.close_degraded_diagnosis_modal();
+                    assert_eq!(app.active_overlay_kind(), OverlayKind::None, "{index}");
+                };
+
+                app.open_chain_export_modal();
+                app.chain_export.error = Some("export".to_string());
+                close_after(app);
+                assert_eq!(app.chain_export.error, None, "{index}");
+                assert_eq!(app.chain_export.name, "Mine");
+
+                app.open_chain_import_modal();
+                app.chain_import.error = Some("import".to_string());
+                close_after(app);
+                assert_eq!(app.chain_import.error, None, "{index}");
+                assert_eq!(app.chain_import.raw_input, "draft");
+
+                app.open_config_profile_manage_modal();
+                app.profile_form.fail("profile");
+                close_after(app);
+                assert_eq!(app.profile_form.error(), None, "{index}");
+            }
+
+            // Editing in the settings ends with them, and not while they are behind a consent.
+            app.open_settings_panel();
+            app.set_settings_tab(SettingsTab::Obs);
+            app.forms.start_editing(AssetTextField::ObsUrl);
+            app.request_uninstall_application_consent();
+            assert_eq!(app.forms.editing(), Some(AssetTextField::ObsUrl));
+            app.cancel_consent_prompt();
+            assert_eq!(app.forms.editing(), Some(AssetTextField::ObsUrl));
+            app.request_uninstall_application_consent();
+            app.open_degraded_diagnosis_modal();
+            assert_eq!(app.forms.editing(), None);
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

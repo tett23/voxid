@@ -15,7 +15,7 @@ impl VoxidApp {
     }
 
     pub fn open_settings_panel(&mut self) {
-        if !self.show_settings_panel {
+        if !self.ui.is_settings_shown() {
             self.toggle_settings_panel();
         }
     }
@@ -28,16 +28,13 @@ impl VoxidApp {
     }
 
     pub fn toggle_settings_panel(&mut self) {
-        if self.show_settings_panel {
+        if self.ui.is_settings_shown() {
             self.close_settings_panel();
             return;
         }
-        if !self.prepare_overlay_transition(OverlayState::Settings {
-            tab: self.forms.settings_tab(),
-        }) {
+        if !self.prepare_overlay_transition(OverlayState::Settings) {
             return;
         }
-        self.show_settings_panel = true;
         if let Some(bridge) = &self.bridge {
             self.forms.load_recording(
                 bridge

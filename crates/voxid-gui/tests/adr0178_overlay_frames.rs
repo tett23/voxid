@@ -500,10 +500,13 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             "restart-confirm-card",
             false,
             Box::new(|app, _| {
-                app.ui.overlay =
-                    voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
-                        recording_elapsed_ms: 12_000,
-                    });
+                app.ui
+                    .open_overlay(voxid_gui::app::OverlayState::RestartConfirmation(
+                        RestartConfirmationState {
+                            recording_elapsed_ms: 12_000,
+                        },
+                    ))
+                    .unwrap();
             }),
         ),
         (
@@ -517,11 +520,14 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     vec![QuitGuardReason::RecordingActive { elapsed_ms: 5_000 }],
                 )
                 .unwrap();
-                app.ui.overlay =
-                    voxid_gui::app::OverlayState::QuitConfirmation(QuitConfirmationState {
-                        source: QuitRequestSource::CmdQ,
-                        plan,
-                    });
+                app.ui
+                    .open_overlay(voxid_gui::app::OverlayState::QuitConfirmation(
+                        QuitConfirmationState {
+                            source: QuitRequestSource::CmdQ,
+                            plan,
+                        },
+                    ))
+                    .unwrap();
             }),
         ),
         (
@@ -568,9 +574,15 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
                     sample_rate_hz: 48_000,
                     frames: Arc::from(vec![[0.1_f32, 0.1_f32]; 1024]),
                 };
-                app.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
-                    WaveformEditorSession::from_clip(wav.clone(), "sample.wav".to_string(), clip),
-                ));
+                app.ui
+                    .open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                        WaveformEditorSession::from_clip(
+                            wav.clone(),
+                            "sample.wav".to_string(),
+                            clip,
+                        ),
+                    )))
+                    .unwrap();
             }),
         ),
     ];
@@ -579,13 +591,10 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
         window
             .update(&mut vcx, |app, _w, cx| {
                 // Reset all modal/menu states cleanly before opening the target modal.
-                app.show_settings_panel = false;
                 app.close_config_profile_menu();
-                app.config_profile_manage_open = false;
                 app.ui.close_overlay();
                 app.close_chain_export_modal();
                 app.close_chain_import_modal();
-                app.chain_import.preview = None;
                 app.close_foley_editor_force();
 
                 open_fn(app, &wav_path);

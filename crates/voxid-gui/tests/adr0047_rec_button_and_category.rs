@@ -200,7 +200,7 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     click_selector(&mut vcx, "recording-target-link");
     window
         .read_with(&vcx, |this, _cx| {
-            assert!(this.show_settings_panel);
+            assert!(this.ui.is_settings_shown());
         })
         .unwrap();
 
@@ -208,7 +208,7 @@ async fn adr0047_i2_a2_prominent_rec_transport_and_target_link(cx: &mut gpui::Te
     // and calling toggle_recording() directly must still refuse to record.
     window
         .update(&mut vcx, |this, window, cx| {
-            this.show_settings_panel = false;
+            this.ui.close_overlay();
             this.trial_banner.target = RuntimeTarget::BrowserDemo;
             cx.notify();
             window.refresh();

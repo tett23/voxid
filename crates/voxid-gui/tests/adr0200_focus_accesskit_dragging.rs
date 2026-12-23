@@ -262,10 +262,13 @@ async fn adr0200_i1_a1_window_title_and_accesskit_tree(cx: &mut gpui::TestAppCon
     // Confirmation modal exposes AlertDialog role.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.ui.overlay =
-                voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
-                    recording_elapsed_ms: 1500,
-                });
+            app.ui
+                .open_overlay(voxid_gui::app::OverlayState::RestartConfirmation(
+                    RestartConfirmationState {
+                        recording_elapsed_ms: 1500,
+                    },
+                ))
+                .unwrap();
             cx.notify();
         })
         .unwrap();
@@ -373,38 +376,54 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
         (
             OverlayKind::Settings,
             Box::new(|a| a.open_settings_panel()),
-            Box::new(|a| a.show_settings_panel = false),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::ConfigProfileManage,
             Box::new(|a| a.open_config_profile_manage_modal()),
-            Box::new(|a| a.config_profile_manage_open = false),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::ChainExport,
             Box::new(|a| a.open_chain_export_modal()),
-            Box::new(|a| a.chain_export.open = false),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::ChainImport,
             Box::new(|a| a.open_chain_import_modal()),
-            Box::new(|a| a.chain_import.open = false),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::ChainPreview,
-            Box::new(|a| a.chain_import.preview = Some(sample_chain_preview())),
-            Box::new(|a| a.chain_import.preview = None),
+            Box::new(|a| {
+                a.ui.open_overlay(voxid_gui::app::OverlayState::ChainPreview(Box::new(
+                    sample_chain_preview(),
+                )))
+                .unwrap();
+            }),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::FoleyEditor,
             Box::new(|a| {
-                a.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                a.ui.open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(
                     WaveformEditorSession::from_clip(
                         PathBuf::from("test.wav"),
                         "Test".to_string(),
                         sample_clip(48_000, 48_000),
                     ),
-                ));
+                )))
+                .unwrap();
             }),
             Box::new(|a| {
                 a.ui.close_overlay();
@@ -423,13 +442,14 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
         (
             OverlayKind::Consent,
             Box::new(|a| {
-                a.ui.overlay = voxid_gui::app::OverlayState::Consent {
+                a.ui.open_overlay(voxid_gui::app::OverlayState::Consent {
                     prompt: voxid::ui_state::ConsentPromptState::delete_channel(
                         ChannelId(1),
                         "Mic 1",
                     ),
                     return_to_settings: false,
-                };
+                })
+                .unwrap();
             }),
             Box::new(|a| {
                 a.ui.close_overlay();
@@ -438,10 +458,12 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
         (
             OverlayKind::RestartConfirmation,
             Box::new(|a| {
-                a.ui.overlay =
-                    voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
+                a.ui.open_overlay(voxid_gui::app::OverlayState::RestartConfirmation(
+                    RestartConfirmationState {
                         recording_elapsed_ms: 5000,
-                    });
+                    },
+                ))
+                .unwrap();
             }),
             Box::new(|a| {
                 a.ui.close_overlay();
@@ -459,11 +481,13 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
                 );
                 let plan = build_quit_confirmation_plan(QuitTargetMode::StopEngine, reasons)
                     .expect("plan");
-                a.ui.overlay =
-                    voxid_gui::app::OverlayState::QuitConfirmation(QuitConfirmationState {
+                a.ui.open_overlay(voxid_gui::app::OverlayState::QuitConfirmation(
+                    QuitConfirmationState {
                         source: QuitRequestSource::WindowClose,
                         plan,
-                    });
+                    },
+                ))
+                .unwrap();
             }),
             Box::new(|a| {
                 a.ui.close_overlay();
@@ -587,7 +611,7 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
             assert!(app.modal_focus.settings.contains_focused(window, cx));
             assert_eq!(window.focused(cx), settings_focused_before);
             assert_eq!(app.modal_focus.focus_restore_stack.len(), 1);
-            app.show_settings_panel = false;
+            app.ui.close_overlay();
             cx.notify();
         })
         .unwrap();
@@ -717,13 +741,15 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     // 1. Foley selection bar real clicks & range clamping.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
-                WaveformEditorSession::from_clip(
-                    PathBuf::from("clip.wav"),
-                    "Clip".to_string(),
-                    sample_clip(48_000, 48_000),
-                ),
-            ));
+            app.ui
+                .open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                    WaveformEditorSession::from_clip(
+                        PathBuf::from("clip.wav"),
+                        "Clip".to_string(),
+                        sample_clip(48_000, 48_000),
+                    ),
+                )))
+                .unwrap();
             cx.notify();
         })
         .unwrap();

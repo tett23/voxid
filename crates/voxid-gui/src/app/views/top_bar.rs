@@ -412,14 +412,14 @@ impl VoxidApp {
                     render_svg_icon(
                         IconKind::Settings,
                         ICON_SIZE_SM_PX,
-                        if self.show_settings_panel {
+                        if self.ui.is_settings_shown() {
                             TEXT_ON_ACCENT
                         } else {
                             TEXT_PRIMARY
                         },
                     ),
                     "Settings",
-                    self.show_settings_panel,
+                    self.ui.is_settings_shown(),
                 )
                 .px(px(6.0))
                 .flex_shrink_0()

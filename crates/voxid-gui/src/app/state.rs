@@ -5,8 +5,8 @@ use voxid::config::GraphPortRef;
 use voxid::edit::TrackDeck;
 use voxid::ui_state::{ChannelId, ConsentPromptState};
 
-use super::{AssetTextField, SettingsTab};
-use crate::chain_ui::{ChainExportDialogState, ChainImportDialogState, ChainImportPreviewState};
+use super::AssetTextField;
+use crate::chain_ui::ChainImportPreviewState;
 use crate::foley_editor::WaveformEditorSession;
 use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
 use crate::tray::RestartConfirmationState;
@@ -163,20 +163,6 @@ impl OverlayKind {
         )
     }
 
-    /// Returns `true` when a field of `VoxidApp` holds the overlay until stage 3 of root ADR 0246.
-    #[must_use]
-    pub(crate) const fn is_held_by_app_fields(self) -> bool {
-        matches!(
-            self,
-            Self::None
-                | Self::Settings
-                | Self::ConfigProfileManage
-                | Self::ChainExport
-                | Self::ChainImport
-                | Self::ChainPreview
-        )
-    }
-
     /// Returns `true` when this overlay represents any confirmation dialog.
     #[must_use]
     pub const fn is_confirmation(self) -> bool {
@@ -220,6 +206,8 @@ pub struct OnboardingWizardState {
 
 /// Exclusive modal/panel overlay state for `VoxidApp` (root ADR 0178, invariant `I1`).
 ///
+/// A variant holds only the values that are discarded when the overlay closes (root ADR 0246).
+///
 /// Includes [`OverlayState::DegradedDiagnosis`] from ADR 0192,
 /// [`OverlayState::GroupSyncConflict`] from ADR 0196, and
 /// [`OverlayState::OnboardingWizard`] from ADR 0202.
@@ -227,13 +215,14 @@ pub struct OnboardingWizardState {
 pub enum OverlayState {
     #[default]
     None,
-    Settings {
-        tab: SettingsTab,
-    },
+    /// The open tab stays in `FormDrafts`, since it is shown when the settings open again.
+    Settings,
     ConfigProfileManage,
-    ChainExport(ChainExportDialogState),
-    ChainImport(ChainImportDialogState),
-    ChainPreview(ChainImportPreviewState),
+    /// The drafts stay in `VoxidApp::chain_export`.
+    ChainExport,
+    /// The draft stays in `VoxidApp::chain_import`.
+    ChainImport,
+    ChainPreview(Box<ChainImportPreviewState>),
     FoleyEditor(Box<WaveformEditorSession>),
     /// The progress and the result of a recovery stay in `VoxidApp::degraded_diagnosis_modal`,
     /// since they are shown when the modal opens again (ADR 0192).
@@ -256,10 +245,10 @@ impl OverlayState {
     pub const fn kind(&self) -> OverlayKind {
         match self {
             Self::None => OverlayKind::None,
-            Self::Settings { .. } => OverlayKind::Settings,
+            Self::Settings => OverlayKind::Settings,
             Self::ConfigProfileManage => OverlayKind::ConfigProfileManage,
-            Self::ChainExport(_) => OverlayKind::ChainExport,
-            Self::ChainImport(_) => OverlayKind::ChainImport,
+            Self::ChainExport => OverlayKind::ChainExport,
+            Self::ChainImport => OverlayKind::ChainImport,
             Self::ChainPreview(_) => OverlayKind::ChainPreview,
             Self::FoleyEditor(_) => OverlayKind::FoleyEditor,
             Self::DegradedDiagnosis => OverlayKind::DegradedDiagnosis,

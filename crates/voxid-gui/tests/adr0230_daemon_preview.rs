@@ -91,12 +91,15 @@ fn open_editor(app: &mut VoxidApp, frames: usize) {
         sample_rate_hz: RATE as u32,
         frames: Arc::from(samples),
     };
-    app.ui.overlay =
-        voxid_gui::app::OverlayState::FoleyEditor(Box::new(WaveformEditorSession::from_clip(
-            PathBuf::from("/nonexistent/edit.wav"),
-            "edit.wav".to_string(),
-            clip,
-        )));
+    app.ui
+        .open_overlay(voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+            WaveformEditorSession::from_clip(
+                PathBuf::from("/nonexistent/edit.wav"),
+                "edit.wav".to_string(),
+                clip,
+            ),
+        )))
+        .unwrap();
 }
 
 fn editor_playing(app: &VoxidApp) -> bool {

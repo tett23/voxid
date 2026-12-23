@@ -144,7 +144,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
 
     window
         .update(&mut vcx, |this, window, cx| {
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
             window.focus(&this.root_focus, cx);
         })
         .unwrap();
@@ -155,7 +155,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert!(
-                this.show_settings_panel,
+                this.ui.is_settings_shown(),
                 "settings shortcut must open settings panel"
             );
             this.forms_mut_for_test()
@@ -168,7 +168,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert!(
-                !this.show_settings_panel,
+                !this.ui.is_settings_shown(),
                 "settings shortcut must close settings panel"
             );
             assert_eq!(this.forms().editing(), None);
@@ -196,7 +196,7 @@ async fn adr0052_i1_global_shortcut_toggles_settings_panel(cx: &mut gpui::TestAp
     );
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
         })
         .unwrap();
 
@@ -237,14 +237,14 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.picker_search_query, "mic");
-            assert!(this.show_settings_panel);
+            assert!(this.ui.is_settings_shown());
             this.ui.close_picker();
         })
         .unwrap();
     send_key_down(&mut vcx, settings_keystroke());
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
         })
         .unwrap();
 
@@ -267,7 +267,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.assets().search_text(), "bgm");
-            assert!(this.show_settings_panel);
+            assert!(this.ui.is_settings_shown());
             this.forms_mut_for_test()
                 .start_editing(AssetTextField::RecordingOutputDir);
             this.forms_mut_for_test()
@@ -281,7 +281,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
                 this.forms().text(AssetTextField::RecordingOutputDir),
                 "/tmp/rec"
             );
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
         })
         .unwrap();
 
@@ -302,14 +302,14 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.inline_rename.as_ref().unwrap().buffer, "Mic 1");
-            assert!(this.show_settings_panel);
+            assert!(this.ui.is_settings_shown());
             this.cancel_inline_rename();
         })
         .unwrap();
     send_key_down(&mut vcx, settings_keystroke());
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
         })
         .unwrap();
 
@@ -334,14 +334,14 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.profile_rename.as_ref().unwrap().1, "Voice 1");
-            assert!(this.show_settings_panel);
+            assert!(this.ui.is_settings_shown());
             this.profile_rename = None;
         })
         .unwrap();
     send_key_down(&mut vcx, settings_keystroke());
     window
         .update(&mut vcx, |this, _window, _cx| {
-            assert!(!this.show_settings_panel);
+            assert!(!this.ui.is_settings_shown());
         })
         .unwrap();
 
