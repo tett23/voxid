@@ -14,7 +14,7 @@ use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
 
 use crate::engine_cmd::CliResult;
-use crate::mixer_cmd::ConfigChange;
+use crate::mixer_cmd::{ConfigChange, lock_config};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ChainModeArg {
@@ -273,11 +273,27 @@ fn save_non_conflicting_embedded_profiles(
     preset: &voxid::chain::PortableChainPreset,
     existing: &[voxid::config::VoiceProfileConfig],
 ) {
-    for embedded in &preset.embedded_voice_profiles {
-        if existing.iter().any(|e| e.id == embedded.id) {
-            continue;
+    let missing: Vec<_> = preset
+        .embedded_voice_profiles
+        .iter()
+        .filter(|embedded| existing.iter().all(|e| e.id != embedded.id))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let lock = match lock_config(config_path) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("voxid: warning: failed to save embedded voice profiles: {err}");
+            return;
         }
-        if let Err(err) = vfs::save_profile(config_path, embedded) {
+    };
+    for embedded in missing {
+        // Another program may have made the profile since `existing` was read (root ADR 0247).
+        let saved = lock
+            .ensure_new_profile(&embedded.id)
+            .and_then(|()| lock.save_profile(embedded));
+        if let Err(err) = saved {
             eprintln!(
                 "voxid: warning: failed to save embedded voice profile `{}`: {err}",
                 embedded.id

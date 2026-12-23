@@ -71,6 +71,18 @@ pub(super) fn voice_conversion_node_matches_profile(
         })
 }
 
+/// What the file of `cached` says now, or `cached` when the file is gone (root ADR 0247).
+#[cfg(not(target_family = "wasm"))]
+fn current_profile(
+    lock: &vfs::ConfigLock,
+    cached: VoiceProfileConfig,
+) -> Result<VoiceProfileConfig, EngineError> {
+    match lock.load_profile(&cached.id) {
+        Err(vfs::FsError::ProfileNotFound { .. }) => Ok(cached),
+        result => result.map_err(|e| EngineError::InvalidConfig(e.to_string())),
+    }
+}
+
 impl GuiEngineBridge {
     /// Returns cached voice conversion profiles.
     #[must_use]
@@ -106,21 +118,20 @@ impl GuiEngineBridge {
                 "voice profile `{id}` already exists"
             )));
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let path = vfs::profile_path(&self.config_path, id)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            if path.exists() {
-                return Err(EngineError::InvalidConfig(format!(
-                    "voice profile `{id}` already exists"
-                )));
-            }
-        }
         let profile = edit::create_voice_profile(id, name, mode)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
         {
-            vfs::save_profile(&self.config_path, &profile)
+            let lock = self.lock_config()?;
+            if vfs::profile_path(&self.config_path, id)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?
+                .exists()
+            {
+                return Err(EngineError::InvalidConfig(format!(
+                    "voice profile `{id}` already exists"
+                )));
+            }
+            lock.save_profile(&profile)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         }
         self.profiles.push(profile.clone());
@@ -137,25 +148,21 @@ impl GuiEngineBridge {
         if let Some(existing) = self.profiles.iter().find(|p| p.id == id).cloned() {
             return Ok(existing);
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let path = vfs::profile_path(&self.config_path, id)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            if path.exists() {
-                let existing = vfs::load_profile(&self.config_path, id)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-                self.profiles.push(existing.clone());
-                self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
-                return Ok(existing);
-            }
-        }
-        let profile = edit::create_voice_profile_from_preset(preset, None, None)
+        let created = edit::create_voice_profile_from_preset(preset, None, None)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(target_family = "wasm")]
+        let profile = created;
         #[cfg(not(target_family = "wasm"))]
-        {
-            vfs::save_profile(&self.config_path, &profile)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        }
+        let profile = {
+            let lock = self.lock_config()?;
+            match lock.load_profile(id) {
+                Err(vfs::FsError::ProfileNotFound { .. }) => {
+                    lock.save_profile(&created).map(|()| created)
+                }
+                existing => existing,
+            }
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?
+        };
         self.profiles.push(profile.clone());
         self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(profile)
@@ -185,6 +192,10 @@ impl GuiEngineBridge {
             .ok_or_else(|| {
                 EngineError::InvalidConfig(format!("voice profile `{source_id}` not found"))
             })?;
+        #[cfg(not(target_family = "wasm"))]
+        let lock = self.lock_config()?;
+        #[cfg(not(target_family = "wasm"))]
+        let source = current_profile(&lock, source)?;
         let mut cloned = edit::create_voice_profile(new_id, new_name, source.mode)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         cloned.description = source.description;
@@ -197,7 +208,8 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
         {
-            vfs::save_profile(&self.config_path, &cloned)
+            lock.ensure_new_profile(new_id)
+                .and_then(|()| lock.save_profile(&cloned))
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         }
         self.profiles.push(cloned.clone());
@@ -217,17 +229,28 @@ impl GuiEngineBridge {
             .find(|p| p.id == id)
             .cloned()
             .ok_or_else(|| EngineError::InvalidConfig(format!("voice profile `{id}` not found")))?;
-        let renamed = edit::rename_voice_profile(&current, new_name)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.change_profile(current, |p| edit::rename_voice_profile(p, new_name))
+    }
+
+    /// Applies `edit_fn` to the file of `cached`, or to `cached` when the file is gone, and saves
+    /// the result (root ADR 0247).
+    fn change_profile(
+        &mut self,
+        cached: VoiceProfileConfig,
+        edit_fn: impl FnOnce(&VoiceProfileConfig) -> Result<VoiceProfileConfig, edit::EditError>,
+    ) -> Result<VoiceProfileConfig, EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        {
-            vfs::save_profile(&self.config_path, &renamed)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let lock = self.lock_config()?;
+        #[cfg(not(target_family = "wasm"))]
+        let cached = current_profile(&lock, cached)?;
+        let updated = edit_fn(&cached).map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(not(target_family = "wasm"))]
+        lock.save_profile(&updated)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == updated.id) {
+            *slot = updated.clone();
         }
-        if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == id) {
-            *slot = renamed.clone();
-        }
-        Ok(renamed)
+        Ok(updated)
     }
 
     /// Deletes an inactive voice profile.
@@ -239,7 +262,8 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            vfs::delete_profile(&self.config_path, id, &self.config)
+            self.lock_config()?
+                .delete_profile(id, &self.config)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         }
         self.profiles.retain(|p| p.id != id);
@@ -462,8 +486,17 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
-        vfs::save_profile(&self.config_path, profile)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        {
+            let lock = self.lock_config()?;
+            match lock
+                .ensure_new_profile(&profile.id)
+                .and_then(|()| lock.save_profile(profile))
+            {
+                Ok(()) => {}
+                Err(vfs::FsError::ProfileAlreadyExists { .. }) => return Ok(false),
+                Err(err) => return Err(EngineError::InvalidConfig(err.to_string())),
+            }
+        }
         self.profiles.push(profile.clone());
         self.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(true)
@@ -892,17 +925,13 @@ impl GuiEngineBridge {
             toml::Value::String(VoiceTuningMode::Sampled.as_str().to_string()),
         )?;
         if let Some(active_id) = self.config.active_profile.clone()
-            && let Some(idx) = self.profiles.iter().position(|p| p.id == active_id)
+            && let Some(cached) = self.profiles.iter().find(|p| p.id == active_id).cloned()
         {
-            let mut updated = edit::set_voice_profile_baseline(&self.profiles[idx], baseline, None)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            updated.mode = VoiceTuningMode::Sampled;
-            #[cfg(not(target_family = "wasm"))]
-            {
-                vfs::save_profile(&self.config_path, &updated)
-                    .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-            }
-            self.profiles[idx] = updated;
+            self.change_profile(cached, |p| {
+                let mut updated = edit::set_voice_profile_baseline(p, baseline, None)?;
+                updated.mode = VoiceTuningMode::Sampled;
+                Ok(updated)
+            })?;
         }
         Ok(baseline)
     }

@@ -160,11 +160,12 @@ pub const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// How often [`ConfigLock::acquire`] tries a lock that another writer holds.
 const CONFIG_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-/// Exclusive right to change `config.toml` and `config-profiles/`, held from the read to the
-/// write (root ADR 0247). Dropping it lets the next writer in.
+/// Exclusive right to change `config.toml`, `config-profiles/`, and `profiles/`, held from the
+/// read to the write (root ADR 0247). Dropping it lets the next writer in.
 ///
 /// Do not hold it while waiting for the daemon, standard input, or audio files, and do not call
-/// [`save_config`] while holding it: a second lock in the same process waits like any other.
+/// [`save_config`], [`save_profile`], or [`delete_profile`] while holding it: a second lock in the
+/// same process waits like any other.
 #[derive(Debug)]
 pub struct ConfigLock {
     config_path: PathBuf,
@@ -236,6 +237,30 @@ impl ConfigLock {
     /// over the target. A file written before the ADR 0223 migration is backed up first.
     pub fn save_config(&self, config: &VoxidConfig) -> Result<(), FsError> {
         write_config(&self.config_path, config)
+    }
+
+    /// See [`load_profile`].
+    pub fn load_profile(&self, id: &str) -> Result<VoiceProfileConfig, FsError> {
+        load_profile(&self.config_path, id)
+    }
+
+    /// Fails when `profiles/<id>.toml` exists, valid or not.
+    pub fn ensure_new_profile(&self, id: &str) -> Result<(), FsError> {
+        if profile_path(&self.config_path, id)?.exists() {
+            return Err(FsError::ProfileAlreadyExists { id: id.to_string() });
+        }
+        Ok(())
+    }
+
+    /// Validates and atomically writes `profiles/<id>.toml` next to `config.toml` (ADR 0038).
+    pub fn save_profile(&self, profile: &VoiceProfileConfig) -> Result<(), FsError> {
+        write_profile(&self.config_path, profile)
+    }
+
+    /// Deletes an inactive `profiles/<id>.toml` next to `config.toml` (ADR 0038).
+    /// Rejects deleting the currently active profile (`config.active_profile`).
+    pub fn delete_profile(&self, id: &str, config: &VoxidConfig) -> Result<(), FsError> {
+        remove_profile(&self.config_path, id, config)
     }
 }
 
@@ -536,8 +561,13 @@ pub fn list_profiles(config_path: &Path) -> Result<Vec<VoiceProfileConfig>, FsEr
     Ok(profiles)
 }
 
-/// Validates and atomically writes `profiles/<id>.toml` next to `config_path` (ADR 0038).
+/// Writes a whole voice profile under a lock of its own. A caller that has read the profile before
+/// uses [`ConfigLock::save_profile`] instead (root ADR 0247).
 pub fn save_profile(config_path: &Path, profile: &VoiceProfileConfig) -> Result<(), FsError> {
+    ConfigLock::acquire(config_path, CONFIG_LOCK_WAIT)?.save_profile(profile)
+}
+
+fn write_profile(config_path: &Path, profile: &VoiceProfileConfig) -> Result<(), FsError> {
     let path = profile_path(config_path, &profile.id)?;
     profile.validate().map_err(|source| FsError::Invalid {
         path: path.clone(),
@@ -556,9 +586,13 @@ pub fn save_profile(config_path: &Path, profile: &VoiceProfileConfig) -> Result<
     write_atomic(&path, text.as_bytes()).map_err(|source| FsError::Io { path, source })
 }
 
-/// Deletes an inactive `profiles/<id>.toml` next to `config_path` (ADR 0038).
-/// Rejects deleting the currently active profile (`config.active_profile`).
+/// Deletes a voice profile under a lock of its own. A caller that has read `config` from the file
+/// uses [`ConfigLock::delete_profile`] instead (root ADR 0247).
 pub fn delete_profile(config_path: &Path, id: &str, config: &VoxidConfig) -> Result<(), FsError> {
+    ConfigLock::acquire(config_path, CONFIG_LOCK_WAIT)?.delete_profile(id, config)
+}
+
+fn remove_profile(config_path: &Path, id: &str, config: &VoxidConfig) -> Result<(), FsError> {
     let path = profile_path(config_path, id)?;
     if config.active_profile.as_deref() == Some(id) {
         return Err(FsError::ProfileInUse { id: id.to_string() });

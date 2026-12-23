@@ -16,8 +16,10 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `save_config(path, ..)` takes a lock of its own, so a caller that has read the file before
-/// can overwrite a save made in between.
+/// These functions take a lock of their own, so a caller that has read the file before can
+/// overwrite a save made in between.
+const LOCKING_WRITERS: [&str; 3] = ["save_config(", "save_profile(", "delete_profile("];
+
 #[test]
 fn adr0247_i1_only_tests_replace_the_whole_config() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -39,11 +41,13 @@ fn adr0247_i1_only_tests_replace_the_whole_config() {
         let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let product = text.split("#[cfg(test)]\nmod ").next().unwrap();
         for (i, line) in product.lines().enumerate() {
-            let called = line.match_indices("save_config(").any(|(at, _)| {
-                let before = &line[..at];
-                !before.ends_with('.')
-                    && !before.ends_with("fn ")
-                    && !before.ends_with(|c: char| c == '_' || c.is_alphanumeric())
+            let called = LOCKING_WRITERS.iter().any(|name| {
+                line.match_indices(name).any(|(at, _)| {
+                    let before = &line[..at];
+                    !before.ends_with('.')
+                        && !before.ends_with("fn ")
+                        && !before.ends_with(|c: char| c == '_' || c.is_alphanumeric())
+                })
             });
             if called {
                 calls.push(format!("{}:{}", file.display(), i + 1));
