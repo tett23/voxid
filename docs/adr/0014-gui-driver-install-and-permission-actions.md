@@ -1,6 +1,6 @@
 # ADR 0014: GUI からのワンクリックドライバ導入と macOS TCC 権限アクション
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること / 2. GUI からのワンクリック特権インストール（組み立てるコマンドに --force を足す）","by":["docs/adr/0248-skip-reinstalling-identical-hal-driver.md"],"kind":"supplement"}]}
 
 ## 文脈
 
