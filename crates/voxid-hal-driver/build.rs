@@ -6,7 +6,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Without this, the install name is the absolute path of the library under `target/`.
         println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/Voxid");
-        // Local symbol names contain hashes that change with the version and code of `voxid`.
+        // Local symbol names contain hashes that change with the version and code of `voxid-shm`.
         println!("cargo:rustc-cdylib-link-arg=-Wl,-x");
     }
 }

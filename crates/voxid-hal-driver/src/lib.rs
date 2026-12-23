@@ -3,7 +3,7 @@
 //!
 //! On macOS, [`macos`] exposes the `AudioServerPlugInDriverInterface` COM vtable
 //! and `voxid_hal_plugin_factory` symbol for `coreaudiod`. Real-time `DoIOOperation`
-//! delegates audio frames through [`voxid::backend::SharedRing`] without heap
+//! delegates audio frames through [`voxid_shm::SharedRing`] without heap
 //! allocation or locks.
 
 #[cfg(target_os = "macos")]
@@ -15,17 +15,17 @@ mod default_shm;
 
 #[cfg(unix)]
 use core::sync::atomic::Ordering;
-use voxid::backend::{
+#[cfg(unix)]
+use voxid_shm::SHM_PROTOCOL_VERSION;
+use voxid_shm::{
     AudioBackend, AudioBackendError, BackendCapabilities, DeviceId, DeviceLifecycleState,
     MemoryAudioBackend, RealtimeAudioSlice, VirtualDeviceSpec,
 };
 #[cfg(unix)]
-use voxid::backend::{
+use voxid_shm::{
     SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
     ShmArena, shm_slot_index,
 };
-#[cfg(unix)]
-use voxid::driver::SHM_PROTOCOL_VERSION;
 
 /// In-driver slot and shared-ring state backing the HAL plug-in.
 pub struct HalDriverState {
@@ -135,7 +135,7 @@ impl HalDriverState {
                 return;
             }
             let slot_idx = match slice.direction {
-                voxid::backend::DeviceDirection::Input => {
+                voxid_shm::DeviceDirection::Input => {
                     let idx = slice.id.0 as usize;
                     if idx < SHM_ARENA_INPUT_SLOTS {
                         Some(idx)
@@ -143,7 +143,7 @@ impl HalDriverState {
                         None
                     }
                 }
-                voxid::backend::DeviceDirection::Output => {
+                voxid_shm::DeviceDirection::Output => {
                     let idx = slice.id.0 as usize;
                     if idx < SHM_ARENA_OUTPUT_SLOTS {
                         Some(SHM_ARENA_INPUT_SLOTS + idx)
@@ -154,10 +154,10 @@ impl HalDriverState {
             };
             if let Some(slot) = slot_idx.and_then(|i| arena.slot(i)) {
                 match slice.direction {
-                    voxid::backend::DeviceDirection::Input => {
+                    voxid_shm::DeviceDirection::Input => {
                         let _ = slot.write_frames(slice.samples);
                     }
-                    voxid::backend::DeviceDirection::Output => {
+                    voxid_shm::DeviceDirection::Output => {
                         let _ = slot.read_frames_or_silence(slice.samples);
                     }
                 }
@@ -231,7 +231,7 @@ impl AudioBackend for HalDriverState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxid::backend::{AudioFormat, DeviceDirection};
+    use voxid_shm::{AudioFormat, DeviceDirection};
 
     #[test]
     fn hal_driver_state_registers_and_processes_stereo_48khz_block() {

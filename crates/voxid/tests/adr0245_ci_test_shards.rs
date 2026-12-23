@@ -8,8 +8,8 @@ const GIT_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 /// Sharded jobs and the packages each one tests.
 const SHARDED_JOBS: [(&str, &[&str]); 3] = [
     ("test-gui", &["voxid-gui"]),
-    ("wasi-test", &["voxid"]),
-    ("windows-test", &["voxid", "voxid-cli"]),
+    ("wasi-test", &["voxid", "voxid-shm"]),
+    ("windows-test", &["voxid", "voxid-cli", "voxid-shm"]),
 ];
 
 /// Trimmed lines of one job of a workflow.

@@ -13,11 +13,7 @@ use std::time::Duration;
 use crate::backend::{DeviceLifecycleState, SharedRing};
 use crate::config::{InputSourceKind, VoxidConfig};
 
-/// Shared-memory protocol version written into `ShmArenaHeader::protocol_version` (ADR 0002 / ADR 0050 / ADR 0106).
-pub const SHM_PROTOCOL_VERSION: u32 = 3;
-
-/// Expected `CFBundleIdentifier` for the macOS HAL driver bundle.
-pub const DRIVER_BUNDLE_ID: &str = "com.github.tett23.voxid.driver";
+pub use voxid_shm::{DRIVER_BUNDLE_ID, SHM_PROTOCOL_VERSION};
 
 /// Installed bundle directory name under `HAL_PLUGIN_DIR`.
 pub const DRIVER_BUNDLE_NAME: &str = "Voxid.driver";

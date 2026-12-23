@@ -13,13 +13,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::HalDriverState;
-use voxid::backend::{
+use voxid_shm::{
     CHANNELS, DeviceDirection, DeviceId, RealtimeAudioSlice, SAMPLE_RATE_HZ, SHM_ARENA_INPUT_SLOTS,
     SHM_ARENA_MAGIC, SHM_ARENA_NAME, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
     SHM_DEVICE_NAME_MAX_BYTES, SHM_FILE_FALLBACK_PATH, ShmArena, ShmArenaLayout,
     truncate_utf8_bytes,
 };
-use voxid::driver::{DRIVER_BUNDLE_ID, SHM_PROTOCOL_VERSION};
+use voxid_shm::{DRIVER_BUNDLE_ID, SHM_PROTOCOL_VERSION};
 
 pub type OSStatus = i32;
 pub type HRESULT = i32;
@@ -958,9 +958,9 @@ fn emit_poll_notifications(host: *mut AudioServerPlugInHostInterface, outcome: &
 pub unsafe fn attach_shm_monitor(
     this: *mut c_void,
     shm_name: &str,
-) -> Result<(), voxid::backend::AudioBackendError> {
+) -> Result<(), voxid_shm::AudioBackendError> {
     if this.is_null() {
-        return Err(voxid::backend::AudioBackendError::BackendUnavailable(
+        return Err(voxid_shm::AudioBackendError::BackendUnavailable(
             "null driver instance".to_string(),
         ));
     }
@@ -969,7 +969,7 @@ pub unsafe fn attach_shm_monitor(
     let layout_ptr = arena.as_layout_ptr().cast_mut();
     let outcome = {
         let mut guard = inst.non_rt.lock().map_err(|_| {
-            voxid::backend::AudioBackendError::IpcError("non_rt lock poisoned".to_string())
+            voxid_shm::AudioBackendError::IpcError("non_rt lock poisoned".to_string())
         })?;
         guard.shm_name = shm_name.to_string();
         guard.shm_arena = Some(arena);

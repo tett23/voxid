@@ -6,6 +6,7 @@ members = [
     "crates/voxid-gui",
     "crates/voxid-hal-driver",
     "crates/voxid-pipewire",
+    "crates/voxid-shm",
 ]
 
 [workspace.package]
@@ -16,6 +17,7 @@ repository = "https://github.com/tett23/voxid"
 
 [workspace.dependencies]
 voxid = { path = "crates/voxid", version = "0.1.0" }
+voxid-shm = { path = "crates/voxid-shm", version = "0.1.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 clap = { version = "4.6.10", features = ["derive", "env"] }
