@@ -226,8 +226,9 @@ pub fn capture_latency_warnings(
         && actual < output_block_frames as u32
     {
         warnings.push(format!(
-            "capture input `{}` runs shorter cycle than output: actual_buffer_frames={actual}, block_frames={output_block_frames}; consider capture_block_policy = \"match_output\"",
-            report.input_id
+            "capture input `{}` {}: actual_buffer_frames={actual}, block_frames={output_block_frames}; consider capture_block_policy = \"match_output\"",
+            report.input_id,
+            crate::diagnostics::CAPTURE_POLICY_HINT_MARKER
         ));
     }
     warnings

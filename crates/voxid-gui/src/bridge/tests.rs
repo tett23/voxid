@@ -366,3 +366,49 @@ fn adr0244_i5_adr0174_i4_first_edit_is_saved_before_the_restart() {
     drop(bridge);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn adr0203_capture_policy_hint_stays_in_diagnostics() {
+    let hints = voxid::io::capture_latency_warnings(
+        &voxid::io::CaptureStreamLatencyReport {
+            input_id: "in-3".to_string(),
+            source_kind: InputSourceKind::SystemAudio,
+            requested_buffer_frames: 128,
+            latency_metrics: voxid::io::DeviceLatencyMetrics {
+                actual_buffer_frames: 128,
+                ..Default::default()
+            },
+        },
+        512,
+        voxid::config::CaptureBlockPolicy::Decoupled128,
+    );
+    assert_eq!(hints.len(), 1, "{hints:?}");
+    let hint = hints[0].clone();
+    let failure = "capture stream open failed for input `in-4`".to_string();
+
+    let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("vx203-hint-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bridge =
+        GuiEngineBridge::startup_for_test(dir.join("config.toml"), dir.join("rt")).unwrap();
+    drop(bridge.take_warnings());
+
+    // From the driver of this process.
+    bridge.backend_warnings = vec![hint.clone(), failure.clone()];
+    assert_eq!(bridge.take_warnings(), std::slice::from_ref(&failure));
+    assert!(bridge.recent_io_warnings.contains(&hint));
+
+    // From the attached daemon.
+    bridge.apply_io_diagnostics(Ok(IpcResponse::IoDiagnostics(
+        voxid::engine::IoDiagnosticsSnapshot {
+            recent_warnings: vec![hint.clone(), failure.clone()],
+            ..Default::default()
+        },
+    )));
+    assert_eq!(bridge.take_warnings(), [failure]);
+    assert!(bridge.recent_io_warnings.contains(&hint));
+
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(&dir);
+}
