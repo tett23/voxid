@@ -3,9 +3,8 @@
 #[cfg(target_os = "macos")]
 mod common;
 
-use voxid::config::InputSourceKind;
 #[cfg(target_os = "macos")]
-use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
+use voxid::config::{InputDevice, InputSourceKind, OutputDevice, VoxidConfig};
 #[cfg(target_os = "macos")]
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
 #[cfg(target_os = "macos")]
