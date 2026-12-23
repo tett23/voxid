@@ -12,7 +12,7 @@ use voxid::config::{
     NodeGroupConfig, NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, ChannelId, GraphSelectionTarget, SelectionTarget};
+use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::tooltip::context_abbreviated_tooltip;
 
@@ -251,7 +251,7 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
     // 6. Select n-fx, disable it, then enable via inline-node-en, then disable and enable via node-en.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-fx".to_string()));
+            this.node_editor_mut_for_test().select_node("n-fx");
             this.set_graph_node_enabled_with_undo("n-fx", false);
             cx.notify();
         })

@@ -1433,7 +1433,7 @@ impl VoxidApp {
                         );
                 }
             }
-            None => match self.state.inspector_empty_state() {
+            None => match self.inspector_empty_state() {
                 InspectorEmptyState::NoDevicesConfigured => {
                     content = content.child(
                         div()

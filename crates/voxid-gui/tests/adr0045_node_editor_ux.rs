@@ -11,7 +11,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoiceTuningMode, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::{GRAPH_UNDO_LIMIT, VoxidApp};
 use voxid_gui::node_editor::{clamp_dsp_node_param, compute_auto_align_positions};
 
@@ -331,8 +331,7 @@ fn adr0045_i3_inline_panel_and_card_toggles_stop_propagation(cx: &mut gpui::Test
         .update(&mut vcx, |this, _, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = true;
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-comp".to_string()));
+            this.node_editor_mut_for_test().select_node("n-comp");
             cx.notify();
         })
         .unwrap();

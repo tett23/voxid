@@ -13,7 +13,7 @@ use voxid::config::{
     OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -131,8 +131,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
     // 2. Select in-group node: inline panel and right inspector must hide BYP.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-grouped".to_string()));
+            this.node_editor_mut_for_test().select_node("n-grouped");
             cx.notify();
         })
         .unwrap();
@@ -158,8 +157,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
     // 3. Select standalone node: inline panel, right inspector, and context menu must show BYP.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-free".to_string()));
+            this.node_editor_mut_for_test().select_node("n-free");
             cx.notify();
         })
         .unwrap();
@@ -184,8 +182,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
     window
         .update(&mut vcx, |this, _, cx| {
             assert!(this.remove_node_from_group_with_undo("grp-1", "n-grouped"));
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-grouped".to_string()));
+            this.node_editor_mut_for_test().select_node("n-grouped");
             cx.notify();
         })
         .unwrap();

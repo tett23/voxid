@@ -241,9 +241,7 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
     // Select binaural node and verify bin-dir-fl / bin-mic-reset >= 24px at 1.0x.
     app.update(cx, |this, cx| {
         this.set_ui_text_scale(1.0);
-        this.state.graph_selection = Some(voxid::ui_state::GraphSelectionTarget::GraphNode(
-            "dsp-bin".to_string(),
-        ));
+        this.node_editor_mut_for_test().select_node("dsp-bin");
         cx.notify();
     });
     vcx.run_until_parked();

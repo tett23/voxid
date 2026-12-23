@@ -20,7 +20,7 @@ use voxid::config::{
 };
 use voxid::fs::save_config;
 use voxid::io::OsOutputMuteBackend;
-use voxid::ui_state::{CenterPaneMode, ChannelId, ConsentPromptState, GraphSelectionTarget};
+use voxid::ui_state::{CenterPaneMode, ChannelId, ConsentPromptState};
 use voxid_gui::app::quit_controller::{finalize_app_exit, tray_outcome_for_quit_mode};
 use voxid_gui::app::state::{
     ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget,
@@ -555,8 +555,7 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
     window
         .update(&mut vcx, |app, w, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            app.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain-1".to_string()));
+            app.node_editor_mut_for_test().select_node("n-gain-1");
             app.undo_stack.push_back(app.desired_config.clone());
             if !app.deck().is_se_search_focused() {
                 app.deck_mut_for_test().toggle_se_search();

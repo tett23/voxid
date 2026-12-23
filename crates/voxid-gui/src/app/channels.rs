@@ -1049,6 +1049,26 @@ impl VoxidApp {
         );
     }
 
+    /// Empty state of the right pane: nothing is empty while the node editor inspects something
+    /// (root ADR 0246).
+    pub(crate) fn inspector_empty_state(&self) -> InspectorEmptyState {
+        if self.node_editor.is_inspecting() {
+            InspectorEmptyState::Selected
+        } else {
+            self.state.inspector_empty_state()
+        }
+    }
+
+    /// Follows a change of the graph in `self.desired_config` from `prev`: redraws it, and
+    /// deselects what it no longer has (root ADR 0246).
+    pub(crate) fn follow_graph_change(&mut self, prev: Option<&AudioGraphConfig>) {
+        let graph = self.desired_config.graph.as_ref();
+        if graph != prev {
+            self.node_editor.bump_graph_revision();
+            self.node_editor.retain_selection_in(graph);
+        }
+    }
+
     /// Increments the cached node graph revision so [`GraphRenderCache`] invalidates on the next render (ADR 0181).
     pub(crate) fn bump_graph_revision(&mut self) {
         self.node_editor.bump_graph_revision();

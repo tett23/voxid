@@ -21,9 +21,7 @@ use voxid::config::{
     VoiceConversionLatencyMode, VoiceIsolationPreset, VoiceTuningMode,
     binaural_preset_target_azimuth, effective_binaural_azimuth_deg,
 };
-use voxid::ui_state::{
-    ChannelId, GraphSelectionTarget, NodeEditorEmptyState, node_editor_empty_state,
-};
+use voxid::ui_state::{ChannelId, NodeEditorEmptyState, node_editor_empty_state};
 
 use crate::ui::controls::{
     AddNodePaletteMenuSpec, ControlVisualKind, ControlVisualPalette, ControlVisualStyle,

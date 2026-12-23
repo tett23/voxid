@@ -10,7 +10,7 @@ use voxid::config::{
 };
 use voxid::edit;
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::GuiEngineBridge;
 
@@ -203,7 +203,7 @@ async fn adr0069_i2_a2_startup_non_destructive_and_custom_moe_preserved(
         .update(&mut vcx_custom, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
+            this.node_editor_mut_for_test().select_node("n-vc");
             cx.notify();
             window.refresh();
         })
@@ -246,7 +246,7 @@ async fn adr0069_i3_a3_gui_one_click_add_switch_delete_and_restore(cx: &mut gpui
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
+            this.node_editor_mut_for_test().select_node("n-vc");
             cx.notify();
             window.refresh();
         })

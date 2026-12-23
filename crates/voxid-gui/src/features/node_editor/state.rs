@@ -17,19 +17,63 @@ use super::{
 /// Area of an element, written when it is painted.
 type PaintedBounds = Rc<RefCell<Option<Bounds<Pixels>>>>;
 
-/// What a finished marquee left selected.
+static NO_NODES: BTreeSet<String> = BTreeSet::new();
+
+/// What is selected in the graph (root ADR 0246).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GraphSelection {
+    #[default]
+    None,
+    Nodes(NodeSelection),
+    Edge {
+        from: GraphPortRef,
+        to: GraphPortRef,
+    },
+    Group(String),
+}
+
+/// Selected nodes, never empty, and the one of them that is inspected.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MarqueeSelection {
-    /// The selected node, or `None` for several.
-    Nodes(Option<String>),
-    Group,
-    Nothing,
+pub struct NodeSelection {
+    ids: BTreeSet<String>,
+    /// Always in `ids`. `None` after a marquee over several nodes, which inspects none of them.
+    inspected: Option<String>,
+}
+
+impl NodeSelection {
+    fn single(id: &str) -> Self {
+        Self {
+            ids: BTreeSet::from([id.to_string()]),
+            inspected: Some(id.to_string()),
+        }
+    }
+
+    /// Selects `ids`, and inspects the first one if `inspected` is not among them. Returns
+    /// [`GraphSelection::None`] without `ids`.
+    fn inspecting(ids: BTreeSet<String>, inspected: &str) -> GraphSelection {
+        let Some(inspected) = ids.get(inspected).or_else(|| ids.first()).cloned() else {
+            return GraphSelection::None;
+        };
+        GraphSelection::Nodes(Self {
+            ids,
+            inspected: Some(inspected),
+        })
+    }
+
+    #[must_use]
+    pub const fn ids(&self) -> &BTreeSet<String> {
+        &self.ids
+    }
+
+    #[must_use]
+    pub fn inspected(&self) -> Option<&str> {
+        self.inspected.as_deref()
+    }
 }
 
 /// State of the editor that is not part of the graph.
 ///
-/// The inspector target, the context menus, and the configuration at the start of a drag belong
-/// to `VoxidApp`; its adapters keep them in step with this type.
+/// The context menus and the configuration at the start of a drag belong to `VoxidApp`.
 pub struct NodeEditorState {
     graph_canvas_origin: Rc<Cell<(f32, f32)>>,
     canvas_bounds: Rc<Cell<(f32, f32)>>,
@@ -41,8 +85,7 @@ pub struct NodeEditorState {
     pending_wire_from: Option<GraphPortRef>,
     next_node_seq: u32,
     drag_preview_graph: Option<AudioGraphConfig>,
-    selected_graph_nodes: BTreeSet<String>,
-    selected_graph_group: Option<String>,
+    selection: GraphSelection,
     marquee_select: Option<((f32, f32), (f32, f32))>,
     group_rename_input: Option<(String, String, FocusHandle)>,
     graph_revision: u64,
@@ -79,8 +122,7 @@ impl NodeEditorState {
             pending_wire_from: None,
             next_node_seq: 1,
             drag_preview_graph: None,
-            selected_graph_nodes: BTreeSet::new(),
-            selected_graph_group: None,
+            selection: GraphSelection::None,
             marquee_select: None,
             group_rename_input: None,
             graph_revision: 0,
@@ -115,52 +157,114 @@ impl NodeEditorState {
     // Selection
 
     #[must_use]
+    pub const fn selection(&self) -> &GraphSelection {
+        &self.selection
+    }
+
+    #[must_use]
     pub const fn selected_nodes(&self) -> &BTreeSet<String> {
-        &self.selected_graph_nodes
+        match &self.selection {
+            GraphSelection::Nodes(nodes) => nodes.ids(),
+            _ => &NO_NODES,
+        }
     }
 
     #[must_use]
     pub fn selected_group(&self) -> Option<&str> {
-        self.selected_graph_group.as_deref()
+        match &self.selection {
+            GraphSelection::Group(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Node that the panel shows and the `Delete` key removes.
+    #[must_use]
+    pub fn inspected_node(&self) -> Option<&str> {
+        match &self.selection {
+            GraphSelection::Nodes(nodes) => nodes.inspected(),
+            _ => None,
+        }
+    }
+
+    /// Whether the panel shows a node or an edge, which the `Delete` key removes.
+    #[must_use]
+    pub fn is_inspecting(&self) -> bool {
+        matches!(self.selection, GraphSelection::Edge { .. }) || self.inspected_node().is_some()
     }
 
     /// Selects one node and nothing else.
     pub fn select_node(&mut self, node_id: &str) {
-        self.clear_selection();
-        self.selected_graph_nodes.insert(node_id.to_string());
+        self.selection = GraphSelection::Nodes(NodeSelection::single(node_id));
     }
 
-    /// Adds a node to the selected nodes, or takes it away. Returns the node to inspect: this
-    /// one, or another one that is still selected.
-    pub fn toggle_node(&mut self, node_id: &str) -> Option<String> {
-        if !self.selected_graph_nodes.remove(node_id) {
-            self.selected_graph_nodes.insert(node_id.to_string());
+    /// Inspects a node. Keeps the selected nodes if it is one of them, and otherwise selects only
+    /// this one.
+    pub fn inspect_node(&mut self, node_id: &str) {
+        if self.selected_nodes().contains(node_id) {
+            let ids = self.take_nodes();
+            self.selection = NodeSelection::inspecting(ids, node_id);
+        } else {
+            self.select_node(node_id);
         }
-        let inspected = self
-            .selected_graph_nodes
-            .get(node_id)
-            .or_else(|| self.selected_graph_nodes.first())
-            .cloned();
-        if inspected.is_some() {
-            self.selected_graph_group = None;
+    }
+
+    /// Adds a node to the selected nodes, or takes it away. Inspects this one, or another one that
+    /// is still selected.
+    pub fn toggle_node(&mut self, node_id: &str) {
+        let mut ids = self.take_nodes();
+        if !ids.remove(node_id) {
+            ids.insert(node_id.to_string());
         }
-        inspected
+        self.selection = NodeSelection::inspecting(ids, node_id);
+    }
+
+    /// Selects an edge and nothing else.
+    pub fn select_edge(&mut self, from: GraphPortRef, to: GraphPortRef) {
+        self.selection = GraphSelection::Edge { from, to };
     }
 
     /// Selects a group and nothing else.
     pub fn select_group(&mut self, group_id: &str) {
-        self.selected_graph_nodes.clear();
-        self.selected_graph_group = Some(group_id.to_string());
-    }
-
-    /// Deselects the group and keeps the selected nodes.
-    pub fn deselect_group(&mut self) {
-        self.selected_graph_group = None;
+        self.selection = GraphSelection::Group(group_id.to_string());
     }
 
     pub fn clear_selection(&mut self) {
-        self.selected_graph_nodes.clear();
-        self.selected_graph_group = None;
+        self.selection = GraphSelection::None;
+    }
+
+    /// Deselects what `graph` does not have. If that is the inspected node, inspects the first of
+    /// the nodes that stay selected.
+    pub fn retain_selection_in(&mut self, graph: Option<&AudioGraphConfig>) {
+        let has_node = |id: &str| graph.is_some_and(|g| g.nodes.iter().any(|n| n.id == id));
+        self.selection = match std::mem::take(&mut self.selection) {
+            GraphSelection::Nodes(NodeSelection { mut ids, inspected }) => {
+                ids.retain(|id| has_node(id));
+                match inspected {
+                    Some(inspected) => NodeSelection::inspecting(ids, &inspected),
+                    None if ids.is_empty() => GraphSelection::None,
+                    None => GraphSelection::Nodes(NodeSelection { ids, inspected }),
+                }
+            }
+            GraphSelection::Edge { from, to }
+                if !graph.is_some_and(|g| g.edges.iter().any(|e| e.from == from && e.to == to)) =>
+            {
+                GraphSelection::None
+            }
+            GraphSelection::Group(id)
+                if !graph.is_some_and(|g| g.node_groups.iter().any(|group| group.id == id)) =>
+            {
+                GraphSelection::None
+            }
+            kept => kept,
+        };
+    }
+
+    /// Takes the selected nodes, and leaves nothing selected.
+    fn take_nodes(&mut self) -> BTreeSet<String> {
+        match std::mem::take(&mut self.selection) {
+            GraphSelection::Nodes(nodes) => nodes.ids,
+            _ => BTreeSet::new(),
+        }
     }
 
     // Marquee
@@ -184,16 +288,17 @@ impl NodeEditorState {
         true
     }
 
-    /// Ends the marquee and selects what it touches in `graph`, in addition to the present
-    /// selection if `extend`. Returns `None` if there was no marquee or no graph.
+    /// Ends the marquee and selects what it touches in `graph`, in addition to the selected nodes
+    /// if `extend`. Returns `false` if there was no marquee or no graph.
     pub(crate) fn finish_marquee(
         &mut self,
         graph: Option<&AudioGraphConfig>,
         view: GraphView,
         extend: bool,
-    ) -> Option<MarqueeSelection> {
-        let ((sx, sy), (ex, ey)) = self.marquee_select.take()?;
-        let graph = graph?;
+    ) -> bool {
+        let (Some(((sx, sy), (ex, ey))), Some(graph)) = (self.marquee_select.take(), graph) else {
+            return false;
+        };
         let (min_x, max_x) = (sx.min(ex), sx.max(ex));
         let (min_y, max_y) = (sy.min(ey), sy.max(ey));
         let touches = |id: &str| {
@@ -202,30 +307,21 @@ impl NodeEditorState {
                 x + w >= min_x && x <= max_x && y + h >= min_y && y <= max_y
             })
         };
-        if !extend {
-            self.clear_selection();
-        }
-        for node in &graph.nodes {
-            if touches(&node.id) {
-                self.selected_graph_nodes.insert(node.id.clone());
-            }
-        }
-        for group in &graph.node_groups {
-            if touches(&group.id) {
-                self.selected_graph_group = Some(group.id.clone());
-            }
+        let touched = graph.nodes.iter().map(|n| &n.id).filter(|id| touches(id));
+        let mut ids: BTreeSet<String> = touched.cloned().collect();
+        if extend {
+            ids.extend(self.selected_nodes().iter().cloned());
         }
         // Nodes win over the group around them.
-        if !self.selected_graph_nodes.is_empty() {
-            self.selected_graph_group = None;
-            let single = self.selected_graph_nodes.len() == 1;
-            let node = self.selected_graph_nodes.first().filter(|_| single);
-            Some(MarqueeSelection::Nodes(node.cloned()))
-        } else if self.selected_graph_group.is_some() {
-            Some(MarqueeSelection::Group)
-        } else {
-            Some(MarqueeSelection::Nothing)
+        if !ids.is_empty() {
+            let inspected = ids.first().filter(|_| ids.len() == 1).cloned();
+            self.selection = GraphSelection::Nodes(NodeSelection { ids, inspected });
+        } else if let Some(group) = graph.node_groups.iter().rfind(|g| touches(&g.id)) {
+            self.select_group(&group.id);
+        } else if !extend {
+            self.clear_selection();
         }
+        true
     }
 
     // Moving the canvas
@@ -531,13 +627,6 @@ impl NodeEditorState {
 
     // Tests
 
-    /// Selects a node and a group together, which no operation does.
-    #[doc(hidden)]
-    pub fn select_node_and_group_for_test(&mut self, node_id: &str, group_id: &str) {
-        self.selected_graph_nodes.insert(node_id.to_string());
-        self.selected_graph_group = Some(group_id.to_string());
-    }
-
     /// Shows a preview that no drag made.
     #[cfg(test)]
     pub(crate) fn show_preview_graph_for_test(&mut self, graph: AudioGraphConfig) {
@@ -651,11 +740,15 @@ mod tests {
     fn adr0240_a4_nodes_and_a_group_are_not_selected_together() {
         let mut editor = NodeEditorState::new();
         editor.select_group("g");
-        assert_eq!(editor.toggle_node("b").as_deref(), Some("b"));
-        assert_eq!(editor.toggle_node("a").as_deref(), Some("a"));
+        for (id, inspected) in [("b", Some("b")), ("a", Some("a"))] {
+            editor.toggle_node(id);
+            assert_eq!(editor.inspected_node(), inspected);
+        }
         assert_eq!(selection(&editor), (vec!["a", "b"], None));
-        assert_eq!(editor.toggle_node("a").as_deref(), Some("b"));
-        assert_eq!(editor.toggle_node("b"), None);
+        for (id, inspected) in [("a", Some("b")), ("b", None)] {
+            editor.toggle_node(id);
+            assert_eq!(editor.inspected_node(), inspected);
+        }
         editor.select_node("a");
         editor.select_group("g");
         assert_eq!(selection(&editor), (vec![], Some("g")));
@@ -668,38 +761,116 @@ mod tests {
         let graph = graph();
         let mut editor = NodeEditorState::new();
         assert!(!editor.drag_marquee_to((1.0, 1.0)));
-        assert_eq!(editor.finish_marquee(Some(&graph), view(), false), None);
+        assert!(!editor.finish_marquee(Some(&graph), view(), false));
 
         let mut select = |from, to, extend| {
             editor.start_marquee(from);
             assert!(editor.drag_marquee_to(to));
-            let result = editor.finish_marquee(Some(&graph), view(), extend);
+            assert!(editor.finish_marquee(Some(&graph), view(), extend));
             assert_eq!(editor.marquee(), None);
             let (nodes, group) = selection(&editor);
-            (result.unwrap(), nodes.join(","), group.map(str::to_string))
+            let inspected = editor.inspected_node().map(str::to_string);
+            (inspected, nodes.join(","), group.map(str::to_string))
         };
-        let one = MarqueeSelection::Nodes(Some("a".to_string()));
         let group = || Some("g".to_string());
         assert_eq!(
             select((10.0, 10.0), (5.0, 5.0), false),
-            (one, "a".into(), None)
+            (Some("a".to_string()), "a".into(), None)
         );
         assert_eq!(
             select((410.0, 5.0), (420.0, 10.0), true),
-            (MarqueeSelection::Nodes(None), "a,b".into(), None)
+            (None, "a,b".into(), None)
         );
         assert_eq!(
             select((810.0, 5.0), (820.0, 10.0), false),
-            (MarqueeSelection::Group, String::new(), group())
+            (None, String::new(), group())
         );
         assert_eq!(
             select((5000.0, 5.0), (5001.0, 10.0), true),
-            (MarqueeSelection::Group, String::new(), group())
+            (None, String::new(), group())
         );
         assert_eq!(
             select((5000.0, 5.0), (5001.0, 10.0), false),
-            (MarqueeSelection::Nothing, String::new(), None)
+            (None, String::new(), None)
         );
+    }
+
+    #[test]
+    fn adr0246_i5_selection_keeps_only_what_the_graph_has() {
+        let port = |id: &str, port: &str| GraphPortRef {
+            node_id: id.to_string(),
+            port: port.to_string(),
+        };
+        let mut full = graph();
+        full.edges.push(voxid::config::GraphEdgeConfig {
+            from: port("a", "out"),
+            to: port("b", "in"),
+            enabled: true,
+        });
+        let mut without_b = full.clone();
+        without_b.nodes.pop();
+        without_b.edges.clear();
+        without_b.node_groups.clear();
+        type Select = fn(&mut NodeEditorState);
+        let marquee: Select = |editor| {
+            editor.start_marquee((5.0, 5.0));
+            editor.drag_marquee_to((410.0, 10.0));
+            assert!(editor.finish_marquee(Some(&graph()), view(), false));
+        };
+        let both: Select = |editor| {
+            editor.select_node("a");
+            editor.toggle_node("b");
+        };
+        let edge: Select = |editor| {
+            let port = |id: &str, port: &str| GraphPortRef {
+                node_id: id.to_string(),
+                port: port.to_string(),
+            };
+            editor.select_edge(port("a", "out"), port("b", "in"));
+        };
+        /// The selection, the graph after it, and the inspected node and selected nodes.
+        type Row<'a> = (
+            Select,
+            Option<&'a AudioGraphConfig>,
+            Option<&'a str>,
+            &'a [&'a str],
+        );
+        let rows: [Row; 6] = [
+            (both, Some(&without_b), Some("a"), &["a"]),
+            (|e| e.select_node("b"), Some(&without_b), None, &[]),
+            (marquee, Some(&without_b), None, &["a"]),
+            (edge, Some(&without_b), None, &[]),
+            (|e| e.select_group("g"), Some(&without_b), None, &[]),
+            (both, None, None, &[]),
+        ];
+        for (row, (select, after, inspected, nodes)) in rows.into_iter().enumerate() {
+            let mut editor = NodeEditorState::new();
+            select(&mut editor);
+            let before = editor.selection().clone();
+            editor.retain_selection_in(Some(&full));
+            assert_eq!(editor.selection(), &before, "row {row}");
+            editor.retain_selection_in(after);
+            assert_eq!(editor.inspected_node(), inspected, "row {row}");
+            assert_eq!(selection(&editor), (nodes.to_vec(), None), "row {row}");
+            assert_eq!(
+                editor.selection() == &GraphSelection::None,
+                nodes.is_empty(),
+                "row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr0246_i4_inspected_node_is_selected() {
+        let mut editor = NodeEditorState::new();
+        editor.select_node("a");
+        editor.toggle_node("b");
+        editor.inspect_node("a");
+        assert_eq!(editor.inspected_node(), Some("a"));
+        assert_eq!(selection(&editor), (vec!["a", "b"], None));
+        editor.inspect_node("c");
+        assert_eq!(editor.inspected_node(), Some("c"));
+        assert_eq!(selection(&editor), (vec!["c"], None));
     }
 
     #[test]

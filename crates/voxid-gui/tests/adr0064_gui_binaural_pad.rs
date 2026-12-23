@@ -12,7 +12,7 @@ use voxid::config::{
     effective_binaural_azimuth_deg,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::node_editor::{
     binaural_pad_pos_to_polar, binaural_polar_to_pad_norm, clamp_dsp_node_param,
@@ -165,10 +165,7 @@ fn adr0064_i8_i9_a5_binaural_pad_mapping_and_inline_controls(cx: &mut gpui::Test
                 .iter()
                 .find(|n| n.kind == GraphNodeKind::BinauralPanner)
                 .expect("BinauralPanner node added");
-            assert_eq!(
-                app.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode(bin.id.clone()))
-            );
+            assert_eq!(app.node_editor().inspected_node(), Some(bin.id.as_str()));
             assert_eq!(
                 dsp_node_param_summary(bin).as_deref(),
                 Some("ITD Front 1.0m")

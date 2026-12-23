@@ -355,6 +355,12 @@ const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
         "DegradedDiagnosisModalState",
         &["open"],
     ),
+    // Stage 4
+    (
+        "features/node_editor/state.rs",
+        "NodeEditorState",
+        &["selected_graph_nodes", "selected_graph_group"],
+    ),
 ];
 
 /// Names of the fields in the declaration of the struct `name`.
@@ -404,6 +410,8 @@ const CORE_COPIES: &[&str] = &[
     "state.request_delete_channel_consent(",
     "state.request_delete_group_consent(",
     "state.request_uninstall_driver_consent(",
+    // Stage 4. `state.inspector_empty_state(` stays: the app asks it when nothing is inspected.
+    "state.graph_selection",
 ];
 
 /// Names in [`CORE_COPIES`] that `src` uses, also across a line break in a method chain.

@@ -294,7 +294,7 @@ impl crate::app::VoxidApp {
 
         let view = self.graph_view();
         let zoom = view.zoom();
-        let selected = self.state.graph_selection.clone();
+        let selected = self.node_editor.selection().clone();
         let pending_from = self.node_editor.pending_wire().cloned();
 
         // Single-row compact toolbar capped at 8 always-visible controls (+3 on selection/wire) (root ADR 0201).
@@ -317,10 +317,8 @@ impl crate::app::VoxidApp {
             })
         );
 
-        let has_graph_sel = matches!(
-            selected,
-            Some(GraphSelectionTarget::GraphNode(_)) | Some(GraphSelectionTarget::GraphEdge { .. })
-        ) || self.node_editor.selected_group().is_some();
+        let has_graph_sel =
+            self.node_editor.is_inspecting() || self.node_editor.selected_group().is_some();
         let selected_count = self.node_editor.selected_nodes().len();
         let show_selection_group = pending_from.is_some() || selected_count > 0 || has_graph_sel;
 
@@ -602,7 +600,7 @@ impl crate::app::VoxidApp {
 
                     let is_sel = matches!(
                         &selected_for_canvas,
-                        Some(GraphSelectionTarget::GraphEdge { from, to })
+                        GraphSelection::Edge { from, to }
                             if from == &edge.from && to == &edge.to
                     );
                     let color = if is_sel {
@@ -719,11 +717,7 @@ impl crate::app::VoxidApp {
                         &edges_for_left_hit,
                         &render_cache_for_left_hit,
                     ) {
-                        this.node_editor.clear_selection();
-                        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                            from: edge.from,
-                            to: edge.to,
-                        });
+                        this.node_editor.select_edge(edge.from, edge.to);
                         cx.notify();
                         return;
                     }
@@ -752,10 +746,8 @@ impl crate::app::VoxidApp {
                     &edges_for_right_hit,
                     &render_cache_for_right_hit,
                 ) {
-                    this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                        from: edge.from.clone(),
-                        to: edge.to.clone(),
-                    });
+                    this.node_editor
+                        .select_edge(edge.from.clone(), edge.to.clone());
                     let (cw, ch) = this.node_editor.canvas_size().get();
                     let (cx_pos, cy_pos) = clamp_context_menu_position(
                         lx,
@@ -1029,10 +1021,7 @@ impl crate::app::VoxidApp {
         // Render interactive node cards on top of the canvas
         for node in &graph.nodes {
             let (nx, ny) = view.point_to_canvas((node.position.x, node.position.y));
-            let is_selected = matches!(
-                &selected,
-                Some(GraphSelectionTarget::GraphNode(id)) if id == &node.id
-            ) || self.node_editor.selected_nodes().contains(&node.id);
+            let is_selected = self.node_editor.selected_nodes().contains(&node.id);
             let (in_ports, out_ports) = node.kind.ports();
             let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
             let node_id = node.id.clone();
@@ -1249,21 +1238,22 @@ impl crate::app::VoxidApp {
 
         // Single canonical floating inspector panel (root ADR 0201).
         match &selected {
-            Some(GraphSelectionTarget::GraphNode(selected_id)) => {
-                if let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx) {
-                    canvas_area = canvas_area.child(panel);
-                }
-            }
-            Some(GraphSelectionTarget::GraphEdge { from, to }) => {
-                canvas_area = canvas_area.child(self.render_inline_graph_edge_panel(from, to, cx));
-            }
-            _ => {
-                if let Some(group_id) = self.node_editor.selected_group()
-                    && let Some(panel) = self.render_inline_graph_group_panel(group_id, cx)
+            GraphSelection::Nodes(nodes) => {
+                if let Some(selected_id) = nodes.inspected()
+                    && let Some(panel) = self.render_inline_graph_param_panel(selected_id, cx)
                 {
                     canvas_area = canvas_area.child(panel);
                 }
             }
+            GraphSelection::Edge { from, to } => {
+                canvas_area = canvas_area.child(self.render_inline_graph_edge_panel(from, to, cx));
+            }
+            GraphSelection::Group(group_id) => {
+                if let Some(panel) = self.render_inline_graph_group_panel(group_id, cx) {
+                    canvas_area = canvas_area.child(panel);
+                }
+            }
+            GraphSelection::None => {}
         }
 
         if let Some((ctx_from, ctx_to, raw_mx, raw_my)) = self.active_edge_context_menu() {
@@ -1325,11 +1315,8 @@ impl crate::app::VoxidApp {
                         pill_button_danger("ctx-edge-delete", "Delete Edge")
                             .debug_selector(|| "ctx-edge-delete".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.graph_selection =
-                                    Some(GraphSelectionTarget::GraphEdge {
-                                        from: from_del.clone(),
-                                        to: to_del.clone(),
-                                    });
+                                this.node_editor
+                                    .select_edge(from_del.clone(), to_del.clone());
                                 this.delete_selected_graph_target();
                                 this.close_graph_context_menu();
                                 cx.notify();
@@ -1387,8 +1374,7 @@ impl crate::app::VoxidApp {
                     pill_button_menu_item("ctx-node-edit-params", "Edit Parameters")
                         .debug_selector(|| "ctx-node-edit-params".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.graph_selection =
-                                Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
+                            this.node_editor.inspect_node(&id_edit);
                             this.state.right_pane_collapsed = false;
                             this.close_graph_context_menu();
                             this.persist_ui_layout();
@@ -1490,8 +1476,7 @@ impl crate::app::VoxidApp {
                 pill_button_danger("ctx-node-delete", "Delete Node")
                     .debug_selector(|| "ctx-node-delete".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.graph_selection =
-                            Some(GraphSelectionTarget::GraphNode(id_del.clone()));
+                        this.node_editor.inspect_node(&id_del);
                         this.delete_selected_graph_target();
                         this.close_graph_context_menu();
                         cx.notify();

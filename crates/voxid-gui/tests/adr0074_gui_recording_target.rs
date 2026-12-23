@@ -13,7 +13,6 @@ use voxid::config::{
     eligible_recording_targets,
 };
 use voxid::fs::{load_config, save_config};
-use voxid::ui_state::GraphSelectionTarget;
 use voxid_gui::app::VoxidApp;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -166,8 +165,7 @@ async fn adr0074_i1_i2_i3_adr0090_i2_i3_gui_settings_panel_retains_off_and_falls
     window
         .update(&mut vcx, |this, _window, cx| {
             this.toggle_settings_panel();
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-in-3".to_string()));
+            this.node_editor_mut_for_test().select_node("n-in-3");
             this.delete_selected_graph_target();
             cx.notify();
         })

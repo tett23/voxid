@@ -14,7 +14,6 @@ use voxid::config::{
     AudioGraphConfig, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef,
     NodeGroupConfig, NodePosition,
 };
-use voxid::ui_state::GraphSelectionTarget;
 
 use crate::bridge::GuiEngineBridge;
 use crate::ui::accessibility::{blend_srgb_over, meets_wcag_aa_non_text};
@@ -889,50 +888,51 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
 
     window
         .update(&mut vcx, |this, _, _| {
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.node_editor_mut_for_test()
-                .select_node_and_group_for_test("n-gain", "grp-1");
-            this.node_editor_mut_for_test().start_wire(GraphPortRef {
-                node_id: "n-in".to_string(),
-                port: "out".to_string(),
-            });
-            this.ui
-                .open_context_menu(crate::app::ContextMenuState::Edge {
-                    from: GraphPortRef {
-                        node_id: "n-in".to_string(),
-                        port: "out".to_string(),
-                    },
-                    to: GraphPortRef {
-                        node_id: "n-gain".to_string(),
-                        port: "in".to_string(),
-                    },
-                    x: 30.0,
-                    y: 40.0,
+            type Select = fn(&mut NodeEditorState);
+            let selects: [Select; 2] = [|e| e.select_node("n-gain"), |e| e.select_group("grp-1")];
+            for select in selects {
+                select(this.node_editor_mut_for_test());
+                this.node_editor_mut_for_test().start_wire(GraphPortRef {
+                    node_id: "n-in".to_string(),
+                    port: "out".to_string(),
                 });
+                this.ui
+                    .open_context_menu(crate::app::ContextMenuState::Edge {
+                        from: GraphPortRef {
+                            node_id: "n-in".to_string(),
+                            port: "out".to_string(),
+                        },
+                        to: GraphPortRef {
+                            node_id: "n-gain".to_string(),
+                            port: "in".to_string(),
+                        },
+                        x: 30.0,
+                        y: 40.0,
+                    });
 
-            this.clear_graph_selection();
+                this.clear_graph_selection();
 
-            assert!(this.state.graph_selection.is_none());
-            assert!(this.node_editor().selected_nodes().is_empty());
-            assert!(this.node_editor().selected_group().is_none());
-            assert!(this.node_editor().pending_wire().is_none());
-            assert!(this.active_node_context_menu().is_none());
-            assert!(this.active_edge_context_menu().is_none());
+                assert_eq!(*this.node_editor().selection(), GraphSelection::None);
+                assert!(this.node_editor().selected_nodes().is_empty());
+                assert!(this.node_editor().selected_group().is_none());
+                assert!(this.node_editor().pending_wire().is_none());
+                assert!(this.active_node_context_menu().is_none());
+                assert!(this.active_edge_context_menu().is_none());
+            }
 
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                from: GraphPortRef {
+            this.node_editor_mut_for_test().select_edge(
+                GraphPortRef {
                     node_id: "n-in".to_string(),
                     port: "out".to_string(),
                 },
-                to: GraphPortRef {
+                GraphPortRef {
                     node_id: "n-gain".to_string(),
                     port: "in".to_string(),
                 },
-            });
+            );
             this.open_node_context_menu("n-gain".to_string(), 10.0, 20.0);
             this.clear_graph_selection();
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
             assert!(this.active_node_context_menu().is_none());
         })
         .unwrap();
@@ -958,9 +958,7 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().select_node("n-gain");
             this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
@@ -978,10 +976,7 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
             };
             this.handle_node_canvas_mouse_up(&drag_ev, cx);
 
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
             assert!(this.node_editor().selected_nodes().contains("n-gain"));
             assert!(this.node_editor().pending_wire().is_some());
             assert!(!this.node_editor().has_canvas_press_for_test());
@@ -996,7 +991,7 @@ fn adr0093_i3_empty_click_deselects_while_pan_drag_preserves_selection(
             };
             this.handle_node_canvas_mouse_up(&click_ev, cx);
 
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
             assert!(this.node_editor().selected_nodes().is_empty());
             assert!(this.node_editor().pending_wire().is_none());
             assert!(!this.node_editor().has_canvas_press_for_test());
@@ -1023,9 +1018,7 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
     window
         .update(&mut vcx, |this, _, cx| {
             // Case 1: Empty marquee hit without Shift -> clears everything.
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().select_node("n-gain");
             this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
@@ -1041,14 +1034,12 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
                 click_count: 1,
             };
             this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
             assert!(this.node_editor().selected_nodes().is_empty());
             assert!(this.node_editor().pending_wire().is_none());
 
             // Case 2: Empty marquee hit WITH Shift -> preserves existing selection.
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
-            this.node_editor_mut_for_test().toggle_node("n-gain");
+            this.node_editor_mut_for_test().select_node("n-gain");
             this.node_editor_mut_for_test().start_wire(GraphPortRef {
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
@@ -1067,10 +1058,7 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
                 click_count: 1,
             };
             this.handle_node_canvas_mouse_up(&ev_shift, cx);
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
             assert!(this.node_editor().selected_nodes().contains("n-gain"));
             assert!(this.node_editor().pending_wire().is_some());
 
@@ -1080,7 +1068,7 @@ fn adr0093_i4_marquee_empty_hit_clears_selection_without_shift(cx: &mut gpui::Te
                 .drag_marquee_to((220.0, 220.0));
             this.handle_node_canvas_mouse_up(&ev_no_shift, cx);
             assert!(this.node_editor().selected_nodes().contains("n-in"));
-            assert!(this.state.graph_selection.is_some());
+            assert!(this.node_editor().is_inspecting());
             assert!(this.node_editor().pending_wire().is_some());
         })
         .unwrap();
@@ -1925,34 +1913,25 @@ fn adr0114_i1_a1_node_click_clears_selected_group(cx: &mut gpui::TestAppContext)
             this.select_graph_node_on_left_click("n-gain", false);
             assert!(this.node_editor().selected_group().is_none());
             assert!(this.node_editor().selected_nodes().contains("n-gain"));
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
 
             // Shift+left click adds node and clears group selection
             this.node_editor_mut_for_test().select_group("grp-1");
             this.select_graph_node_on_left_click("n-gain", true);
             assert!(this.node_editor().selected_group().is_none());
             assert!(this.node_editor().selected_nodes().contains("n-gain"));
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
 
-            // Shift+left click removing the sole selected node clears graph_selection
+            // Shift+left click removing the sole selected node clears the selection
             this.select_graph_node_on_left_click("n-gain", true);
             assert!(this.node_editor().selected_nodes().is_empty());
-            assert_eq!(this.state.graph_selection, None);
+            assert!(!this.node_editor().is_inspecting());
 
             // Right click clears group selection
             this.node_editor_mut_for_test().select_group("grp-1");
             this.select_graph_node_on_right_click("n-gain");
             assert!(this.node_editor().selected_group().is_none());
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
         })
         .unwrap();
 
@@ -2004,10 +1983,7 @@ fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
             this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
             assert!(this.node_editor().selected_nodes().contains("n-gain"));
             assert!(this.node_editor().selected_group().is_none());
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-gain"));
 
             // Marquee covering only the group header/padding without touching the node
             this.node_editor_mut_for_test()
@@ -2017,7 +1993,7 @@ fn adr0114_i2_a1_marquee_select_node_inside_group_does_not_select_group(
             this.handle_node_canvas_mouse_up(&adr0105_mouse_up(), cx);
             assert!(this.node_editor().selected_nodes().is_empty());
             assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
-            assert_eq!(this.state.graph_selection, None);
+            assert!(!this.node_editor().is_inspecting());
         })
         .unwrap();
 
@@ -2055,15 +2031,13 @@ fn adr0114_i3_a1_group_click_clears_selected_nodes(cx: &mut gpui::TestAppContext
 
     window
         .update(&mut vcx, |this, _, _| {
-            this.node_editor_mut_for_test().toggle_node("n-gain");
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gain".to_string()));
+            this.node_editor_mut_for_test().select_node("n-gain");
 
             this.select_graph_group_on_left_click("grp-1");
 
             assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
             assert!(this.node_editor().selected_nodes().is_empty());
-            assert_eq!(this.state.graph_selection, None);
+            assert!(!this.node_editor().is_inspecting());
         })
         .unwrap();
 
@@ -4506,7 +4480,7 @@ fn adr0235_set_view(
                 .edit_for_test(|c| c.ui_text_scale = text_scale);
             match selected_group {
                 Some(group_id) => this.node_editor_mut_for_test().select_group(group_id),
-                None => this.node_editor_mut_for_test().deselect_group(),
+                None => this.node_editor_mut_for_test().clear_selection(),
             }
             cx.notify();
         })
@@ -5648,8 +5622,8 @@ fn adr0240_click(
     vcx.run_until_parked();
 }
 
-/// Inspector target, selected nodes, and selected group.
-type Adr0240Selection = (Option<GraphSelectionTarget>, Vec<String>, Option<String>);
+/// Inspected node or edge (`node:port>node:port`), selected nodes, and selected group.
+type Adr0240Selection = (Option<String>, Vec<String>, Option<String>);
 
 fn adr0240_selection(
     window: &Adr0239Window,
@@ -5658,7 +5632,13 @@ fn adr0240_selection(
     window
         .update(vcx, |this, _, _| {
             (
-                this.state.graph_selection.clone(),
+                match this.node_editor().selection() {
+                    GraphSelection::Edge { from, to } => Some(format!(
+                        "{}:{}>{}:{}",
+                        from.node_id, from.port, to.node_id, to.port
+                    )),
+                    _ => this.node_editor().inspected_node().map(str::to_string),
+                },
                 this.node_editor()
                     .selected_nodes()
                     .iter()
@@ -5672,7 +5652,7 @@ fn adr0240_selection(
 
 fn adr0240_expected(node: Option<&str>, nodes: &[&str], group: Option<&str>) -> Adr0240Selection {
     (
-        node.map(|id| GraphSelectionTarget::GraphNode(id.to_string())),
+        node.map(str::to_string),
         nodes.iter().map(ToString::to_string).collect(),
         group.map(str::to_string),
     )
@@ -5837,11 +5817,11 @@ fn adr0240_node_numbers_advance_with_new_nodes(cx: &mut gpui::TestAppContext) {
             this.complete_wire_to(to.clone());
             assert!(this.node_editor().pending_wire().is_none());
             assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphEdge {
+                *this.node_editor().selection(),
+                GraphSelection::Edge {
                     from: from.clone(),
                     to: to.clone()
-                })
+                }
             );
             assert!(this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
             assert_eq!(last_id(this), format!("{stem}-2"));
@@ -5989,6 +5969,402 @@ fn adr0246_i2_menus_and_pickers_open_after_failed_quit(cx: &mut gpui::TestAppCon
             this.open_picker(crate::app::PickerKind::InputSource);
             assert!(this.active_context_menu().is_none());
             assert!(this.close_picker());
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Three free gain nodes between the input and the output, two edges, and an empty group.
+fn adr0246_setup(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (std::path::PathBuf, Adr0239Window, gpui::VisualTestContext) {
+    let gain = |id, x, y| test_node_with_kind(id, GraphNodeKind::GainPan, x, y);
+    let graph = AudioGraphConfig {
+        nodes: vec![
+            test_node_with_kind("n-in", GraphNodeKind::Input, 20.0, 120.0),
+            gain("n-a", 320.0, 120.0),
+            gain("n-b", 320.0, 420.0),
+            gain("n-c", 320.0, 720.0),
+            test_node_with_kind("n-out", GraphNodeKind::Output, 620.0, 120.0),
+        ],
+        edges: vec![
+            test_edge("n-in", "out", "n-a", "in"),
+            test_edge("n-a", "out", "n-out", "in"),
+        ],
+        node_groups: vec![adr0239_group("grp-e", &[], 620.0, 720.0)],
+    };
+    adr0239_setup(cx, label, graph)
+}
+
+fn adr0246_port(node_id: &str, port: &str) -> GraphPortRef {
+    GraphPortRef {
+        node_id: node_id.to_string(),
+        port: port.to_string(),
+    }
+}
+
+fn adr0246_press(
+    vcx: &mut gpui::VisualTestContext,
+    pos: gpui::Point<gpui::Pixels>,
+    button: MouseButton,
+) {
+    let none = gpui::Modifiers::default();
+    vcx.simulate_mouse_move(pos, None, none);
+    vcx.simulate_mouse_down(pos, button, none);
+    vcx.simulate_mouse_up(pos, button, none);
+    vcx.run_until_parked();
+}
+
+/// Middle of the edge from the input to `n-a`.
+fn adr0246_middle_of_edge(vcx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let from = adr0235_bounds(vcx, "graph-node-n-in");
+    let to = adr0235_bounds(vcx, "graph-node-n-a");
+    point(
+        px((f32::from(from.right()) + f32::from(to.left())) / 2.0),
+        from.top() + px(42.0),
+    )
+}
+
+fn adr0246_on_node(vcx: &mut gpui::VisualTestContext, node_id: &str) -> gpui::Point<gpui::Pixels> {
+    let origin = adr0235_bounds(vcx, &format!("graph-node-{node_id}")).origin;
+    point(origin.x + px(3.0), origin.y + px(3.0))
+}
+
+fn adr0246_click_on(vcx: &mut gpui::VisualTestContext, selector: &str) {
+    let center = adr0235_bounds(vcx, selector).center();
+    adr0246_press(vcx, center, MouseButton::Left);
+}
+
+type Adr0246Operation = fn(&Adr0239Window, &mut gpui::VisualTestContext);
+
+/// Every row of the table in section 3 of root ADR 0246: the nodes selected before (the last one is
+/// inspected), the operation, and the selection after it.
+#[gpui::test]
+fn adr0246_i4_a1_selection_after_each_graph_operation(cx: &mut gpui::TestAppContext) {
+    fn edge(from: &str, to: &str) -> Adr0240Selection {
+        (Some(format!("{from}:out>{to}:in")), Vec::new(), None)
+    }
+    let only = |id: &'static str| adr0240_expected(Some(id), &[id], None);
+    let nothing = || adr0240_expected(None, &[], None);
+    let rows: Vec<(&str, &[&str], Adr0246Operation, Adr0240Selection)> = vec![
+        (
+            "add a node",
+            &["n-a"],
+            |window, vcx| {
+                let add = |this: &mut crate::app::VoxidApp| {
+                    this.add_intermediate_node(GraphNodeKind::GainPan);
+                };
+                window.update(vcx, |this, _, _| add(this)).unwrap();
+            },
+            only("node-gain-1"),
+        ),
+        (
+            "insert a node on an edge",
+            &["n-b"],
+            |window, vcx| {
+                let (from, to) = (adr0246_port("n-in", "out"), adr0246_port("n-a", "in"));
+                window
+                    .update(vcx, |this, _, _| {
+                        assert!(this.insert_node_on_edge(&from, &to, GraphNodeKind::GainPan));
+                    })
+                    .unwrap();
+            },
+            only("node-gain-1"),
+        ),
+        (
+            "place a channel from the sidebar",
+            &["n-a"],
+            |window, vcx| {
+                window
+                    .update(vcx, |this, _, _| {
+                        let channel = this.state.channels[0].id;
+                        this.drop_channel_on_node_editor(
+                            channel,
+                            NodePosition { x: 20.0, y: 420.0 },
+                        );
+                        assert_eq!(this.last_error, None);
+                    })
+                    .unwrap();
+            },
+            only("in-in-1"),
+        ),
+        (
+            "finish a wire",
+            &["n-a"],
+            |window, vcx| {
+                window
+                    .update(vcx, |this, _, _| {
+                        this.node_editor_mut_for_test()
+                            .start_wire(adr0246_port("n-b", "out"));
+                        this.complete_wire_to(adr0246_port("n-c", "in"));
+                        assert_eq!(this.last_error, None);
+                    })
+                    .unwrap();
+            },
+            edge("n-b", "n-c"),
+        ),
+        (
+            "left click an edge",
+            &["n-a", "n-b"],
+            |_, vcx| {
+                let pos = adr0246_middle_of_edge(vcx);
+                adr0246_press(vcx, pos, MouseButton::Left);
+            },
+            edge("n-in", "n-a"),
+        ),
+        (
+            "right click an edge",
+            &["n-a", "n-b"],
+            |_, vcx| {
+                let pos = adr0246_middle_of_edge(vcx);
+                adr0246_press(vcx, pos, MouseButton::Right);
+            },
+            edge("n-in", "n-a"),
+        ),
+        (
+            "Edit Parameters of a selected node",
+            &["n-b", "n-a"],
+            |window, vcx| {
+                window
+                    .update(vcx, |this, _, cx| {
+                        this.open_node_context_menu("n-b".to_string(), 10.0, 20.0);
+                        cx.notify();
+                    })
+                    .unwrap();
+                vcx.run_until_parked();
+                adr0246_click_on(vcx, "ctx-node-edit-params");
+            },
+            adr0240_expected(Some("n-b"), &["n-a", "n-b"], None),
+        ),
+        (
+            "Edit Parameters of another node",
+            &["n-b", "n-a"],
+            |window, vcx| {
+                window
+                    .update(vcx, |this, _, cx| {
+                        this.open_node_context_menu("n-c".to_string(), 10.0, 20.0);
+                        cx.notify();
+                    })
+                    .unwrap();
+                vcx.run_until_parked();
+                adr0246_click_on(vcx, "ctx-node-edit-params");
+            },
+            only("n-c"),
+        ),
+        (
+            "right click a selected node",
+            &["n-b", "n-a"],
+            |_, vcx| {
+                let pos = adr0246_on_node(vcx, "n-b");
+                adr0246_press(vcx, pos, MouseButton::Right);
+            },
+            adr0240_expected(Some("n-b"), &["n-a", "n-b"], None),
+        ),
+        (
+            "right click another node",
+            &["n-a"],
+            |_, vcx| {
+                let pos = adr0246_on_node(vcx, "n-c");
+                adr0246_press(vcx, pos, MouseButton::Right);
+            },
+            only("n-c"),
+        ),
+        (
+            "right click another node, then Group Selected",
+            &["n-b"],
+            |window, vcx| {
+                let pos = adr0246_on_node(vcx, "n-c");
+                adr0246_press(vcx, pos, MouseButton::Right);
+                window
+                    .update(vcx, |this, _, _| {
+                        this.create_node_group_from_selection(None);
+                        let graph = this.current_graph_snapshot().expect("graph");
+                        let group = graph.node_groups.iter().find(|g| !g.node_ids.is_empty());
+                        let members = group.expect("group with members").node_ids.clone();
+                        // Shown as the selection, so that a wrong member is listed with the rest.
+                        this.clear_graph_selection();
+                        for id in members {
+                            this.select_graph_node_on_left_click(&id, true);
+                        }
+                    })
+                    .unwrap();
+            },
+            only("n-c"),
+        ),
+        (
+            "close the panel of a node",
+            &["n-b", "n-a"],
+            |_, vcx| adr0246_click_on(vcx, "inline-graph-param-close"),
+            nothing(),
+        ),
+        (
+            "close the panel of an edge",
+            &["n-a"],
+            |_, vcx| {
+                let pos = adr0246_middle_of_edge(vcx);
+                adr0246_press(vcx, pos, MouseButton::Right);
+                vcx.simulate_keystrokes("escape");
+                vcx.run_until_parked();
+                adr0246_click_on(vcx, "inline-graph-param-close");
+            },
+            nothing(),
+        ),
+        (
+            "delete the inspected node with the key",
+            &["n-b", "n-a"],
+            |window, vcx| {
+                window
+                    .update(vcx, |this, w, cx| w.focus(&this.root_focus, cx))
+                    .unwrap();
+                vcx.simulate_keystrokes("delete");
+                vcx.run_until_parked();
+                let graph = adr0239_graph(window, vcx);
+                assert!(graph.nodes.iter().all(|n| n.id != "n-a"), "{graph:?}");
+            },
+            nothing(),
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (name, selected, operation, expected) in rows {
+        let (dir, window, mut vcx) = adr0246_setup(cx, "adr0246-i4");
+        window
+            .update(&mut vcx, |this, _, cx| {
+                for (at, id) in selected.iter().enumerate() {
+                    this.select_graph_node_on_left_click(id, at > 0);
+                }
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        operation(&window, &mut vcx);
+        window.update(&mut vcx, |_, _, cx| cx.notify()).unwrap();
+        vcx.run_until_parked();
+        let after = adr0240_selection(&window, &mut vcx);
+        if after != expected {
+            wrong.push(format!("{name}: {after:?}, expected {expected:?}"));
+        }
+        // The toolbar offers a group for the selected nodes only.
+        let offers_group = vcx.debug_bounds("group-selected-nodes").is_some();
+        if offers_group == expected.1.is_empty() {
+            wrong.push(format!("{name}: Group button is shown: {offers_group}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The selection never points at something that the graph no longer has (root ADR 0246).
+#[gpui::test]
+fn adr0246_i5_a1_selection_follows_removed_graph_items(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0246_setup(cx, "adr0246-i5");
+    let mut wrong = Vec::new();
+    let mut check = |vcx: &mut gpui::VisualTestContext, name: &str, expected: Adr0240Selection| {
+        let after = adr0240_selection(&window, vcx);
+        if after != expected {
+            wrong.push(format!("{name}: {after:?}, expected {expected:?}"));
+        }
+    };
+    let nothing = || adr0240_expected(None, &[], None);
+    let run = |vcx: &mut gpui::VisualTestContext, f: fn(&mut crate::app::VoxidApp)| {
+        window.update(vcx, |this, _, _| f(this)).unwrap();
+    };
+    /// Applies `edit` as a change that another program wrote to `config.toml`.
+    fn change_outside(
+        this: &mut crate::app::VoxidApp,
+        edit: impl FnOnce(&mut voxid::config::VoxidConfig),
+    ) {
+        // Unsaved edits of the graph would be merged into the change (root ADR 0241).
+        assert!(this.dispatch_effect(crate::app::BridgeEffect::SaveConfigNow));
+        let mut cfg = this.desired_config.clone();
+        edit(&mut cfg);
+        let text = toml::to_string(&cfg).unwrap();
+        let bridge = this.bridge.as_mut().expect("bridge");
+        // The daemon reads the file by itself.
+        std::fs::write(bridge.config_path(), &text).unwrap();
+        let outcome = bridge.apply_external_config_str(&text);
+        assert!(
+            matches!(outcome, crate::bridge::ConfigReloadOutcome::Applied { .. }),
+            "{outcome:?}"
+        );
+        this.apply_config_reload_outcome(outcome);
+        assert_eq!(this.desired_config.graph, cfg.normalized().graph);
+    }
+
+    run(&mut vcx, |this| {
+        this.add_intermediate_node(GraphNodeKind::GainPan);
+        assert!(this.undo_config());
+    });
+    check(&mut vcx, "undo the addition of a node", nothing());
+
+    run(&mut vcx, |this| {
+        this.select_graph_node_on_left_click("n-c", false);
+        this.delete_selected_graph_target();
+        assert!(this.undo_config());
+        this.select_graph_node_on_left_click("n-c", false);
+        assert!(this.redo_config());
+    });
+    check(&mut vcx, "redo the deletion of a node", nothing());
+
+    run(&mut vcx, |this| {
+        this.node_editor_mut_for_test()
+            .start_wire(adr0246_port("n-b", "out"));
+        this.complete_wire_to(adr0246_port("n-out", "in"));
+        assert!(this.undo_config());
+    });
+    check(&mut vcx, "undo a wire", nothing());
+
+    run(&mut vcx, |this| {
+        assert!(this.add_empty_group());
+        assert!(this.undo_config());
+    });
+    check(&mut vcx, "undo a group", nothing());
+
+    run(&mut vcx, |this| {
+        this.select_graph_node_on_left_click("n-a", false);
+        this.select_graph_node_on_left_click("n-b", true);
+        change_outside(this, |cfg| {
+            let graph = cfg.graph.as_mut().expect("graph");
+            graph.nodes.retain(|n| n.id != "n-b");
+        });
+    });
+    check(
+        &mut vcx,
+        "the inspected node disappears outside",
+        adr0240_expected(Some("n-a"), &["n-a"], None),
+    );
+
+    run(&mut vcx, |this| {
+        this.select_graph_group_on_left_click("grp-e");
+        change_outside(this, |cfg| {
+            cfg.graph.as_mut().expect("graph").node_groups.clear();
+        });
+    });
+    check(&mut vcx, "the group disappears outside", nothing());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Without devices, the right pane stops asking for one while something is inspected.
+#[gpui::test]
+fn adr0246_i4_inspector_is_not_empty_while_inspecting(cx: &mut gpui::TestAppContext) {
+    use voxid::ui_state::InspectorEmptyState::{NoDevicesConfigured, Selected};
+    let (dir, window, mut vcx) = adr0246_setup(cx, "adr0246-empty");
+    window
+        .update(&mut vcx, |this, _, _| {
+            this.state.channels.clear();
+            this.state.groups.clear();
+            this.state.selected_target = None;
+            assert_eq!(this.inspector_empty_state(), NoDevicesConfigured);
+            this.select_graph_node_on_left_click("n-a", false);
+            assert_eq!(this.inspector_empty_state(), Selected);
+            this.node_editor_mut_for_test()
+                .select_edge(adr0246_port("n-in", "out"), adr0246_port("n-a", "in"));
+            assert_eq!(this.inspector_empty_state(), Selected);
+            this.select_graph_group_on_left_click("grp-e");
+            assert_eq!(this.inspector_empty_state(), NoDevicesConfigured);
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);

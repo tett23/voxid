@@ -36,9 +36,7 @@ impl VoxidApp {
         if let Some(bridge) = &self.bridge {
             self.desired_config = bridge.committed_config().clone();
         }
-        if self.desired_config.graph != prev_graph {
-            self.bump_graph_revision();
-        }
+        self.follow_graph_change(prev_graph.as_ref());
         if self.desired_config.se_queues != prev_se_queues {
             let _ = self.refresh_se_queue_statuses();
         }
@@ -70,9 +68,7 @@ impl VoxidApp {
         if record_undo && prev != self.desired_config {
             self.push_config_undo(prev.clone());
         }
-        if self.desired_config.graph != prev.graph {
-            self.bump_graph_revision();
-        }
+        self.follow_graph_change(prev.graph.as_ref());
         if self.desired_config.se_queues != prev.se_queues {
             let _ = self.refresh_se_queue_statuses();
         }
@@ -123,9 +119,7 @@ impl VoxidApp {
             if record_undo && prev_cfg != self.desired_config {
                 self.push_config_undo(prev_cfg.clone());
             }
-            if self.desired_config.graph != prev_cfg.graph {
-                self.bump_graph_revision();
-            }
+            self.follow_graph_change(prev_cfg.graph.as_ref());
             if self.desired_config.se_queues != prev_cfg.se_queues {
                 let _ = self.refresh_se_queue_statuses();
             }
@@ -241,9 +235,7 @@ impl VoxidApp {
         while self.redo_stack.len() >= GRAPH_UNDO_LIMIT {
             self.redo_stack.pop_front();
         }
-        if self.desired_config.graph != current.graph {
-            self.bump_graph_revision();
-        }
+        self.follow_graph_change(current.graph.as_ref());
         if self.desired_config.se_queues != current.se_queues {
             let _ = self.refresh_se_queue_statuses();
         }
@@ -273,9 +265,7 @@ impl VoxidApp {
         while self.undo_stack.len() >= GRAPH_UNDO_LIMIT {
             self.undo_stack.pop_front();
         }
-        if self.desired_config.graph != current.graph {
-            self.bump_graph_revision();
-        }
+        self.follow_graph_change(current.graph.as_ref());
         if self.desired_config.se_queues != current.se_queues {
             let _ = self.refresh_se_queue_statuses();
         }

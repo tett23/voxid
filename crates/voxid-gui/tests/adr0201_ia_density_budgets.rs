@@ -14,9 +14,7 @@ use voxid::config::{
     NodeGroupConfig, NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{
-    AudioEngineStatus, CenterPaneMode, DeviceLatencyMetrics, GraphSelectionTarget, IoClockMode,
-};
+use voxid::ui_state::{AudioEngineStatus, CenterPaneMode, DeviceLatencyMetrics, IoClockMode};
 use voxid::web_trial::RuntimeTarget;
 use voxid_gui::app::{ContextMenuState, EscapeOutcome, SettingsTab, VoxidApp};
 use voxid_gui::cpu_usage::{format_audio_status_details, format_compact_audio_status_label};
@@ -283,7 +281,6 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
         window
             .update(&mut vcx, |app, _, cx| {
                 app.state.center_pane_mode = CenterPaneMode::NodeEditor;
-                app.state.graph_selection = None;
                 app.node_editor_mut_for_test().clear_selection();
                 cx.notify();
             })
@@ -297,9 +294,7 @@ async fn adr0201_i1_a1_default_regions_stay_within_density_budgets(cx: &mut gpui
         // Selection + wiring bonus (+3 => <= 11).
         window
             .update(&mut vcx, |app, _, cx| {
-                app.state.graph_selection =
-                    Some(GraphSelectionTarget::GraphNode("gain-1".to_string()));
-                app.node_editor_mut_for_test().toggle_node("gain-1");
+                app.node_editor_mut_for_test().select_node("gain-1");
                 app.node_editor_mut_for_test().start_wire(GraphPortRef {
                     node_id: "n-in".to_string(),
                     port: "out".to_string(),
@@ -378,7 +373,7 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpu
         .update(&mut vcx, |app, _, cx| {
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.state.right_pane_collapsed = false;
-            app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("vc-1".to_string()));
+            app.node_editor_mut_for_test().select_node("vc-1");
             cx.notify();
         })
         .unwrap();
@@ -403,7 +398,7 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpu
     // 2. Non-VC node selected: right pane uses `right-pane-` prefix, inline uses `inline-` prefix.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("gain-1".to_string()));
+            app.node_editor_mut_for_test().select_node("gain-1");
             cx.notify();
         })
         .unwrap();
@@ -416,8 +411,7 @@ async fn adr0201_i2_a2_single_node_inspector_and_no_vc_id_collision(cx: &mut gpu
     // 3. Unselected: zero node inspectors rendered.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.state.graph_selection = None;
-            app.node_editor_mut_for_test().deselect_group();
+            app.node_editor_mut_for_test().clear_selection();
             cx.notify();
         })
         .unwrap();
