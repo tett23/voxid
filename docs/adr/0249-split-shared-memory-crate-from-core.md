@@ -1,6 +1,6 @@
 # ADR 0249: ドライバーが使う共有メモリのコードを `voxid-shm` クレートに分ける
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
