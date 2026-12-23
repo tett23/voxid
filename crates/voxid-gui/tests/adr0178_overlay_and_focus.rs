@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use gpui::{
-    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, VisualTestContext, point, px,
-    size,
+    AppContext as _, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    VisualTestContext, point, px, size,
 };
 use voxid::config::{
     AudioGraphConfig, GraphNodeConfig, GraphNodeKind, GraphPortRef, InputDevice, NodePosition,
@@ -23,11 +23,12 @@ use voxid::io::OsOutputMuteBackend;
 use voxid::ui_state::{CenterPaneMode, ChannelId, ConsentPromptState, GraphSelectionTarget};
 use voxid_gui::app::quit_controller::{finalize_app_exit, tray_outcome_for_quit_mode};
 use voxid_gui::app::state::{
-    ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget, WorkspaceUiState,
+    ContextMenuState, EscapeOutcome, OverlayKind, OverlayState, TextFocusTarget,
 };
 use voxid_gui::app::{
-    AssetTextField, PickerKind, QuitConfirmationState, QuitGuardReason, QuitRequestSource,
-    QuitTargetMode, SettingsTab, VoxidApp, build_quit_confirmation_plan,
+    AssetTextField, DevicePicker, PickerKind, QuitConfirmationState, QuitGuardReason,
+    QuitRequestSource, QuitTargetMode, SettingsTab, VoxidApp, WorkspaceUiState,
+    build_quit_confirmation_plan,
 };
 use voxid_gui::chain_ui::{ChainExportDialogState, ChainImportDialogState};
 use voxid_gui::quit_guard::{QuitExecutionAction, is_quit_shortcut_with_platform};
@@ -121,8 +122,8 @@ fn sample_edge_ref() -> (GraphPortRef, GraphPortRef) {
 fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
     let mut ui = WorkspaceUiState::default();
     assert!(ui.overlay.is_none());
-    assert!(ui.context_menu.is_none());
-    assert!(ui.active_picker.is_none());
+    assert!(ui.context_menu().is_none());
+    assert!(ui.picker().is_none());
 
     // Opening Settings clears any context menu or picker.
     assert!(ui.open_context_menu(ContextMenuState::ConfigProfileMenu));
@@ -130,8 +131,8 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
         tab: SettingsTab::Recording,
     }));
     assert_eq!(ui.overlay.kind(), OverlayKind::Settings);
-    assert!(ui.context_menu.is_none());
-    assert!(ui.active_picker.is_none());
+    assert!(ui.context_menu().is_none());
+    assert!(ui.picker().is_none());
 
     // DegradedDiagnosis replaces Settings cleanly.
     assert!(ui.open_overlay(OverlayState::DegradedDiagnosis));
@@ -190,8 +191,8 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
     ];
     for menu in menus {
         assert!(ui.open_context_menu(menu.clone()));
-        assert_eq!(ui.context_menu, Some(menu));
-        assert!(ui.active_picker.is_none());
+        assert_eq!(ui.context_menu(), Some(&menu));
+        assert!(ui.picker().is_none());
     }
 
     // High-priority confirmation modal overwrites existing overlay and blocks menus/pickers/modals.
@@ -206,36 +207,63 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
     assert_eq!(ui.overlay.kind(), OverlayKind::RestartConfirmation);
     assert!(!ui.open_overlay(OverlayState::DegradedDiagnosis));
     assert!(!ui.open_context_menu(ContextMenuState::ConfigProfileMenu));
-    assert!(!ui.set_active_picker(Some(PickerKind::InputSource)));
+    assert!(!ui.open_picker(DevicePicker {
+        kind: PickerKind::InputSource,
+        replace_channel: None
+    }));
     assert_eq!(ui.overlay.kind(), OverlayKind::RestartConfirmation);
+}
 
-    // Escape closes confirmation modal directly to OverlayState::None (does not restore Settings).
-    assert_eq!(ui.handle_escape(), EscapeOutcome::ClosedConfirmation);
-    assert_eq!(ui.overlay.kind(), OverlayKind::None);
+#[gpui::test]
+fn adr0178_i1_a1_escape_precedence(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("escape-precedence");
+    let cfg_path = dir.join("config.toml");
+    save_config(&cfg_path, &sample_config()).unwrap();
+    let app =
+        cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
 
-    // Escape precedence: confirmation > context menu > picker > inline text edit > general modal.
-    ui.open_overlay(OverlayState::DegradedDiagnosis);
-    ui.set_text_focus(Some(TextFocusTarget::SeSearch));
-    ui.set_active_picker(Some(PickerKind::OutputTarget));
-    ui.open_context_menu(ContextMenuState::ConfigProfileMenu);
-    ui.active_picker = Some(PickerKind::OutputTarget);
-    assert_eq!(ui.handle_escape(), EscapeOutcome::ClosedContextMenu);
-    assert_eq!(ui.handle_escape(), EscapeOutcome::ClosedPicker);
-    assert_eq!(
-        ui.handle_escape(),
-        EscapeOutcome::CancelledTextFocus(TextFocusTarget::SeSearch)
-    );
-    assert_eq!(ui.handle_escape(), EscapeOutcome::ClosedOverlay);
-    assert_eq!(ui.handle_escape(), EscapeOutcome::None);
+    app.update(cx, |app, _| {
+        // Escape closes confirmation modal directly to OverlayState::None (does not restore Settings).
+        app.open_settings_panel();
+        let restart = RestartConfirmationState {
+            recording_elapsed_ms: 9_000,
+        };
+        app.show_settings_panel = false;
+        app.restart_confirmation = Some(restart);
+        app.ui
+            .open_confirmation_overlay(OverlayState::RestartConfirmation(restart));
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedConfirmation);
+        assert_eq!(app.active_overlay_kind(), OverlayKind::None);
+        assert_eq!(app.ui.overlay.kind(), OverlayKind::None);
 
-    // QuitConfirmation also closes directly to OverlayState::None on Escape.
-    ui.open_overlay(OverlayState::DegradedDiagnosis);
-    ui.open_confirmation_overlay(OverlayState::QuitConfirmation(sample_quit_state(
-        QuitTargetMode::DetachKeepDaemon,
-    )));
-    assert_eq!(ui.overlay.kind(), OverlayKind::QuitConfirmation);
-    assert_eq!(ui.handle_escape(), EscapeOutcome::ClosedConfirmation);
-    assert_eq!(ui.overlay.kind(), OverlayKind::None);
+        // Escape precedence: confirmation > context menu > picker > inline text edit > general modal.
+        // A menu and a picker are never open together, so the picker opens after the menu closed.
+        app.open_degraded_diagnosis_modal();
+        app.deck_mut_for_test().toggle_se_search();
+        assert!(app.open_context_menu(ContextMenuState::ConfigProfileMenu));
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedContextMenu);
+        app.open_picker(PickerKind::OutputTarget);
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedPicker);
+        assert_eq!(
+            app.handle_escape_key(),
+            EscapeOutcome::CancelledTextFocus(TextFocusTarget::SeSearch)
+        );
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedOverlay);
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::None);
+
+        // QuitConfirmation also closes directly to OverlayState::None on Escape.
+        app.open_degraded_diagnosis_modal();
+        let quit = sample_quit_state(QuitTargetMode::DetachKeepDaemon);
+        app.close_degraded_diagnosis_modal();
+        app.quit_confirmation = Some(quit.clone());
+        app.ui
+            .open_confirmation_overlay(OverlayState::QuitConfirmation(quit));
+        assert_eq!(app.active_overlay_kind(), OverlayKind::QuitConfirmation);
+        assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedConfirmation);
+        assert_eq!(app.active_overlay_kind(), OverlayKind::None);
+        assert_eq!(app.ui.overlay.kind(), OverlayKind::None);
+    });
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]
@@ -292,7 +320,7 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
             app.toggle_config_profile_menu();
             assert_eq!(app.active_overlay_kind(), OverlayKind::QuitConfirmation);
             assert!(!app.degraded_diagnosis_modal.open);
-            assert!(!app.config_profile_menu_open);
+            assert!(!app.is_config_profile_menu_open());
 
             // Escape closes QuitConfirmation directly to OverlayKind::None.
             assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedConfirmation);
@@ -367,11 +395,11 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
                 assert!(app.open_context_menu(menu.clone()));
                 assert_eq!(app.active_context_menu().as_ref(), Some(menu));
                 let is_cfg_profile = matches!(menu, ContextMenuState::ConfigProfileMenu);
-                assert_eq!(app.config_profile_menu_open, is_cfg_profile);
+                assert_eq!(app.is_config_profile_menu_open(), is_cfg_profile);
             }
             assert!(app.close_all_context_menus());
             assert!(app.active_context_menu().is_none());
-            assert!(!app.config_profile_menu_open);
+            assert!(!app.is_config_profile_menu_open());
             cx.notify();
         })
         .unwrap();
@@ -414,7 +442,7 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
                     app.active_context_menu().is_none(),
                     "root click must close {menu:?}"
                 );
-                assert!(!app.config_profile_menu_open);
+                assert!(!app.is_config_profile_menu_open());
             })
             .unwrap();
     }
@@ -455,7 +483,7 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
                     app.active_context_menu().is_none(),
                     "Escape must close {menu:?}"
                 );
-                assert!(!app.config_profile_menu_open);
+                assert!(!app.is_config_profile_menu_open());
                 assert!(
                     app.degraded_diagnosis_modal.open,
                     "first Escape must close context menu before DegradedDiagnosis"

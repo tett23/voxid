@@ -96,59 +96,10 @@ impl VoxidApp {
         }
     }
 
-    /// Derives the single active [`ContextMenuState`] across all exclusive menus (root ADR 0178, `I1`, ADR 0201).
+    /// Returns the open menu (root ADR 0178, `I1`, ADR 0201).
     #[must_use]
     pub fn active_context_menu(&self) -> Option<ContextMenuState> {
-        if self.config_profile_menu_open {
-            return Some(ContextMenuState::ConfigProfileMenu);
-        }
-        if let Some((menu_id, x, y)) = self.overflow_menu {
-            return Some(ContextMenuState::Overflow { menu_id, x, y });
-        }
-        if let Some((x, y)) = self.add_node_palette_menu {
-            return Some(ContextMenuState::AddNodePalette { x, y });
-        }
-        if let Some((id, x, y)) = self.channel_context_menu {
-            return Some(ContextMenuState::Channel { id, x, y });
-        }
-        if let Some((ref node_id, x, y)) = self.node_context_menu {
-            return Some(ContextMenuState::Node {
-                node_id: node_id.clone(),
-                x,
-                y,
-            });
-        }
-        if let Some((ref from, ref to, x, y)) = self.edge_context_menu {
-            return Some(ContextMenuState::Edge {
-                from: from.clone(),
-                to: to.clone(),
-                x,
-                y,
-            });
-        }
-        if let Some((ref group_id, x, y)) = self.group_context_menu {
-            return Some(ContextMenuState::Group {
-                group_id: group_id.clone(),
-                x,
-                y,
-            });
-        }
-        if let Some((ref button_id, x, y)) = self.se_pad_context_menu {
-            return Some(ContextMenuState::SePad {
-                button_id: button_id.clone(),
-                x,
-                y,
-            });
-        }
-        if let Some((deck, ref track_id, x, y)) = self.deck_track_context_menu {
-            return Some(ContextMenuState::DeckTrack {
-                deck,
-                track_id: track_id.clone(),
-                x,
-                y,
-            });
-        }
-        None
+        self.ui.context_menu().cloned()
     }
 
     pub(crate) fn active_node_context_menu(&self) -> Option<(String, f32, f32)> {
@@ -180,41 +131,23 @@ impl VoxidApp {
         !self.active_overlay_kind().is_high_priority_confirmation()
     }
 
-    /// Closes all context and overflow menus (including `config_profile_menu_open`, `overflow_menu`, and `add_node_palette_menu`).
+    /// Closes the open context or overflow menu.
     pub fn close_all_context_menus(&mut self) -> bool {
-        let mut changed = false;
-        if self.config_profile_menu_open {
-            self.config_profile_menu_open = false;
-            changed = true;
+        self.ui.close_context_menu()
+    }
+
+    /// Closes the menu of a node, an edge, or a group, and leaves other menus open.
+    pub(crate) fn close_graph_context_menu(&mut self) {
+        if matches!(
+            self.ui.context_menu(),
+            Some(
+                ContextMenuState::Node { .. }
+                    | ContextMenuState::Edge { .. }
+                    | ContextMenuState::Group { .. }
+            )
+        ) {
+            self.ui.close_context_menu();
         }
-        if self.overflow_menu.take().is_some() {
-            changed = true;
-        }
-        if self.add_node_palette_menu.take().is_some() {
-            changed = true;
-        }
-        if self.channel_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.node_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.edge_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.group_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.se_pad_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.deck_track_context_menu.take().is_some() {
-            changed = true;
-        }
-        if self.ui.close_context_menu() {
-            changed = true;
-        }
-        changed
     }
 
     /// Opens `menu` exclusively, closing any other context menu and active picker.
@@ -222,41 +155,9 @@ impl VoxidApp {
         if !self.can_open_non_confirmation_overlay() {
             return false;
         }
-        self.close_all_context_menus();
         self.close_picker();
-        match &menu {
-            ContextMenuState::ConfigProfileMenu => self.config_profile_menu_open = true,
-            ContextMenuState::Overflow { menu_id, x, y } => {
-                self.overflow_menu = Some((*menu_id, *x, *y));
-            }
-            ContextMenuState::AddNodePalette { x, y } => {
-                self.add_node_palette_menu = Some((*x, *y));
-            }
-            ContextMenuState::Channel { id, x, y } => {
-                self.channel_context_menu = Some((*id, *x, *y));
-            }
-            ContextMenuState::Node { node_id, x, y } => {
-                self.node_context_menu = Some((node_id.clone(), *x, *y));
-            }
-            ContextMenuState::Edge { from, to, x, y } => {
-                self.edge_context_menu = Some((from.clone(), to.clone(), *x, *y));
-            }
-            ContextMenuState::Group { group_id, x, y } => {
-                self.group_context_menu = Some((group_id.clone(), *x, *y));
-            }
-            ContextMenuState::SePad { button_id, x, y } => {
-                self.se_pad_context_menu = Some((button_id.clone(), *x, *y));
-            }
-            ContextMenuState::DeckTrack {
-                deck,
-                track_id,
-                x,
-                y,
-            } => {
-                self.deck_track_context_menu = Some((*deck, track_id.clone(), *x, *y));
-            }
-        }
-        self.ui.open_context_menu(menu)
+        self.ui.replace_popups_with_menu(menu);
+        true
     }
 
     /// Toggles an overflow menu exclusively (ADR 0201).
@@ -374,9 +275,7 @@ impl VoxidApp {
         }
         if keep != OverlayKind::None {
             self.close_all_context_menus();
-            self.active_picker = None;
-            self.active_picker_replace_channel = None;
-            let _ = self.ui.set_active_picker(None);
+            self.ui.close_picker();
         }
     }
 
@@ -437,7 +336,7 @@ impl VoxidApp {
         if let Some(field) = self.forms.editing() {
             return Some(TextFocusTarget::AssetTextField(field));
         }
-        if self.active_picker.is_some() {
+        if self.ui.picker().is_some() {
             return Some(TextFocusTarget::PickerSearch);
         }
         if self.config_profile_manage_open && self.profile_form.rename_target().is_some() {

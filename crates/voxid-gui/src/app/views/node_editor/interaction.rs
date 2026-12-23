@@ -58,9 +58,7 @@ impl crate::app::VoxidApp {
         self.state.graph_selection = None;
         self.node_editor.clear_selection();
         self.node_editor.cancel_wire();
-        self.node_context_menu = None;
-        self.edge_context_menu = None;
-        self.group_context_menu = None;
+        self.close_graph_context_menu();
     }
 
     pub(super) fn commit_graph_drop_mutation(

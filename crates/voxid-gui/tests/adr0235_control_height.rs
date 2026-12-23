@@ -630,7 +630,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         "degraded modal",
         &["degraded-details-toggle"],
         |this, _, _| {
-            this.active_picker = None;
+            this.ui.close_picker();
             this.open_degraded_diagnosis_modal();
         },
     );

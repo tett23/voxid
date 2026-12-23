@@ -12,7 +12,7 @@ use voxid::config::{
 };
 use voxid::edit::TrackDeck;
 use voxid::fs::{load_config, save_config};
-use voxid_gui::app::{PickerKind, SeDeckContentState, VoxidApp};
+use voxid_gui::app::{DevicePicker, PickerKind, SeDeckContentState, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -75,7 +75,10 @@ fn adr0076_i1_a1_picker_adds_foley_loops_and_se_queue(cx: &mut gpui::TestAppCont
     window
         .update(cx, |app, window, cx| {
             // Query matching in input picker for Foley and SE Queue
-            app.active_picker = Some(PickerKind::InputSource);
+            app.ui.open_picker(DevicePicker {
+                kind: PickerKind::InputSource,
+                replace_channel: None,
+            });
             app.picker_search_query = "Foley".to_string();
             let labels = app.input_picker_visible_labels();
             assert!(

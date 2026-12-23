@@ -334,7 +334,7 @@ impl VoxidApp {
                 pill_button(
                     "config-profile-selector",
                     config_profile_label,
-                    self.config_profile_menu_open,
+                    self.is_config_profile_menu_open(),
                 )
                 .px(px(6.0))
                 .flex_shrink_0()

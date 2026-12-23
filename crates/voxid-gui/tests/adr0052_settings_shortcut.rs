@@ -9,7 +9,9 @@ use gpui::{KeyDownEvent, Keystroke, Modifiers, VisualTestContext};
 use voxid::config::{InputDevice, OutputDevice, VoiceTuningMode, VoxidConfig};
 use voxid::fs::save_config;
 use voxid::ui_state::SelectionTarget;
-use voxid_gui::app::{AssetTextField, PickerKind, SidebarTab, VoxidApp, is_settings_shortcut};
+use voxid_gui::app::{
+    AssetTextField, DevicePicker, PickerKind, SidebarTab, VoxidApp, is_settings_shortcut,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -219,7 +221,10 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
     // 1. Picker search field
     window
         .update(&mut vcx, |this, window, cx| {
-            this.active_picker = Some(PickerKind::InputSource);
+            this.ui.open_picker(DevicePicker {
+                kind: PickerKind::InputSource,
+                replace_channel: None,
+            });
             this.picker_search_query = "mic".to_string();
             window.focus(&this.picker_focus, cx);
             cx.notify();
@@ -233,7 +238,7 @@ async fn adr0052_i2_text_input_ignores_modified_comma_shortcut(cx: &mut gpui::Te
         .update(&mut vcx, |this, _window, _cx| {
             assert_eq!(this.picker_search_query, "mic");
             assert!(this.show_settings_panel);
-            this.active_picker = None;
+            this.ui.close_picker();
         })
         .unwrap();
     send_key_down(&mut vcx, settings_keystroke());

@@ -957,7 +957,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     // Context menu Move to Group B.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.channel_context_menu = Some((in1_id, 100.0, 100.0));
+            app.open_channel_context_menu(in1_id, 100.0, 100.0);
             cx.notify();
         })
         .unwrap();

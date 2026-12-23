@@ -328,8 +328,10 @@ impl VoxidApp {
                 if let Some(cid) = replace_cid {
                     self.state.selected_target = Some(SelectionTarget::Channel(cid));
                 }
-                self.active_picker_replace_channel = replace_cid;
-                self.open_picker(picker_kind);
+                self.open_device_picker(DevicePicker {
+                    kind: picker_kind,
+                    replace_channel: replace_cid,
+                });
                 true
             }
             DegradedAction::ChooseAudioFile {
