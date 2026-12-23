@@ -282,7 +282,7 @@ fn normalize_endpoint_enabled(
     Ok(())
 }
 
-/// Returns `true` when the playback slots preallocated in the graph no longer match the tracks.
+/// Returns `true` when the playback slots of the audio graph no longer match the tracks.
 /// A rename alone leaves the slots valid.
 fn track_slots_differ(committed: &[AudioTrackConfig], desired: &[AudioTrackConfig]) -> bool {
     !committed
@@ -291,13 +291,33 @@ fn track_slots_differ(committed: &[AudioTrackConfig], desired: &[AudioTrackConfi
         .eq(desired.iter().map(|t| (&t.id, &t.path)))
 }
 
+pub(super) fn track_lists_differ(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
+    track_slots_differ(&committed.bgm_deck.tracks, &desired.bgm_deck.tracks)
+        || track_slots_differ(&committed.foley_loops.tracks, &desired.foley_loops.tracks)
+}
+
+/// Returns `true` when the track lists are the only difference that reaches the audio graph or the
+/// devices, so the lists can be swapped while the devices run (root ADR 0252).
+pub(super) fn only_track_lists_differ(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
+    track_lists_differ(committed, desired) && {
+        let mut rest = committed.clone();
+        rest.bgm_deck.tracks.clone_from(&desired.bgm_deck.tracks);
+        rest.bgm_deck
+            .active_track_id
+            .clone_from(&desired.bgm_deck.active_track_id);
+        rest.bgm_deck.transition_mode = desired.bgm_deck.transition_mode;
+        rest.foley_loops.clone_from(&desired.foley_loops);
+        rest.ui_layout.clone_from(&desired.ui_layout);
+        rest == *desired
+    }
+}
+
 fn requires_stream_rebuild(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
     if committed.schema_version != desired.schema_version
         || committed.audio != desired.audio
         || committed.monitor_device != desired.monitor_device
         || committed.se_queues != desired.se_queues
-        || track_slots_differ(&committed.bgm_deck.tracks, &desired.bgm_deck.tracks)
-        || track_slots_differ(&committed.foley_loops.tracks, &desired.foley_loops.tracks)
+        || (track_lists_differ(committed, desired) && !only_track_lists_differ(committed, desired))
     {
         return true;
     }
@@ -344,6 +364,10 @@ fn requires_stream_rebuild(committed: &VoxidConfig, desired: &VoxidConfig) -> bo
 }
 
 fn requires_graph_or_topology_rebuild(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
+    if track_lists_differ(committed, desired) {
+        return true;
+    }
+
     if committed
         .inputs
         .iter()

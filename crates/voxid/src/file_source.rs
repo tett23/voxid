@@ -961,7 +961,8 @@ impl BgmDeckProcessor {
 
     /// Takes over the playback state of `previous` after the track list changed. `new_index` maps
     /// an old track index to its new one, or `None` when the track is gone, which stops it
-    /// (ADR 0223). Must be called off the audio thread.
+    /// (ADR 0223). `self` must be new, so that moving the clips frees nothing: the audio thread
+    /// calls this (root ADR 0252).
     pub fn take_over_playback(
         &mut self,
         previous: &mut Self,

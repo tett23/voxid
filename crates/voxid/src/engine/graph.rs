@@ -349,6 +349,24 @@ impl DeckPlaybackTelemetry {
         }
     }
 
+    /// Copies the state of `previous`, whose tracks moved to `new_index`, so a reader of `self` does
+    /// not see `Stopped` until the audio thread writes to it (root ADR 0252).
+    fn copy_state(&self, previous: &Self, new_index: &TrackIndexMap) {
+        // First, so the state read below is at least as new as the count.
+        let applied_commands = previous.applied_commands.load(Ordering::Acquire);
+        let (phase, track_idx) = unpack_bgm(previous.bgm.load(Ordering::Relaxed));
+        let track_idx = track_idx.and_then(|idx| new_index.bgm.get(idx).copied().flatten());
+        self.bgm
+            .store(pack_bgm(phase, track_idx), Ordering::Relaxed);
+        for (old, new) in previous.foley.iter().zip(&new_index.foley) {
+            if let Some(flag) = new.and_then(|idx| self.foley.get(idx)) {
+                flag.store(old.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
+        self.applied_commands
+            .store(applied_commands, Ordering::Release);
+    }
+
     /// Publishes the state without allocating or locking.
     fn publish(&self, bgm: &BgmDeckProcessor, foley: &[FilePlaybackSlot], applied_commands: u64) {
         let (phase, track_idx) = bgm.playback_state();
@@ -405,6 +423,108 @@ const fn unpack_bgm(packed: u64) -> (BgmPlaybackPhase, Option<usize>) {
     }
 }
 
+/// New index of each old track, `None` when the track is gone or its file changed.
+#[derive(Debug, Clone)]
+struct TrackIndexMap {
+    bgm: Vec<Option<usize>>,
+    foley: Vec<Option<usize>>,
+}
+
+impl TrackIndexMap {
+    fn new(
+        [old_bgm, old_foley]: [&[AudioTrackConfig]; 2],
+        [new_bgm, new_foley]: [&[AudioTrackConfig]; 2],
+    ) -> Self {
+        let map = |old: &[AudioTrackConfig], new: &[AudioTrackConfig]| {
+            old.iter()
+                .map(|o| new.iter().position(|n| n.id == o.id && n.path == o.path))
+                .collect()
+        };
+        Self {
+            bgm: map(old_bgm, new_bgm),
+            foley: map(old_foley, new_foley),
+        }
+    }
+
+    /// Moves what the old decks play to the new ones, which must not have been used yet. Neither
+    /// allocates nor frees.
+    fn take_over_playback(
+        &self,
+        (old_bgm, old_foley): (&mut BgmDeckProcessor, &mut [FilePlaybackSlot]),
+        (new_bgm, new_foley): (&mut BgmDeckProcessor, &mut [FilePlaybackSlot]),
+    ) {
+        new_bgm.take_over_playback(old_bgm, |old| self.bgm.get(old).copied().flatten());
+        for (old, new) in old_foley.iter_mut().zip(&self.foley) {
+            if let Some(slot) = new.and_then(|idx| new_foley.get_mut(idx)) {
+                *slot = std::mem::take(old);
+            }
+        }
+    }
+}
+
+/// Everything in the audio graph that depends on the track lists (root ADR 0252). It carries the
+/// new state to the audio thread and the old state back.
+#[derive(Debug, Clone)]
+pub struct TrackListState {
+    /// Serial number of the swap.
+    seq: u64,
+    bgm_deck: BgmDeckProcessor,
+    bgm_tracks: Vec<AudioTrackConfig>,
+    foley_slots: Vec<FilePlaybackSlot>,
+    foley_tracks: Vec<AudioTrackConfig>,
+    deck_playback: Arc<DeckPlaybackTelemetry>,
+    new_index: TrackIndexMap,
+}
+
+/// A graph takes each swap once, so the serial number identifies it.
+impl PartialEq for TrackListState {
+    fn eq(&self, other: &Self) -> bool {
+        self.seq == other.seq
+    }
+}
+
+impl TrackListState {
+    /// Builds the state for the lists of `next` on the control thread. `published` is the playback
+    /// state of the lists of `current`.
+    pub(super) fn new(
+        seq: u64,
+        current: &VoxidConfig,
+        next: &VoxidConfig,
+        published: &DeckPlaybackTelemetry,
+    ) -> Self {
+        let (bgm_tracks, foley_tracks) = (
+            next.bgm_deck.tracks.clone(),
+            next.foley_loops.tracks.clone(),
+        );
+        let new_index = TrackIndexMap::new(
+            [&current.bgm_deck.tracks, &current.foley_loops.tracks],
+            [&bgm_tracks, &foley_tracks],
+        );
+        let deck_playback = DeckPlaybackTelemetry::new(&bgm_tracks, &foley_tracks);
+        deck_playback.copy_state(published, &new_index);
+        Self {
+            seq,
+            bgm_deck: new_bgm_deck(next),
+            foley_slots: vec![FilePlaybackSlot::default(); foley_tracks.len()],
+            bgm_tracks,
+            foley_tracks,
+            deck_playback: Arc::new(deck_playback),
+            new_index,
+        }
+    }
+
+    pub(super) fn deck_playback(&self) -> Arc<DeckPlaybackTelemetry> {
+        Arc::clone(&self.deck_playback)
+    }
+}
+
+fn new_bgm_deck(config: &VoxidConfig) -> BgmDeckProcessor {
+    let num_tracks = config.bgm_deck.tracks.len().max(1);
+    let mut deck = BgmDeckProcessor::new(config.audio.sample_rate, num_tracks);
+    deck.set_default_fade_seconds(config.bgm_deck.fade_seconds);
+    deck
+}
+
 /// Real-time 6-stage audio graph processor.
 pub struct AudioGraph {
     sample_rate_hz: u32,
@@ -445,6 +565,9 @@ pub struct AudioGraph {
     metering_tap: Box<dyn MeteringTap>,
     compiled_graph: Option<Box<CompiledAudioGraph>>,
     graph_return_tx: Option<GraphReturnProducer>,
+    track_list_return_tx: Option<GraphReturnProducer<Box<TrackListState>>>,
+    /// Swaps up to this serial number were queued before the last rebuild (root ADR 0252).
+    stale_track_list_seq: u64,
     file_return_tx: Option<FileClipReturnProducer>,
     recording_tx: Option<RecordingProducer>,
     recording_active: bool,
@@ -491,11 +614,7 @@ impl AudioGraph {
         )?;
         graph.howling_guard = HowlingGuard::new(&config.howling_guard, config.audio.sample_rate);
         graph.bgm_tracks.clone_from(&config.bgm_deck.tracks);
-        graph.bgm_deck =
-            BgmDeckProcessor::new(config.audio.sample_rate, graph.bgm_tracks.len().max(1));
-        graph
-            .bgm_deck
-            .set_default_fade_seconds(config.bgm_deck.fade_seconds);
+        graph.bgm_deck = new_bgm_deck(config);
         graph.foley_tracks.clone_from(&config.foley_loops.tracks);
         graph.foley_slots = vec![FilePlaybackSlot::default(); graph.foley_tracks.len()];
         graph.deck_playback = Arc::new(DeckPlaybackTelemetry::new(
@@ -714,6 +833,8 @@ impl AudioGraph {
             metering_tap: Box::new(Bs1770MeteringTap::new(total_meter_channels)),
             compiled_graph: None,
             graph_return_tx: None,
+            track_list_return_tx: None,
+            stale_track_list_seq: 0,
             file_return_tx: None,
             recording_tx: None,
             recording_active: false,
@@ -741,6 +862,10 @@ impl AudioGraph {
         std::mem::swap(&mut self.waveform_tx, &mut rebuilt.waveform_tx);
         std::mem::swap(&mut self.conversion_stage, &mut rebuilt.conversion_stage);
         std::mem::swap(&mut self.graph_return_tx, &mut rebuilt.graph_return_tx);
+        std::mem::swap(
+            &mut self.track_list_return_tx,
+            &mut rebuilt.track_list_return_tx,
+        );
         std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
         std::mem::swap(&mut self.preview_slot, &mut rebuilt.preview_slot);
         std::mem::swap(
@@ -751,30 +876,24 @@ impl AudioGraph {
         std::mem::swap(&mut self.preview_load_seq, &mut rebuilt.preview_load_seq);
         std::mem::swap(&mut self.recording_tx, &mut rebuilt.recording_tx);
         // Editing the track lists or the mixer must not interrupt tracks that are playing.
-        let index_of = |tracks: &[AudioTrackConfig], old: Option<&AudioTrackConfig>| {
-            let old = old?;
-            tracks
-                .iter()
-                .position(|t| t.id == old.id && t.path == old.path)
-        };
-        // A deck without an enabled input stops: its play and stop commands are rejected.
-        let bgm_audible = config.has_enabled_bgm_deck_input();
-        let foley_audible = config.has_enabled_foley_loops_input();
         if self.sample_rate_hz == rebuilt.sample_rate_hz {
-            let (old_tracks, new_tracks) = (&self.bgm_tracks, &rebuilt.bgm_tracks);
-            rebuilt
-                .bgm_deck
-                .take_over_playback(&mut self.bgm_deck, |i| {
-                    index_of(new_tracks, old_tracks.get(i)).filter(|_| bgm_audible)
-                });
-            for (old, slot) in self.foley_tracks.iter().zip(&mut self.foley_slots) {
-                if let Some(i) =
-                    index_of(&rebuilt.foley_tracks, Some(old)).filter(|_| foley_audible)
-                {
-                    rebuilt.foley_slots[i] = std::mem::take(slot);
-                }
+            let mut new_index = TrackIndexMap::new(
+                [&self.bgm_tracks, &self.foley_tracks],
+                [&rebuilt.bgm_tracks, &rebuilt.foley_tracks],
+            );
+            // A deck without an enabled input stops: its play and stop commands are rejected.
+            if !config.has_enabled_bgm_deck_input() {
+                new_index.bgm.fill(None);
             }
+            if !config.has_enabled_foley_loops_input() {
+                new_index.foley.fill(None);
+            }
+            new_index.take_over_playback(
+                (&mut self.bgm_deck, &mut self.foley_slots),
+                (&mut rebuilt.bgm_deck, &mut rebuilt.foley_slots),
+            );
         }
+        rebuilt.stale_track_list_seq = self.stale_track_list_seq;
         // The command queue is kept, so the count continues. Publishing here keeps a reader from
         // seeing `Stopped` until the first block (root ADR 0238).
         rebuilt.applied_deck_commands = self.applied_deck_commands;
@@ -807,6 +926,32 @@ impl AudioGraph {
     /// back to the control thread for deallocation.
     pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {
         self.graph_return_tx = Some(tx);
+    }
+
+    /// Installs the SPSC return producer used to send replaced track lists
+    /// back to the control thread for deallocation (root ADR 0252).
+    pub fn set_track_list_return_producer(&mut self, tx: GraphReturnProducer<Box<TrackListState>>) {
+        self.track_list_return_tx = Some(tx);
+    }
+
+    /// Makes the graph discard the swaps up to `seq`. They may still be in the command queue after
+    /// a rebuild, and their lists are older than the rebuilt ones (root ADR 0252).
+    pub(super) fn discard_track_lists_through(&mut self, seq: u64) {
+        self.stale_track_list_seq = seq;
+    }
+
+    /// Exchanges the track lists for those in `lists`, keeping what plays. Neither allocates nor
+    /// frees: `lists` leaves with the old state.
+    fn swap_track_lists(&mut self, lists: &mut TrackListState) {
+        lists.new_index.take_over_playback(
+            (&mut self.bgm_deck, &mut self.foley_slots),
+            (&mut lists.bgm_deck, &mut lists.foley_slots),
+        );
+        std::mem::swap(&mut self.bgm_deck, &mut lists.bgm_deck);
+        std::mem::swap(&mut self.bgm_tracks, &mut lists.bgm_tracks);
+        std::mem::swap(&mut self.foley_slots, &mut lists.foley_slots);
+        std::mem::swap(&mut self.foley_tracks, &mut lists.foley_tracks);
+        std::mem::swap(&mut self.deck_playback, &mut lists.deck_playback);
     }
 
     /// Installs the SPSC return producer used to send replaced file clips
@@ -1711,6 +1856,15 @@ impl AudioGraph {
                         && let Some(tx) = &mut self.graph_return_tx
                     {
                         let _ = tx.push(old_graph);
+                    }
+                }
+                EngineCommand::SwapTrackLists(mut lists) => {
+                    if lists.seq > self.stale_track_list_seq {
+                        self.swap_track_lists(&mut lists);
+                    }
+                    if let Some(tx) = &mut self.track_list_return_tx {
+                        // Never full: the control thread limits the swaps on the way.
+                        let _ = tx.push(lists);
                     }
                 }
                 EngineCommand::SetGraphNodeEnabled {

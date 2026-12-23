@@ -127,6 +127,8 @@ BGM を `Fade` で停止すると、そのとき鳴っている音量から、�
 `foley_playing` は、再生中のフォーリーループの id を設定の順に並べたものである。
 音声スレッドは、毎ブロック、デッキの音を作った直後に状態を `DeckPlaybackTelemetry` のアトミックな値へ書き、`AudioEngineRuntime::playback_snapshot()` がそれを読む。
 グラフを作り直すときは、再生状態を引き継いだ直後にも書く。
+`DeckPlaybackTelemetry` は曲の `id` の並びを持つので、曲の一覧を差し替えるたびに新しいものに替わる（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
+制御スレッドは、新しい `DeckPlaybackTelemetry` に、残った曲の今の状態と処理済みの指令の数を写してから、読む先をそれに切り替える。音声スレッドが差し替えを処理するまでの間に、再生中の曲を `Stopped` と返さないためである。
 `settled` は、`send_command` がキューに積んだデッキの再生の指令（`EngineCommand::is_deck_playback()` が真の `BgmPlay`、`BgmStop`、`BgmSwitch`、`FoleyLoopPlay`）の数と、音声スレッドが処理した数が等しいときに真になる。
 
 ローカル IPC とファイル監視は `ipc` および `fs` フィーチャーに分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` では `RuntimeMode::WasmInProcess` としてインプロセスで動作する。
@@ -658,6 +660,18 @@ GUI とエンジン間の状態同期は、単一正本 `VoxidConfig`（`desired
 UI 操作は `StateAction` と `reduce` を経由して `desired_config` を更新し、`GuiEngineBridge::commit` が `NoOp`、`LiveCommands`（`input_driver_toggles` と `output_driver_toggles` を含む）、または `Structural` を最小差分で適用する。
 `AttachedClient`（ライブ変更は `LiveCommitReq`、構造変更や非対応コマンド時は `CommitConfigFullReq`、[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）および `HeadlessDaemon` のディスク監視リロードはいずれも `commit_config_on_runtime` または `apply_live_commit_on_runtime` を共有し、`InputDevice::pan` は `VoxidConfig` 上で `[-1.0, 1.0]` に統一して `EngineCommand::SetInputPan` 送信時のみ `100.0` 倍する。
 Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）に一元化し、グループ名確定とノードまたはグループ枠ドラッグ確定時は即時保存（`save_config_now()`）を維持する。
+
+`Structural` の `requires_stream_rebuild` は、音声機器を開き直すかを表す。
+BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並び）だけが変わるときは偽とし、マイクなどほかの音を止めない（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
+曲の名前、`bgm_deck.active_track_id`、`bgm_deck.transition_mode`、`ui_layout` は、曲の一覧と同時に変わっていてもよい。
+そのほかの値が同時に変わるときは真とする。デッキの入力が無い構成に一曲目を足すと、入力も増えるので、開き直す。
+
+曲の一覧だけの変更は、機器を動かしたまま `EngineCommand::SwapTrackLists` で音声スレッドに渡す（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
+制御スレッドは、新しい一覧の再生の場所と、古い番号から新しい番号への対応を `TrackListState` に入れて送り、続く `load_file_sources` で曲を渡す。展開するのは新しい曲だけである。
+音声スレッドは、ブロックの始めに一覧を入れ替え、`id` と `path` が同じ曲の再生位置とフェードを引き継ぐ。消えた曲と `path` が変わった曲は、フェードせずに止まる。
+入れ替えた古い状態は、`GraphReturnQueue` で制御スレッドに返して解放する。
+返っていない差し替えが 32 件あるときと、指令のキューが満杯のときは、設定を変えずに `EngineError::CommandQueueFull` を返す。
+差し替えは通し番号を持ち、グラフの作り直しより前に積まれたものは、作り直した後のグラフでは使わずに返す。
 
 下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
 解除操作は `EngineReconciler` 経由のライブ更新と単一ステップ Undo に対応する。

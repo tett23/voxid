@@ -2725,17 +2725,17 @@ fn param_f32(val: &toml::Value) -> Option<f32> {
     }
 }
 
-struct ReturnQueueInner {
-    buffer: Box<[UnsafeCell<MaybeUninit<Box<CompiledAudioGraph>>>]>,
+struct ReturnQueueInner<T> {
+    buffer: Box<[UnsafeCell<MaybeUninit<T>>]>,
     capacity: usize,
     head: AtomicUsize,
     tail: AtomicUsize,
 }
 
-unsafe impl Sync for ReturnQueueInner {}
-unsafe impl Send for ReturnQueueInner {}
+unsafe impl<T: Send> Sync for ReturnQueueInner<T> {}
+unsafe impl<T: Send> Send for ReturnQueueInner<T> {}
 
-impl Drop for ReturnQueueInner {
+impl<T> Drop for ReturnQueueInner<T> {
     fn drop(&mut self) {
         let mut head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Relaxed);
@@ -2748,15 +2748,15 @@ impl Drop for ReturnQueueInner {
     }
 }
 
-/// Lock-free SPSC queue returning replaced [`CompiledAudioGraph`]s from the audio thread
-/// to the control thread for deallocation.
+/// Lock-free SPSC queue returning replaced values, such as [`CompiledAudioGraph`]s, from the audio
+/// thread to the control thread for deallocation.
 pub struct GraphReturnQueue;
 
 impl GraphReturnQueue {
     /// Allocates a fixed-capacity SPSC return queue.
     #[must_use]
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(requested_capacity: usize) -> (GraphReturnProducer, GraphReturnConsumer) {
+    pub fn new<T>(requested_capacity: usize) -> (GraphReturnProducer<T>, GraphReturnConsumer<T>) {
         let capacity = requested_capacity.max(1) + 1;
         let mut vec = Vec::with_capacity(capacity);
         for _ in 0..capacity {
@@ -2778,21 +2778,21 @@ impl GraphReturnQueue {
 }
 
 /// Audio-thread producer half of [`GraphReturnQueue`].
-pub struct GraphReturnProducer {
-    inner: Arc<ReturnQueueInner>,
+pub struct GraphReturnProducer<T = Box<CompiledAudioGraph>> {
+    inner: Arc<ReturnQueueInner<T>>,
 }
 
-impl GraphReturnProducer {
-    /// Pushes a retired graph without allocating, deallocating, or locking.
-    pub fn push(&mut self, graph: Box<CompiledAudioGraph>) -> Result<(), Box<CompiledAudioGraph>> {
+impl<T> GraphReturnProducer<T> {
+    /// Pushes a retired value without allocating, deallocating, or locking.
+    pub fn push(&mut self, value: T) -> Result<(), T> {
         let tail = self.inner.tail.load(Ordering::Relaxed);
         let next_tail = (tail + 1) % self.inner.capacity;
         let head = self.inner.head.load(Ordering::Acquire);
         if next_tail == head {
-            return Err(graph);
+            return Err(value);
         }
         unsafe {
-            (*self.inner.buffer[tail].get()).write(graph);
+            (*self.inner.buffer[tail].get()).write(value);
         }
         self.inner.tail.store(next_tail, Ordering::Release);
         Ok(())
@@ -2800,29 +2800,29 @@ impl GraphReturnProducer {
 }
 
 /// Control-thread consumer half of [`GraphReturnQueue`].
-pub struct GraphReturnConsumer {
-    inner: Arc<ReturnQueueInner>,
+pub struct GraphReturnConsumer<T = Box<CompiledAudioGraph>> {
+    inner: Arc<ReturnQueueInner<T>>,
 }
 
-impl GraphReturnConsumer {
-    /// Pops a retired graph for deallocation on the control thread.
-    pub fn pop(&mut self) -> Option<Box<CompiledAudioGraph>> {
+impl<T> GraphReturnConsumer<T> {
+    /// Pops a retired value for deallocation on the control thread.
+    pub fn pop(&mut self) -> Option<T> {
         let head = self.inner.head.load(Ordering::Relaxed);
         let tail = self.inner.tail.load(Ordering::Acquire);
         if head == tail {
             return None;
         }
-        let graph = unsafe { (*self.inner.buffer[head].get()).assume_init_read() };
+        let value = unsafe { (*self.inner.buffer[head].get()).assume_init_read() };
         let next_head = (head + 1) % self.inner.capacity;
         self.inner.head.store(next_head, Ordering::Release);
-        Some(graph)
+        Some(value)
     }
 
-    /// Drains and drops all retired graphs, returning how many were reclaimed.
+    /// Drains and drops all retired values, returning how many were reclaimed.
     pub fn drain_drop(&mut self) -> usize {
         let mut count = 0;
-        while let Some(graph) = self.pop() {
-            drop(graph);
+        while let Some(value) = self.pop() {
+            drop(value);
             count += 1;
         }
         count
