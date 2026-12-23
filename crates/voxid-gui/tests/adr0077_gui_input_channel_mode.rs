@@ -12,7 +12,7 @@ use voxid::config::{
 use voxid::engine::{AudioEngineRuntime, EngineCommand, RuntimeMode};
 use voxid::fs as vfs;
 use voxid::mixer::{InputId, StereoFrame};
-use voxid::ui_state::{CenterPaneMode, ChannelId, GraphSelectionTarget, SelectionTarget};
+use voxid::ui_state::{CenterPaneMode, ChannelId, SelectionTarget};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::GuiEngineBridge;
 
@@ -187,8 +187,7 @@ fn adr0077_i3_a2_bridge_and_gui_inspector_and_node_editor_switch(cx: &mut gpui::
         .update(&mut vcx, |this, window, cx| {
             this.state.selected_target = Some(SelectionTarget::Channel(ChannelId(0)));
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("in-mic".to_string()));
+            this.node_editor_mut_for_test().select_node("in-mic");
             this.state.right_pane_collapsed = false;
             // The mode buttons sit on the lower edge of the default inspector height.
             this.layout_mut_for_test()

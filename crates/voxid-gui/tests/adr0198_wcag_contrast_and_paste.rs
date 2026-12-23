@@ -261,8 +261,7 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |this, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
-            this.node_editor_mut_for_test()
-                .select_node_and_group_for_test("out-1", "grp-1");
+            this.node_editor_mut_for_test().select_node("out-1");
             cx.notify();
         });
     })
@@ -270,6 +269,15 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("graph-node-out-1").is_some());
     assert!(vcx.debug_bounds("node-selected-badge-out-1").is_some());
+    vcx.update_window(window.into(), |root, _window, cx| {
+        let app = root.downcast::<VoxidApp>().unwrap();
+        app.update(cx, |this, cx| {
+            this.node_editor_mut_for_test().select_group("grp-1");
+            cx.notify();
+        });
+    })
+    .unwrap();
+    vcx.run_until_parked();
     assert!(vcx.debug_bounds("node-group-frame-grp-1").is_some());
     assert!(vcx.debug_bounds("group-state-badge-grp-1").is_some());
 

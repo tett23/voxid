@@ -306,10 +306,7 @@ fn adr0196_i2_a2_sidebar_and_node_editor_endpoint_groups_stay_synced_with_wavefo
             assert!(detect_group_sync_conflicts(&this.desired_config).is_empty());
 
             // Single node delete removes ONLY node_id, keeping ChannelGroup and its member_ids.
-            this.node_editor_mut_for_test().clear_selection();
-            this.state.graph_selection = Some(voxid::ui_state::GraphSelectionTarget::GraphNode(
-                "out-2".to_string(),
-            ));
+            this.node_editor_mut_for_test().select_node("out-2");
             this.delete_selected_graph_target();
             assert!(
                 this.desired_config

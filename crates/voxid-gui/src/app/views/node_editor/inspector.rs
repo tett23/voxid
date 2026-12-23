@@ -176,7 +176,7 @@ impl crate::app::VoxidApp {
                                     .debug_selector(|| "inline-graph-param-close".to_string())
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.state.graph_selection = None;
+                                            this.node_editor.clear_selection();
                                             cx.notify();
                                         },
                                     )),
@@ -283,7 +283,7 @@ impl crate::app::VoxidApp {
                         )
                         .debug_selector(|| "inline-graph-param-close".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.graph_selection = None;
+                            this.node_editor.clear_selection();
                             cx.notify();
                         })),
                     ),
@@ -387,7 +387,7 @@ impl crate::app::VoxidApp {
                                     .debug_selector(|| "inline-graph-param-close".to_string())
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.node_editor.deselect_group();
+                                            this.node_editor.clear_selection();
                                             cx.notify();
                                         },
                                     )),

@@ -417,8 +417,6 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.node_editor_mut_for_test().clear_selection();
             this.node_editor_mut_for_test().cancel_wire();
-            this.state.graph_selection = None;
-            this.node_editor_mut_for_test().deselect_group();
             cx.notify();
         });
         vcx.run_until_parked();
@@ -462,10 +460,7 @@ fn adr0195_i3_a3_node_editor_toolbar_two_row_labeled_layout(cx: &mut gpui::TestA
                 node_id: "in-1".to_string(),
                 port: "out".to_string(),
             });
-            this.node_editor_mut_for_test().toggle_node("in-1");
-            this.state.graph_selection = Some(voxid::ui_state::GraphSelectionTarget::GraphNode(
-                "in-1".to_string(),
-            ));
+            this.node_editor_mut_for_test().select_node("in-1");
             cx.notify();
         });
         vcx.run_until_parked();

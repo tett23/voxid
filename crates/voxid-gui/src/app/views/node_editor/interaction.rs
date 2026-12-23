@@ -35,27 +35,22 @@ impl crate::app::VoxidApp {
     }
 
     pub(crate) fn select_graph_node_on_left_click(&mut self, node_id: &str, shift: bool) {
-        self.state.graph_selection = if shift {
-            self.node_editor.toggle_node(node_id)
+        if shift {
+            self.node_editor.toggle_node(node_id);
         } else {
             self.node_editor.select_node(node_id);
-            Some(node_id.to_string())
         }
-        .map(GraphSelectionTarget::GraphNode);
     }
 
     pub(crate) fn select_graph_node_on_right_click(&mut self, node_id: &str) {
-        self.node_editor.deselect_group();
-        self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id.to_string()));
+        self.node_editor.inspect_node(node_id);
     }
 
     pub(crate) fn select_graph_group_on_left_click(&mut self, group_id: &str) {
         self.node_editor.select_group(group_id);
-        self.state.graph_selection = None;
     }
 
     pub(crate) fn clear_graph_selection(&mut self) {
-        self.state.graph_selection = None;
         self.node_editor.clear_selection();
         self.node_editor.cancel_wire();
         self.close_graph_context_menu();
@@ -102,16 +97,13 @@ impl crate::app::VoxidApp {
             let graph = self.current_graph_snapshot();
             let extend = ev.modifiers.shift;
             let view = self.graph_view();
-            match self
+            if self
                 .node_editor
                 .finish_marquee(graph.as_ref(), view, extend)
+                && !extend
+                && *self.node_editor.selection() == GraphSelection::None
             {
-                Some(MarqueeSelection::Nodes(node)) => {
-                    self.state.graph_selection = node.map(GraphSelectionTarget::GraphNode);
-                }
-                Some(MarqueeSelection::Group) => self.state.graph_selection = None,
-                Some(MarqueeSelection::Nothing) if !extend => self.clear_graph_selection(),
-                Some(MarqueeSelection::Nothing) | None => {}
+                self.clear_graph_selection();
             }
         }
         let (dragged_endpoint, preview_graph) = self.node_editor.finish_endpoint_drag();
@@ -363,7 +355,7 @@ impl crate::app::VoxidApp {
             graph.nodes.push(node);
             Ok(())
         }) {
-            self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(id));
+            self.node_editor.select_node(&id);
         }
     }
 
@@ -391,7 +383,7 @@ impl crate::app::VoxidApp {
             graph: plan.next_graph,
         }) {
             self.node_editor.take_node_number();
-            self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(plan.new_node_id));
+            self.node_editor.select_node(&plan.new_node_id);
             true
         } else {
             false
@@ -399,21 +391,23 @@ impl crate::app::VoxidApp {
     }
 
     pub fn delete_selected_graph_target(&mut self) {
-        let Some(target) = self.state.graph_selection.clone() else {
-            if let Some(gid) = self.node_editor.selected_group().map(str::to_string) {
-                self.ungroup_node_group_with_undo(&gid);
-            }
+        let target = self.node_editor.selection().clone();
+        if let GraphSelection::Group(gid) = &target {
+            self.ungroup_node_group_with_undo(gid);
             return;
-        };
+        }
         if self.bridge.is_none() {
             return;
         }
         let ok = match target {
-            GraphSelectionTarget::GraphNode(id) => {
+            GraphSelection::Nodes(nodes) => {
+                let Some(id) = nodes.inspected() else {
+                    return;
+                };
                 let Some(prev_graph) = self.current_graph_snapshot() else {
                     return;
                 };
-                match build_graph_after_node_delete_with_reconnect(&prev_graph, &id) {
+                match build_graph_after_node_delete_with_reconnect(&prev_graph, id) {
                     Ok(next_graph) => {
                         self.dispatch_with_undo(crate::state_actions::StateAction::SetGraph {
                             graph: next_graph,
@@ -425,7 +419,7 @@ impl crate::app::VoxidApp {
                     }
                 }
             }
-            GraphSelectionTarget::GraphEdge { from, to } => {
+            GraphSelection::Edge { from, to } => {
                 self.apply_graph_mutation_with_undo(move |graph| {
                     let before = graph.edges.len();
                     graph.edges.retain(|e| !(e.from == from && e.to == to));
@@ -435,10 +429,10 @@ impl crate::app::VoxidApp {
                     Ok(())
                 })
             }
-            _ => return,
+            GraphSelection::None | GraphSelection::Group(_) => return,
         };
         if ok {
-            self.state.graph_selection = None;
+            self.node_editor.clear_selection();
         }
     }
 
@@ -458,7 +452,7 @@ impl crate::app::VoxidApp {
             graph.edges.push(edge);
             Ok(())
         }) {
-            self.state.graph_selection = Some(GraphSelectionTarget::GraphEdge { from, to });
+            self.node_editor.select_edge(from, to);
         }
     }
 
@@ -500,7 +494,6 @@ impl crate::app::VoxidApp {
             Ok(())
         });
         if ok {
-            self.state.graph_selection = None;
             self.node_editor.select_group(&created_id);
         }
         ok
@@ -615,7 +608,6 @@ impl crate::app::VoxidApp {
             if self.commit_config_snapshot(next_cfg, true).is_err() {
                 return false;
             }
-            self.state.graph_selection = None;
             self.node_editor.select_group(&id);
             if let Some(snap) = self.current_graph_snapshot() {
                 self.clear_pending_wire_if_grouped(&snap);
@@ -720,7 +712,6 @@ impl crate::app::VoxidApp {
             Ok(())
         });
         if ok {
-            self.state.graph_selection = None;
             self.node_editor.select_group(&created_id);
             if let Some(snap) = self.current_graph_snapshot() {
                 self.clear_pending_wire_if_grouped(&snap);
@@ -1033,7 +1024,7 @@ impl crate::app::VoxidApp {
 
     pub fn ungroup_node_group_with_undo(&mut self, group_id: &str) -> bool {
         let gid = group_id.to_string();
-        let ok = if self.desired_config.groups.iter().any(|g| g.id == gid) {
+        if self.desired_config.groups.iter().any(|g| g.id == gid) {
             self.dispatch_with_undo(crate::state_actions::StateAction::DeleteChannelGroup {
                 id: gid,
             })
@@ -1049,11 +1040,7 @@ impl crate::app::VoxidApp {
                     .retain(|e| e.from.node_id != gid && e.to.node_id != gid);
                 Ok(())
             })
-        };
-        if ok && self.node_editor.selected_group() == Some(group_id) {
-            self.node_editor.deselect_group();
         }
-        ok
     }
 
     pub(crate) fn canvas_drop_position(&self, window: &Window) -> NodePosition {
@@ -1097,7 +1084,7 @@ impl crate::app::VoxidApp {
                     self.push_config_undo(prev);
                 }
                 self.last_error = None;
-                self.state.graph_selection = Some(GraphSelectionTarget::GraphNode(node_id));
+                self.node_editor.select_node(&node_id);
             }
             Err(err) => self.last_error = Some(err.to_string()),
         }

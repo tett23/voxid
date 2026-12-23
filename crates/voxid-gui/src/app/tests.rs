@@ -1737,7 +1737,6 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         NodePosition, VoxidConfig,
     };
     use voxid::fs::save_config;
-    use voxid::ui_state::GraphSelectionTarget;
 
     let dir = adr0181_temp_dir("i5-a4");
     let cfg_path = dir.join("config.toml");
@@ -1815,10 +1814,8 @@ fn adr0181_i5_a4_graph_render_cache_hit_and_invalidation(cx: &mut gpui::TestAppC
         assert_eq!(g1.routed_edges.len(), 1);
 
         // Selection-only change reuses cache.
-        this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-            from: graph.edges[0].from.clone(),
-            to: graph.edges[0].to.clone(),
-        });
+        this.node_editor_mut_for_test()
+            .select_edge(graph.edges[0].from.clone(), graph.edges[0].to.clone());
         let g2 = this.get_or_build_graph_render_cache(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0));
         assert!(Rc::ptr_eq(&g1, &g2));
         assert_eq!(this.node_editor().cache_rebuild_count_for_test(), 3);

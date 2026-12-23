@@ -15,7 +15,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -147,7 +147,7 @@ async fn adr0085_i3_a4_gui_vc_sliders_and_profile_sync(cx: &mut gpui::TestAppCon
             app.state.right_pane_collapsed = false;
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.show_eq_panel = false);
-            app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
+            app.node_editor_mut_for_test().select_node("n-vc");
             cx.notify();
             window.refresh();
         })

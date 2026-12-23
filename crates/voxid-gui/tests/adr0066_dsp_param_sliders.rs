@@ -15,7 +15,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;
 
@@ -208,8 +208,7 @@ async fn adr0066_i3_a2_param_rows_render_sliders_and_buttons(cx: &mut gpui::Test
     for (node_id, keys) in node_cases {
         window
             .update(&mut vcx, |app, _window, cx| {
-                app.state.graph_selection =
-                    Some(GraphSelectionTarget::GraphNode((*node_id).to_string()));
+                app.node_editor_mut_for_test().select_node(node_id);
                 cx.notify();
             })
             .unwrap();
@@ -240,7 +239,7 @@ async fn adr0066_i4_a2_a3_slider_drag_updates_live_and_pushes_single_undo(
             app.state.right_pane_collapsed = false;
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.show_eq_panel = false);
-            app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-comp".to_string()));
+            app.node_editor_mut_for_test().select_node("n-comp");
             cx.notify();
         })
         .unwrap();

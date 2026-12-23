@@ -9,7 +9,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::node_editor::{clamp_dsp_node_param, dsp_node_param_summary};
 
@@ -216,10 +216,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-comp".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-comp"));
             assert!(!this.state.right_pane_collapsed);
         })
         .unwrap();
@@ -246,7 +243,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
     window
         .update(&mut vcx, |this, _, cx| {
             this.state.right_pane_collapsed = true;
-            this.state.graph_selection = None;
+            this.node_editor_mut_for_test().clear_selection();
             cx.notify();
         })
         .unwrap();
@@ -270,10 +267,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(
-                this.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode("n-eq".to_string()))
-            );
+            assert_eq!(this.node_editor().inspected_node(), Some("n-eq"));
             assert!(!this.state.right_pane_collapsed);
         })
         .unwrap();
@@ -285,7 +279,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-lim".to_string()));
+            this.node_editor_mut_for_test().select_node("n-lim");
             cx.notify();
         })
         .unwrap();
@@ -295,8 +289,7 @@ fn adr0037_i3_a3_gui_param_controls_badge_and_double_click_reveal(cx: &mut gpui:
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-gate".to_string()));
+            this.node_editor_mut_for_test().select_node("n-gate");
             cx.notify();
         })
         .unwrap();

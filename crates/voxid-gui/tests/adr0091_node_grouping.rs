@@ -224,7 +224,6 @@ fn adr0091_i4_a3_insert_nodes_into_empty_group_vertical_stack_and_undo(
 
             // Delete selected empty/non-empty group via delete_selected_graph_target
             this.node_editor_mut_for_test().select_group(&gid);
-            this.state.graph_selection = None;
             this.delete_selected_graph_target();
             assert!(
                 this.current_graph_snapshot()

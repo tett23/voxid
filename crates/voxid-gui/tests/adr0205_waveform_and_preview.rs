@@ -21,8 +21,8 @@ use voxid::fs::save_config;
 use voxid::mixer::StereoFrame;
 use voxid::recording::{RecordingRing, RecordingTap};
 use voxid::ui_state::{
-    AudioEngineStatus, DeviceLatencyMetrics, GraphSelectionTarget, IoClockMode, SelectionTarget,
-    SnapshotId, VoxidShellState, WaveformRing, WaveformScope,
+    AudioEngineStatus, DeviceLatencyMetrics, IoClockMode, SelectionTarget, SnapshotId,
+    VoxidShellState, WaveformRing, WaveformScope,
 };
 use voxid_gui::app::{VoxidApp, WaveformEditorSession};
 use voxid_gui::bridge::sync_config_into_shell_state;
@@ -261,8 +261,7 @@ async fn adr0205_i1_i2_a1_node_delete_excludes_from_waveform_and_undo_restores(
             this.apply_channel_enabled(in_cid, true);
 
             // Delete input node: config.inputs and sidebar remain, waveform excludes it in all scopes.
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-in-1".to_string()));
+            this.node_editor_mut_for_test().select_node("n-in-1");
             this.delete_selected_graph_target();
 
             assert_eq!(this.desired_config.inputs.len(), 1);
@@ -306,8 +305,7 @@ async fn adr0205_i1_i2_a1_node_delete_excludes_from_waveform_and_undo_restores(
             assert_eq!(this.state.visible_waveform_channels().len(), 2);
 
             // Delete output node as well -> excluded from waveform while retained in config & sidebar.
-            this.state.graph_selection =
-                Some(GraphSelectionTarget::GraphNode("n-out-1".to_string()));
+            this.node_editor_mut_for_test().select_node("n-out-1");
             this.delete_selected_graph_target();
             assert_eq!(this.desired_config.outputs.len(), 1);
             assert_eq!(this.state.channels.len(), 2);

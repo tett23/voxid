@@ -12,7 +12,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::{VoxidApp, resolve_active_voice_conversion_node};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -121,17 +121,15 @@ fn adr0046_i1_resolve_active_voice_conversion_node() {
     );
 
     // Selected second VoiceConversion node -> prefers selected node.
-    let sel_vc2 = GraphSelectionTarget::GraphNode("vc-2".to_string());
     assert_eq!(
-        resolve_active_voice_conversion_node(&two_vc_graph, Some(&sel_vc2), &order)
+        resolve_active_voice_conversion_node(&two_vc_graph, Some("vc-2"), &order)
             .map(|n| n.id.as_str()),
         Some("vc-2")
     );
 
     // Selected non-VC node -> falls back to first VoiceConversion node in pipeline order.
-    let sel_in = GraphSelectionTarget::GraphNode("n-in".to_string());
     assert_eq!(
-        resolve_active_voice_conversion_node(&two_vc_graph, Some(&sel_in), &order)
+        resolve_active_voice_conversion_node(&two_vc_graph, Some("n-in"), &order)
             .map(|n| n.id.as_str()),
         Some("vc-1")
     );
@@ -258,7 +256,7 @@ async fn adr0046_i1_multi_vc_and_i2_left_inspector_separation(cx: &mut gpui::Tes
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("vc-2".to_string()));
+            this.node_editor_mut_for_test().select_node("vc-2");
             cx.notify();
             window.refresh();
         })

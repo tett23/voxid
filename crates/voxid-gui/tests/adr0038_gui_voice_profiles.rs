@@ -11,7 +11,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoiceTuningMode, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::node_editor::{clamp_dsp_node_param, dsp_node_param_summary};
@@ -290,7 +290,7 @@ async fn adr0038_a4_gpui_inspector_and_profile_cycle(cx: &mut gpui::TestAppConte
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("n-vc".to_string()));
+            this.node_editor_mut_for_test().select_node("n-vc");
             cx.notify();
             window.refresh();
         })

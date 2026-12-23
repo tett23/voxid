@@ -18,7 +18,7 @@ use voxid::engine::{
     RuntimeLock, RuntimeMode, engine_endpoint,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::{VoiceCalibrationOutcome, VoxidApp};
 use voxid_gui::bridge::GuiEngineBridge;
 
@@ -386,7 +386,7 @@ async fn adr0067_i2_a2_reentry_guard_and_disabled_button_ui(cx: &mut gpui::TestA
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = false;
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("vc-1".to_string()));
+            this.node_editor_mut_for_test().select_node("vc-1");
             cx.notify();
             window.refresh();
         })

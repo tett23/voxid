@@ -23,9 +23,7 @@ use voxid::config::{
 };
 use voxid::file_source::DecodedAudioClip;
 use voxid::fs as vfs;
-use voxid::ui_state::{
-    CenterPaneMode, ChannelId, GraphSelectionTarget, IoDirection, SelectionTarget, SidebarTab,
-};
+use voxid::ui_state::{CenterPaneMode, ChannelId, IoDirection, SelectionTarget, SidebarTab};
 use voxid_gui::app::state::OverlayKind;
 use voxid_gui::app::{
     DEFAULT_QUIT_GUARD_PREDICATES, PaneHeightDragTarget, QuitGuardContext, QuitRequestSource,
@@ -1083,7 +1081,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
             app.state.center_pane_mode = CenterPaneMode::NodeEditor;
             app.layout_mut_for_test()
                 .edit_for_test(|c| (c.graph_pan_x, c.graph_pan_y) = (0.0, 0.0));
-            app.state.graph_selection = Some(GraphSelectionTarget::GraphNode("g-1".to_string()));
+            app.node_editor_mut_for_test().select_node("g-1");
             cx.notify();
         })
         .unwrap();
@@ -1203,7 +1201,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     // Group coordinate move via single inline inspector.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.state.graph_selection = None;
+            app.node_editor_mut_for_test().clear_selection();
             app.node_editor_mut_for_test().select_group("dsp-grp-a");
             cx.notify();
         })

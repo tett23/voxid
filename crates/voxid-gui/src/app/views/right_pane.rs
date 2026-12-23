@@ -14,20 +14,20 @@ pub const fn right_pane_toggle_presentation(collapsed: bool) -> (IconKind, &'sta
 
 /// Resolves the active `VoiceConversion` node in `graph` for the right-pane panel.
 ///
-/// Prefers `graph_selection` when it points to an existing `VoiceConversion` node;
+/// Prefers `inspected_node` when it points to an existing `VoiceConversion` node;
 /// otherwise returns the first `VoiceConversion` node in `pipeline_order` (falling
 /// back to `graph.nodes` order). Returns `None` when no `VoiceConversion` node exists.
 #[must_use]
 pub fn resolve_active_voice_conversion_node<'a>(
     graph: &'a voxid::config::AudioGraphConfig,
-    graph_selection: Option<&GraphSelectionTarget>,
+    inspected_node: Option<&str>,
     pipeline_order: &[String],
 ) -> Option<&'a voxid::config::GraphNodeConfig> {
-    if let Some(GraphSelectionTarget::GraphNode(selected_id)) = graph_selection
+    if let Some(selected_id) = inspected_node
         && let Some(node) = graph
             .nodes
             .iter()
-            .find(|n| n.id == *selected_id && n.kind == GraphNodeKind::VoiceConversion)
+            .find(|n| n.id == selected_id && n.kind == GraphNodeKind::VoiceConversion)
     {
         return Some(node);
     }
@@ -306,12 +306,9 @@ impl VoxidApp {
             CenterPaneMode::NodeEditor | CenterPaneMode::Split
         );
         let vc_selected_in_node_editor = node_editor_visible
-            && active_vc_node.as_ref().is_some_and(|vc| {
-                matches!(
-                    self.state.graph_selection.as_ref(),
-                    Some(GraphSelectionTarget::GraphNode(sel_id)) if sel_id == &vc.id
-                )
-            });
+            && active_vc_node
+                .as_ref()
+                .is_some_and(|vc| self.node_editor.inspected_node() == Some(vc.id.as_str()));
         let vc_section = div()
             .id("right-pane-vc")
             .debug_selector(|| "right-pane-vc".to_string())

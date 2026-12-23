@@ -547,7 +547,7 @@ impl VoxidApp {
         let ordered = graph
             .validate_and_sort(&cfg.inputs, &cfg.outputs)
             .unwrap_or_else(|_| graph.nodes.iter().map(|n| n.id.clone()).collect());
-        resolve_active_voice_conversion_node(graph, self.state.graph_selection.as_ref(), &ordered)
+        resolve_active_voice_conversion_node(graph, self.node_editor.inspected_node(), &ordered)
             .cloned()
     }
 

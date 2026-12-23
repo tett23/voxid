@@ -12,7 +12,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::node_editor::{
     build_graph_after_node_delete_with_reconnect, clamp_context_menu_position,
@@ -188,7 +188,7 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
 
     window
         .update(&mut vcx, |this, _, cx| {
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphNode("eq".to_string()));
+            this.node_editor_mut_for_test().select_node("eq");
             this.delete_selected_graph_target();
             cx.notify();
         })
@@ -206,7 +206,7 @@ fn adr0053_i1_delete_node_records_single_undo_step(cx: &mut gpui::TestAppContext
             assert_eq!(this.undo_stack.len(), 1);
             assert!(this.redo_stack.is_empty());
             assert!(this.last_error.is_none());
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
         })
         .unwrap();
 
@@ -284,16 +284,16 @@ fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppC
         .update(&mut vcx, |this, window, cx| {
             this.state.center_pane_mode = CenterPaneMode::NodeEditor;
             this.root_focus.focus(window, cx);
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                from: GraphPortRef {
+            this.node_editor_mut_for_test().select_edge(
+                GraphPortRef {
                     node_id: "mic".to_string(),
                     port: "out".to_string(),
                 },
-                to: GraphPortRef {
+                GraphPortRef {
                     node_id: "eq".to_string(),
                     port: "in".to_string(),
                 },
-            });
+            );
             cx.notify();
         })
         .unwrap();
@@ -308,7 +308,7 @@ fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppC
             let graph = this.current_graph_snapshot().unwrap();
             assert_eq!(graph.edges.len(), 1);
             assert_eq!(graph.edges[0].from.node_id, "eq");
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
         })
         .unwrap();
 
@@ -316,16 +316,16 @@ fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppC
     window
         .update(&mut vcx, |this, window, cx| {
             this.root_focus.focus(window, cx);
-            this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
-                from: GraphPortRef {
+            this.node_editor_mut_for_test().select_edge(
+                GraphPortRef {
                     node_id: "eq".to_string(),
                     port: "out".to_string(),
                 },
-                to: GraphPortRef {
+                GraphPortRef {
                     node_id: "out".to_string(),
                     port: "in".to_string(),
                 },
-            });
+            );
             cx.notify();
         })
         .unwrap();
@@ -339,7 +339,7 @@ fn adr0053_i3_selected_edge_hides_floating_delete_button(cx: &mut gpui::TestAppC
         .read_with(&vcx, |this, _| {
             let graph = this.current_graph_snapshot().unwrap();
             assert!(graph.edges.is_empty());
-            assert!(this.state.graph_selection.is_none());
+            assert!(!this.node_editor().is_inspecting());
         })
         .unwrap();
 }

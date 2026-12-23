@@ -11,7 +11,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoiceIsolationPreset, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::node_editor::{
     INSERTABLE_EDGE_NODE_KINDS, build_graph_after_node_delete_with_reconnect, clamp_dsp_node_param,
@@ -241,10 +241,7 @@ fn adr0193_a6_gui_voice_isolation_node_and_presets(cx: &mut gpui::TestAppContext
                 node.params.get("preset").and_then(toml::Value::as_str),
                 Some("standard")
             );
-            assert_eq!(
-                app.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode(node.id.clone()))
-            );
+            assert_eq!(app.node_editor().inspected_node(), Some(node.id.as_str()));
             node.id.clone()
         })
         .unwrap();

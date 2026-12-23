@@ -72,8 +72,7 @@ pub(crate) use self::params::{
     node_voice_latency_mode, node_voice_mode, paint_binaural_elev_bar, paint_binaural_pad,
 };
 
-pub(crate) use self::state::MarqueeSelection;
-pub use self::state::NodeEditorState;
+pub use self::state::{GraphSelection, NodeEditorState, NodeSelection};
 
 /// Active drag state for a DSP parameter row slider (ADR 0066).
 #[derive(Debug, Clone, PartialEq)]

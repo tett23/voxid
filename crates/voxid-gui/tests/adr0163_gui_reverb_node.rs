@@ -11,7 +11,7 @@ use voxid::config::{
     NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::fs as vfs;
-use voxid::ui_state::{CenterPaneMode, GraphSelectionTarget};
+use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::node_editor::{
     INSERTABLE_EDGE_NODE_KINDS, clamp_dsp_node_param, dsp_node_param_range, dsp_node_param_summary,
@@ -148,10 +148,7 @@ fn adr0163_a4_gui_reverb_toolbar_summary_slider_clamp_and_drag_undo(cx: &mut gpu
                 .iter()
                 .find(|n| n.kind == GraphNodeKind::Reverb)
                 .expect("Reverb node added");
-            assert_eq!(
-                app.state.graph_selection,
-                Some(GraphSelectionTarget::GraphNode(rev.id.clone()))
-            );
+            assert_eq!(app.node_editor().inspected_node(), Some(rev.id.as_str()));
             assert_eq!(dsp_node_param_summary(rev).as_deref(), Some("R50% M25%"));
             rev.id.clone()
         })

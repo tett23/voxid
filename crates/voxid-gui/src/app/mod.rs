@@ -88,8 +88,8 @@ use voxid::edit::{DuckingRuleUpdate, TrackDeck};
 use voxid::io::{OsOutputMuteBackend, default_os_output_mute_backend};
 use voxid::ui_state::{
     AudioEngineStatus, BusId, BusSend, CenterPaneMode, ChannelId, ChannelMixerState, ConsentAction,
-    ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
-    MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
+    ConsentPromptState, GroupId, InspectorEmptyState, IoDirection, IoGroup, MAX_GAIN_DB,
+    MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
     ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
     Timebase, TrackWaveformHistory, VoxidShellState, WaveformBucket, WaveformEmptyState,
     WaveformScope, picker_category_state,
@@ -568,7 +568,7 @@ impl Render for VoxidApp {
                 if matches!(key, "delete" | "backspace")
                     && !this.is_text_input_focused()
                     && this.state.center_pane_mode == CenterPaneMode::NodeEditor
-                    && this.state.graph_selection.is_some()
+                    && this.node_editor.is_inspecting()
                 {
                     this.delete_selected_graph_target();
                     cx.notify();
