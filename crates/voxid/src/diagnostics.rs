@@ -46,6 +46,16 @@ pub fn is_file_source_warning(warning: &str) -> bool {
     warning.starts_with(FILE_SOURCE_WARNING_PREFIX)
 }
 
+/// Part of the advice to change `capture_block_policy`. Audio works without following it, so
+/// the GUI shows it in the diagnostics details and not as an error (root ADR 0203).
+pub const CAPTURE_POLICY_HINT_MARKER: &str = "runs shorter cycle than output";
+
+/// Returns `true` when `warning` only advises to change `capture_block_policy`.
+#[must_use]
+pub fn is_capture_policy_hint(warning: &str) -> bool {
+    warning.contains(CAPTURE_POLICY_HINT_MARKER)
+}
+
 /// Minimum raw secret length eligible for exact substring redaction.
 pub const MIN_SECRET_REDACTION_LEN: usize = 4;
 

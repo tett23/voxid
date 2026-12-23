@@ -755,6 +755,8 @@ impl GuiEngineBridge {
             );
             self.seen_daemon_warnings = diag.recent_warnings.clone();
         }
+        // The callers show the result as an error; this advice stays in diagnostics only.
+        warnings.retain(|w| !voxid::diagnostics::is_capture_policy_hint(w));
         warnings
     }
 
@@ -872,7 +874,7 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn apply_io_diagnostics(&mut self, answer: Result<IpcResponse, EngineError>) {
+    pub(super) fn apply_io_diagnostics(&mut self, answer: Result<IpcResponse, EngineError>) {
         if let Ok(IpcResponse::IoDiagnostics(snap)) = answer {
             self.recent_io_warnings.clear();
             for w in &snap.recent_warnings {
