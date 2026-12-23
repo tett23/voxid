@@ -1,6 +1,6 @@
 # ADR 0251: デッキへの曲の追加で、ファイルの確かめを UI スレッドから外す
 
-Status: proposed {"depends":["docs/adr/0209-asset-drag-drop-to-bgm-and-se-decks.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md"]}
+Status: accepted-pending {"depends":["docs/adr/0209-asset-drag-drop-to-bgm-and-se-decks.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md"]}
 
 ## 文脈
 

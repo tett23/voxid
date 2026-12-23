@@ -1,6 +1,6 @@
 # ADR 0252: 曲の一覧を、音声機器を開き直さずに差し替える
 
-Status: proposed {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: accepted-pending {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
