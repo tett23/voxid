@@ -1,15 +1,20 @@
 //! State of the bottom decks: the BGM selection, what the decks show as playing, the view of the
-//! SE pads, and the SE pads being added (root ADR 0240).
+//! SE pads, and the assets being added to a deck (root ADR 0240).
 
+#[cfg(not(target_family = "wasm"))]
 use std::collections::VecDeque;
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError},
+};
 
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{AudioTrackConfig, BgmDeckConfig, BgmTransitionMode};
 use voxid::engine::{PlaybackSnapshot, SeQueueStatusEntry};
+#[cfg(not(target_family = "wasm"))]
 use voxid::ui_state::OperationId;
 
 use crate::features::deck_playback::{DeckPlaybackView, PlaybackUpdate};
@@ -20,22 +25,49 @@ pub const SE_QUEUE_POLL_INTERVAL_MS: u64 = 250;
 /// Minimum interval between playback state polls (root ADR 0238).
 pub const PLAYBACK_POLL_INTERVAL_MS: u64 = 250;
 
-/// Asset to add as an SE pad.
+/// Asset to add to a deck.
 #[derive(Debug, Clone)]
-pub struct PendingSeAddRequest {
+pub struct PendingDeckAdd {
     pub asset: AudioAssetEntry,
-    pub preferred_queue_id: Option<String>,
+    pub target: DeckAddTarget,
 }
 
-/// Request whose audio file was decoded, or could not be.
-pub struct SeAddDecodeOutcome {
-    pub request: PendingSeAddRequest,
-    pub result: Result<voxid::file_source::DecodedAudioClip, String>,
+/// Deck that gets the asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeckAddTarget {
+    Bgm,
+    Foley,
+    SePad { preferred_queue_id: Option<String> },
 }
 
-/// The thread that decoded an SE pad ended without an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeDecoderLost;
+/// Request whose audio file was checked.
+#[cfg(not(target_family = "wasm"))]
+pub struct DeckAddOutcome {
+    pub request: PendingDeckAdd,
+    pub result: Result<(), String>,
+}
+
+/// Checks whether an audio file can be decoded. Runs on a thread.
+#[cfg(not(target_family = "wasm"))]
+type CheckAudioFile = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// Decodes the whole file, so that a file broken in the middle fails too.
+#[cfg(not(target_family = "wasm"))]
+fn decode_audio_file(path: &Path) -> Result<(), String> {
+    use voxid::file_source::{AudioFileDecoder as _, SymphoniaAudioDecoder};
+
+    SymphoniaAudioDecoder
+        .decode_stereo_48khz(path)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+/// Addition whose file is being checked on a thread.
+#[cfg(not(target_family = "wasm"))]
+struct RunningDeckAdd {
+    request: PendingDeckAdd,
+    result_rx: Receiver<Result<(), String>>,
+}
 
 /// Track selected on the BGM deck when the user has not chosen one: the last active track, or the
 /// first one.
@@ -63,11 +95,14 @@ pub struct DeckState {
     se_page_index: usize,
     cached_se_queue_statuses: Vec<SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
-    se_add_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
-    se_add_rx: Option<Receiver<SeAddDecodeOutcome>>,
-    se_add_in_flight: Option<PendingSeAddRequest>,
-    se_add_queue: VecDeque<PendingSeAddRequest>,
+    deck_add_op_id: Option<OperationId>,
+    #[cfg(not(target_family = "wasm"))]
+    running_deck_add: Option<RunningDeckAdd>,
+    #[cfg(not(target_family = "wasm"))]
+    queued_deck_adds: VecDeque<PendingDeckAdd>,
+    #[cfg(not(target_family = "wasm"))]
+    check_audio_file: CheckAudioFile,
 }
 
 impl DeckState {
@@ -83,11 +118,14 @@ impl DeckState {
             se_page_index: 0,
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
-            se_add_op_id: None,
             #[cfg(not(target_family = "wasm"))]
-            se_add_rx: None,
-            se_add_in_flight: None,
-            se_add_queue: VecDeque::new(),
+            deck_add_op_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            running_deck_add: None,
+            #[cfg(not(target_family = "wasm"))]
+            queued_deck_adds: VecDeque::new(),
+            #[cfg(not(target_family = "wasm"))]
+            check_audio_file: Arc::new(decode_audio_file),
         }
     }
 
@@ -303,103 +341,89 @@ impl DeckState {
     pub const fn reset_se_queue_poll_for_test(&mut self) {
         self.last_se_queue_poll_ms = None;
     }
+}
 
-    // --- SE pads being added (ADR 0210) ---
-
-    /// Returns `true` while an SE pad addition is decoding or queued.
+/// Assets being added to a deck (root ADR 0251).
+#[cfg(not(target_family = "wasm"))]
+impl DeckState {
+    /// Returns `true` while an addition is being checked or queued.
     #[must_use]
-    pub fn is_adding_se(&self) -> bool {
-        self.se_add_in_flight.is_some() || !self.se_add_queue.is_empty()
+    pub fn is_adding(&self) -> bool {
+        self.running_deck_add.is_some() || !self.queued_deck_adds.is_empty()
     }
 
-    /// Returns whether one loading operation already covers the additions.
+    /// Returns whether the same file is already being added to the same target.
     #[must_use]
-    pub const fn has_se_add_operation(&self) -> bool {
-        self.se_add_op_id.is_some()
+    pub fn is_add_pending(&self, candidate: &PendingDeckAdd) -> bool {
+        let candidate_path = canonicalize_asset_path(&candidate.asset.path);
+        self.running_deck_add
+            .iter()
+            .map(|running| &running.request)
+            .chain(&self.queued_deck_adds)
+            .any(|existing| {
+                existing.target == candidate.target
+                    && canonicalize_asset_path(&existing.asset.path) == candidate_path
+            })
     }
 
     /// Covers the additions up to the last queued one with `op_id`.
-    pub const fn begin_se_add_operation(&mut self, op_id: OperationId) {
-        self.se_add_op_id = Some(op_id);
+    pub const fn begin_add_operation(&mut self, op_id: OperationId) {
+        self.deck_add_op_id = Some(op_id);
     }
 
-    /// Returns whether the same file is already being added to the same queue.
-    #[cfg(not(target_family = "wasm"))]
-    #[must_use]
-    pub fn is_se_add_pending(&self, candidate: &PendingSeAddRequest) -> bool {
-        let candidate_path = canonicalize_se_add_path(&candidate.asset.path);
-        let matches_req = |existing: &PendingSeAddRequest| {
-            existing.preferred_queue_id == candidate.preferred_queue_id
-                && canonicalize_se_add_path(&existing.asset.path) == candidate_path
-        };
-        self.se_add_in_flight.as_ref().is_some_and(matches_req)
-            || self.se_add_queue.iter().any(matches_req)
-    }
-
-    /// Decodes the file of `request` on a thread, after the additions before it.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn add_se(&mut self, request: PendingSeAddRequest) {
-        if self.se_add_in_flight.is_none() {
-            self.spawn_se_add_worker(request);
+    /// Checks the file of `request` on a thread, after the additions before it.
+    pub fn add(&mut self, request: PendingDeckAdd) {
+        if self.running_deck_add.is_none() {
+            self.start_check(request);
         } else {
-            self.se_add_queue.push_back(request);
+            self.queued_deck_adds.push_back(request);
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn spawn_se_add_worker(&mut self, request: PendingSeAddRequest) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.se_add_rx = Some(rx);
-        self.se_add_in_flight = Some(request.clone());
+    fn start_check(&mut self, request: PendingDeckAdd) {
+        let (tx, result_rx) = std::sync::mpsc::channel();
+        let check = Arc::clone(&self.check_audio_file);
+        let path = PathBuf::from(&request.asset.path);
         std::thread::spawn(move || {
-            use voxid::file_source::AudioFileDecoder as _;
-            let result = voxid::file_source::SymphoniaAudioDecoder
-                .decode_stereo_48khz(Path::new(&request.asset.path))
-                .map_err(|e| e.to_string());
-            let _ = tx.send(SeAddDecodeOutcome { request, result });
+            let _ = tx.send(check(&path));
         });
+        self.running_deck_add = Some(RunningDeckAdd { request, result_rx });
     }
 
-    /// Takes the answer of the decoder when there is one. Call [`Self::start_next_se_add`] after
-    /// handling it.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn poll_se_add(&mut self) -> Option<Result<SeAddDecodeOutcome, SeDecoderLost>> {
-        let answer = match self.se_add_rx.as_ref()?.try_recv() {
-            Ok(outcome) => Ok(outcome),
-            Err(TryRecvError::Disconnected) => Err(SeDecoderLost),
+    /// Takes the addition whose check has ended. Call [`Self::start_next_add`] after handling it.
+    pub fn poll_add(&mut self) -> Option<DeckAddOutcome> {
+        let result = match self.running_deck_add.as_ref()?.result_rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => {
+                Err("background audio file check ended unexpectedly".to_string())
+            }
             Err(TryRecvError::Empty) => return None,
         };
-        self.se_add_rx = None;
-        self.se_add_in_flight = None;
-        Some(answer)
+        let request = self.running_deck_add.take()?.request;
+        Some(DeckAddOutcome { request, result })
     }
 
     /// Starts the next queued addition. Without one, returns the loading operation to finish.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn start_next_se_add(&mut self) -> Option<OperationId> {
-        if let Some(next) = self.se_add_queue.pop_front() {
-            self.spawn_se_add_worker(next);
+    pub fn start_next_add(&mut self) -> Option<OperationId> {
+        if let Some(next) = self.queued_deck_adds.pop_front() {
+            self.start_check(next);
             return None;
         }
-        self.se_add_op_id.take()
+        self.deck_add_op_id.take()
     }
 
-    /// Makes the running decoder look like it ended without an answer.
+    /// Replaces the check of the files being added.
     #[doc(hidden)]
-    #[cfg(not(target_family = "wasm"))]
-    pub fn lose_se_decoder_for_test(&mut self) {
-        self.se_add_rx = Some(std::sync::mpsc::channel().1);
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn se_add_in_flight_for_test(&self) -> Option<&PendingSeAddRequest> {
-        self.se_add_in_flight.as_ref()
+    pub fn set_audio_file_check_for_test(
+        &mut self,
+        check: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        self.check_audio_file = Arc::new(check);
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn canonicalize_se_add_path(path: &str) -> PathBuf {
+fn canonicalize_asset_path(path: &str) -> PathBuf {
     let raw = Path::new(path);
     std::fs::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf())
 }
@@ -427,8 +451,8 @@ mod tests {
         }
     }
 
-    fn request(name: &str, queue: &str) -> PendingSeAddRequest {
-        PendingSeAddRequest {
+    fn request(name: &str, target: DeckAddTarget) -> PendingDeckAdd {
+        PendingDeckAdd {
             asset: AudioAssetEntry {
                 id: name.to_string(),
                 name: name.to_string(),
@@ -436,7 +460,24 @@ mod tests {
                 category: AudioAssetCategory::Sfx,
                 is_manual: true,
             },
+            target,
+        }
+    }
+
+    fn se_pad(queue: &str) -> DeckAddTarget {
+        DeckAddTarget::SePad {
             preferred_queue_id: Some(queue.to_string()),
+        }
+    }
+
+    fn wait_for_add(deck: &mut DeckState) -> DeckAddOutcome {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(outcome) = deck.poll_add() {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -522,40 +563,24 @@ mod tests {
     }
 
     #[test]
-    fn se_additions_run_one_after_another() {
+    fn additions_run_one_after_another() {
         let op = LoadingTracker::default().start("add", 0, false);
         let mut deck = DeckState::new(&BgmDeckConfig::default());
-        deck.begin_se_add_operation(op);
-        deck.add_se(request("a", "q-1"));
-        deck.add_se(request("b", "q-1"));
-        assert!(deck.is_se_add_pending(&request("a", "q-1")));
-        assert!(deck.is_se_add_pending(&request("b", "q-1")));
-        assert!(!deck.is_se_add_pending(&request("a", "q-2")));
+        deck.begin_add_operation(op);
+        deck.add(request("a", se_pad("q-1")));
+        deck.add(request("b", DeckAddTarget::Bgm));
+        assert!(deck.is_add_pending(&request("a", se_pad("q-1"))));
+        assert!(deck.is_add_pending(&request("b", DeckAddTarget::Bgm)));
+        for other in [se_pad("q-2"), DeckAddTarget::Bgm, DeckAddTarget::Foley] {
+            assert!(!deck.is_add_pending(&request("a", other)));
+        }
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let next = |deck: &mut DeckState| loop {
-            if let Some(answer) = deck.poll_se_add() {
-                let outcome = answer.unwrap();
-                assert!(outcome.result.is_err(), "the file does not exist");
-                return outcome.request.asset.name;
-            }
-            assert!(Instant::now() < deadline, "timed out");
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        assert_eq!(next(&mut deck), "a");
-        assert_eq!(deck.start_next_se_add(), None);
-        assert_eq!(next(&mut deck), "b");
-        assert_eq!(deck.start_next_se_add(), Some(op));
-        assert!(!deck.is_adding_se() && !deck.has_se_add_operation());
-    }
-
-    #[test]
-    fn lost_se_decoder_is_reported() {
-        let mut deck = DeckState::new(&BgmDeckConfig::default());
-        deck.add_se(request("a", "q-1"));
-        deck.lose_se_decoder_for_test();
-        assert!(matches!(deck.poll_se_add(), Some(Err(SeDecoderLost))));
-        assert!(!deck.is_adding_se());
-        assert!(deck.poll_se_add().is_none());
+        let first = wait_for_add(&mut deck);
+        assert_eq!(first.request.asset.name, "a");
+        assert!(first.result.is_err(), "the file does not exist");
+        assert_eq!(deck.start_next_add(), None);
+        assert_eq!(wait_for_add(&mut deck).request.asset.name, "b");
+        assert_eq!(deck.start_next_add(), Some(op));
+        assert!(!deck.is_adding());
     }
 }

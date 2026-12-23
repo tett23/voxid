@@ -106,9 +106,8 @@ pub(in crate::app) use crate::degraded::{
 pub use crate::features::asset_library::PENDING_RECORDED_PATHS_LIMIT;
 use crate::features::asset_library::{AssetLibraryState, AssetScanSource};
 use crate::features::deck_playback::DeckPlaybackView;
-use crate::features::deck_state::DeckState;
-#[cfg(not(target_family = "wasm"))]
-use crate::features::deck_state::PendingSeAddRequest;
+pub use crate::features::deck_state::DeckAddTarget;
+use crate::features::deck_state::{DeckState, PendingDeckAdd};
 use crate::features::driver_setup::DriverSetup;
 use crate::features::eq_panel::EqPanelState;
 use crate::features::node_editor::NodeEditorState;
@@ -1666,7 +1665,10 @@ impl VoxidApp {
         dirty |= self.poll_config_watch();
         dirty |= self.poll_asset_scan();
         dirty |= self.poll_external_asset_import();
-        dirty |= self.poll_se_add();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            dirty |= self.poll_deck_add();
+        }
         dirty |= self.poll_driver_install();
         dirty |= self.poll_driver_uninstall();
         dirty |= self.poll_voice_calibration();
@@ -1704,6 +1706,8 @@ impl VoxidApp {
             let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();
+            #[cfg(not(target_family = "wasm"))]
+            let _ = self.poll_deck_add();
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
             return UiTickOutcome::default();
         }

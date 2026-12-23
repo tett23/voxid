@@ -1,15 +1,19 @@
 //! Integration tests for ADR 0019: Asset Browser, Drop-to-Input, Loop Toggle, and Node Editor Drop.
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui::AppContext;
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::edit::TrackDeck;
 use voxid::fs as vfs;
+use voxid_gui::app::{DeckAddTarget, VoxidApp};
 use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::node_editor::place_or_move_channel_node_at;
 
@@ -122,8 +126,10 @@ fn adr0211_i2_i4_a2_adr0019_i3_a3_asset_category_picks_the_deck_without_group_me
     bridge.foley_play(&rec_id, false).unwrap();
 }
 
-#[test]
-fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
+#[gpui::test]
+fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault(
+    cx: &mut gpui::TestAppContext,
+) {
     let dir = temp_dir("i4");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -132,65 +138,66 @@ fn adr0019_i4_manual_asset_rejects_empty_path_and_invalid_wav_isolates_fault() {
     write_test_wav(&valid_wav);
     fs::write(&corrupt_wav, b"NOT_A_WAV").unwrap();
 
-    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
-    let valid_entry = AudioAssetEntry {
-        id: "asset-valid".to_string(),
-        name: "Valid BGM".to_string(),
-        path: valid_wav.to_string_lossy().to_string(),
-        category: AudioAssetCategory::Bgm,
-        is_manual: false,
-    };
-    bridge
-        .add_track_from_asset(&valid_entry, TrackDeck::Bgm)
-        .unwrap();
+    let app = cx
+        .new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir));
+    app.update(cx, |app, _| {
+        assert!(app.bridge().is_some(), "{:?}", app.last_error);
+        let valid_entry = AudioAssetEntry {
+            id: "asset-valid".to_string(),
+            name: "Valid BGM".to_string(),
+            path: valid_wav.to_string_lossy().to_string(),
+            category: AudioAssetCategory::Bgm,
+            is_manual: false,
+        };
+        deck_support::add_asset(app, &valid_entry, DeckAddTarget::Bgm);
+        assert_eq!(app.last_error, None);
 
-    let before_cfg = bridge.config().clone();
-    let before_toml = fs::read_to_string(&cfg_path).unwrap();
+        let bridge = app.bridge_mut().unwrap();
+        let before_cfg = bridge.config().clone();
+        assert_eq!(before_cfg.bgm_deck.tracks.len(), 1);
+        let before_toml = fs::read_to_string(&cfg_path).unwrap();
 
-    // Empty / whitespace-only path must fail without changing config
-    assert!(
-        bridge
-            .register_manual_asset("Bad", "", AudioAssetCategory::Bgm)
-            .is_err()
-    );
-    assert!(
-        bridge
-            .register_manual_asset("Bad", "   ", AudioAssetCategory::Sfx)
-            .is_err()
-    );
-    assert_eq!(bridge.config(), &before_cfg);
-    assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_toml);
+        // Empty / whitespace-only path must fail without changing config
+        assert!(
+            bridge
+                .register_manual_asset("Bad", "", AudioAssetCategory::Bgm)
+                .is_err()
+        );
+        assert!(
+            bridge
+                .register_manual_asset("Bad", "   ", AudioAssetCategory::Sfx)
+                .is_err()
+        );
+        assert_eq!(bridge.config(), &before_cfg);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_toml);
 
-    // Corrupt WAV drop must fail without changing config or stopping existing channels
-    let corrupt_entry = AudioAssetEntry {
-        id: "asset-corrupt".to_string(),
-        name: "Corrupt".to_string(),
-        path: corrupt_wav.to_string_lossy().to_string(),
-        category: AudioAssetCategory::Bgm,
-        is_manual: false,
-    };
-    assert!(
-        bridge
-            .add_track_from_asset(&corrupt_entry, TrackDeck::Bgm)
-            .is_err()
-    );
-    assert_eq!(bridge.config(), &before_cfg);
-    assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_toml);
+        // Corrupt WAV drop must fail without changing config or stopping existing channels
+        let corrupt_entry = AudioAssetEntry {
+            id: "asset-corrupt".to_string(),
+            name: "Corrupt".to_string(),
+            path: corrupt_wav.to_string_lossy().to_string(),
+            category: AudioAssetCategory::Bgm,
+            is_manual: false,
+        };
+        app.last_error = None;
+        deck_support::add_asset(app, &corrupt_entry, DeckAddTarget::Bgm);
+        assert!(app.last_error.is_some());
+        assert_eq!(app.bridge().unwrap().config(), &before_cfg);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_toml);
 
-    // Missing WAV drop must also fail cleanly
-    let missing_entry = AudioAssetEntry {
-        id: "asset-missing".to_string(),
-        name: "Missing".to_string(),
-        path: dir.join("missing.wav").to_string_lossy().to_string(),
-        category: AudioAssetCategory::Sfx,
-        is_manual: false,
-    };
-    assert!(
-        bridge
-            .add_track_from_asset(&missing_entry, TrackDeck::Bgm)
-            .is_err()
-    );
-    assert_eq!(bridge.config(), &before_cfg);
+        // Missing WAV drop must also fail cleanly
+        let missing_entry = AudioAssetEntry {
+            id: "asset-missing".to_string(),
+            name: "Missing".to_string(),
+            path: dir.join("missing.wav").to_string_lossy().to_string(),
+            category: AudioAssetCategory::Sfx,
+            is_manual: false,
+        };
+        app.last_error = None;
+        deck_support::add_asset(app, &missing_entry, DeckAddTarget::Bgm);
+        assert!(app.last_error.is_some());
+        assert_eq!(app.bridge().unwrap().config(), &before_cfg);
+    });
 }
 
 #[test]

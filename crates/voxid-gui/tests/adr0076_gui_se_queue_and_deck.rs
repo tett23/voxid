@@ -2,6 +2,8 @@
 //! always-visible bottom SE deck with empty states, and one-click asset to SE pad
 //! (docs/adr/0076-input-picker-foley-se-queue-and-deck-visibility.md).
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -250,7 +252,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
     window
         .update(cx, |app, _, _| {
             // 1. Register Recorded foley WAV when se_queues is empty -> auto-creates queue + input + pad
-            app.add_asset_as_se_button(&rec_entry);
+            deck_support::add_se_pad(app, &rec_entry);
             assert!(
                 app.last_error.is_none(),
                 "unexpected error: {:?}",
@@ -273,8 +275,8 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
             );
 
             // 2. Register same SFX asset twice -> distinct unique IDs, both exist
-            app.add_asset_as_se_button(&sfx_entry);
-            app.add_asset_as_se_button(&sfx_entry);
+            deck_support::add_se_pad(app, &sfx_entry);
+            deck_support::add_se_pad(app, &sfx_entry);
             assert!(app.last_error.is_none());
             {
                 let cfg = app.bridge_mut().unwrap().config();
@@ -283,7 +285,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
             }
 
             // 3. Invalid/missing WAV -> error set, config unchanged
-            app.add_asset_as_se_button(&bad_entry);
+            deck_support::add_se_pad(app, &bad_entry);
             assert!(app.last_error.is_some());
             {
                 let cfg = app.bridge_mut().unwrap().config();

@@ -21,7 +21,7 @@ use voxid::config::{
 };
 use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
-use voxid_gui::app::VoxidApp;
+use voxid_gui::app::{DeckAddTarget, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -145,6 +145,12 @@ fn adr0240_import_reports_skipped_files_and_clears_the_error(cx: &mut TestAppCon
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn se_pad(queue: Option<&str>) -> DeckAddTarget {
+    DeckAddTarget::SePad {
+        preferred_queue_id: queue.map(str::to_string),
+    }
+}
+
 #[gpui::test]
 fn adr0240_failed_se_addition_continues_with_the_next_one(cx: &mut TestAppContext) {
     let dir = temp_dir("se-add");
@@ -157,13 +163,13 @@ fn adr0240_failed_se_addition_continues_with_the_next_one(cx: &mut TestAppContex
         wait_until(app, "startup work", |app| {
             app.state.loading_tracker.active_count() == 0
         });
-        app.start_add_asset_as_se_button_in_queue(&empty, Some("q-a".to_string()));
-        app.start_add_asset_as_se_button_in_queue(&good, Some("q-b".to_string()));
+        app.start_add_asset(&empty, se_pad(Some("q-a")));
+        app.start_add_asset(&good, se_pad(Some("q-b")));
         // The same file for another queue is not a duplicate.
-        app.start_add_asset_as_se_button_in_queue(&good, Some("q-a".to_string()));
-        app.start_add_asset_as_se_button_in_queue(&good, Some("q-a".to_string()));
+        app.start_add_asset(&good, se_pad(Some("q-a")));
+        app.start_add_asset(&good, se_pad(Some("q-a")));
         assert_eq!(app.state.loading_tracker.active_count(), 1);
-        wait_until(app, "additions", |app| !app.is_se_add_in_progress());
+        wait_until(app, "additions", |app| !app.is_deck_add_in_progress());
         let mut queues: Vec<_> = app
             .desired_config
             .se_buttons
@@ -173,11 +179,12 @@ fn adr0240_failed_se_addition_continues_with_the_next_one(cx: &mut TestAppContex
         queues.sort_unstable();
         assert_eq!(queues, ["q-a", "q-b"]);
         assert_eq!(app.last_error, None, "the last addition succeeded");
-        assert!(!app.deck().has_se_add_operation());
         assert_eq!(app.state.loading_tracker.active_count(), 0);
 
-        app.start_add_asset_as_se_button_in_queue(&empty, None);
-        wait_until(app, "failing addition", |app| !app.is_se_add_in_progress());
+        app.start_add_asset(&empty, se_pad(None));
+        wait_until(app, "failing addition", |app| {
+            !app.is_deck_add_in_progress()
+        });
         assert!(app.last_error.is_some());
         assert_eq!(app.desired_config.se_buttons.len(), 2);
         assert_eq!(app.state.loading_tracker.active_count(), 0);

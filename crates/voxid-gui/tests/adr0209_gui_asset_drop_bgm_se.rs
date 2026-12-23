@@ -3,6 +3,8 @@
 //! invalid/0-frame rejection, and header density / `.hover(` constraints.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,24 +93,10 @@ fn two_queue_config(q_a_enabled: bool, q_b_enabled: bool) -> VoxidConfig {
     cfg
 }
 
-fn wait_for_se_add_done(vcx: &mut VisualTestContext, window: gpui::WindowHandle<VoxidApp>) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let done = window
-            .update(vcx, |app, _, _cx| {
-                let _ = app.tick_loading();
-                !app.is_se_add_in_progress()
-            })
-            .unwrap();
-        if done {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for async SE pad add completion"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+fn wait_for_deck_adds(vcx: &mut VisualTestContext, window: gpui::WindowHandle<VoxidApp>) {
+    window
+        .update(vcx, |app, _, _| deck_support::finish_deck_adds(app))
+        .unwrap();
 }
 
 fn drag_selector_to_selector(
@@ -178,6 +166,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
 
     // 1. Drop first track (Bgm) onto empty BGM deck card.
     drag_selector_to_selector(&mut vcx, "asset-row-a-bgm", "bgm-deck-card");
+    wait_for_deck_adds(&mut vcx, window);
 
     window
         .update(&mut vcx, |app, _, _| {
@@ -219,6 +208,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
 
     // 3. Drop Bgm (1st), Sfx (2nd), and Recorded (3rd) onto BGM deck card.
     drag_selector_to_selector(&mut vcx, "asset-row-a-bgm", "bgm-deck-card");
+    wait_for_deck_adds(&mut vcx, window);
     let track1_id = window
         .read_with(&vcx, |app, _| {
             app.desired_config.bgm_deck.tracks[0].id.clone()
@@ -227,6 +217,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
 
     // Verify existing track stays stopped when adding a second (Sfx) track.
     drag_selector_to_selector(&mut vcx, "asset-row-a-sfx", "bgm-deck-card");
+    wait_for_deck_adds(&mut vcx, window);
     window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
@@ -253,6 +244,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
 
     // Re-add the second (Sfx) track before starting playback on track1.
     drag_selector_to_selector(&mut vcx, "asset-row-a-sfx", "bgm-deck-card");
+    wait_for_deck_adds(&mut vcx, window);
     let track2_id = window
         .read_with(&vcx, |app, _| {
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
@@ -273,6 +265,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
     vcx.run_until_parked();
 
     drag_selector_to_selector(&mut vcx, "asset-row-a-rec", "bgm-deck-card");
+    wait_for_deck_adds(&mut vcx, window);
     let track3_id = window
         .update(&mut vcx, |app, _, _| {
             assert_eq!(app.last_error, None);
@@ -372,7 +365,7 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
     vcx.run_until_parked();
 
     drag_selector_to_selector(&mut vcx, "asset-row-se-ding", "se-queue-pill-q-b");
-    wait_for_se_add_done(&mut vcx, window);
+    wait_for_deck_adds(&mut vcx, window);
 
     window
         .update(&mut vcx, |app, _, _| {
@@ -437,7 +430,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx.run_until_parked();
 
     drag_selector_to_selector(&mut vcx, "asset-row-se-pop", "se-queues-card");
-    wait_for_se_add_done(&mut vcx, window);
+    wait_for_deck_adds(&mut vcx, window);
 
     window
         .update(&mut vcx, |app, _, _| {
@@ -509,7 +502,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx2.run_until_parked();
 
     drag_selector_to_selector(&mut vcx2, "asset-row-se-hit", "se-queue-pill-q-a");
-    wait_for_se_add_done(&mut vcx2, window2);
+    wait_for_deck_adds(&mut vcx2, window2);
 
     window2
         .update(&mut vcx2, |app, _, _| {
@@ -564,7 +557,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     vcx3.run_until_parked();
 
     drag_selector_to_selector(&mut vcx3, "asset-row-se-bell", "se-queues-card");
-    wait_for_se_add_done(&mut vcx3, window3);
+    wait_for_deck_adds(&mut vcx3, window3);
 
     window3
         .update(&mut vcx3, |app, _, _| {
@@ -639,7 +632,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
             })
             .unwrap();
         drag_selector_to_selector(&mut vcx, src, dst);
-        wait_for_se_add_done(&mut vcx, window);
+        wait_for_deck_adds(&mut vcx, window);
         window
             .update(&mut vcx, |app, _, _| {
                 let err = app

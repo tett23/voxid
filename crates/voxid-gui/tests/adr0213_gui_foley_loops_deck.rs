@@ -158,6 +158,9 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
     // 1. 0-frame WAV dropped onto foley-loops-card leaves state untouched and sets last_error.
     drag_selector_to_selector(&mut vcx, "asset-row-a-zero", "foley-loops-card");
     window
+        .update(&mut vcx, |app, _, _| deck_support::finish_deck_adds(app))
+        .unwrap();
+    window
         .update(&mut vcx, |app, _, cx| {
             assert!(app.last_error.is_some());
             assert!(app.desired_config.inputs.is_empty());
@@ -174,6 +177,9 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
     for row in ["asset-row-a-bgm", "asset-row-a-sfx", "asset-row-a-rec"] {
         drag_selector_to_selector(&mut vcx, row, "foley-loops-card");
     }
+    window
+        .update(&mut vcx, |app, _, _| deck_support::finish_deck_adds(app))
+        .unwrap();
     window
         .update(&mut vcx, |app, _, cx| {
             assert_eq!(app.last_error, None);
@@ -200,6 +206,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
     window
         .update(&mut vcx, |app, _, cx| {
             app.add_asset_to_default_deck(&rec_entry);
+            deck_support::finish_deck_adds(app);
             assert_eq!(app.last_error, None);
             assert_eq!(app.foley_loop_tracks().len(), 3);
             assert!(!app.is_bgm_deck_enabled());

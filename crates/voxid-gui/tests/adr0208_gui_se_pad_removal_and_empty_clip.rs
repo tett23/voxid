@@ -2,6 +2,8 @@
 //! alternative, header budget preservation, undo/persistence, and 0-frame SE asset rejection.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +19,7 @@ use voxid::config::{
 };
 use voxid::fs::{load_config, save_config};
 use voxid::recording::write_wav_header_bytes;
-use voxid_gui::app::{ContextMenuState, SE_COMPACT_LIST_THRESHOLD, VoxidApp};
+use voxid_gui::app::{ContextMenuState, DeckAddTarget, SE_COMPACT_LIST_THRESHOLD, VoxidApp};
 use voxid_gui::state_actions::{StateAction, reduce};
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};
 
@@ -78,9 +80,7 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str, button: M
 }
 
 #[gpui::test]
-fn adr0208_i2_a1_bridge_rejects_zero_frame_se_asset_and_sets_last_error(
-    cx: &mut gpui::TestAppContext,
-) {
+fn adr0208_i2_a1_rejects_zero_frame_se_asset_and_sets_last_error(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("zse");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
@@ -102,29 +102,24 @@ fn adr0208_i2_a1_bridge_rejects_zero_frame_se_asset_and_sets_last_error(
     };
 
     app.update(cx, |this, _| {
-        let last_err = this.last_error.clone();
-        let err = this
-            .bridge_mut()
-            .unwrap_or_else(|| panic!("expected bridge to initialize, last_error={last_err:?}"))
-            .add_se_button_from_asset(&entry, Some("q-en"))
-            .expect_err("bridge must reject 0-frame SE asset");
-        let msg = err.to_string().to_ascii_lowercase();
-        assert!(msg.contains("0 frames"), "unexpected bridge error: {err}");
-        assert!(
-            this.bridge().unwrap().config().se_buttons.is_empty(),
-            "se_buttons must remain unchanged"
+        assert!(this.bridge().is_some(), "{:?}", this.last_error);
+        deck_support::add_asset(
+            this,
+            &entry,
+            DeckAddTarget::SePad {
+                preferred_queue_id: Some("q-en".to_string()),
+            },
         );
-
-        this.add_asset_as_se_button(&entry);
         let last_err = this
             .last_error
             .as_deref()
-            .expect("add_asset_as_se_button must populate last_error");
+            .expect("a 0-frame asset must populate last_error");
         assert!(
             last_err.to_ascii_lowercase().contains("0 frames"),
             "unexpected last_error: {last_err}"
         );
         assert!(this.desired_config.se_buttons.is_empty());
+        assert!(this.bridge().unwrap().config().se_buttons.is_empty());
     });
 
     let _ = fs::remove_dir_all(&dir);

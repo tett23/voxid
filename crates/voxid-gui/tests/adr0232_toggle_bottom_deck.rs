@@ -465,7 +465,7 @@ fn adr0232_i7_a1_successful_add_reveals_deck(cx: &mut gpui::TestAppContext) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while update(vcx, window, |app| {
             let _ = app.tick_loading();
-            app.is_se_add_in_progress()
+            app.is_deck_add_in_progress()
         }) {
             assert!(std::time::Instant::now() < deadline, "SE pad add timed out");
             std::thread::sleep(std::time::Duration::from_millis(5));

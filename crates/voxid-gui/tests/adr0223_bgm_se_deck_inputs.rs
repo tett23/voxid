@@ -141,7 +141,7 @@ fn wait_for_se_add(vcx: &mut VisualTestContext, window: WindowHandle<VoxidApp>) 
         .update(vcx, |app, _, cx| {
             let _ = app.tick_loading();
             cx.notify();
-            app.is_se_add_in_progress()
+            app.is_deck_add_in_progress()
         })
         .unwrap()
     {

@@ -595,9 +595,9 @@ impl VoxidApp {
                                                     .debug_selector(move || dbg.clone())
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.start_add_asset_as_se_button(
-                                                                &entry_se,
-                                                            );
+                                                            let target =
+                                                                this.selected_se_pad_target();
+                                                            this.start_add_asset(&entry_se, target);
                                                             cx.notify();
                                                         },
                                                     )),

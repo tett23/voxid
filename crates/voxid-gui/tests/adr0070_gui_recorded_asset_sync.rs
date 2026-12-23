@@ -1,6 +1,8 @@
 //! GUI integration tests for ADR 0070: Immediate recorded asset registration and
 //! Recorded tab synchronization (docs/adr/0070-register-recorded-audio-into-assets.md).
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,6 +156,7 @@ async fn adr0070_i3_a1_stop_recording_immediately_populates_recorded_tab_and_all
 
             let inputs_before = this.state.channels.len();
             this.add_asset_to_default_deck(&entry);
+            deck_support::finish_deck_adds(this);
             assert_eq!(this.last_error, None);
             // The first recorded loop also adds the Foley Loops input that plays it.
             assert_eq!(this.state.channels.len(), inputs_before + 1);
