@@ -1,6 +1,7 @@
 //! Contract and live verification tests for root ADR 0217:
 //! macOS default icon bundling, AppleDouble (`._*`) exclusion, signature preservation,
-//! and `diskutil image create from` DMG migration.
+//! and `diskutil image create from` DMG migration. Also covers the entitlements hook of
+//! root ADR 0189.
 
 #![cfg(all(unix, not(target_family = "wasm")))]
 
@@ -51,6 +52,41 @@ fn write_executable(path: &Path, content: &str) {
 fn path_with_mock_bin(mock_bin: &Path) -> String {
     let current = std::env::var("PATH").unwrap_or_default();
     format!("{}:{current}", mock_bin.display())
+}
+
+/// Lays out a repository under `tmp` in which `build-app-bundle.sh --skip-build` runs on stub binaries.
+fn mock_app_bundle_repo(tmp: &Path) -> PathBuf {
+    let mock_repo = tmp.join("repo");
+    fs::create_dir_all(mock_repo.join("scripts/macos")).unwrap();
+    fs::create_dir_all(mock_repo.join("assets")).unwrap();
+    fs::create_dir_all(mock_repo.join("target/release/Voxid.driver/Contents/MacOS")).unwrap();
+    fs::write(
+        mock_repo.join("Cargo.toml"),
+        "[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::copy(
+        repo_root().join("scripts/macos/build-app-bundle.sh"),
+        mock_repo.join("scripts/macos/build-app-bundle.sh"),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(mock_repo.join("scripts/macos/build-app-bundle.sh"))
+        .unwrap()
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(mock_repo.join("scripts/macos/build-app-bundle.sh"), perms).unwrap();
+    write_executable(
+        &mock_repo.join("scripts/macos/build-driver-bundle.sh"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    write_executable(
+        &mock_repo.join("scripts/macos/uninstall-voxid.sh"),
+        "#!/bin/sh\necho uninstall\n",
+    );
+    write_executable(&mock_repo.join("target/release/voxid-gui"), "#!/bin/sh\n");
+    write_executable(&mock_repo.join("target/release/voxid"), "#!/bin/sh\n");
+    fs::write(mock_repo.join("assets/Voxid.icns"), b"icnsDEFAULT").unwrap();
+    mock_repo
 }
 
 #[test]
@@ -254,36 +290,7 @@ fn adr0217_i1_a1_app_bundle_script_bundles_default_icon_and_uninstaller_before_s
 
     // Behavioral check with mock repo layout: --icon > VOXID_MACOS_ICON > default assets/Voxid.icns.
     let tmp = unique_temp_dir("app-bundle");
-    let mock_repo = tmp.join("repo");
-    fs::create_dir_all(mock_repo.join("scripts/macos")).unwrap();
-    fs::create_dir_all(mock_repo.join("assets")).unwrap();
-    fs::create_dir_all(mock_repo.join("target/release/Voxid.driver/Contents/MacOS")).unwrap();
-    fs::write(
-        mock_repo.join("Cargo.toml"),
-        "[workspace.package]\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    fs::copy(
-        &script_path,
-        mock_repo.join("scripts/macos/build-app-bundle.sh"),
-    )
-    .unwrap();
-    let mut perms = fs::metadata(mock_repo.join("scripts/macos/build-app-bundle.sh"))
-        .unwrap()
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(mock_repo.join("scripts/macos/build-app-bundle.sh"), perms).unwrap();
-    write_executable(
-        &mock_repo.join("scripts/macos/build-driver-bundle.sh"),
-        "#!/bin/sh\nexit 0\n",
-    );
-    write_executable(
-        &mock_repo.join("scripts/macos/uninstall-voxid.sh"),
-        "#!/bin/sh\necho uninstall\n",
-    );
-    write_executable(&mock_repo.join("target/release/voxid-gui"), "#!/bin/sh\n");
-    write_executable(&mock_repo.join("target/release/voxid"), "#!/bin/sh\n");
-    fs::write(mock_repo.join("assets/Voxid.icns"), b"icnsDEFAULT").unwrap();
+    let mock_repo = mock_app_bundle_repo(&tmp);
     let env_icon = tmp.join("env.icns");
     let cli_icon = tmp.join("cli.icns");
     fs::write(&env_icon, b"icnsENV").unwrap();
@@ -342,6 +349,87 @@ fn adr0217_i1_a1_app_bundle_script_bundles_default_icon_and_uninstaller_before_s
     let missing = tmp.join("missing.icns");
     let out4 = run_bundle(&["--icon", missing.to_str().unwrap()], None);
     assert_eq!(out4.status.code(), Some(1));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn adr0189_app_bundle_script_signs_app_and_executables_with_entitlements() {
+    let _guard = one_at_a_time();
+    let tmp = unique_temp_dir("app-entitlements");
+    let mock_repo = mock_app_bundle_repo(&tmp);
+    write_executable(
+        &mock_repo.join("target/release/Voxid.driver/Contents/MacOS/Voxid"),
+        "#!/bin/sh\n",
+    );
+    let entitlements = tmp.join("voxid.entitlements");
+    fs::write(&entitlements, "<plist/>").unwrap();
+    let entitlements = entitlements.to_str().unwrap();
+
+    let mock_bin = tmp.join("bin");
+    write_executable(
+        &mock_bin.join("codesign"),
+        "#!/bin/sh\necho \"$*\" >> \"$MOCK_LOG\"\n",
+    );
+
+    // Paths inside the staged app, and whether each one takes the entitlements.
+    let targets = [
+        (
+            "/Contents/Resources/Voxid.driver/Contents/MacOS/Voxid",
+            false,
+        ),
+        ("/Contents/Resources/Voxid.driver", false),
+        ("/Contents/MacOS/voxid", true),
+        ("/Contents/MacOS/voxid-gui", true),
+        ("", true),
+    ];
+
+    for (case, identity) in [("adhoc", None), ("identity", Some("X"))] {
+        for with_entitlements in [true, false] {
+            let log_path = tmp.join(format!("{case}-{with_entitlements}.log"));
+            let mut cmd = Command::new(mock_repo.join("scripts/macos/build-app-bundle.sh"));
+            cmd.args(["--profile", "release", "--skip-build"])
+                .env("PATH", path_with_mock_bin(&mock_bin))
+                .env("MOCK_LOG", &log_path)
+                .env_remove("VOXID_MACOS_ICON")
+                .env_remove("VOXID_CODESIGN_IDENTITY")
+                .env_remove("VOXID_MACOS_ENTITLEMENTS");
+            if let Some(identity) = identity {
+                cmd.args(["--sign-identity", identity]);
+            }
+            if with_entitlements {
+                cmd.args(["--entitlements", entitlements]);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{case}: build-app-bundle.sh failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+
+            let log = fs::read_to_string(&log_path).unwrap();
+            let signings: Vec<&str> = log.lines().filter(|l| l.contains("--sign ")).collect();
+            assert_eq!(signings.len(), targets.len(), "{case}: signings:\n{log}");
+            let expected_identity = format!("--sign {} ", identity.unwrap_or("-"));
+            for (line, (suffix, takes_entitlements)) in signings.iter().zip(targets) {
+                // The staged app is `.Voxid.app.staging.<pid>`.
+                let (_, staged) = line.rsplit_once("/.Voxid.app.staging.").unwrap();
+                let inside = staged.trim_start_matches(|c: char| c.is_ascii_digit());
+                assert_eq!(inside, suffix, "{case}: signing order:\n{log}");
+                assert!(line.contains(&expected_identity), "{case}: {line}");
+                assert_eq!(
+                    line.contains(&format!("--entitlements {entitlements} ")),
+                    with_entitlements && takes_entitlements,
+                    "{case}, entitlements given: {with_entitlements}, target {suffix:?}: {line}"
+                );
+                assert_eq!(
+                    line.contains("--entitlements"),
+                    with_entitlements && takes_entitlements,
+                    "{case}: {line}"
+                );
+            }
+        }
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -764,9 +852,26 @@ fn adr0217_i1_i2_i3_i4_i5_a2_a3_macos_live_pkg_and_dmg_verification() {
         .unwrap();
     assert!(status.success(), "failed to compile stub driver dylib");
 
-    // 1. Build Voxid.app with default icon & bundled uninstaller.
+    // 1. Build Voxid.app with default icon, bundled uninstaller & entitlements.
+    let entitlements = tmp.join("voxid.entitlements");
+    fs::write(
+        &entitlements,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>
+"#,
+    )
+    .unwrap();
     let app_build = Command::new(work_repo.join("scripts/macos/build-app-bundle.sh"))
-        .args(["--profile", "release", "--skip-build"])
+        .args(["--profile", "release", "--skip-build", "--entitlements"])
+        .arg(&entitlements)
+        .env_remove("VOXID_CODESIGN_IDENTITY")
+        .env_remove("VOXID_MACOS_ENTITLEMENTS")
         .output()
         .unwrap();
     assert!(
@@ -789,6 +894,20 @@ fn adr0217_i1_i2_i3_i4_i5_a2_a3_macos_live_pkg_and_dmg_verification() {
         "codesign failed on Voxid.app: {}",
         String::from_utf8_lossy(&cs.stderr)
     );
+    // Signing the bundle re-signs its main executable, which must keep the entitlements (ADR 0189).
+    for bin in ["voxid", "voxid-gui"] {
+        let shown = Command::new("codesign")
+            .args(["-d", "--entitlements", "-"])
+            .arg(app.join("Contents/MacOS").join(bin))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&shown.stdout);
+        assert!(
+            shown.status.success() && text.contains("com.apple.security.device.audio-input"),
+            "{bin} lost its entitlements: stdout={text} stderr={}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+    }
 
     // 2. Build .pkg and verify Voxid.icns present, ._* == 0, and expanded codesign valid.
     let pkg_out = tmp.join("pkg");
