@@ -399,7 +399,7 @@ fn adr0243_i3_operations_are_refused_while_not_responding(cx: &mut TestAppContex
             assert_eq!(app.desired_config, before, "{name}");
         }
         assert_eq!(app.state.channel(MIC).unwrap().gain_db, 0.0);
-        assert!(!app.state.master_bypass);
+        assert!(!app.session_audio.master_bypass);
         let on_disk: VoxidConfig =
             toml::from_str(&fs::read_to_string(dir.0.join("config.toml")).unwrap()).unwrap();
         assert_eq!(on_disk.normalized(), before);
@@ -415,6 +415,33 @@ fn adr0243_i3_operations_are_refused_while_not_responding(cx: &mut TestAppContex
         app.apply_channel_gain_db(MIC, -9.0);
         assert_eq!(app.last_error, None);
         assert_eq!(app.state.channel(MIC).unwrap().gain_db, -9.0);
+    });
+}
+
+#[gpui::test]
+fn adr0246_i7_a1_refused_fade_leaves_the_deck_on_the_settings(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config(0.0));
+    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        make_not_responding(app, &daemon);
+        let before = app.desired_config.bgm_deck.clone();
+        app.bgm_set_fade_seconds(before.fade_seconds + 3.0);
+        let error = app.last_error.clone().unwrap_or_default();
+        assert!(error.contains("not responding"), "{error:?}");
+        assert_eq!(app.desired_config.bgm_deck, before);
+
+        // The refused value does not come back with the next operation.
+        daemon.set_silent(false);
+        tick_until(app, 23_033, "running again", |app| {
+            app.audio_status_state_label() == "ACTIVE"
+        });
+        app.bgm_play();
+        assert_eq!(app.last_error, None);
+        assert_eq!(
+            app.desired_config.bgm_deck.fade_seconds,
+            before.fade_seconds
+        );
     });
 }
 

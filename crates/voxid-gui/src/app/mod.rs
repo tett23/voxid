@@ -1272,9 +1272,6 @@ impl VoxidApp {
         let desired_config = bridge
             .as_ref()
             .map_or_else(VoxidConfig::default, |b| b.committed_config().clone());
-        let session_audio = SessionAudioState {
-            master_bypass: state.master_bypass,
-        };
 
         let bridge_link = BridgeLink::new(
             link_config_path,
@@ -1336,7 +1333,7 @@ impl VoxidApp {
             pipeline_add_kind: GraphNodeKind::NoiseSuppressor,
             profile_rename: None,
             stage_rename: None,
-            session_audio,
+            session_audio: SessionAudioState::default(),
             desired_config,
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
@@ -1643,7 +1640,7 @@ impl VoxidApp {
             self.assets.replace_catalog(asset_catalog);
             self.forms
                 .load_recording(recording_dir_input, recording_target_draft);
-            self.deck.load_bgm_settings(&bgm_deck);
+            self.deck.reset_bgm_selection(&bgm_deck);
             self.apply_ui_layout_config(&ui_layout, &se_queues);
         }
         self.invalidate_playback_state();

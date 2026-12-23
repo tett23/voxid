@@ -70,7 +70,7 @@ impl VoxidApp {
             daemon_connected,
             daemon_lifecycle,
             degraded: self.is_top_bar_degraded(),
-            master_bypass: self.state.master_bypass,
+            master_bypass: self.session_audio.master_bypass,
             os_muted,
             window_visible: self.resident.is_visible(),
             tray_resident: self.resident.is_tray_resident(),

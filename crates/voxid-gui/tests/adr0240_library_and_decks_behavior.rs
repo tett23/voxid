@@ -314,15 +314,18 @@ fn adr0240_bgm_settings_change_only_with_an_engine(cx: &mut TestAppContext) {
         app.bgm_switch_track("unknown");
         assert_eq!(app.deck().selected_bgm_track(), Some("b"));
         app.bgm_set_fade_seconds(99.0);
-        assert_eq!(app.deck().bgm_fade_seconds(), 10.0);
+        assert_eq!(app.desired_config.bgm_deck.fade_seconds, 10.0);
 
         app.detach_bridge_for_test();
         app.bgm_switch_track("a");
         app.bgm_set_transition_mode(BgmTransitionMode::Instant);
         app.bgm_set_fade_seconds(1.0);
         assert_eq!(app.deck().selected_bgm_track(), Some("b"));
-        assert_eq!(app.deck().bgm_transition_mode(), BgmTransitionMode::Fade);
-        assert_eq!(app.deck().bgm_fade_seconds(), 10.0);
+        assert_eq!(
+            app.desired_config.bgm_deck.transition_mode,
+            BgmTransitionMode::Fade
+        );
+        assert_eq!(app.desired_config.bgm_deck.fade_seconds, 10.0);
     });
     drop(app);
     let _ = fs::remove_dir_all(&dir);

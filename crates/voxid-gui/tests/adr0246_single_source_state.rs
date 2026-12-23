@@ -2,6 +2,8 @@
 
 #![cfg(not(target_family = "wasm"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -228,6 +230,83 @@ fn adr0246_i1_overlay_kind_is_the_workspace_state(cx: &mut gpui::TestAppContext)
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[gpui::test]
+fn adr0246_i7_a1_deck_follows_external_bgm_settings(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext};
+    use voxid::config::BgmTransitionMode::{self, Fade, Instant};
+    use voxid_gui::bridge::ConfigReloadOutcome;
+
+    let dir = std::env::temp_dir().join(format!("vxg-0246-bgm-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.toml");
+    let mut config = VoxidConfig::default();
+    config.outputs.push(OutputDevice::new("main", "Main"));
+    deck_support::add_bgm_track(&mut config, "a", "A", "a.wav");
+    voxid::fs::save_config(&cfg_path, &config).unwrap();
+    let window = cx.add_window(|_, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    let settings = |app: &VoxidApp| -> (BgmTransitionMode, f32) {
+        let deck = &app.desired_config.bgm_deck;
+        assert_eq!(app.bridge_for_test().unwrap().config().bgm_deck, *deck);
+        (deck.transition_mode, deck.fade_seconds)
+    };
+
+    // The profile keeps the settings of the start.
+    window
+        .update(&mut vcx, |app, _, _| {
+            assert_eq!(settings(app), (Fade, 2.0));
+            app.save_config_profile_as("start", "Start", false, false, false)
+                .unwrap();
+
+            // Unsaved edits would win over the external file.
+            app.flush_pending_save().unwrap();
+            let mut external = app.desired_config.clone();
+            external.bgm_deck.transition_mode = Instant;
+            external.bgm_deck.fade_seconds = 7.5;
+            // The daemon reads the file by itself.
+            let text = toml::to_string(&external).unwrap();
+            fs::write(dir.join("config.toml"), &text).unwrap();
+            let outcome = app.apply_external_config_str_for_test(&text);
+            assert!(
+                matches!(outcome, ConfigReloadOutcome::Applied { .. }),
+                "{outcome:?}"
+            );
+            assert_eq!(settings(app), (Instant, 7.5));
+
+            // Playing hands the new values to the engine, and does not write the old ones.
+            app.bgm_play();
+            assert_eq!(app.last_error, None);
+            assert_eq!(settings(app), (Instant, 7.5));
+            app.bgm_switch_track("a");
+            assert_eq!(settings(app), (Instant, 7.5));
+            app.bgm_stop();
+            assert_eq!(app.bgm_deck_status_label(), "STOPPED");
+        })
+        .unwrap();
+
+    // The buttons step from the shown value.
+    vcx.run_until_parked();
+    let inc = vcx.debug_bounds("bgm-fade-inc").unwrap().center();
+    vcx.simulate_click(inc, Modifiers::none());
+    vcx.run_until_parked();
+    window
+        .update(&mut vcx, |app, _, _| {
+            assert_eq!(settings(app), (Instant, 8.0));
+
+            app.switch_config_profile("start", None).unwrap();
+            assert_eq!(settings(app), (Fade, 2.0));
+            app.bgm_play();
+            assert_eq!(settings(app), (Fade, 2.0));
+            app.bgm_stop();
+            assert_eq!(app.bgm_deck_status_label(), "FADING OUT");
+        })
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Fields that held a second copy. Each stage adds the ones it removes.
 const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
     (
@@ -258,6 +337,13 @@ const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
             "config_profile_manage_open",
         ],
     ),
+    // Stage 5
+    (
+        "features/deck_state.rs",
+        "DeckState",
+        &["bgm_transition_mode", "bgm_fade_seconds"],
+    ),
+    // Stage 3
     ("features/chain_ui.rs", "ChainExportDialogState", &["open"]),
     (
         "features/chain_ui.rs",
@@ -307,6 +393,9 @@ fn adr0246_a2_removed_fields_stay_removed() {
 /// Fields of the core `VoxidShellState` that the GUI holds elsewhere, and the methods that use
 /// them. Each stage adds the ones it stops using.
 const CORE_COPIES: &[&str] = &[
+    // Stage 5
+    "state.master_bypass",
+    "state.toggle_master_bypass(",
     // Stage 2
     "state.consent_prompt",
     "state.blocking_reason(",
