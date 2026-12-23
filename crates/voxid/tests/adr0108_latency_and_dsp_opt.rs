@@ -2,6 +2,8 @@
 //! profiler recording, and VoiceConversionStft CPU optimization
 //! (docs/adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -307,6 +309,7 @@ fn adr0108_i5_a4_direct_callback_processor_records_block_duration() {
     let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
     let mut proc =
         DirectCallbackProcessor::from_config(graph, &cfg, 256, IoClockMode::OutputCallbackDirect);
+    common::isolate_processor(&mut proc, &cfg);
 
     reset_global_profiler();
     set_enabled(true);
@@ -365,6 +368,7 @@ fn adr0108_a3_audio_graph_latency_and_asrc_buffer_frames_reflected() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut driver = PlatformAudioIoDriver::new(256);
+        common::isolate_driver(&mut driver);
         driver
             .start_with_config(graph_vc, &cfg_vc)
             .expect("start driver");

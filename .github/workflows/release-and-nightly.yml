@@ -20,6 +20,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      # Run the tests that initialize /voxid-shm-v1 (crates/voxid/tests/common/default_shm.rs).
+      VOXID_TEST_DEFAULT_SHM: 1
     strategy:
       fail-fast: false
       matrix:

@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::BTreeMap;
 
 use voxid::backend::SAMPLE_RATE_HZ;
@@ -119,6 +121,7 @@ fn adr0140_i1_a1_disabled_input_skips_capture_and_asrc() {
             .expect("runtime");
     let graph = rt.take_graph().expect("graph");
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver
         .start_with_config(graph, &headless_cfg)
         .expect("start driver");
@@ -154,6 +157,7 @@ fn adr0140_i2_a1_set_input_enabled_toggles_capture_stream() {
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let graph = rt.take_graph().unwrap();
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver.start_with_config(graph, &cfg).unwrap();
 
     // Non-physical input must not open OS stream on SetInputEnabled(true).

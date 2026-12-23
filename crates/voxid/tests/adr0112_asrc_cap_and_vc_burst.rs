@@ -2,6 +2,8 @@
 //! and VoiceConversionStft burst optimization at Buf = 512
 //! (docs/adr/0112-cap-asrc-target-fill-and-vc-burst-optimization.md).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
@@ -232,6 +234,7 @@ fn adr0112_i1_i2_a1_asrc_config_caps_target_fill_frames_at_256() {
         let (wf_tx, _wf_rx) = WaveformRing::new(16);
         let graph = AudioGraph::from_config(&cfg, rx, wf_tx).expect("graph");
         let mut driver = PlatformAudioIoDriver::new(512);
+        common::isolate_driver(&mut driver);
         driver.start_with_config(graph, &cfg).expect("start driver");
         let metrics = driver.stats().latency_metrics;
         assert_eq!(metrics.asrc_buffer_frames, 128);

@@ -1485,6 +1485,9 @@ mod tests {
 
     #[test]
     fn adr0147_i1_a1_open_default_uses_posix_shm_without_sip_file_creation() {
+        if !crate::default_shm::default_shm_allowed("adr0147_i1") {
+            return;
+        }
         let _umask_guard = TestUmaskGuard::lock_only();
 
         let mut backend = MacOsShmAudioBackend::open_default().expect("open_default");

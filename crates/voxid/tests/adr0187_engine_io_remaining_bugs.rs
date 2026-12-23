@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
@@ -223,6 +225,7 @@ fn adr0187_i1_a1_rejects_more_than_32_inputs_or_outputs() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut driver = PlatformAudioIoDriver::new(128);
+        common::isolate_driver(&mut driver);
         let graph = make_graph(&cfg_32);
         let (graph, err) = driver
             .start_with_config_recoverable(graph, &cfg_33_in)
@@ -566,6 +569,7 @@ fn adr0187_i6_a6_clock_plan_reconfigure_detects_direct_input_transitions() {
 
         let graph = make_graph(&timer_cfg);
         let mut driver = PlatformAudioIoDriver::new(128);
+        common::isolate_driver(&mut driver);
         driver
             .start_timer_fallback(graph, &timer_cfg)
             .map_err(|(_, e)| e)

@@ -122,6 +122,11 @@ mod macos_tests {
                 .read())
         };
 
+        let shm_name = format!("/voxid-t050-{}", std::process::id());
+        let _ = ShmArena::unlink(&shm_name);
+        // Before `initialize`, which starts watching the default name.
+        unsafe { set_monitored_shm_name(inst, &shm_name) };
+
         let init_rc = unsafe {
             (vtable.initialize)(
                 inst,
@@ -130,8 +135,6 @@ mod macos_tests {
         };
         assert_eq!(init_rc, K_AUDIO_HARDWARE_NO_ERROR);
 
-        let shm_name = format!("/voxid-t050-{}", std::process::id());
-        let _ = ShmArena::unlink(&shm_name);
         let mut backend = MacOsShmAudioBackend::open_named(&shm_name).expect("open_named");
         backend
             .add_device(VirtualDeviceSpec {
@@ -143,7 +146,6 @@ mod macos_tests {
             })
             .expect("add_device");
         unsafe {
-            set_monitored_shm_name(inst, &shm_name);
             let _ = poll_shm_names_once(inst);
         }
 

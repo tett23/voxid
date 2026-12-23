@@ -84,6 +84,8 @@ jobs:
       contents: read
     env:
       CARGO_PROFILE_TEST_DEBUG: 0
+      # Run the tests that initialize /voxid-shm-v1 (crates/voxid/tests/common/default_shm.rs).
+      VOXID_TEST_DEFAULT_SHM: 1
     steps:
       - uses: actions/checkout@v7
         with:

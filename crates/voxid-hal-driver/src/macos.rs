@@ -3213,6 +3213,9 @@ mod tests {
 
     #[test]
     fn adr0147_i3_a3_hal_driver_try_open_shm_arena_prefers_posix() {
+        if !crate::default_shm::default_shm_allowed("adr0147_i3") {
+            return;
+        }
         let backend =
             MacOsShmAudioBackend::open_named(SHM_ARENA_NAME).expect("open_named POSIX SHM");
         let (arena, attached_via_file) =

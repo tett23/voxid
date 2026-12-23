@@ -1,3 +1,5 @@
+mod common;
+
 use voxid::config::{AudioSettings, ValidationError, VoxidConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::engine::{AudioEngineRuntime, RuntimeMode};
@@ -135,6 +137,7 @@ fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
         .into_graph();
 
     let mut driver = PlatformAudioIoDriver::new(256);
+    common::isolate_driver(&mut driver);
     driver.start_with_config(graph, &cfg).expect("start 256");
     let deadline_256 = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while std::time::Instant::now() < deadline_256 && driver.stats().callbacks_processed == 0 {
@@ -149,6 +152,7 @@ fn adr0023_i5_a2_buffer_size_change_reinitializes_outside_rt_thread() {
     cfg.audio.buffer_frames = 64;
 
     let mut next_driver = PlatformAudioIoDriver::new(64);
+    common::isolate_driver(&mut next_driver);
     next_driver
         .start_with_config(recovered, &cfg)
         .expect("start 64");
@@ -267,6 +271,7 @@ fn adr0087_i3_a3_start_with_config_recoverable_preserves_graph_on_missing_device
         .into_graph();
 
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     let err_res = driver.start_with_config_recoverable(graph, &cfg);
     match err_res {
         Err((recovered_graph, _err)) => {

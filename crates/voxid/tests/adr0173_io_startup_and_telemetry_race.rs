@@ -1,5 +1,7 @@
 #![cfg(all(unix, not(target_arch = "wasm32")))]
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,6 +63,7 @@ fn adr0173_i1_i3_a2_start_with_config_and_fallback_handles_missing_and_running_d
         .into_graph();
 
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     let outcome = driver.start_with_config_and_fallback(graph, &cfg, "adr0173 startup");
     assert!(
         outcome.unrecovered_graph.is_none(),
@@ -168,6 +171,7 @@ fn adr0173_i2_i4_virtual_shm_arena_survives_restart_and_transfers_pcm() {
         .into_graph();
 
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver.set_virtual_shm_arena(Arc::clone(&arena));
     assert!(
         driver

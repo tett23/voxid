@@ -9,6 +9,10 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../voxid/tests/common/default_shm.rs"]
+mod default_shm;
+
 #[cfg(unix)]
 use core::sync::atomic::Ordering;
 use voxid::backend::{

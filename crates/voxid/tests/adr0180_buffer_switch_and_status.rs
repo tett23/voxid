@@ -4,6 +4,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
 use voxid::config::{
     InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind,
     SendTap, VoxidConfig,
@@ -86,6 +88,7 @@ fn timer_fallback_config(buffer_frames: u32) -> VoxidConfig {
 #[test]
 fn adr0180_i1_set_block_frames_clamps_when_idle_and_rejects_while_running() {
     let mut driver = PlatformAudioIoDriver::new(512);
+    common::isolate_driver(&mut driver);
     assert_eq!(driver.block_frames(), 512);
     assert_eq!(driver.stats().latency_metrics.actual_buffer_frames, 512);
 
@@ -132,6 +135,7 @@ fn adr0180_i2_a1_commit_config_updates_driver_block_frames_across_sizes() {
         AudioEngineRuntime::new_in_process(initial_cfg.clone(), RuntimeMode::HeadlessDaemon)
             .unwrap();
     let mut driver = PlatformAudioIoDriver::new(512);
+    common::isolate_driver(&mut driver);
     let graph = rt.take_graph().unwrap();
     driver
         .start_timer_fallback(graph, &initial_cfg)
@@ -192,6 +196,7 @@ fn adr0180_i3_a2_direct_callback_processor_handles_smaller_graph_max_block_witho
 
     let mut processor =
         DirectCallbackProcessor::from_config(graph, &cfg, 512, IoClockMode::OutputCallbackDirect);
+    common::isolate_processor(&mut processor, &cfg);
     assert_eq!(processor.max_block_frames(), 512);
 
     let producer = processor.input_producer(0).unwrap();

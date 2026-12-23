@@ -9,6 +9,8 @@ use std::process::Command;
 
 /// A `voxid` command whose environment points only below `root` (root ADR 0224 I3).
 ///
+/// `VOXID_TEST_SHM_FILE` keeps `voxid run` from initializing `/voxid-shm-v1`, which a running
+/// Voxid shares with its HAL driver.
 /// `VOXID_SERVICE_COMMAND_LOG` keeps `launchctl`, `systemctl`, `schtasks`, and `reg` from
 /// being spawned. `XDG_RUNTIME_DIR` is left alone because PipeWire clients need it and
 /// `VOXID_RUNTIME_DIR` takes precedence for `voxid`.
@@ -30,6 +32,7 @@ pub fn isolated_voxid(root: &Path) -> Command {
         .env("TMPDIR", &tmp)
         .env("VOXID_RUNTIME_DIR", root.join("rt"))
         .env("VOXID_LOG_DIR", root.join("logs"))
+        .env("VOXID_TEST_SHM_FILE", root.join("audio.shm"))
         .env("VOXID_SERVICE_COMMAND_LOG", service_command_log(root));
     command
 }

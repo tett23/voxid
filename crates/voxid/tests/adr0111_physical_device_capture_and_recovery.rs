@@ -1,6 +1,8 @@
 //! Integration tests for ADR 0111: physical device capture warning propagation and AUHAL setup order (I2, I3, A2, A3).
 
 #[cfg(target_os = "macos")]
+mod common;
+
 use voxid::config::InputSourceKind;
 #[cfg(target_os = "macos")]
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
@@ -51,6 +53,7 @@ fn adr0111_i2_capture_open_failure_surfaces_warning() {
         .expect("runtime init")
         .into_graph();
     let mut driver = PlatformAudioIoDriver::new(256);
+    common::isolate_driver(&mut driver);
     driver
         .start_timer_fallback(graph, &cfg)
         .map_err(|(_, e)| e)
@@ -82,6 +85,7 @@ fn adr0111_i2_capture_open_failure_surfaces_warning() {
         .expect("runtime init")
         .into_graph();
     let mut driver_ok = PlatformAudioIoDriver::new(256);
+    common::isolate_driver(&mut driver_ok);
     driver_ok
         .start_with_config_recoverable(graph_ok, &cfg_ok)
         .map_err(|(_, e)| e)
