@@ -2293,6 +2293,52 @@ fn translate_pid_to_process_object(pid: u32) -> Option<AudioObjectID> {
     }
 }
 
+/// Maximum number of attempts to open a system-audio tap that excludes Voxid itself.
+pub const OWN_PROCESS_OBJECT_MAX_ATTEMPTS: usize = 20;
+
+/// Interval between attempts to identify Voxid's own CoreAudio process object.
+pub const OWN_PROCESS_OBJECT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Opens a global tap that excludes Voxid's own CoreAudio process object.
+///
+/// Without the exclusion the tap captures Voxid's own output, and mutes it when the tap
+/// mutes the OS output, so `open` is never called until `query_own_process` returns an ID.
+/// A `coreaudiod` restart invalidates process object IDs, so the ID and the restart
+/// generation are read again after `open`; when either changed, the result is dropped and
+/// the open is attempted again. Returns an error after `max_attempts`.
+///
+/// Blocks the caller in `sleep_step`, so it must not run on an audio callback thread.
+pub fn open_excluding_own_process_with<T, Q, G, O, W>(
+    max_attempts: usize,
+    mut query_own_process: Q,
+    mut service_generation: G,
+    mut open: O,
+    mut sleep_step: W,
+) -> Result<T, EngineError>
+where
+    Q: FnMut() -> Option<AudioObjectID>,
+    G: FnMut() -> u64,
+    O: FnMut(AudioObjectID) -> Result<T, EngineError>,
+    W: FnMut(),
+{
+    for attempt in 0..max_attempts {
+        let generation = service_generation();
+        if let Some(own_process) = query_own_process() {
+            let opened = open(own_process);
+            if query_own_process() == Some(own_process) && service_generation() == generation {
+                return opened;
+            }
+        }
+        if attempt + 1 < max_attempts {
+            sleep_step();
+        }
+    }
+    Err(EngineError::Ipc(format!(
+        "could not identify Voxid's own CoreAudio process object after {max_attempts} attempts; \
+         the system audio stream was not opened because it would capture and mute Voxid itself"
+    )))
+}
+
 fn get_process_bundle_id(proc_obj: AudioObjectID) -> Option<String> {
     let addr = AudioObjectPropertyAddress {
         selector: K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID,
@@ -2542,19 +2588,27 @@ pub struct MacOsProcessTapStream {
 unsafe impl Send for MacOsProcessTapStream {}
 
 impl MacOsProcessTapStream {
-    /// Opens a global stereo system-audio tap (`InputSourceKind::SystemAudio`).
+    /// Opens a global stereo system-audio tap (`InputSourceKind::SystemAudio`) that excludes
+    /// Voxid itself, or returns an error when Voxid's process object stays unknown.
     pub fn open_system_audio(
         producer: CaptureProducer,
         requested_buffer_frames: Option<u32>,
         mute_system_output: bool,
     ) -> Result<Self, EngineError> {
-        let exclude = translate_pid_to_process_object(std::process::id());
-        Self::open_tap(
-            None,
-            exclude,
-            producer,
-            requested_buffer_frames,
-            mute_system_output,
+        open_excluding_own_process_with(
+            OWN_PROCESS_OBJECT_MAX_ATTEMPTS,
+            || translate_pid_to_process_object(std::process::id()),
+            coreaudio_service_restart_generation,
+            |own_process| {
+                Self::open_tap(
+                    None,
+                    Some(own_process),
+                    producer.clone(),
+                    requested_buffer_frames,
+                    mute_system_output,
+                )
+            },
+            || std::thread::sleep(OWN_PROCESS_OBJECT_RETRY_INTERVAL),
         )
     }
 
@@ -2964,6 +3018,91 @@ mod tests {
         assert_eq!(res.as_deref(), Some("BuiltInSpeakerDevice"));
         assert_eq!(probes, 3);
         assert_eq!(sleeps, 2);
+    }
+
+    /// Runs `open_excluding_own_process_with` against scripted process-object answers (the last
+    /// one repeats) and returns the result, the IDs passed to `open`, and the sleep count.
+    fn run_own_process_open(
+        answers: &[Option<AudioObjectID>],
+        generations: &[u64],
+    ) -> (
+        Result<AudioObjectID, EngineError>,
+        Vec<AudioObjectID>,
+        usize,
+    ) {
+        let mut answers_left = answers.iter().copied();
+        let last_answer = answers.last().copied().flatten();
+        let mut generations_left = generations.iter().copied();
+        let last_generation = generations.last().copied().unwrap_or(0);
+        let mut opened = Vec::new();
+        let mut sleeps = 0usize;
+        let res = open_excluding_own_process_with(
+            OWN_PROCESS_OBJECT_MAX_ATTEMPTS,
+            || answers_left.next().unwrap_or(last_answer),
+            || generations_left.next().unwrap_or(last_generation),
+            |own| {
+                opened.push(own);
+                Ok(own)
+            },
+            || sleeps += 1,
+        );
+        (res, opened, sleeps)
+    }
+
+    #[test]
+    fn system_audio_tap_waits_until_own_process_object_is_known() {
+        let (res, opened, sleeps) = run_own_process_open(&[None, None, Some(215)], &[]);
+        assert_eq!(res.expect("opened"), 215);
+        assert_eq!(opened, [215], "no tap may be opened before the ID is known");
+        assert_eq!(sleeps, 2);
+    }
+
+    #[test]
+    fn system_audio_tap_is_never_opened_when_own_process_object_stays_unknown() {
+        let (res, opened, sleeps) = run_own_process_open(&[None], &[]);
+        assert!(opened.is_empty(), "opened without exclusion: {opened:?}");
+        assert_eq!(sleeps, OWN_PROCESS_OBJECT_MAX_ATTEMPTS - 1);
+        let message = res.expect_err("must fail closed").to_string();
+        assert!(
+            message.contains("own CoreAudio process object"),
+            "{message}"
+        );
+        assert_eq!(
+            crate::engine::classify_fault_reason(&message, false),
+            crate::engine::FaultReasonKind::StreamOpenFailed
+        );
+    }
+
+    #[test]
+    fn system_audio_tap_is_reopened_when_own_process_object_changes_while_opening() {
+        let (res, opened, _) = run_own_process_open(&[Some(215), Some(90)], &[]);
+        assert_eq!(res.expect("opened"), 90);
+        assert_eq!(opened, [215, 90]);
+    }
+
+    #[test]
+    fn system_audio_tap_is_reopened_when_coreaudiod_restarts_while_opening() {
+        // The new `coreaudiod` may hand out the same ID, so the generation decides as well.
+        let (res, opened, _) = run_own_process_open(&[Some(215)], &[3, 4]);
+        assert_eq!(res.expect("opened"), 215);
+        assert_eq!(opened, [215, 215]);
+    }
+
+    #[test]
+    fn system_audio_tap_open_error_is_returned_without_retry_when_process_is_unchanged() {
+        let mut opens = 0usize;
+        let res: Result<(), _> = open_excluding_own_process_with(
+            OWN_PROCESS_OBJECT_MAX_ATTEMPTS,
+            || Some(215),
+            || 0,
+            |_| {
+                opens += 1;
+                Err(EngineError::Ipc("tap failed".to_string()))
+            },
+            || panic!("must not wait"),
+        );
+        assert!(res.expect_err("error").to_string().contains("tap failed"));
+        assert_eq!(opens, 1);
     }
 
     #[test]
