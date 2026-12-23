@@ -4,13 +4,18 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
-use voxid::config::{ConfigProfile, InputDevice, VoxidConfig};
-use voxid::fs::{ConfigLock, load_config, save_config};
+use voxid::config::{
+    AudioGraphConfig, ConfigProfile, GraphNodeConfig, GraphNodeKind, InputDevice, NodePosition,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+};
+use voxid::edit;
+use voxid::fs::{ConfigLock, load_config, load_profile, save_config, save_profile};
 
 use common::isolated_voxid;
 
@@ -132,6 +137,134 @@ fn adr0247_a2_i1_concurrent_commands_keep_every_added_input() {
     assert_eq!(case.config().inputs.len(), 2 * PER_SERIES);
 }
 
+fn case_with_voice_profile(label: &str) -> Case {
+    let case = Case::with_config(label);
+    let profile = edit::create_voice_profile("warm", None, VoiceTuningMode::Manual).unwrap();
+    save_profile(&case.path, &profile).unwrap();
+    case
+}
+
+fn write_voice_profile(path: &Path, profile: &VoiceProfileConfig) {
+    let file = voxid::fs::profile_path(path, &profile.id).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, profile.to_toml_string().unwrap()).unwrap();
+}
+
+/// Runs `args` while another program holds the lock. `other_write` ends the change of that program
+/// after a command that does not wait would have finished.
+fn run_during_other_change(case: &Case, args: &[&str], other_write: impl FnOnce()) -> Output {
+    let held = ConfigLock::acquire(&case.path, Duration::ZERO).unwrap();
+    let mut child = case
+        .voxid(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    other_write();
+    drop(held);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn adr0247_i1_voice_profile_change_keeps_the_change_of_another_writer() {
+    let commands: [(&str, &[&str]); 2] = [
+        ("vp-set", &["profile", "set", "warm", "--pitch", "3"]),
+        (
+            "vp-calibrate",
+            &["profile", "calibrate", "warm", "--input", "mic-1"],
+        ),
+    ];
+    for (label, args) in commands {
+        let case = case_with_voice_profile(label);
+        let mut other = load_profile(&case.path, "warm").unwrap();
+        other.name = "Renamed".to_string();
+        let out = run_during_other_change(&case, args, || write_voice_profile(&case.path, &other));
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let profile = load_profile(&case.path, "warm").unwrap();
+        assert_eq!(profile.name, "Renamed", "{args:?}");
+        assert!(
+            profile.params.pitch_semitones == 3.0 || profile.baseline.is_some(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn adr0247_i1_changing_the_active_voice_profile_updates_both_files() {
+    let case = case_with_voice_profile("vp-active");
+    let mut other = case.config();
+    other.active_profile = Some("warm".to_string());
+    other.inputs[0].gain_db = -6.0;
+    other.graph = Some(AudioGraphConfig {
+        nodes: vec![GraphNodeConfig {
+            id: "vc-1".to_string(),
+            kind: GraphNodeKind::VoiceConversion,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            params: BTreeMap::new(),
+        }],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    });
+    let other = other.to_toml_string().unwrap();
+
+    let out = run_during_other_change(&case, &["profile", "set", "warm", "--pitch", "3"], || {
+        fs::write(&case.path, &other).unwrap()
+    });
+
+    assert!(out.status.success(), "{out:?}");
+    let profile = load_profile(&case.path, "warm").unwrap();
+    assert_eq!(profile.params.pitch_semitones, 3.0);
+    let cfg = case.config();
+    assert_eq!(cfg.active_profile.as_deref(), Some("warm"));
+    assert_eq!(cfg.inputs[0].gain_db, -6.0);
+    let node = &cfg.graph.unwrap().nodes[0];
+    assert_eq!(node.params["pitch_semitones"].as_float(), Some(3.0));
+}
+
+#[test]
+fn adr0247_i1_voice_profile_create_does_not_replace_a_new_file() {
+    let case = Case::with_config("vp-create");
+    let other =
+        edit::create_voice_profile("warm", Some("Other"), VoiceTuningMode::Sampled).unwrap();
+    let out = run_during_other_change(&case, &["profile", "create", "warm"], || {
+        write_voice_profile(&case.path, &other);
+    });
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(load_profile(&case.path, "warm").unwrap().name, "Other");
+}
+
+#[test]
+fn adr0247_i1_voice_profile_that_became_active_is_not_deleted() {
+    let case = case_with_voice_profile("vp-delete");
+    let mut other = case.config();
+    other.active_profile = Some("warm".to_string());
+    let other = other.to_toml_string().unwrap();
+    let out = run_during_other_change(&case, &["profile", "delete", "warm"], || {
+        fs::write(&case.path, &other).unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(load_profile(&case.path, "warm").is_ok());
+}
+
+#[test]
+fn adr0247_i4_voice_profile_command_gives_up_on_a_held_lock_and_changes_nothing() {
+    let case = case_with_voice_profile("vp-held");
+    let file = voxid::fs::profile_path(&case.path, "warm").unwrap();
+    let before = fs::read(&file).unwrap();
+    let _held = ConfigLock::acquire(&case.path, Duration::ZERO).unwrap();
+    let out = case.run(&["profile", "set", "warm", "--pitch", "3"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
 #[cfg(unix)]
 mod refused {
     use voxid::engine::{IpcRequest, IpcResponse, IpcServer, engine_endpoint, ensure_private_dir};
@@ -145,8 +278,8 @@ mod refused {
         let server = IpcServer::bind(engine_endpoint(&runtime_dir)).unwrap();
         let mut child = case
             .voxid(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut before_refusal = Some(before_refusal);
@@ -163,7 +296,7 @@ mod refused {
                     }
                 }
             });
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(2));
         }
         assert!(before_refusal.is_none(), "the command sent no request");
         let out = child.wait_with_output().unwrap();
@@ -207,6 +340,24 @@ mod refused {
         assert_eq!(cfg.active_config_profile, None);
         assert_eq!(cfg.inputs[0].gain_db, -6.0);
         assert!(!cfg.inputs[1].mute);
+    }
+
+    /// The other writer gets the lock while the command waits for the daemon.
+    #[test]
+    fn adr0247_i2_i3_refused_voice_profile_change_keeps_the_other_change() {
+        let case = case_with_voice_profile("vp-undo");
+        assert!(case.run(&["profile", "use", "warm"]).status.success());
+        run_refused(&case, &["profile", "set", "warm", "--pitch", "3"], |path| {
+            other_writer_sets_gain(path);
+            let mut profile = load_profile(path, "warm").unwrap();
+            profile.name = "Renamed".to_string();
+            write_voice_profile(path, &profile);
+        });
+        assert_eq!(case.config().inputs[0].gain_db, -6.0);
+        let profile = load_profile(&case.path, "warm").unwrap();
+        assert_eq!(profile.name, "Renamed");
+        // Only `config.toml` is undone.
+        assert_eq!(profile.params.pitch_semitones, 3.0);
     }
 
     #[test]

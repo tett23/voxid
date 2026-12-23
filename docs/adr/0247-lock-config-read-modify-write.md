@@ -1,6 +1,6 @@
 # ADR 0247: `config.toml` の読み込みから書き込みまでを一つのロックで守る
 
-Status: accepted-pending {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0038-voice-conversion-engine-and-profile-management.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"]}
+Status: accepted {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0038-voice-conversion-engine-and-profile-management.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"]}
 
 ## 文脈
 

@@ -12,7 +12,7 @@ use voxid::engine::{IpcRequest, calibrate_speaker_baseline};
 use voxid::fs as vfs;
 
 use crate::engine_cmd::CliResult;
-use crate::mixer_cmd::modify_and_sync;
+use crate::mixer_cmd::{ConfigChange, lock_config, modify_and_sync};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ModeArg {
@@ -185,16 +185,12 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             mode,
             preset,
         } => {
+            let lock = lock_config(path)?;
             let profile = match preset {
                 Some(preset_arg) => {
                     let preset: BuiltInVoicePreset = preset_arg.into();
                     let resolved_id = id.as_deref().unwrap_or(preset.id());
-                    if vfs::profile_path(path, resolved_id)?.exists() {
-                        return Err(vfs::FsError::ProfileAlreadyExists {
-                            id: resolved_id.to_string(),
-                        }
-                        .into());
-                    }
+                    lock.ensure_new_profile(resolved_id)?;
                     let mut p = edit::create_voice_profile_from_preset(
                         preset,
                         Some(resolved_id),
@@ -213,22 +209,22 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
                                 .into(),
                         );
                     };
-                    if vfs::profile_path(path, &id)?.exists() {
-                        return Err(vfs::FsError::ProfileAlreadyExists { id }.into());
-                    }
+                    lock.ensure_new_profile(&id)?;
                     let resolved_mode = mode.map(Into::into).unwrap_or(VoiceTuningMode::Manual);
                     edit::create_voice_profile(&id, name.as_deref(), resolved_mode)?
                 }
             };
-            vfs::save_profile(path, &profile)?;
+            lock.save_profile(&profile)?;
             println!("created profile `{}` ({})", profile.id, profile.mode);
             Ok(())
         }
         ProfileCommand::Use { id } => {
-            let profile = vfs::load_profile(path, &id)?;
             modify_and_sync(
                 path,
-                |config| Ok(edit::apply_voice_profile_to_config(config, &profile)?),
+                |config| {
+                    let profile = vfs::load_profile(path, &id)?;
+                    Ok(edit::apply_voice_profile_to_config(config, &profile)?)
+                },
                 IpcRequest::ProfileUse { id: id.clone() },
             )?;
             println!("active_profile: {id}");
@@ -244,26 +240,18 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             breathiness,
             tilt,
         } => {
-            let current = vfs::load_profile(path, &id)?;
-            let updated = edit::update_voice_profile_params_extended(
-                &current,
-                mode.map(Into::into),
-                pitch,
-                formant,
-                width,
-                mix,
-                breathiness,
-                tilt,
-            )?;
-            vfs::save_profile(path, &updated)?;
-            let config = vfs::load_config(path)?.unwrap_or_default();
-            if config.active_profile.as_deref() == Some(id.as_str()) {
-                modify_and_sync(
-                    path,
-                    |cfg| Ok(edit::apply_voice_profile_to_config(cfg, &updated)?),
-                    IpcRequest::ProfileUse { id: id.clone() },
-                )?;
-            }
+            let updated = change_voice_profile(path, &id, |current| {
+                edit::update_voice_profile_params_extended(
+                    current,
+                    mode.map(Into::into),
+                    pitch,
+                    formant,
+                    width,
+                    mix,
+                    breathiness,
+                    tilt,
+                )
+            })?;
             print_profile_summary(&updated);
             Ok(())
         }
@@ -288,21 +276,14 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
                     id: input.clone(),
                 })?;
 
-            let profile = vfs::load_profile(path, &id)?;
             let sr = config.audio.sample_rate.max(8_000);
             let total_samples = ((u64::from(sr) * u64::from(duration_ms)) / 1000) as usize;
             let samples = synthesize_or_load_calibration_samples(input_dev, sr, total_samples);
             let baseline = calibrate_speaker_baseline(&samples, sr)
                 .ok_or_else(|| "failed to extract voiced F0 baseline from sample".to_string())?;
-            let updated = edit::set_voice_profile_baseline(&profile, baseline, None)?;
-            vfs::save_profile(path, &updated)?;
-            if config.active_profile.as_deref() == Some(id.as_str()) {
-                modify_and_sync(
-                    path,
-                    |cfg| Ok(edit::apply_voice_profile_to_config(cfg, &updated)?),
-                    IpcRequest::ProfileUse { id: id.clone() },
-                )?;
-            }
+            change_voice_profile(path, &id, |current| {
+                edit::set_voice_profile_baseline(current, baseline, None)
+            })?;
             println!(
                 "calibrated `{id}` from `{input}`: f0_median_hz={:.2}, f0_iqr_hz={:.2}",
                 baseline.f0_median_hz, baseline.f0_iqr_hz
@@ -310,12 +291,43 @@ pub fn run_profile(path: &Path, command: ProfileCommand) -> CliResult<()> {
             Ok(())
         }
         ProfileCommand::Delete { id } => {
-            let config = vfs::load_config(path)?.unwrap_or_default();
-            vfs::delete_profile(path, &id, &config)?;
+            let lock = lock_config(path)?;
+            let config = lock.load_config()?.unwrap_or_default();
+            lock.delete_profile(&id, &config)?;
             println!("deleted profile `{id}`");
             Ok(())
         }
     }
+}
+
+/// Changes `profiles/<id>.toml` and, for the active profile, `config.toml` under one lock, and
+/// then tells the live engine once (root ADR 0247). A refusal undoes the change of `config.toml`.
+fn change_voice_profile(
+    path: &Path,
+    id: &str,
+    edit_fn: impl FnOnce(&VoiceProfileConfig) -> Result<VoiceProfileConfig, edit::EditError>,
+) -> CliResult<VoiceProfileConfig> {
+    let mut saved = None;
+    let change = ConfigChange::apply(path, |lock, config| {
+        let updated = edit_fn(&lock.load_profile(id)?)?;
+        let is_active = config.active_profile.as_deref() == Some(id);
+        let next = if is_active {
+            edit::apply_voice_profile_to_config(config, &updated)?
+        } else {
+            config.clone()
+        };
+        lock.save_profile(&updated)?;
+        if is_active {
+            lock.save_config(&next)?;
+        }
+        saved = Some((updated, is_active));
+        Ok(next)
+    })?;
+    let (updated, is_active) = saved.expect("`apply` runs the closure before it succeeds");
+    if is_active {
+        change.notify_or_undo(IpcRequest::ProfileUse { id: id.to_string() })?;
+    }
+    Ok(updated)
 }
 
 fn synthesize_or_load_calibration_samples(

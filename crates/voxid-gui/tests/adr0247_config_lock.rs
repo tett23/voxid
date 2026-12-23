@@ -6,12 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use voxid::config::{InputDevice, OutputDevice, UiLayoutConfig, VoxidConfig};
+use voxid::config::{
+    BuiltInVoicePreset, InputDevice, OutputDevice, SpeakerBaseline, UiLayoutConfig,
+    VoiceProfileConfig, VoiceTuningMode, VoxidConfig,
+};
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
     engine_endpoint, negotiate_hello_response,
 };
-use voxid::fs::{ConfigLock, load_config, save_config};
+use voxid::fs::{ConfigLock, load_config, load_profile, profile_path, save_config};
 use voxid_gui::bridge::{ConfigReloadOutcome, GuiEngineBridge, SAVE_DEBOUNCE};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -384,4 +387,158 @@ fn adr0247_i6_shutdown_writes_without_the_lock_after_its_wait() {
 
     assert!(started.elapsed() >= Duration::from_secs(1));
     dir.assert_both_changes();
+}
+
+/// Writes the profile file as another program does that holds the lock already.
+fn write_voice_profile(path: &Path, profile: &VoiceProfileConfig) {
+    let file = profile_path(path, &profile.id).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, profile.to_toml_string().unwrap()).unwrap();
+}
+
+fn external_pitch(path: &Path) {
+    let mut profile = load_profile(path, "warm").unwrap();
+    profile.params.pitch_semitones = 3.0;
+    write_voice_profile(path, &profile);
+}
+
+#[test]
+fn adr0247_i1_voice_profile_changes_keep_an_external_change() {
+    let dir = Dir::new("vp");
+    let mut bridge = dir.bridge();
+    bridge
+        .create_profile("warm", Some("Warm"), VoiceTuningMode::Manual)
+        .unwrap();
+    external_pitch(&dir.config());
+
+    let copy = bridge.duplicate_profile("warm", "copy", None).unwrap();
+    assert_eq!(copy.params.pitch_semitones, 3.0);
+
+    let renamed = bridge.rename_profile("warm", "Renamed").unwrap();
+    assert_eq!(renamed.params.pitch_semitones, 3.0);
+    let file = load_profile(&dir.config(), "warm").unwrap();
+    assert_eq!(file, renamed);
+    assert_eq!(file.name, "Renamed");
+    assert!(bridge.profiles().contains(&file));
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i1_calibration_keeps_an_external_change_of_the_voice_profile() {
+    let dir = Dir::new("vp-cal");
+    let mut cfg = base_config();
+    cfg.graph = Some(voxid::config::AudioGraphConfig {
+        nodes: vec![voxid::config::GraphNodeConfig {
+            id: "vc-1".to_string(),
+            kind: voxid::config::GraphNodeKind::VoiceConversion,
+            label: None,
+            device_id: None,
+            enabled: true,
+            bypass: false,
+            position: voxid::config::NodePosition { x: 0.0, y: 0.0 },
+            params: std::collections::BTreeMap::new(),
+        }],
+        edges: Vec::new(),
+        node_groups: Vec::new(),
+    });
+    save_config(&dir.config(), &cfg).unwrap();
+    let mut bridge = dir.bridge();
+    bridge
+        .create_profile("warm", Some("Warm"), VoiceTuningMode::Manual)
+        .unwrap();
+    bridge.switch_profile("warm").unwrap();
+    external_pitch(&dir.config());
+
+    let baseline = SpeakerBaseline {
+        f0_median_hz: 180.0,
+        f0_iqr_hz: 12.0,
+        formant_ratios: [1.0; 3],
+        sample_duration_ms: 1_000,
+    };
+    bridge
+        .apply_voice_conversion_calibration("vc-1", baseline)
+        .unwrap();
+
+    let file = load_profile(&dir.config(), "warm").unwrap();
+    assert_eq!(file.params.pitch_semitones, 3.0);
+    assert_eq!(file.baseline, Some(baseline));
+    assert_eq!(file.mode, VoiceTuningMode::Sampled);
+    bridge.shutdown().unwrap();
+}
+
+/// Without the file, the GUI writes what it has in memory, as before root ADR 0247.
+#[test]
+fn adr0247_i1_missing_voice_profile_file_is_made_from_memory() {
+    let dir = Dir::new("vp-gone");
+    let mut bridge = dir.bridge();
+    bridge
+        .create_profile("warm", Some("Warm"), VoiceTuningMode::Sampled)
+        .unwrap();
+    fs::remove_file(profile_path(&dir.config(), "warm").unwrap()).unwrap();
+
+    bridge.rename_profile("warm", "Renamed").unwrap();
+
+    let file = load_profile(&dir.config(), "warm").unwrap();
+    assert_eq!(file.name, "Renamed");
+    assert_eq!(file.mode, VoiceTuningMode::Sampled);
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i1_new_voice_profiles_do_not_replace_an_external_file() {
+    let dir = Dir::new("vp-new");
+    let mut bridge = dir.bridge();
+    bridge
+        .create_profile("warm", Some("Warm"), VoiceTuningMode::Manual)
+        .unwrap();
+    let preset = BuiltInVoicePreset::MoeVoice;
+    let external = |id: &str| {
+        let profile =
+            voxid::edit::create_voice_profile(id, Some("Other"), VoiceTuningMode::Manual).unwrap();
+        write_voice_profile(&dir.config(), &profile);
+        profile
+    };
+    let mut embedded = external("embedded");
+    embedded.name = "From a chain".to_string();
+    external("copy");
+    external(preset.id());
+
+    assert!(bridge.duplicate_profile("warm", "copy", None).is_err());
+    assert!(
+        !bridge
+            .save_embedded_voice_profile_if_missing(&embedded)
+            .unwrap()
+    );
+    assert_eq!(bridge.ensure_preset_profile(preset).unwrap().name, "Other");
+
+    for id in ["embedded", "copy", preset.id()] {
+        assert_eq!(load_profile(&dir.config(), id).unwrap().name, "Other");
+    }
+    bridge.shutdown().unwrap();
+}
+
+#[test]
+fn adr0247_i4_i6_voice_profile_changes_fail_while_the_lock_is_held() {
+    let dir = Dir::new("vp-busy");
+    let mut bridge = dir.bridge();
+    bridge
+        .create_profile("warm", Some("Warm"), VoiceTuningMode::Manual)
+        .unwrap();
+    let before = bridge.profiles().to_vec();
+    let held = lock(&dir.config());
+
+    assert!(bridge.rename_profile("warm", "Renamed").is_err());
+    assert!(bridge.duplicate_profile("warm", "copy", None).is_err());
+    assert!(
+        bridge
+            .create_profile("new", None, VoiceTuningMode::Manual)
+            .is_err()
+    );
+    assert!(bridge.delete_profile("warm").is_err());
+
+    assert_eq!(bridge.profiles(), before);
+    assert_eq!(voxid::fs::list_profiles(&dir.config()).unwrap(), before);
+    drop(held);
+    bridge.rename_profile("warm", "Renamed").unwrap();
+    bridge.shutdown().unwrap();
 }
