@@ -51,7 +51,7 @@ impl VoxidApp {
     pub fn refresh_group_sync_conflicts_on_load(&mut self) {
         let conflicts = detect_group_sync_conflicts(&self.desired_config);
         if conflicts.is_empty() {
-            if self.group_sync_conflict_modal.is_some() {
+            if self.ui.group_sync_conflict().is_some() {
                 self.close_group_sync_conflict_modal();
             }
             return;
@@ -65,9 +65,7 @@ impl VoxidApp {
             per_conflict_choices: choices,
             error: None,
         };
-        if self.prepare_overlay_transition(OverlayState::GroupSyncConflict(modal_state.clone())) {
-            self.group_sync_conflict_modal = Some(modal_state);
-        }
+        self.prepare_overlay_transition(OverlayState::GroupSyncConflict(modal_state));
     }
 
     /// Opens or re-opens the endpoint group conflict resolution modal from current `desired_config`.
@@ -76,8 +74,8 @@ impl VoxidApp {
         let mut choices = BTreeMap::new();
         for c in &conflicts {
             let existing = self
-                .group_sync_conflict_modal
-                .as_ref()
+                .ui
+                .group_sync_conflict()
                 .and_then(|m| m.per_conflict_choices.get(&c.conflict_id).copied());
             choices.insert(
                 c.conflict_id.clone(),
@@ -89,18 +87,13 @@ impl VoxidApp {
             per_conflict_choices: choices,
             error: None,
         };
-        if self.prepare_overlay_transition(OverlayState::GroupSyncConflict(modal_state.clone())) {
-            self.group_sync_conflict_modal = Some(modal_state);
-        }
+        self.prepare_overlay_transition(OverlayState::GroupSyncConflict(modal_state));
     }
 
     /// Temporarily dismisses the conflict resolution modal without modifying `desired_config`.
     /// The top-bar badge remains visible as long as conflicts persist.
     pub fn close_group_sync_conflict_modal(&mut self) {
-        self.group_sync_conflict_modal = None;
-        if matches!(self.ui.overlay, OverlayState::GroupSyncConflict(_)) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::GroupSyncConflict);
     }
 
     /// Updates a single row's resolution choice inside the conflict resolution modal.
@@ -109,7 +102,7 @@ impl VoxidApp {
         conflict_id: &str,
         choice: ConflictResolution,
     ) {
-        if let Some(ref mut modal) = self.group_sync_conflict_modal {
+        if let Some(modal) = self.ui.group_sync_conflict_mut() {
             modal
                 .per_conflict_choices
                 .insert(conflict_id.to_string(), choice);
@@ -131,7 +124,7 @@ impl VoxidApp {
             },
         );
         if !ok {
-            if let Some(ref mut modal) = self.group_sync_conflict_modal {
+            if let Some(modal) = self.ui.group_sync_conflict_mut() {
                 modal.error = self.last_error.clone();
             }
             return false;
@@ -151,9 +144,8 @@ impl VoxidApp {
                 per_conflict_choices: choices,
                 error: None,
             };
-            self.group_sync_conflict_modal = Some(modal_state.clone());
-            if matches!(self.ui.overlay, OverlayState::GroupSyncConflict(_)) {
-                self.ui.overlay = OverlayState::GroupSyncConflict(modal_state);
+            if let Some(modal) = self.ui.group_sync_conflict_mut() {
+                *modal = modal_state;
             }
             self.last_error = None;
         }
@@ -166,7 +158,7 @@ impl VoxidApp {
             Ok(cfg) => cfg,
             Err(err) => {
                 let msg = err.to_string();
-                if let Some(ref mut modal) = self.group_sync_conflict_modal {
+                if let Some(modal) = self.ui.group_sync_conflict_mut() {
                     modal.error = Some(msg.clone());
                 }
                 self.last_error = Some(msg);
@@ -176,7 +168,7 @@ impl VoxidApp {
         debug_assert!(detect_group_sync_conflicts(&resolved).is_empty());
         if !detect_group_sync_conflicts(&resolved).is_empty() {
             let msg = "unresolved group sync conflicts remain after resolution".to_string();
-            if let Some(ref mut modal) = self.group_sync_conflict_modal {
+            if let Some(modal) = self.ui.group_sync_conflict_mut() {
                 modal.error = Some(msg.clone());
             }
             self.last_error = Some(msg);
@@ -191,7 +183,7 @@ impl VoxidApp {
             let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
             self.close_group_sync_conflict_modal();
             self.last_error = None;
-        } else if let Some(ref mut modal) = self.group_sync_conflict_modal {
+        } else if let Some(modal) = self.ui.group_sync_conflict_mut() {
             modal.error = self.last_error.clone();
         }
         ok
@@ -201,7 +193,7 @@ impl VoxidApp {
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let modal = self.group_sync_conflict_modal.clone().unwrap_or_default();
+        let modal = self.ui.group_sync_conflict().cloned().unwrap_or_default();
         let conflict_count = modal.conflicts.len();
         let (vp_w, vp_h) = self.layout.last_viewport_size();
         let narrow = vp_w < crate::ui::tokens::SHELL_NARROW_REFLOW_BREAKPOINT_PX;

@@ -61,15 +61,10 @@ impl VoxidApp {
                         |s| s.to_string_lossy().into_owned(),
                     )
                 });
-                self.clear_other_overlays_for(crate::app::state::OverlayKind::FoleyEditor);
-                self.foley_editor = Some(WaveformEditorSession::from_clip(
-                    path.to_path_buf(),
-                    name,
-                    clip,
+                let session = WaveformEditorSession::from_clip(path.to_path_buf(), name, clip);
+                self.prepare_overlay_transition(crate::app::state::OverlayState::FoleyEditor(
+                    Box::new(session),
                 ));
-                let _ = self
-                    .ui
-                    .open_overlay(crate::app::state::OverlayState::FoleyEditor);
             }
             Err(err) => {
                 #[cfg(not(target_family = "wasm"))]
@@ -87,22 +82,14 @@ impl VoxidApp {
 
     /// Closes the foley waveform editor modal and stops any active preview playback.
     pub fn close_foley_editor_force(&mut self) {
-        let _ = self.dispatch_effect(crate::app::BridgeEffect::StopFoleyPreview);
-        self.assets.stop_preview();
-        self.foley_editor = None;
-        if matches!(
-            self.ui.overlay,
-            crate::app::state::OverlayState::FoleyEditor
-        ) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(crate::app::state::OverlayKind::FoleyEditor);
     }
 
     /// Requests closing the foley editor (shows discard confirmation when `dirty`).
     pub fn request_close_foley_editor(&mut self) {
         let should_close = self
-            .foley_editor
-            .as_mut()
+            .ui
+            .foley_editor_mut()
             .is_some_and(WaveformEditorSession::request_close);
         if should_close {
             self.close_foley_editor_force();
@@ -114,7 +101,7 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        let Some(session) = &mut self.foley_editor else {
+        let Some(session) = self.ui.foley_editor_mut() else {
             return;
         };
         if session.preview_playing {
@@ -143,14 +130,14 @@ impl VoxidApp {
     /// Exports the current foley editor session using `SaveAsNew` or `OverwriteWithBackup`.
     pub fn save_foley_editor(&mut self, overwrite_with_backup: bool) {
         let Some((source_path, export_format, audio_bytes)) =
-            self.foley_editor
-                .as_ref()
+            self.ui
+                .foley_editor()
                 .and_then(|s| match s.encode_export_audio() {
                     Ok(bytes) => Some((s.source_path.clone(), s.export_format, bytes)),
                     Err(_) => None,
                 })
         else {
-            if let Some(s) = &mut self.foley_editor
+            if let Some(s) = self.ui.foley_editor_mut()
                 && let Err(err) = s.encode_export_audio()
             {
                 s.status_message = Some(format!("書き出しエラー: {err}"));
@@ -169,7 +156,7 @@ impl VoxidApp {
         ) {
             Ok((out_path, backup_path)) => {
                 self.assets.replace_catalog(bridge.scan_audio_assets());
-                if let Some(s) = &mut self.foley_editor {
+                if let Some(s) = self.ui.foley_editor_mut() {
                     s.dirty = false;
                     s.confirm_discard_on_close = false;
                     s.status_message = Some(match backup_path {
@@ -191,7 +178,7 @@ impl VoxidApp {
                 }
             }
             Err(err) => {
-                if let Some(s) = &mut self.foley_editor {
+                if let Some(s) = self.ui.foley_editor_mut() {
                     s.status_message = Some(format!("保存失敗: {err}"));
                 }
             }
@@ -209,7 +196,7 @@ impl VoxidApp {
         } else {
             (false, 0)
         };
-        if let Some(s) = &mut self.foley_editor
+        if let Some(s) = self.ui.foley_editor_mut()
             && s.preview_playing
             && !playing
         {
@@ -224,7 +211,7 @@ impl VoxidApp {
             .as_ref()
             .map_or(0, |b| b.foley_preview_cursor_frames() as usize);
 
-        let Some(session) = self.foley_editor.clone() else {
+        let Some(session) = self.ui.foley_editor().cloned() else {
             return div().id("foley-editor-empty").into_any_element();
         };
 
@@ -300,7 +287,7 @@ impl VoxidApp {
                     band_palette,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(s) = &mut this.foley_editor {
+                    if let Some(s) = this.ui.foley_editor_mut() {
                         s.selected_eq_band = idx;
                     }
                     cx.notify();
@@ -330,7 +317,7 @@ impl VoxidApp {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.toggle_eq_band(idx);
                                     }
                                     cx.notify();
@@ -345,7 +332,7 @@ impl VoxidApp {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.cycle_eq_band_filter_type(idx);
                                     }
                                     cx.notify();
@@ -366,7 +353,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-fdec-{idx}"), "-F", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             (b.freq_hz / 1.25).max(EQ_MIN_FREQ_HZ),
@@ -382,7 +369,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-finc-{idx}"), "+F", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             (b.freq_hz * 1.25).min(EQ_MAX_FREQ_HZ),
@@ -399,7 +386,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-gdec-{idx}"), "-G", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             b.freq_hz,
@@ -415,7 +402,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-ginc-{idx}"), "+G", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             b.freq_hz,
@@ -432,7 +419,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-qdec-{idx}"), "-Q", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             b.freq_hz,
@@ -448,7 +435,7 @@ impl VoxidApp {
                         .child(
                             small_toggle(format!("foley-eq-qinc-{idx}"), "+Q", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.set_eq_band_params(
                                             idx,
                                             b.freq_hz,
@@ -470,7 +457,7 @@ impl VoxidApp {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.remove_eq_band(idx);
                                     }
                                     cx.notify();
@@ -509,7 +496,7 @@ impl VoxidApp {
                     }
                     return;
                 }
-                if let Some(s) = &mut this.foley_editor
+                if let Some(s) = this.ui.foley_editor_mut()
                     && s.active_range_field.take().is_some()
                 {
                     s.sync_range_inputs();
@@ -522,7 +509,7 @@ impl VoxidApp {
                 cx.stop_propagation();
                 return;
             }
-            if let Some(s) = &mut this.foley_editor
+            if let Some(s) = this.ui.foley_editor_mut()
                 && let Some(field) = s.active_range_field
             {
                 let buf = match field {
@@ -602,7 +589,7 @@ impl VoxidApp {
                             .child(
                                 small_toggle("foley-editor-cancel-close", "Cancel", false)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor {
+                                        if let Some(s) = this.ui.foley_editor_mut() {
                                             s.confirm_discard_on_close = false;
                                         }
                                         cx.notify();
@@ -661,7 +648,7 @@ impl VoxidApp {
                 .border_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-                    if let Some(s) = &mut this.foley_editor {
+                    if let Some(s) = this.ui.foley_editor_mut() {
                         let dy: f32 = ev.delta.pixel_delta(px(20.0)).y.into();
                         let dx: f32 = ev.delta.pixel_delta(px(20.0)).x.into();
                         if dx.abs() > dy.abs() {
@@ -677,7 +664,7 @@ impl VoxidApp {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                        if let Some(s) = &mut this.foley_editor {
+                        if let Some(s) = this.ui.foley_editor_mut() {
                             let total = s.working_frames.len();
                             let view_start = s.view_start;
                             let view_end = s.view_end;
@@ -701,7 +688,7 @@ impl VoxidApp {
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                    if let Some(s) = &mut this.foley_editor
+                    if let Some(s) = this.ui.foley_editor_mut()
                         && let Some(anchor) = s.drag_anchor_frame
                     {
                         let click_x: f32 = ev.position.x.into();
@@ -725,7 +712,7 @@ impl VoxidApp {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| {
-                        if let Some(s) = &mut this.foley_editor {
+                        if let Some(s) = this.ui.foley_editor_mut() {
                             s.drag_anchor_frame = None;
                         }
                     }),
@@ -781,7 +768,7 @@ impl VoxidApp {
                         )
                         .child(small_toggle("foley-zoom-in", "Zoom +", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                if let Some(s) = &mut this.foley_editor {
+                                if let Some(s) = this.ui.foley_editor_mut() {
                                     s.zoom_in();
                                 }
                                 cx.notify();
@@ -789,7 +776,7 @@ impl VoxidApp {
                         ))
                         .child(small_toggle("foley-zoom-out", "Zoom -", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                if let Some(s) = &mut this.foley_editor {
+                                if let Some(s) = this.ui.foley_editor_mut() {
                                     s.zoom_out();
                                 }
                                 cx.notify();
@@ -798,7 +785,7 @@ impl VoxidApp {
                         .child(
                             small_toggle("foley-zoom-fit", "Fit", false).on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    if let Some(s) = &mut this.foley_editor {
+                                    if let Some(s) = this.ui.foley_editor_mut() {
                                         s.zoom_fit();
                                     }
                                     cx.notify();
@@ -817,7 +804,7 @@ impl VoxidApp {
                                 false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(s) = &mut this.foley_editor {
+                                if let Some(s) = this.ui.foley_editor_mut() {
                                     s.scroll_by_fraction(-0.25);
                                 }
                                 cx.notify();
@@ -835,7 +822,7 @@ impl VoxidApp {
                                 false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(s) = &mut this.foley_editor {
+                                if let Some(s) = this.ui.foley_editor_mut() {
                                     s.scroll_by_fraction(0.25);
                                 }
                                 cx.notify();
@@ -875,7 +862,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-start-minus", "-100ms", false)
                         .debug_selector(|| "foley-sel-start-minus".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.step_selection_ms(FoleyRangeField::StartSec, -100.0);
                             }
                             cx.notify();
@@ -908,7 +895,7 @@ impl VoxidApp {
                         .text_color(rgb(TEXT_PRIMARY))
                         .cursor_text()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.active_range_field = Some(FoleyRangeField::StartSec);
                             }
                             cx.notify();
@@ -921,7 +908,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-start-plus", "+100ms", false)
                         .debug_selector(|| "foley-sel-start-plus".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.step_selection_ms(FoleyRangeField::StartSec, 100.0);
                             }
                             cx.notify();
@@ -931,7 +918,7 @@ impl VoxidApp {
                     small_toggle("foley-set-start", "Set Start", false)
                         .debug_selector(|| "foley-set-start".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 let start = s.view_start;
                                 let end = s.selection.map_or(s.working_frames.len(), |r| r.end);
                                 s.set_selection_bounds_frames(start, end.max(start));
@@ -950,7 +937,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-end-minus", "-100ms", false)
                         .debug_selector(|| "foley-sel-end-minus".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.step_selection_ms(FoleyRangeField::EndSec, -100.0);
                             }
                             cx.notify();
@@ -983,7 +970,7 @@ impl VoxidApp {
                         .text_color(rgb(TEXT_PRIMARY))
                         .cursor_text()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.active_range_field = Some(FoleyRangeField::EndSec);
                             }
                             cx.notify();
@@ -996,7 +983,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-end-plus", "+100ms", false)
                         .debug_selector(|| "foley-sel-end-plus".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.step_selection_ms(FoleyRangeField::EndSec, 100.0);
                             }
                             cx.notify();
@@ -1006,7 +993,7 @@ impl VoxidApp {
                     small_toggle("foley-set-end", "Set End", false)
                         .debug_selector(|| "foley-set-end".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 let start = s.selection.map_or(0, |r| r.start);
                                 let end = s.view_end;
                                 s.set_selection_bounds_frames(start.min(end), end);
@@ -1018,7 +1005,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-all", "Select All", false)
                         .debug_selector(|| "foley-sel-all".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 let total = s.working_frames.len();
                                 s.set_selection_bounds_frames(0, total);
                             }
@@ -1029,7 +1016,7 @@ impl VoxidApp {
                     small_toggle("foley-sel-clear", "Clear", false)
                         .debug_selector(|| "foley-sel-clear".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.set_selection(None);
                             }
                             cx.notify();
@@ -1046,7 +1033,7 @@ impl VoxidApp {
                 .child(
                     small_toggle("foley-trim", "Trim", false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor
+                            if let Some(s) = this.ui.foley_editor_mut()
                                 && let Err(err) = s.trim_selection()
                             {
                                 s.status_message = Some(err);
@@ -1058,7 +1045,7 @@ impl VoxidApp {
                 .child(
                     small_toggle("foley-cut", "Cut", false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor
+                            if let Some(s) = this.ui.foley_editor_mut()
                                 && let Err(err) = s.cut_selection()
                             {
                                 s.status_message = Some(err);
@@ -1070,7 +1057,7 @@ impl VoxidApp {
                 .child(
                     small_toggle("foley-auto-trim", "Auto Trim Silence", false).on_click(
                         cx.listener(|this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor
+                            if let Some(s) = this.ui.foley_editor_mut()
                                 && let Err(err) = s.auto_trim_silence()
                             {
                                 s.status_message = Some(err);
@@ -1082,7 +1069,7 @@ impl VoxidApp {
                 .child(
                     small_toggle("foley-fade-in", "Fade In", false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.apply_fade(true);
                             }
                             cx.notify();
@@ -1092,7 +1079,7 @@ impl VoxidApp {
                 .child(
                     small_toggle("foley-fade-out", "Fade Out", false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            if let Some(s) = &mut this.foley_editor {
+                            if let Some(s) = this.ui.foley_editor_mut() {
                                 s.apply_fade(false);
                             }
                             cx.notify();
@@ -1106,7 +1093,7 @@ impl VoxidApp {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(s) = &mut this.foley_editor {
+                        if let Some(s) = this.ui.foley_editor_mut() {
                             s.undo();
                         }
                         cx.notify();
@@ -1119,7 +1106,7 @@ impl VoxidApp {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(s) = &mut this.foley_editor {
+                        if let Some(s) = this.ui.foley_editor_mut() {
                             s.redo();
                         }
                         cx.notify();
@@ -1171,7 +1158,7 @@ impl VoxidApp {
                                     )
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
+                                            if let Some(s) = this.ui.foley_editor_mut() {
                                                 s.eq_preview_enabled = !s.eq_preview_enabled;
                                             }
                                             cx.notify();
@@ -1188,7 +1175,7 @@ impl VoxidApp {
                                 .gap_1()
                                 .child(small_toggle("foley-eq-flat", "Flat", false).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor {
+                                        if let Some(s) = this.ui.foley_editor_mut() {
                                             s.apply_eq_preset(FoleyEqPreset::Flat);
                                         }
                                         cx.notify();
@@ -1197,7 +1184,7 @@ impl VoxidApp {
                                 .child(
                                     small_toggle("foley-eq-rumble", "Rumble Cut", false).on_click(
                                         cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
+                                            if let Some(s) = this.ui.foley_editor_mut() {
                                                 s.apply_eq_preset(FoleyEqPreset::FoleyRumbleCut);
                                             }
                                             cx.notify();
@@ -1207,7 +1194,7 @@ impl VoxidApp {
                                 .child(
                                     small_toggle("foley-eq-presence", "Voice Presence", false)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
+                                            if let Some(s) = this.ui.foley_editor_mut() {
                                                 s.apply_eq_preset(FoleyEqPreset::VoicePresence);
                                             }
                                             cx.notify();
@@ -1215,7 +1202,7 @@ impl VoxidApp {
                                 )
                                 .child(small_toggle("foley-eq-crisp", "Crisp", false).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &mut this.foley_editor {
+                                        if let Some(s) = this.ui.foley_editor_mut() {
                                             s.apply_eq_preset(FoleyEqPreset::CrispFoley);
                                         }
                                         cx.notify();
@@ -1234,7 +1221,7 @@ impl VoxidApp {
                                     )
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            if let Some(s) = &mut this.foley_editor {
+                                            if let Some(s) = this.ui.foley_editor_mut() {
                                                 s.add_eq_band();
                                             }
                                             cx.notify();

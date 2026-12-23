@@ -385,7 +385,7 @@ mod unix_integration {
                 this.resolve_quit_confirmation(QuitConfirmationChoice::QuitKeepDaemonRunning),
                 QuitRequestOutcome::ProceedQuit(QuitTargetMode::DetachKeepDaemon)
             );
-            assert!(this.quit_confirmation.is_none());
+            assert!(this.ui.quit_confirmation().is_none());
             assert!(!this.resident().is_visible());
             assert!(this.resident().is_tray_resident());
             assert!(this.bridge_for_test().unwrap().is_connected());
@@ -673,7 +673,7 @@ mod unix_integration {
             );
             assert!(this.resident().is_visible());
             assert!(!this.resident().is_tray_resident());
-            assert!(this.quit_confirmation.is_some());
+            assert!(this.ui.quit_confirmation().is_some());
             this.cancel_quit_confirmation();
 
             // RestartDaemon while recording and hidden restores window_visible=true, tray_resident=false.
@@ -684,7 +684,7 @@ mod unix_integration {
             );
             assert!(this.resident().is_visible());
             assert!(!this.resident().is_tray_resident());
-            assert!(this.restart_confirmation.is_some());
+            assert!(this.ui.restart_confirmation().is_some());
         });
     }
 }

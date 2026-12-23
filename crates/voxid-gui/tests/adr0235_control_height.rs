@@ -658,7 +658,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
         |this, _, _| {
             this.close_degraded_diagnosis_modal();
             this.open_foley_editor_for_path(&wav_path, Some("Take".to_string()));
-            assert!(this.foley_editor.is_some());
+            assert!(this.ui.foley_editor().is_some());
         },
     );
 

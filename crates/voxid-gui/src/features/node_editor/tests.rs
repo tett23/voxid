@@ -5967,8 +5967,7 @@ fn adr0246_i3_a1_first_escape_after_menu_closed_by_click(cx: &mut gpui::TestAppC
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Stage 1 keeps `ui.overlay` as a copy, which a failed quit leaves behind (root ADR 0246).
-/// Menus and pickers must open in that state as they did before.
+/// Menus and pickers open after a quit that could not stop the recording (root ADR 0246).
 #[gpui::test]
 fn adr0246_i2_menus_and_pickers_open_after_failed_quit(cx: &mut gpui::TestAppContext) {
     let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0246-i2");

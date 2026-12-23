@@ -777,8 +777,8 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 
 `VoxidApp` の状態のうち、次の表の責務は、責務ごとの型に分けている（[root ADR 0240](adr/0240-split-voxid-app-state-by-responsibility.md)）。
 この型を「状態の型」と呼び、`VoxidApp` はそれぞれを値として一つの欄に持つ。
-設定の編集とエンジンへの反映、オーバーレイ、チャンネルの一覧の状態は、`VoxidApp` に直接置く。
-コンテキストメニューとデバイス選択の状態は、後で述べる `WorkspaceUiState` に置く。
+設定の編集とエンジンへの反映、チャンネルの一覧の状態は、`VoxidApp` に直接置く。
+オーバーレイ、コンテキストメニュー、デバイス選択の状態は、後で述べる `WorkspaceUiState` に置く。
 
 | 状態の型 | 欄の名前 | 置き場所 | 責務 |
 | --- | --- | --- | --- |
@@ -820,7 +820,11 @@ Undo および Redo の公開 API は `undo_config` および `redo_config` に�
 デバイス選択ドロップダウンは `DevicePicker` で表し、選択の種類と、選んだデバイスで置き換えるチャンネルを一つの値に持つ。
 開いているメニューとデバイス選択は `WorkspaceUiState` だけが非公開の欄に持ち、一方を開くと他方を閉じる（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。
 `active_context_menu` はこの型の値を返す。
-オーバーレイの表示は、`show_settings_panel` などの `VoxidApp` の欄から `active_overlay_kind` が決める。
+確認モーダル、同意、初回の案内、グループの衝突、診断、Foley エディタの表示は `WorkspaceUiState::overlay` だけが持ち、文面や編集中の値もその中に置く。
+閉じると中の値も捨てるので、閉じた後も残す診断の復旧の進行と結果は、`VoxidApp` の欄 `degraded_diagnosis_modal` に置く。
+一方、設定、設定プロファイルの管理、チェーンの書き出し、読み込み、適用前の確認は、`show_settings_panel` などの `VoxidApp` の欄が正であり、`overlay` にあるこの種類の値は表示に使わない。
+`active_overlay_kind` は、`overlay` がほかの種類ならそれを返し、そうでなければこれらの欄から決める。
+Foley エディタを閉じたときの試聴の停止は、閉じる操作や閉じた理由によらず、`overlay_state.rs` の `clean_up_after_overlay` が行う。
 
 情報設計（IA）と段階的開示は `crates/voxid-gui/src/ui/ia.rs`（`UiTier`、`UiRegionId`、`REGION_DENSITY_BUDGETS`、`NodePaletteCategory`）で規定し、`ui/controls.rs` および `ui/overlay.rs` に共通部品（`OverflowMenu`、`CollapsibleDetails`、`AddNodePaletteMenu`）を備え、`ui/catalog.rs` の `DEFAULT_CATALOG_ENTRIES` に `overflow-menu`、`collapsible-details`、`add-node-palette-menu` を登録している（[root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md)）。
 既定状態の常時表示対話要素数は `TopBar <= 8`（異常・齟齬時 `+2`）、`SidebarHeader <= 4`（`Devices`、`Assets`、`+ Add ▾`）、`CenterToolbar <= 5`（[root ADR 0232](adr/0232-toggle-bottom-deck-from-center-toolbar.md)）、`WaveformToolbar <= 8`（`Channels ▾`、`Range ▾`、`Freeze`、`View ▾` の 1 行、`Buffer` 切替は `Settings -> Audio` へ移動）、`NodeEditorToolbar <= 8`（選択・配線時 `+3`、`+ Add Node ▾` に 4 カテゴリ 14 種 DSP ノードと `Group`、`Chain ▾`、`View ▾`、`Undo`/`Redo`、`Zoom`）、`BgmDeckHeader <= 5`（`bgm-deck-play`、`bgm-mode-instant`、`bgm-mode-fade`、`bgm-fade-dec`、`bgm-fade-inc`、[root ADR 0212](adr/0212-restore-bgm-deck-transition-controls.md)）、`SeQueuesHeader <= 2`（`Collapse`/`Expand` と `...` メニュー、`Stream Deck Bridge` 詳細は `Settings -> Advanced` へ移動し異常時のみ警告バッジ表示）、`ModalPrimaryActions <= 3`（複数原因時 `<= 4`）に制限する。
@@ -853,7 +857,7 @@ WASM 版では起動時に `getComputedStyle(document.documentElement).fontSize`
 すべてのコンテキストメニューは `ContextMenuFrame` で描画する。
 `Escape` キーは `handle_escape_key` において、高優先度確認モーダル（`QuitConfirmation`、`RestartConfirmation`、`GuiRestartConfirmation`）、コンテキストメニューおよびピッカー、インラインテキスト編集、一般モーダルオーバーレイの優先順で処理する。
 確認モーダルが既存オーバーレイを上書きした後の `Escape` は `OverlayState::None` へ戻る。
-ただし、`Settings` 表示中に開いた `ConsentAction::UninstallDriver` および `ConsentAction::UninstallApplication` 同意モーダル（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)、[root ADR 0202](adr/0202-cross-platform-installer-and-uninstaller.md)）は例外とし、`Settings` を背面に描画したまま、確定時とキャンセル時の双方で `OverlayState::Settings`（`active_settings_tab`）へ戻る。
+ただし、`Settings` 表示中に開いた `ConsentAction::UninstallDriver` および `ConsentAction::UninstallApplication` 同意モーダル（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)、[root ADR 0202](adr/0202-cross-platform-installer-and-uninstaller.md)）は例外とし、`OverlayState::Consent` の `return_to_settings` を `true` にして `Settings` を背面に描画したまま、確定時とキャンセル時の双方で `OverlayState::Settings`（`active_settings_tab`）へ戻る。
 
 あわせて、`ui/catalog.rs` は `Tokens`、`Primitives`、`Controls`、`Overlays`、および `Domain Parts` の 5 層を登録する `UiCatalog` と、実 GPUI 上で各状態（`Default`、`Active`、`Disabled`、`Danger`、`Warning`、`LongText`、`Narrow`）に加えて `100%` / `200%` テキスト倍率、`1.4.12 Spacing`、および `320x640` 狭幅リフロー切替を一覧表示する `UiCatalogView` を提供する（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
 `voxid-gui` は CLI オプションとして `--catalog` と `--help`（短縮形 `-h`）を備える。

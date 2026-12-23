@@ -77,8 +77,7 @@ pub fn apply_quit_execution(
     match resolve_quit_execution_action(mode, app.resident.is_tray_active()) {
         QuitExecutionAction::EnterTrayResident => {
             app.resident.enter_tray_resident();
-            app.quit_confirmation = None;
-            app.ui.close_overlay();
+            app.close_overlay_of(crate::app::OverlayKind::QuitConfirmation);
             false
         }
         QuitExecutionAction::StopEngineAndExitProcess => {
@@ -102,8 +101,7 @@ pub fn apply_quit_execution(
                     app.last_error = Some(err.to_string());
                 }
             }
-            app.quit_confirmation = None;
-            app.ui.close_overlay();
+            app.close_overlay_of(crate::app::OverlayKind::QuitConfirmation);
             app.resident.commit_quit();
             true
         }
@@ -114,8 +112,7 @@ pub fn apply_quit_execution(
             {
                 app.last_error = Some(err.to_string());
             }
-            app.quit_confirmation = None;
-            app.ui.close_overlay();
+            app.close_overlay_of(crate::app::OverlayKind::QuitConfirmation);
             app.resident.commit_quit();
             true
         }

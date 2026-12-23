@@ -151,15 +151,7 @@ impl VoxidApp {
             return;
         }
         let prompt = ConsentPromptState::uninstall_driver_for(self.driver.platform());
-        if !self.show_settings_panel {
-            self.clear_other_overlays_for(OverlayKind::Consent);
-        } else {
-            // Preserve Settings -> Driver underneath the uninstall consent prompt (ADR 0189 / 0191).
-            self.close_all_context_menus();
-            self.close_picker();
-        }
-        self.state.consent_prompt = Some(prompt.clone());
-        self.ui.open_overlay(OverlayState::Consent(prompt));
+        self.open_consent_prompt(prompt);
     }
 
     /// Opens the integrated application uninstall confirmation modal from Settings -> Advanced (root ADR 0202).
@@ -173,14 +165,7 @@ impl VoxidApp {
             recording_active,
             false,
         );
-        if !self.show_settings_panel {
-            self.clear_other_overlays_for(OverlayKind::Consent);
-        } else {
-            self.close_all_context_menus();
-            self.close_picker();
-        }
-        self.state.consent_prompt = Some(prompt.clone());
-        self.ui.open_overlay(OverlayState::Consent(prompt));
+        self.open_consent_prompt(prompt);
     }
 
     /// Triggers the integrated uninstall flow with user-data retention policy (root ADR 0202).

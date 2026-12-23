@@ -107,8 +107,8 @@ fn adr0063_a3_gui_foley_editor_open_zoom_select_and_eq_preset(cx: &mut TestAppCo
     app.update(cx, |this, _cx| {
         this.open_foley_editor_for_path(&wav_path, Some("take-01.wav".to_string()));
         let session = this
-            .foley_editor
-            .as_mut()
+            .ui
+            .foley_editor_mut()
             .expect("foley editor session should open");
         assert_eq!(session.working_frames.len(), 4_800);
         assert_eq!(session.view_start, 0);
@@ -144,12 +144,12 @@ fn adr0063_a3_gui_foley_editor_open_zoom_select_and_eq_preset(cx: &mut TestAppCo
 
         // Closing while dirty arms confirm_discard_on_close instead of closing immediately
         this.request_close_foley_editor();
-        assert!(this.foley_editor.is_some());
-        assert!(this.foley_editor.as_ref().unwrap().confirm_discard_on_close);
+        assert!(this.ui.foley_editor().is_some());
+        assert!(this.ui.foley_editor().unwrap().confirm_discard_on_close);
 
         // Force close clears session
         this.close_foley_editor_force();
-        assert!(this.foley_editor.is_none());
+        assert!(this.ui.foley_editor().is_none());
     });
 
     // Original WAV on disk was never modified

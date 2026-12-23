@@ -186,19 +186,14 @@ impl VoxidApp {
         if !voxid::install::should_open_onboarding_wizard(virtual_io_ready, marker) {
             return false;
         }
-        if !self.can_open_non_confirmation_overlay() {
-            return false;
-        }
-        let wizard = OnboardingWizardState::default();
-        self.clear_other_overlays_for(OverlayKind::OnboardingWizard);
-        self.onboarding_wizard = Some(wizard.clone());
-        self.ui.open_overlay(OverlayState::OnboardingWizard(wizard));
-        true
+        self.prepare_overlay_transition(OverlayState::OnboardingWizard(
+            OnboardingWizardState::default(),
+        ))
     }
 
     /// Advances the onboarding wizard to the next step (root ADR 0202).
     pub fn advance_onboarding_step(&mut self) {
-        let Some(wizard) = &mut self.onboarding_wizard else {
+        let Some(wizard) = self.ui.onboarding_wizard_mut() else {
             return;
         };
         match wizard.step {
@@ -210,38 +205,27 @@ impl VoxidApp {
             }
             OnboardingStep::HealthCheckResult => {
                 self.complete_onboarding_wizard();
-                return;
             }
         }
-        let updated = wizard.clone();
-        self.ui.overlay = OverlayState::OnboardingWizard(updated);
     }
 
     /// Toggles the optional user-level resident daemon choice in the onboarding wizard (root ADR 0202).
     pub fn toggle_onboarding_install_daemon(&mut self) {
-        if let Some(wizard) = &mut self.onboarding_wizard {
+        if let Some(wizard) = self.ui.onboarding_wizard_mut() {
             wizard.install_daemon = !wizard.install_daemon;
-            let updated = wizard.clone();
-            self.ui.overlay = OverlayState::OnboardingWizard(updated);
         }
     }
 
     /// Marks onboarding complete and closes the wizard (root ADR 0202).
     pub fn complete_onboarding_wizard(&mut self) {
         self.persist_onboarding_marker(true, false);
-        self.onboarding_wizard = None;
-        if matches!(self.ui.overlay, OverlayState::OnboardingWizard(_)) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::OnboardingWizard);
     }
 
     /// Marks onboarding skipped and closes the wizard (root ADR 0202).
     pub fn skip_onboarding_wizard(&mut self) {
         self.persist_onboarding_marker(false, true);
-        self.onboarding_wizard = None;
-        if matches!(self.ui.overlay, OverlayState::OnboardingWizard(_)) {
-            self.ui.close_overlay();
-        }
+        self.close_overlay_of(OverlayKind::OnboardingWizard);
     }
 
     /// 声質キャリブレーションが進行中であるとき `true` を返す。
@@ -582,7 +566,7 @@ impl VoxidApp {
         self.picker_search_query.clear();
         self.picker_scroll_handle
             .set_offset(point(px(0.0), px(0.0)));
-        self.ui.replace_popups_with_picker(picker);
+        self.ui.open_picker(picker);
     }
 
     pub(crate) fn handle_picker_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -1418,7 +1402,7 @@ impl VoxidApp {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        if let Some(session) = &mut self.foley_editor {
+        if let Some(session) = self.ui.foley_editor_mut() {
             session.preview_playing = false;
         }
         match bridge.start_asset_preview(std::path::Path::new(&entry.path)) {
@@ -1449,7 +1433,7 @@ impl VoxidApp {
 
     pub(crate) fn clear_preview_state(&mut self) {
         self.assets.stop_preview();
-        if let Some(session) = &mut self.foley_editor {
+        if let Some(session) = self.ui.foley_editor_mut() {
             session.preview_playing = false;
         }
         self.assets.mark_preview_changed();

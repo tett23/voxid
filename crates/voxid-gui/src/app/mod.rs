@@ -17,7 +17,7 @@ pub use self::state::{
     OnboardingStep, OnboardingWizardState, OverlayKind, OverlayState, TextFocusTarget,
     step_modal_focus,
 };
-pub use self::workspace_ui::{DevicePicker, WorkspaceUiState};
+pub use self::workspace_ui::{DevicePicker, OverlayBlocked, WorkspaceUiState};
 use crate::degraded::redact_diagnostic_text;
 
 #[cfg(test)]
@@ -91,8 +91,8 @@ use voxid::ui_state::{
     ConsentPromptState, GraphSelectionTarget, GroupId, InspectorEmptyState, IoDirection, IoGroup,
     MAX_GAIN_DB, MAX_HISTORY_BUCKETS, MIN_GAIN_DB, OperationId, PickerCategoryState, PrePostMode,
     ReorderPlacement, SelectionTarget, ShellInputPlacement, SidebarEmptyState, SnapshotId,
-    Timebase, TrackWaveformHistory, UiBlockingReason, VoxidShellState, WaveformBucket,
-    WaveformEmptyState, WaveformScope, picker_category_state,
+    Timebase, TrackWaveformHistory, VoxidShellState, WaveformBucket, WaveformEmptyState,
+    WaveformScope, picker_category_state,
 };
 use voxid::web_trial::{
     BrowserTrialBannerState, DEFAULT_BUNDLED_PRESET_ID, DemoAudioSource, RuntimeTarget,
@@ -365,7 +365,6 @@ pub struct VoxidApp {
     deck: DeckState,
     forms: FormDrafts,
     pub show_settings_panel: bool,
-    pub foley_editor: Option<WaveformEditorSession>,
     pub recording_status_notice: Option<String>,
     pub monitor_device_switch_op_id: Option<OperationId>,
     pub config_profile_manage_open: bool,
@@ -396,14 +395,8 @@ pub struct VoxidApp {
     loading_tick_ms: u64,
     os_mute: OsOutputMute,
     resident: ResidentWindow,
-    pub restart_confirmation: Option<crate::tray::RestartConfirmationState>,
-    pub quit_confirmation: Option<QuitConfirmationState>,
-    /// Open restart-GUI-while-recording confirmation (root ADR 0227).
-    pub gui_restart_confirmation: Option<crate::quit_guard::GuiRestartConfirmationPlan>,
     pub ui: WorkspaceUiState,
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
-    pub group_sync_conflict_modal: Option<GroupSyncConflictModalState>,
-    pub onboarding_wizard: Option<OnboardingWizardState>,
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
@@ -888,36 +881,30 @@ impl Render for VoxidApp {
                 root = root.child(self.render_group_sync_conflict_modal(cx));
             }
             OverlayKind::Consent => {
-                if let Some(prompt) = self.state.consent_prompt.clone() {
-                    if self.show_settings_panel
-                        && matches!(
-                            prompt.action,
-                            ConsentAction::UninstallDriver
-                                | ConsentAction::UninstallApplication { .. }
-                        )
-                    {
+                if let Some(prompt) = self.ui.consent_prompt().cloned() {
+                    if self.ui.is_consent_over_settings() {
                         root = root.child(self.render_settings_panel(cx));
                     }
                     root = root.child(self.render_consent_modal(&prompt, cx));
                 }
             }
             OverlayKind::OnboardingWizard => {
-                if let Some(wizard) = self.onboarding_wizard.clone() {
+                if let Some(wizard) = self.ui.onboarding_wizard().cloned() {
                     root = root.child(self.render_onboarding_wizard_modal(&wizard, cx));
                 }
             }
             OverlayKind::RestartConfirmation => {
-                if let Some(confirm) = self.restart_confirmation {
+                if let Some(confirm) = self.ui.restart_confirmation() {
                     root = root.child(self.render_restart_confirmation_modal(confirm, cx));
                 }
             }
             OverlayKind::QuitConfirmation => {
-                if let Some(confirm) = self.quit_confirmation.clone() {
+                if let Some(confirm) = self.ui.quit_confirmation().cloned() {
                     root = root.child(self.render_quit_confirmation_modal(confirm, cx));
                 }
             }
             OverlayKind::GuiRestartConfirmation => {
-                if let Some(plan) = self.gui_restart_confirmation.clone() {
+                if let Some(plan) = self.ui.gui_restart_confirmation().cloned() {
                     root = root.child(self.render_gui_restart_confirmation_modal(plan, cx));
                 }
             }
@@ -1340,7 +1327,6 @@ impl VoxidApp {
                 recording_target_draft,
             ),
             show_settings_panel: false,
-            foley_editor: None,
             recording_status_notice: None,
             monitor_device_switch_op_id: None,
             config_profile_manage_open: false,
@@ -1370,13 +1356,8 @@ impl VoxidApp {
             loading_tick_ms: 0,
             os_mute: OsOutputMute::new(default_os_output_mute_backend()),
             resident: ResidentWindow::default(),
-            restart_confirmation: None,
-            quit_confirmation: None,
-            gui_restart_confirmation: None,
             ui: WorkspaceUiState::default(),
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
-            group_sync_conflict_modal: None,
-            onboarding_wizard: None,
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
@@ -1740,8 +1721,8 @@ impl VoxidApp {
         dirty |= self.assets.take_preview_change();
         // Moves the playhead of the waveform editor.
         dirty |= self
-            .foley_editor
-            .as_ref()
+            .ui
+            .foley_editor()
             .is_some_and(|session| session.preview_playing);
         if let Some(bridge) = &mut self.bridge {
             match bridge.take_ipc_recording_update() {
@@ -1786,7 +1767,7 @@ impl VoxidApp {
                 dirty = true;
             }
         }
-        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+        if self.ui.consent_prompt().is_some() {
             dirty |= self.tooltip_state.dismiss();
         } else {
             dirty |= self.tooltip_state.tick(now_ms);
@@ -1834,7 +1815,7 @@ impl VoxidApp {
         anchor_x: f32,
         anchor_y: f32,
     ) -> bool {
-        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+        if self.ui.consent_prompt().is_some() {
             return self.tooltip_state.dismiss();
         }
         let now_ms = self.now_ms();
@@ -1859,7 +1840,7 @@ impl VoxidApp {
     }
 
     fn render_tooltip_overlay(&self, window: &Window) -> Option<impl IntoElement> {
-        if self.state.blocking_reason() == Some(UiBlockingReason::UserConsentRequired) {
+        if self.ui.consent_prompt().is_some() {
             return None;
         }
         let (content, anchor_x, anchor_y) = self.tooltip_state.visible_tooltip()?;

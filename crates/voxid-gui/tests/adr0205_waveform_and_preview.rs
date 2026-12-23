@@ -404,28 +404,26 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
                 sample_rate_hz: 48_000,
                 frames: Arc::from(vec![[0.2_f32, -0.2_f32]; 1_024]),
             };
-            this.foley_editor = Some(WaveformEditorSession::from_clip(
-                wav_a.clone(),
-                "sfx-a.wav".to_string(),
-                clip,
+            this.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip),
             ));
             this.toggle_asset_preview(&entry_a);
             assert_eq!(this.assets().previewing(), Some("asset-a"));
-            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
+            assert!(!this.ui.foley_editor().unwrap().preview_playing);
 
             // FoleyEditor start clears asset preview.
             this.toggle_foley_editor_preview();
-            assert!(this.foley_editor.as_ref().unwrap().preview_playing);
+            assert!(this.ui.foley_editor().unwrap().preview_playing);
             assert_eq!(this.assets().previewing(), None);
 
             // Asset preview clears FoleyEditor preview_playing flag.
             this.toggle_asset_preview(&entry_b);
             assert_eq!(this.assets().previewing(), Some("asset-b"));
-            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
+            assert!(!this.ui.foley_editor().unwrap().preview_playing);
 
             // close_foley_editor_force clears asset preview.
             this.close_foley_editor_force();
-            assert!(this.foley_editor.is_none());
+            assert!(this.ui.foley_editor().is_none());
             assert_eq!(this.assets().previewing(), None);
 
             // FoleyEditor stop branch also clears asset preview if set.
@@ -436,10 +434,10 @@ async fn adr0205_i3_adr0230_i1_i3_asset_preview_uses_nonpersistent_slot_without_
             let mut session =
                 WaveformEditorSession::from_clip(wav_a.clone(), "sfx-a.wav".to_string(), clip2);
             session.preview_playing = true;
-            this.foley_editor = Some(session);
+            this.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(session));
             this.assets_mut_for_test().start_preview("asset-a");
             this.toggle_foley_editor_preview();
-            assert!(!this.foley_editor.as_ref().unwrap().preview_playing);
+            assert!(!this.ui.foley_editor().unwrap().preview_playing);
             assert_eq!(this.assets().previewing(), None);
             this.close_foley_editor_force();
 

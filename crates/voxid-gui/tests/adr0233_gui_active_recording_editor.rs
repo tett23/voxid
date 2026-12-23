@@ -66,7 +66,7 @@ fn adr0233_a5_editor_rejects_active_recording(cx: &mut gpui::TestAppContext) {
         for alias in [path.clone(), fs::canonicalize(&path).unwrap()] {
             this.recording_status_notice = None;
             this.open_foley_editor_for_path(&alias, None);
-            assert!(this.foley_editor.is_none(), "{alias:?}");
+            assert!(this.ui.foley_editor().is_none(), "{alias:?}");
             let notice = this.recording_status_notice.as_deref().unwrap_or_default();
             assert!(notice.contains("録音中"), "notice: {notice}");
         }
@@ -78,7 +78,7 @@ fn adr0233_a5_editor_rejects_active_recording(cx: &mut gpui::TestAppContext) {
         assert!(matches!(response, IpcResponse::Status(_)), "{response:?}");
         this.open_foley_editor_for_path(&path, None);
         assert!(
-            this.foley_editor.is_some(),
+            this.ui.foley_editor().is_some(),
             "the editor must open the file after the recording stops: {:?}",
             this.recording_status_notice
         );

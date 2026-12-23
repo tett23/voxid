@@ -91,15 +91,16 @@ fn open_editor(app: &mut VoxidApp, frames: usize) {
         sample_rate_hz: RATE as u32,
         frames: Arc::from(samples),
     };
-    app.foley_editor = Some(WaveformEditorSession::from_clip(
-        PathBuf::from("/nonexistent/edit.wav"),
-        "edit.wav".to_string(),
-        clip,
-    ));
+    app.ui.overlay =
+        voxid_gui::app::OverlayState::FoleyEditor(Box::new(WaveformEditorSession::from_clip(
+            PathBuf::from("/nonexistent/edit.wav"),
+            "edit.wav".to_string(),
+            clip,
+        )));
 }
 
 fn editor_playing(app: &VoxidApp) -> bool {
-    app.foley_editor.as_ref().unwrap().preview_playing
+    app.ui.foley_editor().unwrap().preview_playing
 }
 
 fn cursor(app: &VoxidApp) -> u64 {
@@ -501,7 +502,7 @@ fn adr0230_i11_foley_preview_plays_unsaved_edit_and_removes_temp_file(cx: &mut T
     let app = new_app(cx, &dir);
     app.update(cx, |this, _| {
         open_editor(this, RATE);
-        let session = this.foley_editor.as_mut().unwrap();
+        let session = this.ui.foley_editor_mut().unwrap();
         session.apply_eq_preset(FoleyEqPreset::FoleyRumbleCut);
         session.selection = Some(FrameRange {
             start: 1_000,

@@ -309,7 +309,8 @@ fn adr0174_i3_a1_restart_while_recording_requests_confirmation(cx: &mut TestAppC
             "window must be shown for confirmation"
         );
         let confirm = this
-            .restart_confirmation
+            .ui
+            .restart_confirmation()
             .expect("restart confirmation state must be set");
         assert_eq!(confirm.recording_elapsed_ms, 42_000);
         assert_ne!(
@@ -320,7 +321,7 @@ fn adr0174_i3_a1_restart_while_recording_requests_confirmation(cx: &mut TestAppC
 
         // Cancel clears prompt without calling restart.
         this.cancel_restart_daemon();
-        assert!(this.restart_confirmation.is_none());
+        assert!(this.ui.restart_confirmation().is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     });
 

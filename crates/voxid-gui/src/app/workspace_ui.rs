@@ -1,10 +1,16 @@
 //! Exclusive UI chrome: the open overlay, context menu, and device picker
 //! (root ADR 0178 Phase 4, root ADR 0246).
 
-use voxid::ui_state::ChannelId;
+use voxid::ui_state::{ChannelId, ConsentPromptState};
 
 use super::PickerKind;
-use super::state::{ContextMenuState, OverlayState, TextFocusTarget};
+use super::state::{
+    ContextMenuState, GroupSyncConflictModalState, OnboardingWizardState, OverlayState,
+    TextFocusTarget,
+};
+use crate::foley_editor::WaveformEditorSession;
+use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
+use crate::tray::RestartConfirmationState;
 
 /// Open device picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,10 +20,14 @@ pub struct DevicePicker {
     pub replace_channel: Option<ChannelId>,
 }
 
-/// Single source of the open context menu and device picker (root ADR 0246).
+/// The overlay did not open, since a high-priority confirmation modal is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayBlocked;
+
+/// Single source of the open overlay, context menu, and device picker (root ADR 0246).
 ///
-/// Until stage 3 of root ADR 0246, `overlay` is still a copy of the fields of the app that hold
-/// the open overlay.
+/// Until stage 3 of root ADR 0246, `overlay` is only a copy for the settings, the configuration
+/// profiles, and the chain dialogs, which fields of the app hold.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceUiState {
     pub overlay: OverlayState,
@@ -27,39 +37,148 @@ pub struct WorkspaceUiState {
 }
 
 impl WorkspaceUiState {
-    /// Transitions to `overlay` unless a high-priority confirmation modal is active.
+    /// Opens `overlay` and returns the one it replaces, unless a high-priority confirmation modal
+    /// is active.
     ///
     /// Opening any non-`None` overlay clears open context menus and device pickers.
-    pub fn open_overlay(&mut self, overlay: OverlayState) -> bool {
+    pub fn open_overlay(&mut self, overlay: OverlayState) -> Result<OverlayState, OverlayBlocked> {
         if self.overlay.is_high_priority_confirmation() && !overlay.is_high_priority_confirmation()
         {
-            return false;
+            return Err(OverlayBlocked);
         }
-        let closing_popups = !overlay.is_none();
-        self.overlay = overlay;
-        if closing_popups {
+        if !overlay.is_none() {
             self.context_menu = None;
             self.picker = None;
         }
-        true
+        Ok(std::mem::replace(&mut self.overlay, overlay))
     }
 
-    /// Explicitly overwrites any existing overlay with a confirmation modal and clears menus/pickers.
-    pub fn open_confirmation_overlay(&mut self, overlay: OverlayState) {
+    /// Replaces any overlay with a confirmation modal, clears menus/pickers, and returns the
+    /// replaced overlay.
+    pub fn open_confirmation_overlay(&mut self, overlay: OverlayState) -> OverlayState {
         debug_assert!(
             overlay.is_confirmation(),
             "open_confirmation_overlay expects a confirmation variant"
         );
-        self.overlay = overlay;
         self.context_menu = None;
         self.picker = None;
+        std::mem::replace(&mut self.overlay, overlay)
     }
 
-    /// Closes the current overlay back to [`OverlayState::None`].
-    pub fn close_overlay(&mut self) -> bool {
-        let was_open = !self.overlay.is_none();
-        self.overlay = OverlayState::None;
-        was_open
+    /// Closes the current overlay back to [`OverlayState::None`] and returns it.
+    pub fn close_overlay(&mut self) -> OverlayState {
+        std::mem::take(&mut self.overlay)
+    }
+
+    #[must_use]
+    pub const fn quit_confirmation(&self) -> Option<&QuitConfirmationState> {
+        match &self.overlay {
+            OverlayState::QuitConfirmation(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn restart_confirmation(&self) -> Option<RestartConfirmationState> {
+        match self.overlay {
+            OverlayState::RestartConfirmation(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn gui_restart_confirmation(&self) -> Option<&GuiRestartConfirmationPlan> {
+        match &self.overlay {
+            OverlayState::GuiRestartConfirmation(plan) => Some(plan),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn consent_prompt(&self) -> Option<&ConsentPromptState> {
+        match &self.overlay {
+            OverlayState::Consent { prompt, .. } => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub const fn consent_prompt_mut(&mut self) -> Option<&mut ConsentPromptState> {
+        match &mut self.overlay {
+            OverlayState::Consent { prompt, .. } => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when the settings are behind the open consent prompt.
+    #[must_use]
+    pub const fn is_consent_over_settings(&self) -> bool {
+        matches!(
+            self.overlay,
+            OverlayState::Consent {
+                return_to_settings: true,
+                ..
+            }
+        )
+    }
+
+    /// Closes the settings behind the open consent prompt, which stays open.
+    pub const fn close_settings_behind_consent(&mut self) {
+        if let OverlayState::Consent {
+            return_to_settings, ..
+        } = &mut self.overlay
+        {
+            *return_to_settings = false;
+        }
+    }
+
+    #[must_use]
+    pub const fn onboarding_wizard(&self) -> Option<&OnboardingWizardState> {
+        match &self.overlay {
+            OverlayState::OnboardingWizard(wizard) => Some(wizard),
+            _ => None,
+        }
+    }
+
+    pub const fn onboarding_wizard_mut(&mut self) -> Option<&mut OnboardingWizardState> {
+        match &mut self.overlay {
+            OverlayState::OnboardingWizard(wizard) => Some(wizard),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn group_sync_conflict(&self) -> Option<&GroupSyncConflictModalState> {
+        match &self.overlay {
+            OverlayState::GroupSyncConflict(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    pub const fn group_sync_conflict_mut(&mut self) -> Option<&mut GroupSyncConflictModalState> {
+        match &mut self.overlay {
+            OverlayState::GroupSyncConflict(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn foley_editor(&self) -> Option<&WaveformEditorSession> {
+        match &self.overlay {
+            OverlayState::FoleyEditor(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub fn foley_editor_mut(&mut self) -> Option<&mut WaveformEditorSession> {
+        match &mut self.overlay {
+            OverlayState::FoleyEditor(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_degraded_diagnosis_open(&self) -> bool {
+        matches!(self.overlay, OverlayState::DegradedDiagnosis)
     }
 
     #[must_use]
@@ -73,15 +192,9 @@ impl WorkspaceUiState {
         if self.overlay.is_high_priority_confirmation() {
             return false;
         }
-        self.replace_popups_with_menu(menu);
-        true
-    }
-
-    /// Opens `menu` without looking at `overlay`, which may be out of date until stage 2 of
-    /// root ADR 0246. The caller checks that no confirmation is shown.
-    pub(super) fn replace_popups_with_menu(&mut self, menu: ContextMenuState) {
         self.picker = None;
         self.context_menu = Some(menu);
+        true
     }
 
     /// Closes any open context menu.
@@ -112,14 +225,9 @@ impl WorkspaceUiState {
         if self.overlay.is_high_priority_confirmation() {
             return false;
         }
-        self.replace_popups_with_picker(picker);
-        true
-    }
-
-    /// Opens `picker` without looking at `overlay`, like [`Self::replace_popups_with_menu`].
-    pub(super) fn replace_popups_with_picker(&mut self, picker: DevicePicker) {
         self.context_menu = None;
         self.picker = Some(picker);
+        true
     }
 
     /// Closes the open device picker.

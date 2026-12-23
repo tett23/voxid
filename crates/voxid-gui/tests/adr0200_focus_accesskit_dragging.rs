@@ -262,9 +262,10 @@ async fn adr0200_i1_a1_window_title_and_accesskit_tree(cx: &mut gpui::TestAppCon
     // Confirmation modal exposes AlertDialog role.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.restart_confirmation = Some(RestartConfirmationState {
-                recording_elapsed_ms: 1500,
-            });
+            app.ui.overlay =
+                voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
+                    recording_elapsed_ms: 1500,
+                });
             cx.notify();
         })
         .unwrap();
@@ -397,13 +398,17 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
         (
             OverlayKind::FoleyEditor,
             Box::new(|a| {
-                a.foley_editor = Some(WaveformEditorSession::from_clip(
-                    PathBuf::from("test.wav"),
-                    "Test".to_string(),
-                    sample_clip(48_000, 48_000),
+                a.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                    WaveformEditorSession::from_clip(
+                        PathBuf::from("test.wav"),
+                        "Test".to_string(),
+                        sample_clip(48_000, 48_000),
+                    ),
                 ));
             }),
-            Box::new(|a| a.foley_editor = None),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::DegradedDiagnosis,
@@ -411,24 +416,36 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
                 a.state.audio_status.running = false;
                 a.open_degraded_diagnosis_modal();
             }),
-            Box::new(|a| a.degraded_diagnosis_modal.open = false),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::Consent,
             Box::new(|a| {
-                a.state
-                    .request_delete_channel_consent(ChannelId(1), "Mic 1");
+                a.ui.overlay = voxid_gui::app::OverlayState::Consent {
+                    prompt: voxid::ui_state::ConsentPromptState::delete_channel(
+                        ChannelId(1),
+                        "Mic 1",
+                    ),
+                    return_to_settings: false,
+                };
             }),
-            Box::new(|a| a.state.cancel_consent()),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::RestartConfirmation,
             Box::new(|a| {
-                a.restart_confirmation = Some(RestartConfirmationState {
-                    recording_elapsed_ms: 5000,
-                });
+                a.ui.overlay =
+                    voxid_gui::app::OverlayState::RestartConfirmation(RestartConfirmationState {
+                        recording_elapsed_ms: 5000,
+                    });
             }),
-            Box::new(|a| a.restart_confirmation = None),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
         (
             OverlayKind::QuitConfirmation,
@@ -442,12 +459,15 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
                 );
                 let plan = build_quit_confirmation_plan(QuitTargetMode::StopEngine, reasons)
                     .expect("plan");
-                a.quit_confirmation = Some(QuitConfirmationState {
-                    source: QuitRequestSource::WindowClose,
-                    plan,
-                });
+                a.ui.overlay =
+                    voxid_gui::app::OverlayState::QuitConfirmation(QuitConfirmationState {
+                        source: QuitRequestSource::WindowClose,
+                        plan,
+                    });
             }),
-            Box::new(|a| a.quit_confirmation = None),
+            Box::new(|a| {
+                a.ui.close_overlay();
+            }),
         ),
     ];
 
@@ -535,7 +555,7 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
 
     window
         .update(&mut vcx, |app, _, cx| {
-            app.state.request_uninstall_driver_consent();
+            app.request_uninstall_driver_consent();
             cx.notify();
         })
         .unwrap();
@@ -555,7 +575,7 @@ async fn adr0200_i3_a2_modal_focus_trap_and_restore(cx: &mut gpui::TestAppContex
     // Close Consent -> back to Settings.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.state.cancel_consent();
+            app.handle_escape_key();
             cx.notify();
         })
         .unwrap();
@@ -697,10 +717,12 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     // 1. Foley selection bar real clicks & range clamping.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.foley_editor = Some(WaveformEditorSession::from_clip(
-                PathBuf::from("clip.wav"),
-                "Clip".to_string(),
-                sample_clip(48_000, 48_000),
+            app.ui.overlay = voxid_gui::app::OverlayState::FoleyEditor(Box::new(
+                WaveformEditorSession::from_clip(
+                    PathBuf::from("clip.wav"),
+                    "Clip".to_string(),
+                    sample_clip(48_000, 48_000),
+                ),
             ));
             cx.notify();
         })
@@ -710,7 +732,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     click_selector(&mut vcx, "foley-sel-all");
     window
         .update(&mut vcx, |app, _, _| {
-            let sel = app.foley_editor.as_ref().unwrap().selection.unwrap();
+            let sel = app.ui.foley_editor().unwrap().selection.unwrap();
             assert_eq!((sel.start, sel.end), (0, 48_000));
         })
         .unwrap();
@@ -719,14 +741,14 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
     click_selector(&mut vcx, "foley-sel-end-minus");
     window
         .update(&mut vcx, |app, _, _| {
-            let s = app.foley_editor.as_mut().unwrap();
+            let s = app.ui.foley_editor_mut().unwrap();
             let sel = s.selection.unwrap();
             assert_eq!(sel.start, 4_800);
             assert_eq!(sel.end, 43_200);
             s.range_start_input = "0.250".to_string();
             assert!(s.commit_range_input(FoleyRangeField::StartSec));
             assert_eq!(s.selection.unwrap().start, 12_000);
-            app.foley_editor = None;
+            app.ui.close_overlay();
         })
         .unwrap();
     vcx.run_until_parked();

@@ -287,11 +287,7 @@ fn adr0191_i7_a3_windows_preflight_and_uninstall_ui_have_no_terminal_copy(
             app.toggle_settings_panel();
             app.set_settings_tab(SettingsTab::Driver);
             app.request_uninstall_driver_consent();
-            let prompt = app
-                .state
-                .consent_prompt
-                .as_ref()
-                .expect("consent prompt open");
+            let prompt = app.ui.consent_prompt().expect("consent prompt open");
             assert_eq!(prompt.action, ConsentAction::UninstallDriver);
             assert!(!prompt.message.contains("Voxid.driver"));
             assert!(!prompt.message.contains("coreaudiod"));
@@ -312,7 +308,7 @@ fn adr0191_i7_a3_windows_preflight_and_uninstall_ui_have_no_terminal_copy(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
-            assert!(app.state.consent_prompt.is_none());
+            assert!(app.ui.consent_prompt().is_none());
             assert!(
                 app.driver()
                     .status_message()

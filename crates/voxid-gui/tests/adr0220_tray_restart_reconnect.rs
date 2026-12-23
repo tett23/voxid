@@ -229,7 +229,7 @@ fn adr0220_i2_i3_tray_restart_transitions_restarting_to_running_and_dedups(
     let mut tray = MockTrayBackend::default();
     view.update(cx, |app, _cx| {
         assert!(app.bridge_mode().is_none());
-        assert!(!app.degraded_diagnosis_modal.open);
+        assert!(!app.ui.is_degraded_diagnosis_open());
         assert!(app.degraded_diagnosis_modal.feedback.is_none());
 
         tray.push_action(TrayAction::RestartDaemon);

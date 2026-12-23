@@ -93,24 +93,38 @@ fn adr0246_i1_every_menu_opens_and_closes_through_workspace_state(cx: &mut gpui:
 }
 
 /// Fields that held a second copy. Each stage adds the ones it removes.
-const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[(
-    "app/mod.rs",
-    "VoxidApp",
-    &[
-        // Stage 1
-        "node_context_menu",
-        "edge_context_menu",
-        "group_context_menu",
-        "se_pad_context_menu",
-        "deck_track_context_menu",
-        "channel_context_menu",
-        "overflow_menu",
-        "add_node_palette_menu",
-        "config_profile_menu_open",
-        "active_picker",
-        "active_picker_replace_channel",
-    ],
-)];
+const REMOVED_FIELDS: &[(&str, &str, &[&str])] = &[
+    (
+        "app/mod.rs",
+        "VoxidApp",
+        &[
+            // Stage 1
+            "node_context_menu",
+            "edge_context_menu",
+            "group_context_menu",
+            "se_pad_context_menu",
+            "deck_track_context_menu",
+            "channel_context_menu",
+            "overflow_menu",
+            "add_node_palette_menu",
+            "config_profile_menu_open",
+            "active_picker",
+            "active_picker_replace_channel",
+            // Stage 2
+            "restart_confirmation",
+            "quit_confirmation",
+            "gui_restart_confirmation",
+            "foley_editor",
+            "group_sync_conflict_modal",
+            "onboarding_wizard",
+        ],
+    ),
+    (
+        "app/views/degraded_modal.rs",
+        "DegradedDiagnosisModalState",
+        &["open"],
+    ),
+];
 
 /// Names of the fields in the declaration of the struct `name`.
 fn field_names(src: &str, name: &str) -> Vec<String> {
@@ -133,7 +147,7 @@ fn adr0246_a2_removed_fields_stay_removed() {
             .join("src")
             .join(file);
         let fields = field_names(&fs::read_to_string(path).unwrap(), name);
-        assert!(fields.iter().any(|field| field == "ui"), "{fields:?}");
+        assert!(!fields.is_empty(), "{name} in {file}");
         let back: Vec<_> = removed
             .iter()
             .filter(|&&field| fields.iter().any(|f| f == field))
@@ -143,4 +157,61 @@ fn adr0246_a2_removed_fields_stay_removed() {
 
     let sample = "pub struct S {\n    /// Note: x\n    pub(crate) a: u8,\n    b: u8,\n}\n";
     assert!(field_names(sample, "S").ends_with(&["a".to_string(), "b".to_string()]));
+}
+
+/// Fields of the core `VoxidShellState` that the GUI holds elsewhere, and the methods that use
+/// them. Each stage adds the ones it stops using.
+const CORE_COPIES: &[&str] = &[
+    // Stage 2
+    "state.consent_prompt",
+    "state.blocking_reason(",
+    "state.confirm_consent(",
+    "state.cancel_consent(",
+    "state.request_delete_channel_consent(",
+    "state.request_delete_group_consent(",
+    "state.request_uninstall_driver_consent(",
+];
+
+/// Names in [`CORE_COPIES`] that `src` uses, also across a line break in a method chain.
+fn core_copies_in(src: &str) -> Vec<&'static str> {
+    let joined: String = src
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default().trim())
+        .collect();
+    CORE_COPIES
+        .iter()
+        .copied()
+        .filter(|name| joined.contains(name))
+        .collect()
+}
+
+fn rust_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("tests.rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn adr0246_i8_gui_does_not_touch_core_copies() {
+    let mut files = Vec::new();
+    rust_files(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    assert!(files.len() > 30, "{files:?}");
+    for path in files {
+        let used = core_copies_in(&fs::read_to_string(&path).unwrap());
+        assert_eq!(used, Vec::<&str>::new(), "{}", path.display());
+    }
+
+    assert_eq!(
+        core_copies_in("let p = self\n    .state\n    .consent_prompt // note\n    .clone();"),
+        ["state.consent_prompt"]
+    );
+    assert!(core_copies_in("// state.consent_prompt\nself.ui.consent_prompt()").is_empty());
 }
