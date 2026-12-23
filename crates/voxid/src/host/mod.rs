@@ -26,6 +26,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use crate::clip_lock::ClipLocks;
+use crate::clip_lock::{ClipLockReport, ClipUnlockedReason};
 use crate::config::VoxidConfig;
 use crate::engine::{AudioEngineRuntime, RuntimeLock, RuntimeMode, default_runtime_dir};
 use crate::file_source::SymphoniaAudioDecoder;
@@ -329,6 +332,11 @@ pub fn run_headless_daemon_with(
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let virtual_shm_arena: Option<crate::backend::SharedShmArena> = None;
+    #[cfg(target_os = "macos")]
+    runtime.enable_clip_locks(ClipLocks::new(
+        Box::new(crate::clip_lock::MacOsPageLocker),
+        crate::clip_lock::CLIP_LOCK_BUDGET_BYTES,
+    ));
     let mut startup_warnings = Vec::new();
     for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
         let msg = format!(
@@ -416,6 +424,7 @@ pub fn run_headless_daemon_with(
     let mut config_watch = ConfigWatch::new(FileStamps::read(path, runtime.config()));
     let mut unsaved_edits = UnsavedEdits::new(runtime.config().clone());
     let mut preview = PreviewHost::new();
+    let mut logged_clip_locks = ClipLockReport::default();
 
     while !stop_flag.load(Ordering::SeqCst) {
         if let Some(rx) = &io_restart_rx {
@@ -644,6 +653,11 @@ pub fn run_headless_daemon_with(
             };
         }
 
+        // Every way to load files in this loop has run by now.
+        if let Some(report) = runtime.clip_lock_report() {
+            log_clip_locks(report, &mut logged_clip_locks, &mut logger);
+        }
+
         let wait_timeout = compute_daemon_wait_timeout(config_watch.reload_at(), Instant::now());
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
             logger.warn("ipc", &format!("wait failed: {err}"));
@@ -726,9 +740,103 @@ fn reload_from_disk(
     Ok(())
 }
 
+/// Writes one line to `daemon.log` when the locked clips changed since the last line
+/// (root ADR 0250).
+fn log_clip_locks(report: &ClipLockReport, logged: &mut ClipLockReport, logger: &mut DaemonLogger) {
+    if report == logged {
+        return;
+    }
+    let locked = format!("locked_bytes={}", report.locked_bytes);
+    if report.unlocked.is_empty() {
+        logger.info("clip_lock", &locked);
+    } else {
+        let unlocked: Vec<String> = report
+            .unlocked
+            .iter()
+            .map(|clip| {
+                let reason = match &clip.reason {
+                    ClipUnlockedReason::OverBudget => "over budget",
+                    ClipUnlockedReason::LockFailed(message) => message,
+                };
+                format!(
+                    "{:?} `{}` bytes={} ({reason})",
+                    clip.kind, clip.id, clip.bytes
+                )
+            })
+            .collect();
+        logger.warn(
+            "clip_lock",
+            &format!("{locked} not locked: {}", unlocked.join(", ")),
+        );
+    }
+    *logged = report.clone();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0250_clip_lock_line_is_written_only_when_the_result_changes() {
+        use crate::clip_lock::UnlockedClip;
+        use crate::engine::FaultedSourceKind;
+
+        let dir = std::env::temp_dir().join(format!("vx250-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut logger = DaemonLogger::open(&VoxidConfig::default(), Some(&dir));
+        let mut logged = ClipLockReport::default();
+        let all_locked = ClipLockReport {
+            locked_bytes: 32768,
+            unlocked: Vec::new(),
+        };
+        let unlocked = |kind, id: &str, reason| UnlockedClip {
+            kind,
+            id: id.to_string(),
+            bytes: 16384,
+            reason,
+        };
+        let some_unlocked = ClipLockReport {
+            locked_bytes: 32768,
+            unlocked: vec![
+                unlocked(
+                    FaultedSourceKind::SeButton,
+                    "pad",
+                    ClipUnlockedReason::LockFailed("no memory".to_string()),
+                ),
+                unlocked(
+                    FaultedSourceKind::BgmTrack,
+                    "long",
+                    ClipUnlockedReason::OverBudget,
+                ),
+            ],
+        };
+        for report in [
+            &ClipLockReport::default(),
+            &all_locked,
+            &all_locked,
+            &some_unlocked,
+            &some_unlocked,
+            &all_locked,
+        ] {
+            log_clip_locks(report, &mut logged, &mut logger);
+        }
+
+        let text = fs::read_to_string(dir.join("daemon.log")).unwrap();
+        let records: Vec<&str> = text
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().1)
+            .collect();
+        assert_eq!(
+            records,
+            [
+                "INFO clip_lock: locked_bytes=32768",
+                "WARN clip_lock: locked_bytes=32768 not locked: \
+                 SeButton `pad` bytes=16384 (no memory), BgmTrack `long` bytes=16384 (over budget)",
+                "INFO clip_lock: locked_bytes=32768",
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn adr0226_reload_from_disk_records_rebuild_warnings_for_io_diagnostics() {

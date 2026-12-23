@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
+use crate::clip_lock::{ClipLockCandidate, ClipLockReport, ClipLocks};
 use crate::config::{
     AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind,
     OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
@@ -318,6 +319,9 @@ pub struct AudioEngineRuntime {
     virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
     backend_warnings: Vec<String>,
     file_source_faults: Vec<super::FaultedDeviceEntry>,
+    /// Set only in the macOS daemon (root ADR 0250).
+    clip_locks: Option<ClipLocks>,
+    clip_lock_report: ClipLockReport,
 }
 
 impl AudioEngineRuntime {
@@ -402,6 +406,8 @@ impl AudioEngineRuntime {
             virtual_backend_devices: BTreeMap::new(),
             backend_warnings: Vec::new(),
             file_source_faults: Vec::new(),
+            clip_locks: None,
+            clip_lock_report: ClipLockReport::default(),
         })
     }
 
@@ -597,7 +603,24 @@ impl AudioEngineRuntime {
 
     /// Reclaims and drops any old [`DecodedAudioClip`]s returned by the audio thread.
     pub fn drain_returned_clips(&mut self) -> usize {
-        self.file_return_rx.drain_drop()
+        let drained = self.file_return_rx.drain_drop();
+        if let Some(locks) = self.clip_locks.as_mut() {
+            locks.release_unused();
+        }
+        drained
+    }
+
+    /// Keeps the decoded clips in physical memory from the next `load_file_sources` on
+    /// (root ADR 0250).
+    pub fn enable_clip_locks(&mut self, locks: ClipLocks) {
+        self.clip_locks = Some(locks);
+    }
+
+    /// Returns which clips the latest `load_file_sources` left unlocked, or `None` while clip locks
+    /// are not enabled (root ADR 0250).
+    #[must_use]
+    pub fn clip_lock_report(&self) -> Option<&ClipLockReport> {
+        self.clip_locks.as_ref().map(|_| &self.clip_lock_report)
     }
 
     /// Returns structured faults recorded during the most recent `load_file_sources` run (ADR 0197).
@@ -933,7 +956,50 @@ impl AudioEngineRuntime {
             }
         }
         self.last_file_source_load_stats = stats;
+        self.sync_clip_locks();
         failures
+    }
+
+    /// Locks the cached clips in order of preference: SE, which are short and start without
+    /// notice, then foley loops, then BGM, each in the order of the configuration (root ADR 0250).
+    fn sync_clip_locks(&mut self) {
+        if self.clip_locks.is_none() {
+            return;
+        }
+        // Returned clips would count as clips in use.
+        self.drain_returned_clips();
+        let candidates = self.clip_lock_candidates();
+        if let Some(locks) = self.clip_locks.as_mut() {
+            self.clip_lock_report = locks.sync(&candidates);
+        }
+    }
+
+    fn clip_lock_candidates(&self) -> Vec<ClipLockCandidate> {
+        let candidate = |kind, id: &str, cached: &CachedFileSource| ClipLockCandidate {
+            kind,
+            id: id.to_string(),
+            frames: Arc::clone(&cached.clip.frames),
+        };
+        let se = self.config.se_buttons.iter().filter_map(|button| {
+            let cached = self.se_button_cache.get(&button.id)?;
+            Some(candidate(
+                super::FaultedSourceKind::SeButton,
+                &button.id,
+                cached,
+            ))
+        });
+        let tracks = [TrackDeck::Foley, TrackDeck::Bgm]
+            .into_iter()
+            .flat_map(|deck| {
+                deck.tracks(&self.config)
+                    .iter()
+                    .map(move |track| (deck, track))
+            })
+            .filter_map(|(deck, track)| {
+                let cached = self.track_file_cache.get(&(deck, track.id.clone()))?;
+                Some(candidate(track_fault_kind(deck), &track.id, cached))
+            });
+        se.chain(tracks).collect()
     }
 
     /// Enqueues a lock-free [`EngineCommand`] for the audio thread.

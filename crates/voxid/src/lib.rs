@@ -14,6 +14,7 @@ pub mod backend;
 pub mod capture;
 pub mod catalog;
 pub mod chain;
+pub mod clip_lock;
 pub mod config;
 pub mod config_merge;
 pub mod config_migration;
