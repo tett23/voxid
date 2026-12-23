@@ -35,7 +35,8 @@ fn adr0247_i1_only_tests_replace_the_whole_config() {
         if file.file_name().is_some_and(|name| name == "tests.rs") {
             continue;
         }
-        let text = fs::read_to_string(&file).unwrap();
+        // Git may check the sources out with CRLF on Windows.
+        let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let product = text.split("#[cfg(test)]\nmod ").next().unwrap();
         for (i, line) in product.lines().enumerate() {
             let called = line.match_indices("save_config(").any(|(at, _)| {
