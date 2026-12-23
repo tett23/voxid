@@ -25,33 +25,22 @@ use crate::features::chain_ui::*;
 
 impl VoxidApp {
     pub fn open_chain_export_modal(&mut self) {
-        let next = crate::app::state::OverlayState::ChainExport(self.chain_export.clone());
-        if !self.prepare_overlay_transition(next) {
-            return;
+        if self.prepare_overlay_transition(crate::app::state::OverlayState::ChainExport) {
+            self.chain_export.error = None;
         }
-        self.chain_export.open = true;
-        self.chain_export.error = None;
     }
 
     pub fn close_chain_export_modal(&mut self) {
-        self.chain_export.open = false;
-        self.chain_export.error = None;
         self.close_overlay_of(crate::app::state::OverlayKind::ChainExport);
     }
 
     pub fn open_chain_import_modal(&mut self) {
-        let next = crate::app::state::OverlayState::ChainImport(self.chain_import.clone());
-        if !self.prepare_overlay_transition(next) {
-            return;
+        if self.prepare_overlay_transition(crate::app::state::OverlayState::ChainImport) {
+            self.chain_import.error = None;
         }
-        self.chain_import.open = true;
-        self.chain_import.error = None;
     }
 
     pub fn close_chain_import_modal(&mut self) {
-        self.chain_import.open = false;
-        self.chain_import.error = None;
-        self.chain_import.preview = None;
         self.close_overlay_of(crate::app::state::OverlayKind::ChainImport);
         self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
     }
@@ -142,8 +131,8 @@ impl VoxidApp {
         self.chain_import.raw_input = raw_toml.to_string();
         let preset = parse_portable_chain(raw_toml).map_err(|err| {
             let msg = err.user_message_en();
+            self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
             self.chain_import.error = Some(msg.clone());
-            self.chain_import.preview = None;
             msg
         })?;
         let summary = summarize_preset(&preset);
@@ -160,7 +149,6 @@ impl VoxidApp {
             return Err("cannot open chain preview while confirmation modal is active".to_string());
         }
         self.chain_import.error = None;
-        self.chain_import.open = false;
         let preview = ChainImportPreviewState {
             new_profile_name: preset.metadata.name.clone(),
             new_profile_id: default_profile_id,
@@ -172,10 +160,9 @@ impl VoxidApp {
             profile_conflicts,
             apply_error: None,
         };
-        self.prepare_overlay_transition(crate::app::state::OverlayState::ChainPreview(
-            preview.clone(),
-        ));
-        self.chain_import.preview = Some(preview);
+        self.prepare_overlay_transition(crate::app::state::OverlayState::ChainPreview(Box::new(
+            preview,
+        )));
         Ok(())
     }
 
@@ -184,8 +171,8 @@ impl VoxidApp {
     pub fn stage_portable_chain_import_from_path(&mut self, path: &Path) -> Result<(), String> {
         let raw = voxid::fs::load_portable_chain_text(path).map_err(|err| {
             let msg = err.to_string();
+            self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
             self.chain_import.error = Some(msg.clone());
-            self.chain_import.preview = None;
             msg
         })?;
         self.stage_portable_chain_import_str(&raw)
@@ -210,7 +197,7 @@ impl VoxidApp {
     }
 
     pub fn set_chain_slot_mapping_input(&mut self, slot_id: &str, device_id: Option<String>) {
-        if let Some(preview) = self.chain_import.preview.as_mut() {
+        if let Some(preview) = self.ui.chain_preview_mut() {
             match device_id {
                 Some(dev) => {
                     preview.slot_mapping.inputs.insert(slot_id.to_string(), dev);
@@ -224,7 +211,7 @@ impl VoxidApp {
     }
 
     pub fn set_chain_slot_mapping_output(&mut self, slot_id: &str, device_id: Option<String>) {
-        if let Some(preview) = self.chain_import.preview.as_mut() {
+        if let Some(preview) = self.ui.chain_preview_mut() {
             match device_id {
                 Some(dev) => {
                     preview
@@ -245,7 +232,7 @@ impl VoxidApp {
         mode: ChainApplyMode,
         save_as_config_profile: bool,
     ) {
-        if let Some(preview) = self.chain_import.preview.as_mut() {
+        if let Some(preview) = self.ui.chain_preview_mut() {
             preview.apply_mode = mode;
             preview.save_as_config_profile = save_as_config_profile;
             preview.apply_error = None;
@@ -256,7 +243,7 @@ impl VoxidApp {
     /// a single undo entry onto `self.undo_stack`) or as a new configuration profile (ADR 0167).
     /// Rolls back / leaves all state untouched on any validation or commit error.
     pub fn apply_staged_portable_chain(&mut self) -> Result<(), String> {
-        let Some(preview) = self.chain_import.preview.clone() else {
+        let Some(preview) = self.ui.chain_preview().cloned() else {
             return Err("No portable chain preset is staged for import.".to_string());
         };
         let prev = self.desired_config.clone();
@@ -272,7 +259,7 @@ impl VoxidApp {
         )
         .map_err(|err| {
             let msg = err.user_message_en();
-            if let Some(p) = self.chain_import.preview.as_mut() {
+            if let Some(p) = self.ui.chain_preview_mut() {
                 p.apply_error = Some(msg.clone());
             }
             msg
@@ -281,7 +268,7 @@ impl VoxidApp {
         if preview.save_as_config_profile {
             let Some(bridge) = &mut self.bridge else {
                 let msg = "Engine bridge is unavailable.".to_string();
-                if let Some(p) = self.chain_import.preview.as_mut() {
+                if let Some(p) = self.ui.chain_preview_mut() {
                     p.apply_error = Some(msg.clone());
                 }
                 return Err(msg);
@@ -289,7 +276,7 @@ impl VoxidApp {
             let profile_id = preview.new_profile_id.trim();
             if !voxid::config::is_valid_config_profile_id(profile_id) {
                 let msg = format!("Invalid configuration profile id `{profile_id}`.");
-                if let Some(p) = self.chain_import.preview.as_mut() {
+                if let Some(p) = self.ui.chain_preview_mut() {
                     p.apply_error = Some(msg.clone());
                 }
                 return Err(msg);
@@ -302,21 +289,20 @@ impl VoxidApp {
                 false,
             ) {
                 let msg = err.to_string();
-                if let Some(p) = self.chain_import.preview.as_mut() {
+                if let Some(p) = self.ui.chain_preview_mut() {
                     p.apply_error = Some(msg.clone());
                 }
                 return Err(msg);
             }
             if let Err(err) = bridge.switch_config_profile(profile_id, None) {
                 let msg = err.to_string();
-                if let Some(p) = self.chain_import.preview.as_mut() {
+                if let Some(p) = self.ui.chain_preview_mut() {
                     p.apply_error = Some(msg.clone());
                 }
                 return Err(msg);
             }
             self.save_non_conflicting_embedded_profiles(&preview.preset);
             self.sync_desired_from_bridge();
-            self.chain_import.preview = None;
             self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
             self.last_error = None;
             self.chain_toast = Some(ChainToastState {
@@ -330,14 +316,13 @@ impl VoxidApp {
         }
 
         if let Err(msg) = self.commit_config_snapshot(candidate, true) {
-            if let Some(p) = self.chain_import.preview.as_mut() {
+            if let Some(p) = self.ui.chain_preview_mut() {
                 p.apply_error = Some(msg.clone());
             }
             return Err(msg);
         }
         let _ = prev;
         let profile_save_err = self.save_non_conflicting_embedded_profiles(&preview.preset);
-        self.chain_import.preview = None;
         self.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
         if let Some(err) = profile_save_err {
             self.last_error = Some(err);
@@ -628,9 +613,8 @@ impl VoxidApp {
 
     pub(crate) fn render_chain_preview_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = self
-            .chain_import
-            .preview
-            .as_ref()
+            .ui
+            .chain_preview()
             .expect("preview checked before render");
         let inputs = self.desired_config.inputs.clone();
         let outputs = self.desired_config.outputs.clone();
@@ -847,7 +831,6 @@ impl VoxidApp {
                             .child(
                                 pill_button("chain-preview-cancel", "Cancel", false).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.chain_import.preview = None;
                                         this.close_overlay_of(crate::app::state::OverlayKind::ChainPreview);
                                         cx.notify();
                                     }),

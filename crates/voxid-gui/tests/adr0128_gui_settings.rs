@@ -48,7 +48,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             app.toggle_settings_panel();
-            assert!(app.show_settings_panel);
+            assert!(app.ui.is_settings_shown());
             assert_eq!(app.forms().settings_tab(), SettingsTab::Recording);
             cx.notify();
         });

@@ -352,7 +352,7 @@ async fn adr0204_i1_i2_a1_a2_top_bar_controls_restored_without_more_or_double_bo
     click_selector(&mut vcx, "recording-target-link");
     window
         .read_with(&vcx, |app, _| {
-            assert!(app.show_settings_panel);
+            assert!(app.ui.is_settings_shown());
             assert_eq!(app.forms().settings_tab(), SettingsTab::Recording);
         })
         .unwrap();
@@ -360,7 +360,7 @@ async fn adr0204_i1_i2_a1_a2_top_bar_controls_restored_without_more_or_double_bo
     // Close settings and verify post-recording rec-edit-latest appears inside recording-transport.
     window
         .update(&mut vcx, |app, _, cx| {
-            app.show_settings_panel = false;
+            app.ui.close_overlay();
             app.state.audio_status.recording_active = false;
             app.state.audio_status.recording_output_path = Some("/tmp/latest.wav".to_string());
             cx.notify();

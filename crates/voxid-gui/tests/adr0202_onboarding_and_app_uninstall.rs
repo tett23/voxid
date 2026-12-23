@@ -173,29 +173,23 @@ fn adr0202_a2_settings_advanced_uninstall_route_and_settings_restore(
             .is_some()
     );
 
-    // Cancel restores OverlayState::Settings { tab: SettingsTab::Advanced }.
+    // Cancel restores OverlayState::Settings on SettingsTab::Advanced.
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedOverlay);
-            assert!(matches!(
-                app.active_overlay(),
-                OverlayState::Settings {
-                    tab: SettingsTab::Advanced
-                }
-            ));
-            assert!(matches!(
-                app.ui.overlay,
-                OverlayState::Settings {
-                    tab: SettingsTab::Advanced
-                }
-            ));
+            assert!(matches!(app.active_overlay(), OverlayState::Settings));
+            assert!(matches!(app.ui.overlay(), OverlayState::Settings));
+            assert_eq!(
+                app.forms_mut_for_test().settings_tab(),
+                SettingsTab::Advanced
+            );
             cx.notify();
         });
     })
     .unwrap();
 
-    // Re-open and confirm also restores OverlayState::Settings { tab: SettingsTab::Advanced }.
+    // Re-open and confirm also restores OverlayState::Settings on SettingsTab::Advanced.
     vcx.update_window(window, |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
@@ -215,18 +209,12 @@ fn adr0202_a2_settings_advanced_uninstall_route_and_settings_restore(
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, _cx| {
             assert!(app.ui.consent_prompt().is_none());
-            assert!(matches!(
-                app.active_overlay(),
-                OverlayState::Settings {
-                    tab: SettingsTab::Advanced
-                }
-            ));
-            assert!(matches!(
-                app.ui.overlay,
-                OverlayState::Settings {
-                    tab: SettingsTab::Advanced
-                }
-            ));
+            assert!(matches!(app.active_overlay(), OverlayState::Settings));
+            assert!(matches!(app.ui.overlay(), OverlayState::Settings));
+            assert_eq!(
+                app.forms_mut_for_test().settings_tab(),
+                SettingsTab::Advanced
+            );
         });
     })
     .unwrap();

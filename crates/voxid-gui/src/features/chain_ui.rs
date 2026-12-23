@@ -6,10 +6,9 @@ use voxid::chain::{
     ChainApplyMode, ChainSlotMapping, ChainSummary, EmbeddedProfileConflict, PortableChainPreset,
 };
 
-/// State for the Export Shareable TOML dialog (ADR 0170).
+/// Drafts of the Export Shareable TOML dialog, which stay after it closes (ADR 0170).
 #[derive(Debug, Clone)]
 pub struct ChainExportDialogState {
-    pub open: bool,
     pub name: String,
     pub author: String,
     pub description: String,
@@ -23,7 +22,6 @@ pub struct ChainExportDialogState {
 impl Default for ChainExportDialogState {
     fn default() -> Self {
         Self {
-            open: false,
             name: "My DSP Chain".to_string(),
             author: String::new(),
             description: String::new(),
@@ -68,13 +66,11 @@ impl ChainImportPreviewState {
     }
 }
 
-/// State for the Import Shareable TOML dialog and Preview transition (ADR 0170).
+/// Draft of the Import Shareable TOML dialog, which stays after it closes (ADR 0170).
 #[derive(Debug, Clone, Default)]
 pub struct ChainImportDialogState {
-    pub open: bool,
     pub raw_input: String,
     pub error: Option<String>,
-    pub preview: Option<ChainImportPreviewState>,
 }
 
 /// Toast banner displayed after applying or exporting a portable chain (ADR 0170).

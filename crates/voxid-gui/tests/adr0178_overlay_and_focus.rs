@@ -27,10 +27,8 @@ use voxid_gui::app::state::{
 };
 use voxid_gui::app::{
     AssetTextField, DevicePicker, PickerKind, QuitConfirmationState, QuitGuardReason,
-    QuitRequestSource, QuitTargetMode, SettingsTab, VoxidApp, WorkspaceUiState,
-    build_quit_confirmation_plan,
+    QuitRequestSource, QuitTargetMode, VoxidApp, WorkspaceUiState, build_quit_confirmation_plan,
 };
-use voxid_gui::chain_ui::{ChainExportDialogState, ChainImportDialogState};
 use voxid_gui::quit_guard::{QuitExecutionAction, is_quit_shortcut_with_platform};
 use voxid_gui::tray::{RestartConfirmationState, TrayDispatchOutcome};
 
@@ -121,37 +119,26 @@ fn sample_edge_ref() -> (GraphPortRef, GraphPortRef) {
 #[test]
 fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
     let mut ui = WorkspaceUiState::default();
-    assert!(ui.overlay.is_none());
+    assert!(ui.overlay().is_none());
     assert!(ui.context_menu().is_none());
     assert!(ui.picker().is_none());
 
     // Opening Settings clears any context menu or picker.
     assert!(ui.open_context_menu(ContextMenuState::ConfigProfileMenu));
-    assert!(
-        ui.open_overlay(OverlayState::Settings {
-            tab: SettingsTab::Recording,
-        })
-        .is_ok()
-    );
-    assert_eq!(ui.overlay.kind(), OverlayKind::Settings);
+    assert!(ui.open_overlay(OverlayState::Settings).is_ok());
+    assert_eq!(ui.overlay().kind(), OverlayKind::Settings);
     assert!(ui.context_menu().is_none());
     assert!(ui.picker().is_none());
 
     // DegradedDiagnosis replaces Settings cleanly.
     assert!(ui.open_overlay(OverlayState::DegradedDiagnosis).is_ok());
-    assert_eq!(ui.overlay.kind(), OverlayKind::DegradedDiagnosis);
+    assert_eq!(ui.overlay().kind(), OverlayKind::DegradedDiagnosis);
 
     // ChainExport / ChainImport / FoleyEditor / ConfigProfileManage / Consent cycle exclusively.
-    assert!(
-        ui.open_overlay(OverlayState::ChainExport(ChainExportDialogState::default()))
-            .is_ok()
-    );
-    assert_eq!(ui.overlay.kind(), OverlayKind::ChainExport);
-    assert!(
-        ui.open_overlay(OverlayState::ChainImport(ChainImportDialogState::default()))
-            .is_ok()
-    );
-    assert_eq!(ui.overlay.kind(), OverlayKind::ChainImport);
+    assert!(ui.open_overlay(OverlayState::ChainExport).is_ok());
+    assert_eq!(ui.overlay().kind(), OverlayKind::ChainExport);
+    assert!(ui.open_overlay(OverlayState::ChainImport).is_ok());
+    assert_eq!(ui.overlay().kind(), OverlayKind::ChainImport);
     assert!(
         ui.open_overlay(OverlayState::FoleyEditor(Box::new(
             voxid_gui::foley_editor::WaveformEditorSession::from_clip(
@@ -165,9 +152,9 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
         )))
         .is_ok()
     );
-    assert_eq!(ui.overlay.kind(), OverlayKind::FoleyEditor);
+    assert_eq!(ui.overlay().kind(), OverlayKind::FoleyEditor);
     assert!(ui.open_overlay(OverlayState::ConfigProfileManage).is_ok());
-    assert_eq!(ui.overlay.kind(), OverlayKind::ConfigProfileManage);
+    assert_eq!(ui.overlay().kind(), OverlayKind::ConfigProfileManage);
     assert!(
         ui.open_overlay(OverlayState::Consent {
             prompt: ConsentPromptState::uninstall_driver_for(voxid::driver::Platform::MacOs),
@@ -175,7 +162,7 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
         })
         .is_ok()
     );
-    assert_eq!(ui.overlay.kind(), OverlayKind::Consent);
+    assert_eq!(ui.overlay().kind(), OverlayKind::Consent);
 
     // All 5 ContextMenuState variants are mutually exclusive.
     let (from, to) = sample_edge_ref();
@@ -221,23 +208,20 @@ fn adr0178_i1_a1_workspace_ui_state_exclusivity_and_escape_precedence() {
     }
 
     // High-priority confirmation modal overwrites existing overlay and blocks menus/pickers/modals.
-    ui.open_overlay(OverlayState::Settings {
-        tab: SettingsTab::Driver,
-    })
-    .unwrap();
+    ui.open_overlay(OverlayState::Settings).unwrap();
     ui.open_confirmation_overlay(OverlayState::RestartConfirmation(
         RestartConfirmationState {
             recording_elapsed_ms: 9_000,
         },
     ));
-    assert_eq!(ui.overlay.kind(), OverlayKind::RestartConfirmation);
+    assert_eq!(ui.overlay().kind(), OverlayKind::RestartConfirmation);
     assert!(ui.open_overlay(OverlayState::DegradedDiagnosis).is_err());
     assert!(!ui.open_context_menu(ContextMenuState::ConfigProfileMenu));
     assert!(!ui.open_picker(DevicePicker {
         kind: PickerKind::InputSource,
         replace_channel: None
     }));
-    assert_eq!(ui.overlay.kind(), OverlayKind::RestartConfirmation);
+    assert_eq!(ui.overlay().kind(), OverlayKind::RestartConfirmation);
 }
 
 #[gpui::test]
@@ -254,12 +238,11 @@ fn adr0178_i1_a1_escape_precedence(cx: &mut gpui::TestAppContext) {
         let restart = RestartConfirmationState {
             recording_elapsed_ms: 9_000,
         };
-        app.show_settings_panel = false;
         app.ui
             .open_confirmation_overlay(OverlayState::RestartConfirmation(restart));
         assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedConfirmation);
         assert_eq!(app.active_overlay_kind(), OverlayKind::None);
-        assert_eq!(app.ui.overlay.kind(), OverlayKind::None);
+        assert_eq!(app.ui.overlay().kind(), OverlayKind::None);
 
         // Escape precedence: confirmation > context menu > picker > inline text edit > general modal.
         // A menu and a picker are never open together, so the picker opens after the menu closed.
@@ -285,7 +268,7 @@ fn adr0178_i1_a1_escape_precedence(cx: &mut gpui::TestAppContext) {
         assert_eq!(app.active_overlay_kind(), OverlayKind::QuitConfirmation);
         assert_eq!(app.handle_escape_key(), EscapeOutcome::ClosedConfirmation);
         assert_eq!(app.active_overlay_kind(), OverlayKind::None);
-        assert_eq!(app.ui.overlay.kind(), OverlayKind::None);
+        assert_eq!(app.ui.overlay().kind(), OverlayKind::None);
     });
     let _ = fs::remove_dir_all(&dir);
 }
@@ -310,22 +293,22 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
         .update(&mut vcx, |app, _w, cx| {
             app.open_settings_panel();
             assert_eq!(app.active_overlay_kind(), OverlayKind::Settings);
-            assert!(app.show_settings_panel);
+            assert!(app.ui.is_settings_shown());
 
             app.open_degraded_diagnosis_modal();
             assert_eq!(app.active_overlay_kind(), OverlayKind::DegradedDiagnosis);
-            assert!(!app.show_settings_panel);
+            assert!(!app.ui.is_settings_shown());
             assert!(app.ui.is_degraded_diagnosis_open());
 
             app.open_chain_export_modal();
             assert_eq!(app.active_overlay_kind(), OverlayKind::ChainExport);
             assert!(!app.ui.is_degraded_diagnosis_open());
-            assert!(app.chain_export.open);
+            assert_eq!(app.active_overlay_kind(), OverlayKind::ChainExport);
 
             app.open_config_profile_manage_modal();
             assert_eq!(app.active_overlay_kind(), OverlayKind::ConfigProfileManage);
-            assert!(!app.chain_export.open);
-            assert!(app.config_profile_manage_open);
+            assert_ne!(app.active_overlay_kind(), OverlayKind::ChainExport);
+            assert_eq!(app.active_overlay_kind(), OverlayKind::ConfigProfileManage);
 
             // Confirmations overwrite DegradedDiagnosis / ConfigProfileManage and block lower opens.
             fn always_active_guard(
@@ -338,7 +321,7 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
                 &[always_active_guard],
             );
             assert_eq!(app.active_overlay_kind(), OverlayKind::QuitConfirmation);
-            assert!(!app.config_profile_manage_open);
+            assert_ne!(app.active_overlay_kind(), OverlayKind::ConfigProfileManage);
 
             app.open_degraded_diagnosis_modal();
             app.toggle_config_profile_menu();
@@ -355,11 +338,13 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
         .unwrap();
     vcx.run_until_parked();
 
-    // Even if a legacy field and `overlay` are mutated directly, Render::render displays only one backdrop.
+    // Render::render displays only one backdrop after one overlay replaced another.
     window
         .update(&mut vcx, |app, _w, cx| {
-            app.show_settings_panel = true;
-            app.ui.overlay = OverlayState::DegradedDiagnosis;
+            app.ui.open_overlay(OverlayState::Settings).unwrap();
+            app.ui
+                .open_overlay(OverlayState::DegradedDiagnosis)
+                .unwrap();
             assert_eq!(app.active_overlay_kind(), OverlayKind::DegradedDiagnosis);
             cx.notify();
         })
@@ -370,7 +355,6 @@ fn adr0178_i1_a1_overlay_and_context_menu_are_exclusive(cx: &mut gpui::TestAppCo
 
     window
         .update(&mut vcx, |app, _w, cx| {
-            app.show_settings_panel = false;
             app.ui.close_overlay();
             cx.notify();
         })
@@ -641,7 +625,9 @@ fn adr0178_i3_a2_text_focus_blocks_delete_and_undo_allows_cmd_q(cx: &mut gpui::T
     window
         .update(&mut vcx, |app, _w, _cx| {
             app.cancel_eq_freq_input();
-            app.config_profile_manage_open = true;
+            app.ui
+                .open_overlay(OverlayState::ConfigProfileManage)
+                .unwrap();
             app.profile_form_mut_for_test().start_rename("default");
             assert_eq!(
                 app.active_text_focus(),

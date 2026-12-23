@@ -789,7 +789,6 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 `VoxidApp` の状態のうち、次の表の責務は、責務ごとの型に分けている（[root ADR 0240](adr/0240-split-voxid-app-state-by-responsibility.md)）。
 この型を「状態の型」と呼び、`VoxidApp` はそれぞれを値として一つの欄に持つ。
 設定の編集とエンジンへの反映、チャンネルの一覧の状態は、`VoxidApp` に直接置く。
-オーバーレイ、コンテキストメニュー、デバイス選択の状態は、後で述べる `WorkspaceUiState` に置く。
 
 | 状態の型 | 欄の名前 | 置き場所 | 責務 |
 | --- | --- | --- | --- |
@@ -805,12 +804,13 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `WaveformFeed` | `waveform` | `app/waveform_feed.rs` | 波形の受け渡し、描画の作業領域、描画の間引き |
 | `EqPanelState` | `eq` | `features/eq_panel.rs` | EQ の選択、ドラッグ、周波数の入力、曲線のキャッシュ |
 | `NodeEditorState` | `node_editor` | `features/node_editor/state.rs` | ノードの選択、ドラッグ、配線、グラフの描画キャッシュ |
+| `WorkspaceUiState` | `ui` | `app/workspace_ui.rs` | 開いているオーバーレイ、コンテキストメニュー、デバイス選択 |
 
 状態の型の欄はすべて非公開で、`main.rs` を含む外のコードは、値を読むメソッドと、操作の名前を持つメソッドだけを使う。
 状態の型は `VoxidApp`、`Context<VoxidApp>`、ほかの状態の型を参照せず、`GuiEngineBridge` を欄にも引数にも持たない。例外は `BridgeLink` で、再接続の準備のために `GuiEngineBridge` の準備の関数を呼ぶ。
 状態の型は `cx.notify()` を呼ばず、`VoxidConfig` の写しを持たない。表示の変化は戻り値で返す。
-状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/driver_assets.rs`、`app/channels.rs`、`app/views/bgm_se.rs`、`app/views/eq.rs`、`app/views/node_editor/`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
-結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。
+状態の型の結果を `bridge`、`state`、再描画につなぐのは `impl VoxidApp` のメソッドで、これを「アダプタ」と呼ぶ。状態の型を定義するファイルに置くと非公開の欄が見えるので、アダプタは `app/os_output_mute_adapter.rs`、`app/bridge_link_adapter.rs`、`app/driver_setup_adapter.rs`、`app/layout_state_adapter.rs`、`app/tray_controller.rs`、`app/quit_controller.rs`、`app/lifecycle.rs`、`app/overlay_state.rs`、`app/driver_assets.rs`、`app/channels.rs`、`app/views/bgm_se.rs`、`app/views/eq.rs`、`app/views/node_editor/`、`app/views/settings.rs`、`app/views/modals.rs` に置く。
+結合テストは、`os_mute()` と `os_mute_mut_for_test()` のように、状態の型ごとに一つずつある読む口と変える口を使う。`WorkspaceUiState` には口を置かず、公開の欄 `ui` をそのまま使う。
 保存する表示の設定は、`LayoutState` の `apply_config` が `UiLayoutConfig` から読み、`write_into` が書き戻す。
 ただし、`center_pane_mode`、`right_pane_collapsed`、`waveform_scope`、`timebase` の 4 つは `state`（`VoxidShellState`）が持ち、アダプタの `apply_ui_layout_config` と `persist_ui_layout` が受け渡す。
 ノードエディタでインスペクタに出す対象（`graph_selection`）も `state` が持ち、アダプタが `NodeEditorState` の選択と合わせて変える。
@@ -829,13 +829,11 @@ Undo および Redo の公開 API は `undo_config` および `redo_config` に�
 `OverlayState`（および判別子 `OverlayKind`）は `Settings`、`ConfigProfileManage`、`ChainExport`、`ChainImport`、`ChainPreview`、`FoleyEditor`、`DegradedDiagnosis`（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）、`Consent`、`RestartConfirmation`（[ADR 0174](adr/0174-tray-daemon-status-and-restart.md)）、`QuitConfirmation`（[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md)）、および `GuiRestartConfirmation`（[root ADR 0227](adr/0227-tray-restart-gui.md)）を単一バリアントとして表す。
 `ContextMenuState` は `ConfigProfileMenu`、`Channel`、`Node`、`Edge`、`Group`、`SePad`、`DeckTrack`、`Overflow`、および `AddNodePalette` の 9 バリアントを排他管理し、同時表示を高々 1 件に制限する（[root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md)）。
 デバイス選択ドロップダウンは `DevicePicker` で表し、選択の種類と、選んだデバイスで置き換えるチャンネルを一つの値に持つ。
-開いているメニューとデバイス選択は `WorkspaceUiState` だけが非公開の欄に持ち、一方を開くと他方を閉じる（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。
-`active_context_menu` はこの型の値を返す。
-確認モーダル、同意、初回の案内、グループの衝突、診断、Foley エディタの表示は `WorkspaceUiState::overlay` だけが持ち、文面や編集中の値もその中に置く。
-閉じると中の値も捨てるので、閉じた後も残す診断の復旧の進行と結果は、`VoxidApp` の欄 `degraded_diagnosis_modal` に置く。
-一方、設定、設定プロファイルの管理、チェーンの書き出し、読み込み、適用前の確認は、`show_settings_panel` などの `VoxidApp` の欄が正であり、`overlay` にあるこの種類の値は表示に使わない。
-`active_overlay_kind` は、`overlay` がほかの種類ならそれを返し、そうでなければこれらの欄から決める。
-Foley エディタを閉じたときの試聴の停止は、閉じる操作や閉じた理由によらず、`overlay_state.rs` の `clean_up_after_overlay` が行う。
+開いているオーバーレイ、メニュー、デバイス選択は `WorkspaceUiState` だけが非公開の欄に持つ。メニューとデバイス選択は一方を開くと他方を閉じ、オーバーレイを開くと両方を閉じる（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。
+`active_overlay_kind` と `active_context_menu` はこの型の値を返す。
+`OverlayState` の中身には、確認の文面、チェーンの適用前の確認、Foley エディタの編集中の値のように、閉じると捨てる値だけを置く。
+閉じた後も残す値はオーバーレイの外に置き、設定のタブは `FormDrafts`、チェーンの書き出しと読み込みの下書きは `VoxidApp` の欄 `chain_export` と `chain_import`、診断の復旧の進行と結果は欄 `degraded_diagnosis_modal` が持つ。
+オーバーレイを閉じたときの後始末（設定の入力の終了、設定プロファイルの改名の終了、チェーンのエラーの消去、Foley の試聴の停止）は、閉じる操作や閉じた理由によらず、`overlay_state.rs` の `clean_up_after_overlay` が行う。
 
 情報設計（IA）と段階的開示は `crates/voxid-gui/src/ui/ia.rs`（`UiTier`、`UiRegionId`、`REGION_DENSITY_BUDGETS`、`NodePaletteCategory`）で規定し、`ui/controls.rs` および `ui/overlay.rs` に共通部品（`OverflowMenu`、`CollapsibleDetails`、`AddNodePaletteMenu`）を備え、`ui/catalog.rs` の `DEFAULT_CATALOG_ENTRIES` に `overflow-menu`、`collapsible-details`、`add-node-palette-menu` を登録している（[root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md)）。
 既定状態の常時表示対話要素数は `TopBar <= 8`（異常・齟齬時 `+2`）、`SidebarHeader <= 4`（`Devices`、`Assets`、`+ Add ▾`）、`CenterToolbar <= 5`（[root ADR 0232](adr/0232-toggle-bottom-deck-from-center-toolbar.md)）、`WaveformToolbar <= 8`（`Channels ▾`、`Range ▾`、`Freeze`、`View ▾` の 1 行、`Buffer` 切替は `Settings -> Audio` へ移動）、`NodeEditorToolbar <= 8`（選択・配線時 `+3`、`+ Add Node ▾` に 4 カテゴリ 14 種 DSP ノードと `Group`、`Chain ▾`、`View ▾`、`Undo`/`Redo`、`Zoom`）、`BgmDeckHeader <= 5`（`bgm-deck-play`、`bgm-mode-instant`、`bgm-mode-fade`、`bgm-fade-dec`、`bgm-fade-inc`、[root ADR 0212](adr/0212-restore-bgm-deck-transition-controls.md)）、`SeQueuesHeader <= 2`（`Collapse`/`Expand` と `...` メニュー、`Stream Deck Bridge` 詳細は `Settings -> Advanced` へ移動し異常時のみ警告バッジ表示）、`ModalPrimaryActions <= 3`（複数原因時 `<= 4`）に制限する。

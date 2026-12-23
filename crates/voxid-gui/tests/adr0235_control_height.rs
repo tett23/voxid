@@ -589,9 +589,7 @@ fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
     ] {
         let screen = format!("settings {tab:?}");
         check_screen(&window, &mut vcx, &screen, ids, |this, _, _| {
-            if !this.show_settings_panel {
-                this.open_settings_panel();
-            }
+            this.open_settings_panel();
             this.set_settings_tab(tab);
             // Placeholders and paths wrap at text scale 2.0.
             this.forms_mut_for_test()

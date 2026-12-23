@@ -8,6 +8,7 @@ use super::state::{
     ContextMenuState, GroupSyncConflictModalState, OnboardingWizardState, OverlayState,
     TextFocusTarget,
 };
+use crate::chain_ui::ChainImportPreviewState;
 use crate::foley_editor::WaveformEditorSession;
 use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
 use crate::tray::RestartConfirmationState;
@@ -25,18 +26,20 @@ pub struct DevicePicker {
 pub struct OverlayBlocked;
 
 /// Single source of the open overlay, context menu, and device picker (root ADR 0246).
-///
-/// Until stage 3 of root ADR 0246, `overlay` is only a copy for the settings, the configuration
-/// profiles, and the chain dialogs, which fields of the app hold.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceUiState {
-    pub overlay: OverlayState,
+    overlay: OverlayState,
     context_menu: Option<ContextMenuState>,
     picker: Option<DevicePicker>,
-    pub text_focus: Option<TextFocusTarget>,
+    text_focus: Option<TextFocusTarget>,
 }
 
 impl WorkspaceUiState {
+    #[must_use]
+    pub const fn overlay(&self) -> &OverlayState {
+        &self.overlay
+    }
+
     /// Opens `overlay` and returns the one it replaces, unless a high-priority confirmation modal
     /// is active.
     ///
@@ -65,9 +68,15 @@ impl WorkspaceUiState {
         std::mem::replace(&mut self.overlay, overlay)
     }
 
-    /// Closes the current overlay back to [`OverlayState::None`] and returns it.
+    /// Closes the current overlay and returns it. A consent prompt over the settings goes back to
+    /// them, and any other overlay to [`OverlayState::None`].
     pub fn close_overlay(&mut self) -> OverlayState {
-        std::mem::take(&mut self.overlay)
+        let next = if self.is_consent_over_settings() {
+            OverlayState::Settings
+        } else {
+            OverlayState::None
+        };
+        std::mem::replace(&mut self.overlay, next)
     }
 
     #[must_use]
@@ -119,6 +128,27 @@ impl WorkspaceUiState {
                 ..
             }
         )
+    }
+
+    /// Returns `true` when the settings are open, also behind a consent prompt.
+    #[must_use]
+    pub const fn is_settings_shown(&self) -> bool {
+        matches!(self.overlay, OverlayState::Settings) || self.is_consent_over_settings()
+    }
+
+    #[must_use]
+    pub fn chain_preview(&self) -> Option<&ChainImportPreviewState> {
+        match &self.overlay {
+            OverlayState::ChainPreview(preview) => Some(preview),
+            _ => None,
+        }
+    }
+
+    pub fn chain_preview_mut(&mut self) -> Option<&mut ChainImportPreviewState> {
+        match &mut self.overlay {
+            OverlayState::ChainPreview(preview) => Some(preview),
+            _ => None,
+        }
     }
 
     /// Closes the settings behind the open consent prompt, which stays open.
@@ -233,6 +263,11 @@ impl WorkspaceUiState {
     /// Closes the open device picker.
     pub fn close_picker(&mut self) -> bool {
         self.picker.take().is_some()
+    }
+
+    #[must_use]
+    pub const fn text_focus(&self) -> Option<TextFocusTarget> {
+        self.text_focus
     }
 
     /// Sets or clears the active text input focus target.

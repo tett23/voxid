@@ -20,6 +20,7 @@ const STATE_TYPES: &[(&str, &str)] = &[
     ("WaveformFeed", "app/waveform_feed.rs"),
     ("EqPanelState", "features/eq_panel.rs"),
     ("NodeEditorState", "features/node_editor/state.rs"),
+    ("WorkspaceUiState", "app/workspace_ui.rs"),
 ];
 
 /// `BridgeLink` prepares reconnections, so it may name `GuiEngineBridge` (root ADR 0240 section 2).

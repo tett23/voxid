@@ -490,12 +490,14 @@ mod app {
     fn root_adr0227_i11_cancel_keeps_bridge_connected(cx: &mut gpui::TestAppContext) {
         with_attached_app("i11-attached", cx, |app, _rt_dir| {
             // The test daemon is not recording, so place the confirmation directly.
-            app.ui.overlay = voxid_gui::app::OverlayState::GuiRestartConfirmation(
-                voxid_gui::quit_guard::build_gui_restart_confirmation_plan(vec![
-                    voxid_gui::quit_guard::QuitGuardReason::RecordingActive { elapsed_ms: 0 },
-                ])
-                .unwrap(),
-            );
+            app.ui
+                .open_overlay(voxid_gui::app::OverlayState::GuiRestartConfirmation(
+                    voxid_gui::quit_guard::build_gui_restart_confirmation_plan(vec![
+                        voxid_gui::quit_guard::QuitGuardReason::RecordingActive { elapsed_ms: 0 },
+                    ])
+                    .unwrap(),
+                ))
+                .unwrap();
             assert!(app.cancel_gui_restart());
             assert!(app.ui.gui_restart_confirmation().is_none());
             assert!(!app.is_quit_committed());
