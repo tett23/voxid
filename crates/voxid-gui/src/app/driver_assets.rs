@@ -169,12 +169,10 @@ impl VoxidApp {
 
     /// Clears the active picker, replacement channel target, and search query (ADR 0197).
     pub(crate) fn close_picker(&mut self) -> bool {
-        let had_picker = self.active_picker.take().is_some();
-        self.active_picker_replace_channel = None;
+        let had_picker = self.ui.close_picker();
         if had_picker {
             self.picker_search_query.clear();
         }
-        let _ = self.ui.set_active_picker(None);
         had_picker
     }
 
@@ -564,7 +562,15 @@ impl VoxidApp {
         }
     }
 
+    /// Opens the picker of `kind`. A channel that the open picker replaces stays the target.
     pub fn open_picker(&mut self, kind: PickerKind) {
+        self.open_device_picker(DevicePicker {
+            kind,
+            replace_channel: self.ui.picker_replace_channel(),
+        });
+    }
+
+    pub(super) fn open_device_picker(&mut self, picker: DevicePicker) {
         if let Some(bridge) = &mut self.bridge
             && let Ok(snap) = bridge.refresh_catalog()
         {
@@ -573,16 +579,14 @@ impl VoxidApp {
         if !self.can_open_non_confirmation_overlay() {
             return;
         }
-        self.close_all_context_menus();
         self.picker_search_query.clear();
         self.picker_scroll_handle
             .set_offset(point(px(0.0), px(0.0)));
-        self.active_picker = Some(kind);
-        self.ui.set_active_picker(Some(kind));
+        self.ui.replace_popups_with_picker(picker);
     }
 
     pub(crate) fn handle_picker_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.active_picker.is_none() {
+        if self.ui.picker().is_none() {
             return;
         }
         match event.keystroke.key.as_str() {
@@ -614,12 +618,14 @@ impl VoxidApp {
     }
 
     pub(super) fn toggle_picker(&mut self, kind: PickerKind) {
-        if self.active_picker == Some(kind) {
+        if self.ui.picker_kind() == Some(kind) {
             self.close_picker();
             return;
         }
-        self.active_picker_replace_channel = None;
-        self.open_picker(kind);
+        self.open_device_picker(DevicePicker {
+            kind,
+            replace_channel: None,
+        });
     }
 
     pub(crate) fn render_io_picker_buttons(
@@ -637,14 +643,14 @@ impl VoxidApp {
                     render_svg_icon(
                         IconKind::Plus,
                         ICON_SIZE_SM_PX,
-                        if self.active_picker == Some(PickerKind::InputSource) {
+                        if self.ui.picker_kind() == Some(PickerKind::InputSource) {
                             TEXT_ON_ACCENT
                         } else {
                             TEXT_PRIMARY
                         },
                     ),
                     "Input",
-                    self.active_picker == Some(PickerKind::InputSource),
+                    self.ui.picker_kind() == Some(PickerKind::InputSource),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -661,14 +667,14 @@ impl VoxidApp {
                     render_svg_icon(
                         IconKind::Plus,
                         ICON_SIZE_SM_PX,
-                        if self.active_picker == Some(PickerKind::OutputTarget) {
+                        if self.ui.picker_kind() == Some(PickerKind::OutputTarget) {
                             TEXT_ON_ACCENT
                         } else {
                             TEXT_PRIMARY
                         },
                     ),
                     "Output",
-                    self.active_picker == Some(PickerKind::OutputTarget),
+                    self.ui.picker_kind() == Some(PickerKind::OutputTarget),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -688,7 +694,7 @@ impl VoxidApp {
         driver_device: Option<String>,
         app_selector: Option<AppAudioSelector>,
     ) {
-        if let Some(replace_cid) = self.active_picker_replace_channel
+        if let Some(replace_cid) = self.ui.picker_replace_channel()
             && let Some(input_id) = self
                 .desired_config
                 .inputs
@@ -833,7 +839,7 @@ impl VoxidApp {
     /// Returns `false` without closing the picker when replace mode is active or when
     /// validation/commit fails (recording `self.last_error` on failure).
     pub fn add_virtual_io_pair(&mut self) -> bool {
-        if self.active_picker_replace_channel.is_some() {
+        if self.ui.picker_replace_channel().is_some() {
             return false;
         }
         if let Some(bridge) = &mut self.bridge {
@@ -929,7 +935,7 @@ impl VoxidApp {
         if matches_query(VIRTUAL_INPUT_PICKER_LABEL) {
             labels.push(VIRTUAL_INPUT_PICKER_LABEL.to_string());
         }
-        if self.active_picker_replace_channel.is_none() && matches_virtual_io_pair_query(&query) {
+        if self.ui.picker_replace_channel().is_none() && matches_virtual_io_pair_query(&query) {
             labels.push(VIRTUAL_IO_PAIR_PICKER_LABEL.to_string());
         }
         let caps = self.catalog_snapshot.capabilities;
@@ -993,7 +999,7 @@ impl VoxidApp {
         if matches_query(VIRTUAL_OUTPUT_PICKER_LABEL) {
             labels.push(VIRTUAL_OUTPUT_PICKER_LABEL.to_string());
         }
-        if self.active_picker_replace_channel.is_none() && matches_virtual_io_pair_query(&query) {
+        if self.ui.picker_replace_channel().is_none() && matches_virtual_io_pair_query(&query) {
             labels.push(VIRTUAL_IO_PAIR_PICKER_LABEL.to_string());
         }
         let caps = self.catalog_snapshot.capabilities;

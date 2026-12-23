@@ -15,8 +15,9 @@ pub use self::quit_controller::execute_quit_action;
 pub use self::state::{
     ContextMenuState, EscapeOutcome, GroupSyncConflictModalState, ModalFocusHandles,
     OnboardingStep, OnboardingWizardState, OverlayKind, OverlayState, TextFocusTarget,
-    WorkspaceUiState, step_modal_focus,
+    step_modal_focus,
 };
+pub use self::workspace_ui::{DevicePicker, WorkspaceUiState};
 use crate::degraded::redact_diagnostic_text;
 
 #[cfg(test)]
@@ -152,6 +153,7 @@ mod tests;
 pub mod tray_controller;
 mod views;
 mod waveform_feed;
+mod workspace_ui;
 
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
@@ -339,17 +341,7 @@ pub struct VoxidApp {
     pub last_error: Option<String>,
     layout: LayoutState,
     node_editor: NodeEditorState,
-    pub(crate) node_context_menu: Option<(String, f32, f32)>,
-    pub(crate) edge_context_menu: Option<(GraphPortRef, GraphPortRef, f32, f32)>,
-    pub(crate) group_context_menu: Option<(String, f32, f32)>,
-    pub(crate) se_pad_context_menu: Option<(String, f32, f32)>,
-    pub(crate) deck_track_context_menu: Option<(TrackDeck, String, f32, f32)>,
-    pub channel_context_menu: Option<(ChannelId, f32, f32)>,
-    pub(crate) overflow_menu: Option<(&'static str, f32, f32)>,
-    pub(crate) add_node_palette_menu: Option<(f32, f32)>,
     pub inline_rename: Option<InlineRenameState>,
-    pub active_picker: Option<PickerKind>,
-    pub active_picker_replace_channel: Option<ChannelId>,
     audio_file_picker: Box<dyn AudioFilePicker>,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
@@ -376,7 +368,6 @@ pub struct VoxidApp {
     pub foley_editor: Option<WaveformEditorSession>,
     pub recording_status_notice: Option<String>,
     pub monitor_device_switch_op_id: Option<OperationId>,
-    pub config_profile_menu_open: bool,
     pub config_profile_manage_open: bool,
     profile_form: ConfigProfileForm,
     pub chain_export: crate::chain_ui::ChainExportDialogState,
@@ -512,9 +503,9 @@ impl Render for VoxidApp {
                     return;
                 }
                 if is_settings_shortcut(&event.keystroke) {
-                    let had_picker = this.active_picker.is_some();
+                    let had_picker = this.ui.picker().is_some();
                     this.toggle_settings_panel();
-                    if had_picker && this.active_picker.is_none() {
+                    if had_picker && this.ui.picker().is_none() {
                         window.focus(&this.root_focus, cx);
                     }
                     cx.notify();
@@ -606,7 +597,7 @@ impl Render for VoxidApp {
                     }
                     return;
                 }
-                if this.active_picker.is_none()
+                if this.ui.picker().is_none()
                     && this.inline_rename.is_none()
                     && this.forms.editing().is_none()
                     && this.profile_rename.is_none()
@@ -1323,17 +1314,7 @@ impl VoxidApp {
             last_error,
             layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
             node_editor: NodeEditorState::new(),
-            node_context_menu: None,
-            edge_context_menu: None,
-            group_context_menu: None,
-            se_pad_context_menu: None,
-            deck_track_context_menu: None,
-            channel_context_menu: None,
-            overflow_menu: None,
-            add_node_palette_menu: None,
             inline_rename: None,
-            active_picker: None,
-            active_picker_replace_channel: None,
             audio_file_picker: Box::new(SystemAudioFilePicker),
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
@@ -1362,7 +1343,6 @@ impl VoxidApp {
             foley_editor: None,
             recording_status_notice: None,
             monitor_device_switch_op_id: None,
-            config_profile_menu_open: false,
             config_profile_manage_open: false,
             profile_form: ConfigProfileForm::default(),
             chain_export: crate::chain_ui::ChainExportDialogState::default(),

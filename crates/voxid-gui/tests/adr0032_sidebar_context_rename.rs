@@ -10,7 +10,7 @@ use gpui::{
 use voxid::config::{ChannelGroup, GroupKind, InputDevice, OutputDevice, VoxidConfig};
 use voxid::fs as vfs;
 use voxid::ui_state::{ChannelId, GroupId, IoDirection, SelectionTarget, UiBlockingReason};
-use voxid_gui::app::VoxidApp;
+use voxid_gui::app::{ContextMenuState, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -79,7 +79,7 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
     // Initially closed
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -96,8 +96,12 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
             let expected_x: f32 = click_pos.x.into();
             let expected_y: f32 = click_pos.y.into();
             assert_eq!(
-                this.channel_context_menu,
-                Some((input_cid, expected_x, expected_y))
+                this.active_context_menu(),
+                Some(ContextMenuState::Channel {
+                    id: input_cid,
+                    x: expected_x,
+                    y: expected_y,
+                })
             );
             assert_eq!(
                 this.state.selected_target,
@@ -121,8 +125,12 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
             let expected_x: f32 = out_pos.x.into();
             let expected_y: f32 = out_pos.y.into();
             assert_eq!(
-                this.channel_context_menu,
-                Some((output_cid, expected_x, expected_y))
+                this.active_context_menu(),
+                Some(ContextMenuState::Channel {
+                    id: output_cid,
+                    x: expected_x,
+                    y: expected_y,
+                })
             );
             assert_eq!(
                 this.state.selected_target,
@@ -144,7 +152,7 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -170,7 +178,7 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
 
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 }
@@ -240,7 +248,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
                 this.state.channel(input_cid).unwrap().enabled,
                 !initial_enabled
             );
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -261,7 +269,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
                 this.state.channel(input_cid).unwrap().enabled,
                 initial_enabled
             );
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -282,7 +290,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
     window
         .read_with(&vcx, |this, _| {
             assert_eq!(this.state.channel(input_cid).unwrap().solo, !initial_solo);
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -299,7 +307,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
             assert_eq!(
                 this.inline_rename.as_ref().map(|r| r.target),
                 Some(SelectionTarget::Channel(input_cid))
@@ -337,7 +345,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
                     .unwrap_or(false),
                 !initial_mon
             );
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
         })
         .unwrap();
 
@@ -354,7 +362,7 @@ fn adr0032_i2_a2_channel_context_menu_output_monitor_and_actions(cx: &mut gpui::
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert_eq!(this.channel_context_menu, None);
+            assert_eq!(this.active_context_menu(), None);
             assert!(this.state.channel(input_cid).is_some());
             assert_eq!(
                 this.state.blocking_reason(),

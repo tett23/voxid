@@ -18,9 +18,9 @@ use voxid::fs::save_config;
 use voxid::ui_state::{ChannelId, SelectionTarget};
 use voxid::web_trial::{BrowserTrialBannerState, RuntimeTarget};
 use voxid_gui::app::{
-    PickerKind, SettingsTab, VIRTUAL_INPUT_PICKER_LABEL, VIRTUAL_IO_PAIR_PICKER_LABEL,
-    VIRTUAL_OUTPUT_PICKER_LABEL, VoxidApp, matches_virtual_io_pair_query,
-    resolve_channel_inspector_role,
+    DevicePicker, PickerKind, SettingsTab, VIRTUAL_INPUT_PICKER_LABEL,
+    VIRTUAL_IO_PAIR_PICKER_LABEL, VIRTUAL_OUTPUT_PICKER_LABEL, VoxidApp,
+    matches_virtual_io_pair_query, resolve_channel_inspector_role,
 };
 use voxid_gui::bridge::{
     OUTPUT_CHANNEL_ID_OFFSET, next_unique_input_id_in, next_unique_output_id_in,
@@ -103,7 +103,10 @@ fn adr0221_i1_i2_a1_picker_os_direction_labels_and_pair_filter(cx: &mut gpui::Te
 
     view.update(cx, |app, cx| {
         app.catalog_snapshot = virtual_supported_snapshot();
-        app.active_picker = Some(PickerKind::InputSource);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::InputSource,
+            replace_channel: None,
+        });
         app.picker_search_query.clear();
         cx.notify();
     });
@@ -151,7 +154,10 @@ fn adr0221_i1_i2_a1_picker_os_direction_labels_and_pair_filter(cx: &mut gpui::Te
         }
 
         // Output picker labels and alias filter.
-        app.active_picker = Some(PickerKind::OutputTarget);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::OutputTarget,
+            replace_channel: None,
+        });
         app.picker_search_query = "OS Input".to_string();
         assert_eq!(
             app.output_picker_visible_labels(),
@@ -173,8 +179,10 @@ fn adr0221_i1_i2_a1_picker_os_direction_labels_and_pair_filter(cx: &mut gpui::Te
 
     // Replace mode hides the pair option and guards add_virtual_io_pair().
     view.update(cx, |app, cx| {
-        app.active_picker_replace_channel = Some(ChannelId(0));
-        app.active_picker = Some(PickerKind::InputSource);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::InputSource,
+            replace_channel: Some(ChannelId(0)),
+        });
         app.picker_search_query = "Virtual Pair".to_string();
         assert!(app.input_picker_visible_labels().is_empty());
         assert!(!app.add_virtual_io_pair());
@@ -186,7 +194,10 @@ fn adr0221_i1_i2_a1_picker_os_direction_labels_and_pair_filter(cx: &mut gpui::Te
     assert!(cx.debug_bounds("pick-in-virtual-pair").is_none());
 
     view.update(cx, |app, cx| {
-        app.active_picker = Some(PickerKind::OutputTarget);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::OutputTarget,
+            replace_channel: Some(ChannelId(0)),
+        });
         app.picker_search_query = "Virtual Pair".to_string();
         assert!(app.output_picker_visible_labels().is_empty());
         cx.notify();
@@ -389,9 +400,12 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
         let in_order_before = app.desired_config.input_order.clone();
         let out_order_before = app.desired_config.output_order.clone();
 
-        app.active_picker = Some(PickerKind::InputSource);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::InputSource,
+            replace_channel: None,
+        });
         assert!(app.add_virtual_io_pair());
-        assert!(app.active_picker.is_none());
+        assert!(app.ui.picker().is_none());
 
         let saves_after = app.bridge_for_test().unwrap().config_save_count();
         assert_eq!(saves_after - saves_before, 1);
@@ -469,10 +483,13 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
             .unwrap();
         app.sync_desired_from_bridge();
         app.undo_stack.clear();
-        app.active_picker = Some(PickerKind::InputSource);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::InputSource,
+            replace_channel: None,
+        });
         assert!(!app.add_virtual_io_pair());
         assert!(app.last_error.is_some());
-        assert!(app.active_picker.is_some());
+        assert!(app.ui.picker().is_some());
         assert_eq!(app.desired_config.inputs.len(), MAX_MIXER_INPUTS);
         assert_eq!(app.desired_config.outputs.len(), 0);
         assert!(app.undo_stack.is_empty());
@@ -490,10 +507,13 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
             .unwrap();
         app.sync_desired_from_bridge();
         app.last_error = None;
-        app.active_picker = Some(PickerKind::OutputTarget);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::OutputTarget,
+            replace_channel: None,
+        });
         assert!(!app.add_virtual_io_pair());
         assert!(app.last_error.is_some());
-        assert!(app.active_picker.is_some());
+        assert!(app.ui.picker().is_some());
         assert_eq!(app.desired_config.inputs.len(), 0);
         assert_eq!(app.desired_config.outputs.len(), MAX_MIXER_OUTPUTS);
         assert!(app.undo_stack.is_empty());
@@ -512,10 +532,13 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
         app.catalog_snapshot = virtual_supported_snapshot();
         app.last_error = None;
         app.undo_stack.clear();
-        app.active_picker = Some(PickerKind::InputSource);
+        app.ui.open_picker(DevicePicker {
+            kind: PickerKind::InputSource,
+            replace_channel: None,
+        });
         assert!(!app.add_virtual_io_pair());
         assert!(app.last_error.is_some());
-        assert!(app.active_picker.is_some());
+        assert!(app.ui.picker().is_some());
         assert_eq!(app.desired_config.inputs.len(), MAX_MIXER_INPUTS);
         assert!(app.desired_config.outputs.is_empty());
         assert!(app.undo_stack.is_empty());
@@ -524,7 +547,7 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
         app.desired_config = VoxidConfig::default();
         app.last_error = None;
         assert!(app.add_virtual_io_pair());
-        assert!(app.active_picker.is_none());
+        assert!(app.ui.picker().is_none());
         assert_eq!(app.desired_config.inputs.len(), 1);
         assert_eq!(app.desired_config.outputs.len(), 1);
         assert_eq!(app.undo_stack.len(), 1);

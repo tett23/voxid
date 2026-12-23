@@ -243,7 +243,7 @@ async fn adr0103_i4_a3_sidebar_scroll_works_after_closing_picker(cx: &mut gpui::
     vcx.run_until_parked();
 
     app.update(cx, |this, cx| {
-        this.active_picker = None;
+        this.ui.close_picker();
         this.picker_search_query.clear();
         cx.notify();
     });

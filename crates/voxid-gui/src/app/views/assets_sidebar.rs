@@ -733,7 +733,7 @@ impl VoxidApp {
                             })),
                     );
                 }
-                if self.active_picker_replace_channel.is_none()
+                if self.ui.picker_replace_channel().is_none()
                     && matches_virtual_io_pair_query(&query)
                 {
                     list_body = list_body.child(
@@ -977,7 +977,7 @@ impl VoxidApp {
                             })),
                     );
                 }
-                if self.active_picker_replace_channel.is_none()
+                if self.ui.picker_replace_channel().is_none()
                     && matches_virtual_io_pair_query(&query)
                 {
                     list_body = list_body.child(

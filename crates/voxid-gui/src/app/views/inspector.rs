@@ -558,7 +558,7 @@ impl VoxidApp {
                                                 TEXT_PRIMARY,
                                             ),
                                             "Output",
-                                            self.active_picker == Some(PickerKind::OutputTarget),
+                                            self.ui.picker_kind() == Some(PickerKind::OutputTarget),
                                         )
                                         .debug_selector(|| "insp-sends-add-out".to_string())
                                         .on_click(
@@ -746,7 +746,7 @@ impl VoxidApp {
                                                 TEXT_PRIMARY,
                                             ),
                                             "Input",
-                                            self.active_picker == Some(PickerKind::InputSource),
+                                            self.ui.picker_kind() == Some(PickerKind::InputSource),
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {

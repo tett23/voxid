@@ -9,7 +9,7 @@ impl VoxidApp {
         target_kind: OutputTargetKind,
         driver_device: Option<String>,
     ) {
-        if let Some(replace_cid) = self.active_picker_replace_channel
+        if let Some(replace_cid) = self.ui.picker_replace_channel()
             && let Some(out_idx) = replace_cid
                 .0
                 .checked_sub(crate::bridge::OUTPUT_CHANNEL_ID_OFFSET)
@@ -447,8 +447,10 @@ impl VoxidApp {
     }
 
     pub fn close_channel_context_menu(&mut self) {
-        self.channel_context_menu = None;
-        if matches!(self.ui.context_menu, Some(ContextMenuState::Channel { .. })) {
+        if matches!(
+            self.ui.context_menu(),
+            Some(ContextMenuState::Channel { .. })
+        ) {
             self.ui.close_context_menu();
         }
     }

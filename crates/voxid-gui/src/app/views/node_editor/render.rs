@@ -251,9 +251,7 @@ impl crate::app::VoxidApp {
                         if ev.click_count >= 2 {
                             cx.stop_propagation();
                             this.dismiss_tooltip();
-                            this.node_context_menu = None;
-                            this.edge_context_menu = None;
-                            this.group_context_menu = None;
+                            this.close_graph_context_menu();
                             this.select_graph_group_on_left_click(&id_title);
                             this.begin_group_rename(&id_title, window, cx);
                             cx.notify();
@@ -711,9 +709,7 @@ impl crate::app::VoxidApp {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                this.node_context_menu = None;
-                this.edge_context_menu = None;
-                this.group_context_menu = None;
+                this.close_graph_context_menu();
                 if !this.node_editor.is_dragging_endpoint() {
                     let px_x: f32 = ev.position.x.into();
                     let px_y: f32 = ev.position.y.into();
@@ -745,9 +741,7 @@ impl crate::app::VoxidApp {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                this.node_context_menu = None;
-                this.edge_context_menu = None;
-                this.group_context_menu = None;
+                this.close_graph_context_menu();
                 let px_x: f32 = ev.position.x.into();
                 let px_y: f32 = ev.position.y.into();
                 let (ox, oy) = this.node_editor.canvas_origin().get();
@@ -933,9 +927,7 @@ impl crate::app::VoxidApp {
                             }
                             cx.stop_propagation();
                             this.dismiss_tooltip();
-                            this.node_context_menu = None;
-                            this.edge_context_menu = None;
-                            this.group_context_menu = None;
+                            this.close_graph_context_menu();
                             if ev.click_count >= 2 {
                                 this.select_graph_group_on_left_click(&gid_sel);
                                 this.begin_group_rename(&gid_sel, window, cx);
@@ -958,8 +950,7 @@ impl crate::app::VoxidApp {
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.dismiss_tooltip();
-                            this.node_context_menu = None;
-                            this.edge_context_menu = None;
+                            this.close_graph_context_menu();
                             this.select_graph_group_on_left_click(&gid_ctx);
                             let (ox, oy) = this.node_editor.canvas_origin().get();
                             let mx: f32 = ev.position.x.into();
@@ -1132,9 +1123,7 @@ impl crate::app::VoxidApp {
                         if this.layout.pane_height_drag().is_some() {
                             return;
                         }
-                        this.node_context_menu = None;
-                        this.edge_context_menu = None;
-                        this.group_context_menu = None;
+                        this.close_graph_context_menu();
                         let px_x: f32 = ev.position.x.into();
                         let px_y: f32 = ev.position.y.into();
                         this.drag_start_config_snapshot = Some(this.desired_config.clone());
@@ -1155,8 +1144,7 @@ impl crate::app::VoxidApp {
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.dismiss_tooltip();
-                        this.edge_context_menu = None;
-                        this.group_context_menu = None;
+                        this.close_graph_context_menu();
                         let (ox, oy) = this.node_editor.canvas_origin().get();
                         let mx: f32 = ev.position.x.into();
                         let my: f32 = ev.position.y.into();
@@ -1312,7 +1300,7 @@ impl crate::app::VoxidApp {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.insert_node_on_edge(&from_ins, &to_ins, kind);
-                        this.edge_context_menu = None;
+                        this.close_graph_context_menu();
                         cx.notify();
                     })),
                 );
@@ -1343,7 +1331,7 @@ impl crate::app::VoxidApp {
                                         to: to_del.clone(),
                                     });
                                 this.delete_selected_graph_target();
-                                this.edge_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     ),
@@ -1402,7 +1390,7 @@ impl crate::app::VoxidApp {
                             this.state.graph_selection =
                                 Some(GraphSelectionTarget::GraphNode(id_edit.clone()));
                             this.state.right_pane_collapsed = false;
-                            this.node_context_menu = None;
+                            this.close_graph_context_menu();
                             this.persist_ui_layout();
                             cx.notify();
                         })),
@@ -1418,7 +1406,7 @@ impl crate::app::VoxidApp {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_graph_node_enabled_with_undo(&id_en, !cur_enabled);
-                        this.node_context_menu = None;
+                        this.close_graph_context_menu();
                         cx.notify();
                     })),
                 );
@@ -1435,7 +1423,7 @@ impl crate::app::VoxidApp {
                     .debug_selector(|| "ctx-node-bypass".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_graph_node_bypass_with_undo(&id_byp, !cur_bypass);
-                        this.node_context_menu = None;
+                        this.close_graph_context_menu();
                         cx.notify();
                     })),
                 );
@@ -1445,7 +1433,7 @@ impl crate::app::VoxidApp {
                     pill_button("ctx-node-group-sel", "Group Selected", false).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.create_node_group_from_selection(None);
-                            this.node_context_menu = None;
+                            this.close_graph_context_menu();
                             cx.notify();
                         }),
                     ),
@@ -1456,7 +1444,7 @@ impl crate::app::VoxidApp {
                     pill_button("ctx-node-ungroup-member", "Remove from Group", false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.remove_node_from_group_with_undo(&gid, &id_rm_grp);
-                            this.node_context_menu = None;
+                            this.close_graph_context_menu();
                             cx.notify();
                         }),
                     ),
@@ -1476,7 +1464,7 @@ impl crate::app::VoxidApp {
                         .debug_selector(move || dbg.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let _ = this.add_node_to_group_with_undo(&target_gid, &target_nid);
-                            this.node_context_menu = None;
+                            this.close_graph_context_menu();
                             cx.notify();
                         })),
                 );
@@ -1493,7 +1481,7 @@ impl crate::app::VoxidApp {
                         .debug_selector(move || btn_id.to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let _ = this.nudge_node_position_with_undo(&nid_mv, dx, dy);
-                            this.node_context_menu = None;
+                            this.close_graph_context_menu();
                             cx.notify();
                         })),
                 );
@@ -1505,7 +1493,7 @@ impl crate::app::VoxidApp {
                         this.state.graph_selection =
                             Some(GraphSelectionTarget::GraphNode(id_del.clone()));
                         this.delete_selected_graph_target();
-                        this.node_context_menu = None;
+                        this.close_graph_context_menu();
                         cx.notify();
                     })),
             );
@@ -1549,7 +1537,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-edit".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_graph_group_on_left_click(&id_edit);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     )
@@ -1557,7 +1545,7 @@ impl crate::app::VoxidApp {
                         pill_button_menu_item("ctx-group-rename", "Rename Group")
                             .debug_selector(|| "ctx-group-rename".to_string())
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 this.begin_group_rename(&id_rename, window, cx);
                                 cx.notify();
                             })),
@@ -1567,7 +1555,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-move-left".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.nudge_group_position_with_undo(&id_mv_l, -20.0, 0.0);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     )
@@ -1576,7 +1564,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-move-right".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.nudge_group_position_with_undo(&id_mv_r, 20.0, 0.0);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     )
@@ -1585,7 +1573,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-move-up".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.nudge_group_position_with_undo(&id_mv_u, 0.0, -20.0);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     )
@@ -1594,7 +1582,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-move-down".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.nudge_group_position_with_undo(&id_mv_d, 0.0, 20.0);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     )
@@ -1610,7 +1598,7 @@ impl crate::app::VoxidApp {
                         .debug_selector(|| "ctx-group-enable".to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_node_group_enabled_with_undo(&id_en, !cur_enabled);
-                            this.group_context_menu = None;
+                            this.close_graph_context_menu();
                             cx.notify();
                         })),
                     )
@@ -1619,7 +1607,7 @@ impl crate::app::VoxidApp {
                             .debug_selector(|| "ctx-group-ungroup".to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ungroup_node_group_with_undo(&id_ungroup);
-                                this.group_context_menu = None;
+                                this.close_graph_context_menu();
                                 cx.notify();
                             })),
                     ),

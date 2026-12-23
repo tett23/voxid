@@ -14,15 +14,23 @@ impl VoxidApp {
         &mut self.profile_form
     }
 
+    #[must_use]
+    pub const fn is_config_profile_menu_open(&self) -> bool {
+        matches!(
+            self.ui.context_menu(),
+            Some(ContextMenuState::ConfigProfileMenu)
+        )
+    }
+
+    pub fn close_config_profile_menu(&mut self) {
+        if self.is_config_profile_menu_open() {
+            self.ui.close_context_menu();
+        }
+    }
+
     pub fn toggle_config_profile_menu(&mut self) {
-        if self.config_profile_menu_open {
-            self.config_profile_menu_open = false;
-            if matches!(
-                self.ui.context_menu,
-                Some(ContextMenuState::ConfigProfileMenu)
-            ) {
-                self.ui.close_context_menu();
-            }
+        if self.is_config_profile_menu_open() {
+            self.close_config_profile_menu();
             return;
         }
         if !self.open_context_menu(ContextMenuState::ConfigProfileMenu) {
@@ -109,7 +117,7 @@ impl VoxidApp {
         match bridge.switch_config_profile(id, crossfade_ms) {
             Ok(plan) => {
                 self.sync_desired_from_bridge();
-                self.config_profile_menu_open = false;
+                self.close_config_profile_menu();
                 self.profile_form.clear_error();
                 self.last_error = None;
                 self.refresh_group_sync_conflicts_on_load();
@@ -304,7 +312,7 @@ impl VoxidApp {
                     .debug_selector(|| "config-profile-save".to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let _ = this.save_active_config_profile();
-                        this.config_profile_menu_open = false;
+                        this.close_config_profile_menu();
                         cx.notify();
                     })),
             );

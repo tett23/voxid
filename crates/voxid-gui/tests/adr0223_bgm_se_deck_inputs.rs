@@ -18,7 +18,7 @@ use voxid::config::{
 };
 use voxid::edit::TrackDeck;
 use voxid::fs::{load_config_with_report, pre_migration_backup_path, save_config};
-use voxid_gui::app::{PickerKind, SidebarTab, VoxidApp};
+use voxid_gui::app::{DevicePicker, PickerKind, SidebarTab, VoxidApp};
 use voxid_gui::bridge::{ConfigReloadOutcome, GuiEngineBridge};
 
 /// Old configuration shared with the core migration tests.
@@ -271,7 +271,10 @@ fn adr0223_i4_picker_adds_each_deck_input_once(cx: &mut gpui::TestAppContext) {
         for already_added in [false, true] {
             window
                 .update(&mut vcx, |app, _, cx| {
-                    app.active_picker = Some(PickerKind::InputSource);
+                    app.ui.open_picker(DevicePicker {
+                        kind: PickerKind::InputSource,
+                        replace_channel: None,
+                    });
                     app.picker_search_query = label.to_string();
                     let expected = if already_added {
                         format!("{label} (already added)")

@@ -750,14 +750,13 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
                 direction: FaultedDeviceDirection::Output,
             })
         );
-        assert_eq!(this.active_picker, Some(PickerKind::OutputTarget));
+        assert_eq!(this.ui.picker_kind(), Some(PickerKind::OutputTarget));
         assert_eq!(
-            this.active_picker_replace_channel,
+            this.ui.picker_replace_channel(),
             Some(ChannelId(OUTPUT_CHANNEL_ID_OFFSET))
         );
         let _ = this.handle_escape_key();
-        assert_eq!(this.active_picker, None);
-        assert_eq!(this.active_picker_replace_channel, None);
+        assert_eq!(this.ui.picker(), None);
 
         // 3. Choose Audio File for missing BgmTrack and SeButton clears file_source_faults.
         assert!(

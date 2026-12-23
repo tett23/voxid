@@ -502,7 +502,7 @@ impl VoxidApp {
             }
             let key = ev.keystroke.key.as_str();
             if key == "escape" {
-                if this.active_context_menu().is_some() || this.active_picker.is_some() {
+                if this.active_context_menu().is_some() || this.ui.picker().is_some() {
                     if this.handle_escape_key() != crate::app::EscapeOutcome::None {
                         cx.notify();
                         cx.stop_propagation();

@@ -342,7 +342,7 @@ async fn adr0204_i1_i2_a1_a2_top_bar_controls_restored_without_more_or_double_bo
     assert!(vcx.debug_bounds("config-profile-menu").is_some());
     window
         .update(&mut vcx, |app, _, cx| {
-            app.config_profile_menu_open = false;
+            app.close_config_profile_menu();
             cx.notify();
         })
         .unwrap();

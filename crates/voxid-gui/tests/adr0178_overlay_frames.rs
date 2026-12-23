@@ -580,7 +580,7 @@ async fn adr0178_i2_all_app_modals_use_modal_frame_and_block_canvas_leakage(
             .update(&mut vcx, |app, _w, cx| {
                 // Reset all modal/menu states cleanly before opening the target modal.
                 app.show_settings_panel = false;
-                app.config_profile_menu_open = false;
+                app.close_config_profile_menu();
                 app.config_profile_manage_open = false;
                 app.degraded_diagnosis_modal.open = false;
                 app.restart_confirmation = None;

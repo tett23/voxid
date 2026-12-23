@@ -531,7 +531,7 @@ impl VoxidApp {
             {
                 list = list.child(self.render_preflight_banner(cx));
             }
-            if let Some(picker) = self.active_picker {
+            if let Some(picker) = self.ui.picker_kind() {
                 list = list.child(self.render_picker_panel(picker, cx));
             }
             let sidebar_empty = self.state.sidebar_empty_state();
@@ -595,14 +595,14 @@ impl VoxidApp {
                 pill_button(
                     "monitor-dev",
                     monitor_name,
-                    self.active_picker == Some(PickerKind::MonitorDevice),
+                    self.ui.picker_kind() == Some(PickerKind::MonitorDevice),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_picker(PickerKind::MonitorDevice);
-                    if this.active_picker.is_some() {
+                    if this.ui.picker().is_some() {
                         window.focus(&this.picker_focus, cx);
                     }
                     cx.notify();
@@ -1431,7 +1431,7 @@ impl VoxidApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_all_context_menus();
                         this.toggle_picker(PickerKind::InputSource);
-                        if this.active_picker.is_some() {
+                        if this.ui.picker().is_some() {
                             window.focus(&this.picker_focus, cx);
                         }
                         cx.notify();
@@ -1443,7 +1443,7 @@ impl VoxidApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_all_context_menus();
                         this.toggle_picker(PickerKind::OutputTarget);
-                        if this.active_picker.is_some() {
+                        if this.ui.picker().is_some() {
                             window.focus(&this.picker_focus, cx);
                         }
                         cx.notify();

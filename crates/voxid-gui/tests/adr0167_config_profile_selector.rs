@@ -63,7 +63,7 @@ async fn adr0167_i1_a4_top_bar_config_selector_and_manage_modal(cx: &mut gpui::T
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
             assert_eq!(app.config_profile_label(), "(inline)");
-            assert!(app.config_profile_menu_open);
+            assert!(app.is_config_profile_menu_open());
             cx.notify();
         });
     })

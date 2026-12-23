@@ -897,19 +897,19 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
                 node_id: "n-in".to_string(),
                 port: "out".to_string(),
             });
-            this.node_context_menu = Some(("n-gain".to_string(), 10.0, 20.0));
-            this.edge_context_menu = Some((
-                GraphPortRef {
-                    node_id: "n-in".to_string(),
-                    port: "out".to_string(),
-                },
-                GraphPortRef {
-                    node_id: "n-gain".to_string(),
-                    port: "in".to_string(),
-                },
-                30.0,
-                40.0,
-            ));
+            this.ui
+                .open_context_menu(crate::app::ContextMenuState::Edge {
+                    from: GraphPortRef {
+                        node_id: "n-in".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-gain".to_string(),
+                        port: "in".to_string(),
+                    },
+                    x: 30.0,
+                    y: 40.0,
+                });
 
             this.clear_graph_selection();
 
@@ -917,8 +917,8 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
             assert!(this.node_editor().selected_nodes().is_empty());
             assert!(this.node_editor().selected_group().is_none());
             assert!(this.node_editor().pending_wire().is_none());
-            assert!(this.node_context_menu.is_none());
-            assert!(this.edge_context_menu.is_none());
+            assert!(this.active_node_context_menu().is_none());
+            assert!(this.active_edge_context_menu().is_none());
 
             this.state.graph_selection = Some(GraphSelectionTarget::GraphEdge {
                 from: GraphPortRef {
@@ -930,8 +930,10 @@ fn adr0093_i2_clear_graph_selection_resets_all_targets(cx: &mut gpui::TestAppCon
                     port: "in".to_string(),
                 },
             });
+            this.open_node_context_menu("n-gain".to_string(), 10.0, 20.0);
             this.clear_graph_selection();
             assert!(this.state.graph_selection.is_none());
+            assert!(this.active_node_context_menu().is_none());
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -2839,19 +2841,20 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
         .update(&mut vcx, |this, _, cx| {
             this.state.center_pane_mode = voxid::ui_state::CenterPaneMode::NodeEditor;
             this.state.right_pane_collapsed = true;
-            this.node_context_menu = Some(("n-in".to_string(), 10.0, 20.0));
-            this.edge_context_menu = Some((
-                GraphPortRef {
-                    node_id: "n-in".to_string(),
-                    port: "out".to_string(),
-                },
-                GraphPortRef {
-                    node_id: "n-gain".to_string(),
-                    port: "in".to_string(),
-                },
-                30.0,
-                40.0,
-            ));
+            this.open_node_context_menu("n-in".to_string(), 10.0, 20.0);
+            this.ui
+                .open_context_menu(crate::app::ContextMenuState::Edge {
+                    from: GraphPortRef {
+                        node_id: "n-in".to_string(),
+                        port: "out".to_string(),
+                    },
+                    to: GraphPortRef {
+                        node_id: "n-gain".to_string(),
+                        port: "in".to_string(),
+                    },
+                    x: 30.0,
+                    y: 40.0,
+                });
             cx.notify();
         })
         .unwrap();
@@ -2888,8 +2891,7 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
     window
         .read_with(&vcx, |this, _| {
             let (gid, mx, my) = this
-                .group_context_menu
-                .as_ref()
+                .active_group_context_menu()
                 .expect("group_context_menu should be Some");
             assert_eq!(gid, "grp-1");
             let (expected_x, expected_y) = clamp_context_menu_position(
@@ -2902,8 +2904,8 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
             );
             assert!((mx - expected_x).abs() < 1e-3);
             assert!((my - expected_y).abs() < 1e-3);
-            assert!(this.node_context_menu.is_none());
-            assert!(this.edge_context_menu.is_none());
+            assert!(this.active_node_context_menu().is_none());
+            assert!(this.active_edge_context_menu().is_none());
             assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
         })
         .unwrap();
@@ -2951,7 +2953,7 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
                 .find(|g| g.id == "grp-1")
                 .expect("grp-1");
             assert!(!grp.enabled);
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -2962,7 +2964,7 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
         .update(&mut vcx, |this, _, cx| {
             assert_eq!(this.node_editor().selected_group(), Some("grp-1"));
             assert!(this.state.right_pane_collapsed);
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
             cx.notify();
         })
         .unwrap();
@@ -2977,7 +2979,7 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
             let graph = this.current_graph_snapshot().expect("graph");
             assert!(!graph.node_groups.iter().any(|g| g.id == "grp-1"));
             assert!(this.node_editor().selected_group().is_none());
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3011,9 +3013,9 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     adr0119_right_click_group(&mut vcx);
     window
         .update(&mut vcx, |this, _, _| {
-            assert!(this.group_context_menu.is_some());
+            assert!(this.active_group_context_menu().is_some());
             this.clear_graph_selection();
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3033,7 +3035,7 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3051,7 +3053,7 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3060,7 +3062,7 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     adr0119_left_click_selector(&mut vcx, "graph-node-n-in");
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3078,8 +3080,8 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
-            assert!(this.node_context_menu.is_some());
+            assert!(this.active_group_context_menu().is_none());
+            assert!(this.active_node_context_menu().is_some());
         })
         .unwrap();
 
@@ -3098,7 +3100,7 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3109,7 +3111,7 @@ fn adr0119_i3_group_context_menu_clears_on_clicks_and_escape(cx: &mut gpui::Test
     vcx.run_until_parked();
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
 
@@ -3444,7 +3446,7 @@ fn adr0136_i1_a1_context_menu_rename_group_closes_menu_and_starts_rename(
 
     window
         .read_with(&vcx, |this, _| {
-            assert!(this.group_context_menu.is_none());
+            assert!(this.active_group_context_menu().is_none());
             let (gid, buf, _) = this
                 .node_editor()
                 .group_rename()
@@ -4188,14 +4190,11 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
             window
                 .update(&mut vcx, |this, _, cx| {
                     this.node_editor().canvas_size().set((cw, test_ch));
-                    this.edge_context_menu = None;
-                    this.node_context_menu = None;
-                    this.group_context_menu = None;
                     match mode {
-                        0 => this.edge_context_menu = Some((ef, et, raw_x, raw_y)),
-                        1 => this.node_context_menu = Some(("n-gain".to_string(), raw_x, raw_y)),
-                        _ => this.group_context_menu = Some(("grp-1".to_string(), raw_x, raw_y)),
-                    }
+                        0 => this.open_edge_context_menu(ef, et, raw_x, raw_y),
+                        1 => this.open_node_context_menu("n-gain".to_string(), raw_x, raw_y),
+                        _ => this.open_group_context_menu("grp-1".to_string(), raw_x, raw_y),
+                    };
                     cx.notify();
                 })
                 .unwrap();
@@ -4229,9 +4228,7 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
     // Re-render shrinking canvas_bounds while edge menu stays open to confirm follow-up clamping.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.edge_context_menu = Some((edge_from.clone(), edge_to.clone(), cw - 20.0, 220.0));
-            this.node_context_menu = None;
-            this.group_context_menu = None;
+            this.open_edge_context_menu(edge_from.clone(), edge_to.clone(), cw - 20.0, 220.0);
             this.node_editor().canvas_size().set((cw, 240.0));
             cx.notify();
         })
@@ -4259,8 +4256,7 @@ fn adr0206_i1_i4_a4_all_three_node_editor_menus_flip_and_clamp_in_low_canvas(
     // Very short canvas (ch = 70.0) floors max_height_px at 80.0 px.
     window
         .update(&mut vcx, |this, _, cx| {
-            this.edge_context_menu = None;
-            this.group_context_menu = Some(("grp-1".to_string(), 100.0, 50.0));
+            this.open_group_context_menu("grp-1".to_string(), 100.0, 50.0);
             this.node_editor().canvas_size().set((cw, 70.0));
             cx.notify();
         })
@@ -5927,5 +5923,74 @@ fn adr0240_binaural_drags_follow_the_pressed_button(cx: &mut gpui::TestAppContex
         vcx.simulate_mouse_move(from, MouseButton::Left, none);
         assert_eq!(value(&mut vcx), (dragged.0, undo), "{selector}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A click on a node card closes the menu without reaching the root, so nothing may be left for
+/// the first `Escape` to close but the focused search box.
+#[gpui::test]
+fn adr0246_i3_a1_first_escape_after_menu_closed_by_click(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0246-i3");
+    let none = gpui::Modifiers::default();
+    window
+        .update(&mut vcx, |this, w, cx| w.focus(&this.root_focus, cx))
+        .unwrap();
+    let search_box = vcx.debug_bounds("se-search-box").expect("SE search box");
+    adr0240_click(&mut vcx, search_box.center(), none);
+    let state = |vcx: &mut gpui::VisualTestContext| {
+        window
+            .read_with(vcx, |this, _| {
+                (
+                    this.deck().is_se_search_focused(),
+                    this.active_context_menu().is_some(),
+                )
+            })
+            .unwrap()
+    };
+
+    let node = adr0240_at(&mut vcx, "graph-node-n-in", (3.0, 3.0));
+    vcx.simulate_mouse_down(node, MouseButton::Right, none);
+    vcx.simulate_mouse_up(node, MouseButton::Right, none);
+    vcx.run_until_parked();
+    assert_eq!(state(&mut vcx), (true, true), "right click opens the menu");
+
+    let other = adr0240_at(&mut vcx, "graph-node-n-out", (3.0, 3.0));
+    adr0240_click(&mut vcx, other, none);
+    assert_eq!(state(&mut vcx), (true, false), "left click closes the menu");
+
+    vcx.simulate_keystrokes("escape");
+    assert_eq!(
+        state(&mut vcx),
+        (false, false),
+        "the first Escape must end the search"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stage 1 keeps `ui.overlay` as a copy, which a failed quit leaves behind (root ADR 0246).
+/// Menus and pickers must open in that state as they did before.
+#[gpui::test]
+fn adr0246_i2_menus_and_pickers_open_after_failed_quit(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0239_pointer_setup(cx, "adr0246-i2");
+    window
+        .update(&mut vcx, |this, _, _| {
+            let _ = this.request_quit_with_predicates(
+                crate::app::QuitRequestSource::CmdQ,
+                &[|_| Some(crate::app::QuitGuardReason::RecordingActive { elapsed_ms: 1 })],
+            );
+            let _ = this.resolve_quit_confirmation(
+                crate::quit_guard::QuitConfirmationChoice::StopActiveAndQuit,
+            );
+            assert!(this.last_error.is_some(), "stopping must fail");
+            this.open_node_context_menu("n-in".to_string(), 10.0, 20.0);
+            assert_eq!(
+                this.active_node_context_menu(),
+                Some(("n-in".to_string(), 10.0, 20.0))
+            );
+            this.open_picker(crate::app::PickerKind::InputSource);
+            assert!(this.active_context_menu().is_none());
+            assert!(this.close_picker());
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
