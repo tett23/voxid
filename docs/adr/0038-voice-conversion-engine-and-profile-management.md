@@ -1,6 +1,6 @@
 # ADR 0038: 声変換エンジンとプロファイル管理
 
-Status: accepted-pending
+Status: superseded-pending {"changes":[{"part":"実装すること / 3.（声プロファイルの更新の手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}]}
 
 ## 文脈
 
