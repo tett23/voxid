@@ -1,5 +1,5 @@
-//! State of the bottom decks: the BGM selection and transition, what the decks show as playing,
-//! the view of the SE pads, and the SE pads being added (root ADR 0240).
+//! State of the bottom decks: the BGM selection, what the decks show as playing, the view of the
+//! SE pads, and the SE pads being added (root ADR 0240).
 
 use std::collections::VecDeque;
 #[cfg(not(target_family = "wasm"))]
@@ -58,8 +58,6 @@ pub struct DeckState {
     /// `None` makes the next tick read the playback state without waiting for the interval.
     last_playback_poll_ms: Option<u64>,
     bgm_selected_track_id: Option<String>,
-    bgm_transition_mode: BgmTransitionMode,
-    bgm_fade_seconds: f32,
     se_search_query: String,
     se_search_focused: bool,
     se_page_index: usize,
@@ -73,15 +71,13 @@ pub struct DeckState {
 }
 
 impl DeckState {
-    /// Starts with the settings of `deck` and an unknown playback state.
+    /// Starts with the selection of `deck` and an unknown playback state.
     #[must_use]
     pub fn new(deck: &BgmDeckConfig) -> Self {
         Self {
             deck_playback: DeckPlaybackView::default(),
             last_playback_poll_ms: None,
             bgm_selected_track_id: initial_bgm_selection(deck),
-            bgm_transition_mode: deck.transition_mode,
-            bgm_fade_seconds: deck.fade_seconds,
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
@@ -95,12 +91,10 @@ impl DeckState {
         }
     }
 
-    /// Takes the selection and the transition of the BGM deck from `deck` again, for a new
-    /// engine. The view of the SE pads stays.
-    pub fn load_bgm_settings(&mut self, deck: &BgmDeckConfig) {
+    /// Takes the selection of the BGM deck from `deck` again, for a new engine. The view of the
+    /// SE pads stays.
+    pub fn reset_bgm_selection(&mut self, deck: &BgmDeckConfig) {
         self.bgm_selected_track_id = initial_bgm_selection(deck);
-        self.bgm_transition_mode = deck.transition_mode;
-        self.bgm_fade_seconds = deck.fade_seconds;
     }
 
     // --- BGM deck and foley loops ---
@@ -112,26 +106,6 @@ impl DeckState {
 
     pub fn select_bgm_track(&mut self, track_id: impl Into<String>) {
         self.bgm_selected_track_id = Some(track_id.into());
-    }
-
-    #[must_use]
-    pub const fn bgm_transition_mode(&self) -> BgmTransitionMode {
-        self.bgm_transition_mode
-    }
-
-    pub const fn choose_bgm_transition(&mut self, mode: BgmTransitionMode) {
-        self.bgm_transition_mode = mode;
-    }
-
-    #[must_use]
-    pub const fn bgm_fade_seconds(&self) -> f32 {
-        self.bgm_fade_seconds
-    }
-
-    /// Changes the fade duration and returns it clamped to the allowed range (ADR 0041).
-    pub fn change_bgm_fade(&mut self, seconds: f32) -> f32 {
-        self.bgm_fade_seconds = BgmDeckConfig::clamp_fade_seconds(seconds);
-        self.bgm_fade_seconds
     }
 
     /// Adjusts the selection and the playback display to an edited configuration.
@@ -168,11 +142,11 @@ impl DeckState {
         self.last_playback_poll_ms = None;
     }
 
-    /// Shows the BGM that the engine was asked to stop with the chosen transition, and reads the
+    /// Shows the BGM that the engine was asked to stop with the transition `mode`, and reads the
     /// state on the next tick.
-    pub fn request_bgm_stop(&mut self) {
+    pub fn request_bgm_stop(&mut self, mode: BgmTransitionMode) {
         self.deck_playback
-            .request_bgm_stop(self.bgm_transition_mode == BgmTransitionMode::Fade);
+            .request_bgm_stop(mode == BgmTransitionMode::Fade);
         self.last_playback_poll_ms = None;
     }
 
@@ -487,13 +461,12 @@ mod tests {
     fn stopping_fades_out_only_with_the_fade_transition() {
         let mut deck = DeckState::new(&bgm_deck(&["a"]));
         deck.request_bgm_play(Some("a".to_string()));
-        deck.request_bgm_stop();
+        deck.request_bgm_stop(BgmTransitionMode::Fade);
         assert_eq!(
             deck.playback().bgm_phase(),
             Some(BgmPlaybackPhase::FadingOut)
         );
-        deck.choose_bgm_transition(BgmTransitionMode::Instant);
-        deck.request_bgm_stop();
+        deck.request_bgm_stop(BgmTransitionMode::Instant);
         assert_eq!(deck.playback().bgm_phase(), Some(BgmPlaybackPhase::Stopped));
     }
 

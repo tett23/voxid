@@ -257,7 +257,7 @@ impl VoxidApp {
                 .unwrap_or("(none)")
         );
         let config_profile_label = format!("Config: {}", self.config_profile_label());
-        let bypass_active = self.state.master_bypass;
+        let bypass_active = self.session_audio.master_bypass;
         let status = &self.state.audio_status;
         let lm = status.latency_metrics;
         let is_degraded = self.is_top_bar_degraded();

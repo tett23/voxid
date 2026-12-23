@@ -329,12 +329,12 @@ impl VoxidApp {
             return;
         }
         let track_id = self.deck.selected_bgm_track().map(str::to_string);
-        let mode = Some(self.deck.bgm_transition_mode());
-        let fade = Some(self.deck.bgm_fade_seconds());
+        let mode = self.desired_config.bgm_deck.transition_mode;
+        let fade = self.desired_config.bgm_deck.fade_seconds;
         if let Some(res) = self
             .bridge
             .as_mut()
-            .map(|bridge| bridge.bgm_play(track_id.as_deref(), mode, fade))
+            .map(|bridge| bridge.bgm_play(track_id.as_deref(), Some(mode), Some(fade)))
         {
             match res {
                 Ok(()) => {
@@ -352,16 +352,16 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        let mode = Some(self.deck.bgm_transition_mode());
-        let fade = Some(self.deck.bgm_fade_seconds());
+        let mode = self.desired_config.bgm_deck.transition_mode;
+        let fade = self.desired_config.bgm_deck.fade_seconds;
         if let Some(res) = self
             .bridge
             .as_mut()
-            .map(|bridge| bridge.bgm_stop(mode, fade))
+            .map(|bridge| bridge.bgm_stop(Some(mode), Some(fade)))
         {
             match res {
                 Ok(()) => {
-                    self.deck.request_bgm_stop();
+                    self.deck.request_bgm_stop(mode);
                     self.sync_desired_from_bridge();
                     self.last_error = None;
                 }
@@ -376,12 +376,12 @@ impl VoxidApp {
             return;
         }
         self.deck.select_bgm_track(track_id);
-        let mode = Some(self.deck.bgm_transition_mode());
-        let fade = Some(self.deck.bgm_fade_seconds());
+        let mode = self.desired_config.bgm_deck.transition_mode;
+        let fade = self.desired_config.bgm_deck.fade_seconds;
         if let Some(res) = self
             .bridge
             .as_mut()
-            .map(|bridge| bridge.bgm_switch(track_id, mode, fade))
+            .map(|bridge| bridge.bgm_switch(track_id, Some(mode), Some(fade)))
         {
             match res {
                 Ok(()) => {
@@ -399,7 +399,6 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        self.deck.choose_bgm_transition(mode);
         if let Some(res) = self
             .bridge
             .as_mut()
@@ -420,11 +419,10 @@ impl VoxidApp {
         if !self.is_bgm_deck_enabled() {
             return;
         }
-        let clamped = self.deck.change_bgm_fade(seconds);
         if let Some(res) = self
             .bridge
             .as_mut()
-            .map(|bridge| bridge.bgm_set_fade(clamped))
+            .map(|bridge| bridge.bgm_set_fade(seconds))
         {
             match res {
                 Ok(()) => {
@@ -890,8 +888,8 @@ impl VoxidApp {
         let play_label = self.bgm_deck_play_label();
         let sounding = matches!(status_label, "PLAYING" | "FADING OUT");
         let playback_notice = self.playback_unavailable_notice().filter(|_| bgm_enabled);
-        let mode = self.deck.bgm_transition_mode();
-        let fade_sec = self.deck.bgm_fade_seconds();
+        let mode = self.desired_config.bgm_deck.transition_mode;
+        let fade_sec = self.desired_config.bgm_deck.fade_seconds;
 
         let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
         for (tid, tname) in tracks {
@@ -1012,7 +1010,8 @@ impl VoxidApp {
                     small_toggle("bgm-fade-dec", "-0.5s", false)
                         .debug_selector(|| "bgm-fade-dec".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.deck.bgm_fade_seconds() - 0.5);
+                            let shown = this.desired_config.bgm_deck.fade_seconds;
+                            this.bgm_set_fade_seconds(shown - 0.5);
                             cx.notify();
                         })),
                 )
@@ -1026,7 +1025,8 @@ impl VoxidApp {
                     small_toggle("bgm-fade-inc", "+0.5s", false)
                         .debug_selector(|| "bgm-fade-inc".to_string())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.bgm_set_fade_seconds(this.deck.bgm_fade_seconds() + 0.5);
+                            let shown = this.desired_config.bgm_deck.fade_seconds;
+                            this.bgm_set_fade_seconds(shown + 0.5);
                             cx.notify();
                         })),
                 )

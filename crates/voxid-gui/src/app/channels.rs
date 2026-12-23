@@ -1035,7 +1035,6 @@ impl VoxidApp {
             &mut self.state,
             &mut self.output_monitor_enabled,
         );
-        self.state.master_bypass = self.session_audio.master_bypass;
         if let Some(bridge) = &self.bridge {
             self.state.audio_status = bridge.status();
         }

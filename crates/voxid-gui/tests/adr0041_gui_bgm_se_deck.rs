@@ -76,12 +76,12 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
 
         this.bgm_set_transition_mode(BgmTransitionMode::Instant);
         assert_eq!(
-            this.deck().bgm_transition_mode(),
+            this.desired_config.bgm_deck.transition_mode,
             BgmTransitionMode::Instant
         );
 
         this.bgm_set_fade_seconds(0.0);
-        assert!((this.deck().bgm_fade_seconds() - 0.1).abs() < 1e-6);
+        assert!((this.desired_config.bgm_deck.fade_seconds - 0.1).abs() < 1e-6);
 
         this.bgm_stop();
         assert!(!this.deck_playback().is_bgm_playing());

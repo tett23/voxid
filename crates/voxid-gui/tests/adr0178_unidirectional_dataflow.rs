@@ -151,15 +151,12 @@ fn adr0178_i4_a3_master_bypass_and_actions_rollback_on_bridge_error(cx: &mut gpu
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path_ok, rt_dir_ok));
     app_ok.update(cx, |this, _| {
         assert!(!this.session_audio.master_bypass);
-        assert!(!this.state.master_bypass);
         assert!(this.dispatch_action(AppAction::SetMasterBypass { bypass: true }));
         assert!(this.session_audio.master_bypass);
-        assert!(this.state.master_bypass);
         assert!(this.last_error.is_none());
 
         assert!(this.dispatch_action(AppAction::SetMasterBypass { bypass: false }));
         assert!(!this.session_audio.master_bypass);
-        assert!(!this.state.master_bypass);
         assert!(this.last_error.is_none());
 
         // AppEffect / BridgeEffect dispatch works without panicking or losing errors.
@@ -215,7 +212,6 @@ fn adr0178_i4_a3_master_bypass_and_actions_rollback_on_bridge_error(cx: &mut gpu
         let before_cfg = this.desired_config.clone();
         assert!(!this.dispatch_action(AppAction::SetMasterBypass { bypass: true }));
         assert!(!this.session_audio.master_bypass);
-        assert!(!this.state.master_bypass);
         assert_eq!(this.desired_config, before_cfg);
         assert!(
             this.last_error

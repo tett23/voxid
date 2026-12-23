@@ -345,13 +345,13 @@ fn adr0164_i4_a2_bidirectional_bypass_and_os_mute_sync(cx: &mut TestAppContext) 
         // 1. Toggle Master Bypass from tray -> GUI state & snapshot match.
         tray.push_action(TrayAction::ToggleMasterBypass);
         this.poll_tray_backend(&mut tray);
-        assert!(this.state.master_bypass);
+        assert!(this.session_audio.master_bypass);
         assert!(tray.last_snapshot().unwrap().master_bypass_checked);
 
         // 2. Toggle Master Bypass from GUI top-bar path -> tray snapshot syncs back.
         this.apply_master_bypass();
         this.sync_tray_backend(&mut tray);
-        assert!(!this.state.master_bypass);
+        assert!(!this.session_audio.master_bypass);
         assert!(!tray.last_snapshot().unwrap().master_bypass_checked);
 
         // 3. Toggle OS Mute from tray -> GUI state & backend match.
@@ -511,7 +511,7 @@ fn adr0164_i5_a2_quit_modes_and_restore_os_mute(cx: &mut TestAppContext) {
             this.dispatch_tray_action(TrayAction::ToggleMasterBypass),
             TrayDispatchOutcome::None
         );
-        assert!(this.state.master_bypass);
+        assert!(this.session_audio.master_bypass);
 
         assert_eq!(
             this.dispatch_tray_action(TrayAction::QuitGuiKeepDaemon),

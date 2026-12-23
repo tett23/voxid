@@ -488,6 +488,10 @@ BGM Deck と Foley Loops は、デーモンの再生状態を、`DeckState` が�
 
 ブラウザの試用版は、同じ規則で `playback_snapshot()` を直接読む。
 
+BGM Deck の切り替え方（`Instant` か `Fade`）とフェードの長さは、デッキが写しを持たず、`desired_config.bgm_deck` の値を表示する（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。
+そのため、外の `config.toml` の変更や設定プロファイルの切り替えで値が変わると、デッキの表示と次の操作は新しい値に従い、変更を `bridge` が断ると、デッキは設定にある値を表示し続ける。
+再生、停止、曲の切り替えでは、二つの値を必ず `bridge` に渡す。切り替え方の変更はデーモンにすぐには届かず、省略するとデーモンの古い値が使われるためである。
+
 `voxid::recording` モジュールは、事前確保済みのロックフリー SPSC リングバッファ `RecordingRing`（既定 192,000 ステレオフレーム）とバックグラウンドライター `RecordingWriter` により、オーディオスレッドでのヒープ確保・解放・ロック・ファイル I/O を 0 回に保ったまま 32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）へ録音し、停止時に `RIFF` / `data` チャンクサイズを確定する（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)）。管理画面 `Settings` モーダル（`settings-panel-overlay`、幅 `700.0` px）は左サイドバー（`settings-nav-recording` / `settings-nav-assets`）と右コンテンツペインの 2 ペイン構成であり、`Recording` タブ（`SettingsTab::Recording`）の録音ターゲット選択では、`eligible_recording_targets` により `config.inputs` と `config.outputs` に存在し、`config.graph` 存在時は有効エッジが 1 本以上接続されたエンドポイントノードを持つ入出力を抽出し、`Input: {display_name}` / `Bus: {display_name}`（空白のみの場合は内部 ID、選択可能候補内で同名重複時のみ末尾に `({id})` を併記）で表示し、出力先入力欄（`recording-dir-input`）・`"Browse..."` ボタン（`recording-choose-folder`）・`Reset Default`・`Save` を備える（[ADR 0074](adr/0074-recording-target-filter-and-display-names.md)、[ADR 0090](adr/0090-off-device-mutes-only-not-removed.md)、[ADR 0128](adr/0128-settings-modal-sidebar-and-asset-directories.md)）。`Assets` タブ（`SettingsTab::Assets`）では `BGM` / `SFX` / `Recorded` カテゴリごとに `VoxidConfig::assets.asset_dirs` の複数ディレクトリを一覧表示・削除（`Remove`）・追加（テキスト入力 `settings-assets-dir-input` + `Add` または `+ Add Folder` ピッカー）でき、前後空白・非ルート末尾スラッシュ除去・`\`→`/` 正規化と空・NUL・`..` 拒否および重複排除を行った上で `GuiEngineBridge::save_asset_dirs` により `config.toml` へ即時永続化し、`AudioAssetCatalog` を再スキャンして反映する（[ADR 0128](adr/0128-settings-modal-sidebar-and-asset-directories.md)）。また、`Settings` モーダルはサイドバーおよび各操作ボタンを `flex_shrink_0()` で保護し、右ペイン・入力欄・パス表示行へ `min_w(px(0.0))` と `overflow_hidden()`（エラー表示行へ `w_full().min_w(px(0.0))`）を適用して幅 `700.0` px 枠内へ収めるとともに、`Assets` タブの `settings-assets-dir-input` が空または空白のみのときは `Add` ボタン（`settings-assets-add-path`）を `pill_button_disabled` で無効化し Enter キー押下も no-op とする（[ADR 0137](adr/0137-fix-settings-assets-layout-and-empty-add.md)）。`OFF`（`enabled == false` および `node.enabled == false`）は削除や切断ではなく一時的なミュートとして扱い、接続済みである限り候補除外・`MonitorOutput` フォールバック・録音拒否の対象にせず通常ラベルのまま保持して無音から録音を開始し、削除済みまたはグラフ未接続のターゲットのみ設定パネル表示・保存・`resolve_effective_recording_target`・`edit::remove_device` で `MonitorOutput` へフォールバックし、`AudioEngineRuntime::resolve_recording_tap` は `EngineError::InvalidConfig` で拒否する（[ADR 0090](adr/0090-off-device-mutes-only-not-removed.md)）。GUI では録音停止と同時に `AudioEngineStatus.recording_output_path` を `AudioAssetCatalog::upsert_recorded_path` で即時登録し、`asset_scan_generation` と `pending_recorded_paths` により古い非同期スキャン結果の上書きを防ぎながら左サイドバーを `Assets` タブの `Recorded` フィルタへ自動切り替えするほか、外部ドロップ取り込み時も `GuiEngineBridge::asset_scan_spec` を共有し、IPC 経由の録音停止も `take_ipc_recording_update` と `tick_ui` で即座に反映する（[ADR 0070](adr/0070-register-recorded-audio-into-assets.md)）。既定保存先は macOS で `$HOME/Downloads`、Windows で `%USERPROFILE%\Downloads`、Linux で `$XDG_DOWNLOAD_DIR` または `$HOME/Downloads`、その他は `recordings` とし、`wasm32` では非致命エラーまたは GUI 案内で安全に縮退する。
 
 録音中の WAV は、次のように異常終了に備える（[root ADR 0233](adr/0233-crash-safe-recording-wav-header.md)）。
@@ -803,7 +807,7 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 | `FormDrafts` | `forms` | `app/form_drafts.rs` | アセットの登録と設定の画面の、保存する前の入力 |
 | `ConfigProfileForm` | `profile_form` | `app/config_profile_form.rs` | 設定プロファイルの画面の入力 |
 | `LayoutState` | `layout` | `app/layout_state.rs` | ペインの寸法、ズーム、文字の大きさ、表示の切り替えと、`UiLayoutConfig` との変換 |
-| `DeckState` | `deck` | `features/deck_state.rs` | デッキの選択、再生の表示、SE の検索と追加待ち |
+| `DeckState` | `deck` | `features/deck_state.rs` | BGM のトラックの選択、再生の表示、SE の検索と追加待ち |
 | `AssetLibraryState` | `assets` | `features/asset_library.rs` | アセットの一覧、走査、取り込み、試聴の表示 |
 | `WaveformFeed` | `waveform` | `app/waveform_feed.rs` | 波形の受け渡し、描画の作業領域、描画の間引き |
 | `EqPanelState` | `eq` | `features/eq_panel.rs` | EQ の選択、ドラッグ、周波数の入力、曲線のキャッシュ |
@@ -825,7 +829,8 @@ OBS のイベント、モニタの切り替え、I/O の停止回復（`poll_ipc
 
 次に、GUI からの状態変更と副作用は `app/actions.rs` の単方向ディスパッチ経路へ集約している（[root ADR 0178](adr/0178-gui-architecture-and-ui-component-catalog.md)）。
 `dispatch_action`（および Undo 記録付きの `dispatch_with_undo`）は純粋関数 `reduce_with_session` を介して `desired_config` と `SessionAudioState`（`master_bypass`）を更新し、`GuiEngineBridge::commit`（内部で `EngineReconciler::diff` を実行）または `bridge.set_master_bypass` でエンジンへ同期反映する。
-`bridge` 側がエラーを返したときは `desired_config`、`session_audio`、および `state.master_bypass` を直前の値へ巻き戻して `last_error` に記録する。
+`bridge` 側がエラーを返したときは `desired_config` と `session_audio` を直前の値へ巻き戻して `last_error` に記録する。
+GUI の中でマスターバイパスの値を持つのは `VoxidApp` の欄 `session_audio` だけで、上部バーとトレイはこの値を表示する（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。
 また、`desired_config` の遷移を伴わない保存、再起動、リロード、ハウリングリセット、再生停止、プレビュー停止、およびウィンドウ境界反映の副作用は `dispatch_effect` と `BridgeEffect` を経由する。
 Undo および Redo の公開 API は `undo_config` および `redo_config` に一本化している。
 

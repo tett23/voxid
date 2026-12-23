@@ -102,12 +102,10 @@ impl VoxidApp {
             {
                 self.desired_config = prev_cfg;
                 self.session_audio = prev_session;
-                self.state.master_bypass = prev_session.master_bypass;
                 self.last_error = Some(err.to_string());
                 return false;
             }
             self.session_audio = next_session;
-            self.state.master_bypass = next_session.master_bypass;
         }
 
         if next_cfg != prev_cfg {
@@ -115,7 +113,6 @@ impl VoxidApp {
                 if let Err(err) = bridge.commit(next_cfg.clone()) {
                     self.desired_config = prev_cfg;
                     self.session_audio = prev_session;
-                    self.state.master_bypass = prev_session.master_bypass;
                     self.last_error = Some(err.to_string());
                     return false;
                 }
@@ -134,8 +131,6 @@ impl VoxidApp {
             }
             self.project_desired_config_into_state();
             self.drain_bridge_warnings();
-        } else {
-            self.state.master_bypass = self.session_audio.master_bypass;
         }
         self.last_error = None;
         true

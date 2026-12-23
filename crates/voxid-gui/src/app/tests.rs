@@ -1383,12 +1383,11 @@ fn adr0240_new_engine_resets_the_bgm_settings_and_keeps_the_se_view(cx: &mut gpu
         let configured = this.desired_config.bgm_deck.clone();
         this.deck_mut_for_test()
             .select_bgm_track("gone".to_string());
-        this.deck
-            .choose_bgm_transition(match configured.transition_mode {
-                BgmTransitionMode::Fade => BgmTransitionMode::Instant,
-                BgmTransitionMode::Instant => BgmTransitionMode::Fade,
-            });
-        this.deck.change_bgm_fade(configured.fade_seconds + 1.0);
+        this.desired_config.bgm_deck.transition_mode = match configured.transition_mode {
+            BgmTransitionMode::Fade => BgmTransitionMode::Instant,
+            BgmTransitionMode::Instant => BgmTransitionMode::Fade,
+        };
+        this.desired_config.bgm_deck.fade_seconds = configured.fade_seconds + 1.0;
         this.deck_mut_for_test().type_se_search_text("kick");
         this.deck.toggle_se_search();
         for _ in 0..3 {
@@ -1406,11 +1405,7 @@ fn adr0240_new_engine_resets_the_bgm_settings_and_keeps_the_se_view(cx: &mut gpu
         this.apply_reinitialized_bridge(bridge);
 
         assert_eq!(this.deck().selected_bgm_track(), None);
-        assert_eq!(
-            this.deck().bgm_transition_mode(),
-            configured.transition_mode
-        );
-        assert_eq!(this.deck().bgm_fade_seconds(), configured.fade_seconds);
+        assert_eq!(this.desired_config.bgm_deck, configured);
         assert_eq!(this.deck().se_search_text(), "kick");
         assert!(this.deck().is_se_search_focused());
         assert_eq!(this.deck().se_page_index(), 3);
