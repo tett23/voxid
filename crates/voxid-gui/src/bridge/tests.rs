@@ -392,7 +392,7 @@ fn adr0203_capture_policy_hint_stays_in_diagnostics() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut bridge =
         GuiEngineBridge::startup_for_test(dir.join("config.toml"), dir.join("rt")).unwrap();
-    let _ = bridge.take_warnings();
+    drop(bridge.take_warnings());
 
     // From the driver of this process.
     bridge.backend_warnings = vec![hint.clone(), failure.clone()];
