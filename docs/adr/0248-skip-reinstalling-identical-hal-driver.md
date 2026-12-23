@@ -1,6 +1,6 @@
 # ADR 0248: 同じ `Voxid.driver` の入れ直しと `coreaudiod` の再起動を省く
 
-Status: accepted-pending {"depends":["docs/adr/0008-native-driver-install-and-permissions.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 5.（四つ目の対策として、ドライバーが使う共有メモリのコードを voxid-shm に分ける）","by":["docs/adr/0249-split-shared-memory-crate-from-core.md"],"kind":"supplement"}],"depends":["docs/adr/0008-native-driver-install-and-permissions.md","docs/adr/0014-gui-driver-install-and-permission-actions.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
 
 ## 文脈
 

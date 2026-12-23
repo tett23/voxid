@@ -1,6 +1,6 @@
 # ADR 0002: 仮想音声デバイスバックエンドの抽象化とプラットフォーム実装
 
-Status: accepted-pending
+Status: superseded-pending {"changes":[{"part":"実装すること / 1.（AudioBackend と共通のデータ型の実装の場所を voxid-shm に変え、voxid は再公開する）","by":["docs/adr/0249-split-shared-memory-crate-from-core.md"],"kind":"replace"}]}
 
 ## 文脈
 
