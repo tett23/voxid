@@ -1598,7 +1598,6 @@ pub struct PlatformAudioIoDriver {
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     callbacks_processed: Arc<AtomicU64>,
     capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
-    faulted_slots: u32,
     faulted_devices: Vec<crate::engine::FaultedDeviceEntry>,
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
@@ -1649,7 +1648,6 @@ impl PlatformAudioIoDriver {
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             callbacks_processed: Arc::new(AtomicU64::new(0)),
             capture_counters: Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
-            faulted_slots: 0,
             faulted_devices: Vec::new(),
             clock_mode: IoClockMode::TimerFallback,
             latency_metrics: DeviceLatencyMetrics {
@@ -1803,8 +1801,11 @@ impl PlatformAudioIoDriver {
 
     /// Returns the number of faulted capture slots detected during the last start.
     #[must_use]
-    pub const fn faulted_slots(&self) -> u32 {
-        self.faulted_slots
+    pub fn faulted_slots(&self) -> u32 {
+        self.faulted_devices
+            .iter()
+            .filter(|e| e.source_kind == crate::engine::FaultedSourceKind::Input)
+            .count() as u32
     }
 
     /// Returns the structured list of currently faulted audio devices (ADR 0197).
@@ -2041,7 +2042,6 @@ impl PlatformAudioIoDriver {
                     }
                     Err(err) => {
                         producer.mark_faulted();
-                        self.faulted_slots = self.faulted_slots.saturating_add(1);
                         let raw_err = err.to_string();
                         self.record_faulted_device(crate::engine::FaultedDeviceEntry {
                             device_id: inp.id.clone(),
@@ -2407,7 +2407,6 @@ impl PlatformAudioIoDriver {
         let plan = compute_updated_clock_plan(config, |_| None, |_| false);
 
         self.clock_mode = plan.mode;
-        self.faulted_slots = 0;
         self.faulted_devices.clear();
         self.capture_block_policy = config.audio.capture_block_policy;
         self.capture_stream_metrics.clear();
@@ -2499,7 +2498,6 @@ impl PlatformAudioIoDriver {
                                     if let Some(p) = processor.input_producer(idx) {
                                         p.mark_faulted();
                                     }
-                                    self.faulted_slots = self.faulted_slots.saturating_add(1);
                                     let raw_err = err.to_string();
                                     self.record_faulted_device(crate::engine::FaultedDeviceEntry {
                                         device_id: inp.id.clone(),
@@ -2713,7 +2711,6 @@ impl PlatformAudioIoDriver {
             return Err((graph, err));
         }
         self.clock_mode = IoClockMode::TimerFallback;
-        self.faulted_slots = 0;
         self.faulted_devices.clear();
         self.start_timer_fallback_inner(graph, config)
     }
@@ -2843,7 +2840,6 @@ impl PlatformAudioIoDriver {
                         if let Some(p) = pool.producer(idx) {
                             p.mark_faulted();
                         }
-                        self.faulted_slots = self.faulted_slots.saturating_add(1);
                         let raw_err = err.to_string();
                         self.record_faulted_device(crate::engine::FaultedDeviceEntry {
                             device_id: inp.id.clone(),
@@ -3009,7 +3005,6 @@ impl AudioIoDriver for PlatformAudioIoDriver {
             return Err(EngineError::AlreadyRunning);
         }
         self.clock_mode = IoClockMode::TimerFallback;
-        self.faulted_slots = 0;
         self.faulted_devices.clear();
         self.latency_metrics = DeviceLatencyMetrics {
             actual_buffer_frames: self.block_frames as u32,
@@ -3071,7 +3066,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
             startup_capture_discard_events,
             startup_capture_discard_frames,
             inactive_capture_skips,
-            faulted_slots: self.faulted_slots,
+            faulted_slots: self.faulted_slots(),
             last_render_status,
             clock_mode: self.clock_mode,
             latency_metrics: self.latency_metrics,
@@ -3955,5 +3950,29 @@ mod tests {
         out_slot.set_peer_alive(false);
         vring.write_outputs_from_slices(&out_bufs, 64);
         assert_eq!(out_slot.ring.as_view().available_frames(), 0);
+    }
+    #[test]
+    fn adr0197_i6_faulted_slots_follow_the_faulted_inputs() {
+        use crate::engine::{FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind};
+
+        let fault = |id: &str, source_kind| FaultedDeviceEntry {
+            device_id: id.to_string(),
+            display_name: id.to_string(),
+            source_kind,
+            direction: None,
+            driver_device: None,
+            reason_kind: FaultReasonKind::StreamOpenFailed,
+            raw_error: String::new(),
+        };
+        let mut driver = PlatformAudioIoDriver::new(64);
+        driver.record_faulted_device(fault("in-1", FaultedSourceKind::Input));
+        driver.record_faulted_device(fault("in-1", FaultedSourceKind::Input));
+        driver.record_faulted_device(fault("in-2", FaultedSourceKind::Input));
+        driver.record_faulted_device(fault("out-1", FaultedSourceKind::OutputBus));
+        assert_eq!(driver.stats().faulted_slots, 2);
+
+        driver.clear_faulted_device("in-1", FaultedSourceKind::Input);
+        driver.clear_faulted_device("in-2", FaultedSourceKind::Input);
+        assert_eq!(driver.stats().faulted_slots, 0);
     }
 }
