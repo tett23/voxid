@@ -1,6 +1,6 @@
 # ADR 0246: オーバーレイ、メニュー、ノードの選択などの状態を一か所で持つ
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0093-node-editor-empty-click-deselect.md","docs/adr/0114-node-editor-selection-exclusivity-and-group-drop.md","docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md","docs/adr/0240-split-voxid-app-state-by-responsibility.md"]}
 
 ## 文脈
 
