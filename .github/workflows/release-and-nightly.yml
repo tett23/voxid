@@ -83,6 +83,15 @@ jobs:
           test -f "$app/Contents/Resources/Voxid.icns"
           grep -q "<key>CFBundleIconFile</key>" "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
+          # The driver must not contain its build path or local symbols (root ADR 0248).
+          driver="$app/Contents/Resources/Voxid.driver/Contents/MacOS/Voxid"
+          test "$(otool -D "$driver" | tail -n 1)" = "@rpath/Voxid"
+          nm "$driver" > target/driver-symbols.txt
+          if grep -E ' [a-z] ' target/driver-symbols.txt; then
+            echo "error: $driver contains local symbols" >&2
+            exit 1
+          fi
+          rm -f target/driver-symbols.txt
           ditto -c -k --sequesterRsrc --keepParent "$app" target/Voxid-macos-aarch64.zip
           scripts/macos/build-macos-pkg.sh --app "$app" --out-dir target/macos-pkg --arch aarch64
           pkg="target/macos-pkg/Voxid-macos-aarch64.pkg"

@@ -103,7 +103,8 @@ if ! nm -gU "$STAGING_DIR/Contents/MacOS/Voxid" | grep -q "voxid_hal_plugin_fact
   exit 1
 fi
 
-VERSION="$(grep -m1 '^version' "$REPO_ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
+# The driver has its own version, separate from the workspace version (root ADR 0248).
+VERSION="$(grep -m1 '^version' "$REPO_ROOT/crates/voxid-hal-driver/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
 if [ -z "$VERSION" ]; then
   VERSION="0.1.0"
 fi

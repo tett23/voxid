@@ -799,6 +799,12 @@ fn adr0217_i1_i2_i3_i4_i5_a2_a3_macos_live_pkg_and_dmg_verification() {
         "[workspace.package]\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    fs::create_dir_all(work_repo.join("crates/voxid-hal-driver")).unwrap();
+    fs::write(
+        work_repo.join("crates/voxid-hal-driver/Cargo.toml"),
+        "[package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
     fs::copy(
         root.join("assets/Voxid.icns"),
         work_repo.join("assets/Voxid.icns"),
