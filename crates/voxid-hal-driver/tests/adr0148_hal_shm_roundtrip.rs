@@ -205,15 +205,17 @@ fn adr0148_i3_a3_hal_driver_reads_virtual_devices_from_unified_shm() {
             .cast::<*const AudioServerPlugInDriverInterface>()
             .read())
     };
+    let shm_name = format!("/voxid-adr0148-{}", std::process::id());
+    let _ = ShmArena::unlink(&shm_name);
+    // Before `initialize`, which starts watching the default name.
+    unsafe { set_monitored_shm_name(inst, &shm_name) };
+
     let init_rc = unsafe { (vtable.initialize)(inst, (&raw mut *host).cast::<c_void>()) };
     assert_eq!(init_rc, K_AUDIO_HARDWARE_NO_ERROR);
 
-    let shm_name = format!("/voxid-adr0148-{}", std::process::id());
-    let _ = ShmArena::unlink(&shm_name);
     let mut backend = MacOsShmAudioBackend::open_named(&shm_name).expect("open_named");
 
     unsafe {
-        set_monitored_shm_name(inst, &shm_name);
         let _ = poll_shm_names_once(inst);
     }
 

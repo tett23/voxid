@@ -8,15 +8,12 @@ mod tests;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::backend::{DeviceLifecycleState, SharedRing};
 use crate::config::{InputSourceKind, VoxidConfig};
 
-/// Shared-memory protocol version written into `ShmArenaHeader::protocol_version` (ADR 0002 / ADR 0050 / ADR 0106).
-pub const SHM_PROTOCOL_VERSION: u32 = 3;
-
-/// Expected `CFBundleIdentifier` for the macOS HAL driver bundle.
-pub const DRIVER_BUNDLE_ID: &str = "com.github.tett23.voxid.driver";
+pub use voxid_shm::{DRIVER_BUNDLE_ID, SHM_PROTOCOL_VERSION};
 
 /// Installed bundle directory name under `HAL_PLUGIN_DIR`.
 pub const DRIVER_BUNDLE_NAME: &str = "Voxid.driver";
@@ -544,14 +541,94 @@ pub fn validate_bundle_protocol(bundle: &DriverBundleInfo) -> Result<(), DriverE
     }
 }
 
-/// Generates an installation or update plan without performing any I/O.
+/// Result of comparing the installed bundle with the bundle to install (root ADR 0248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleMatch {
+    Same,
+    /// Not installed, different contents, owner, or mode, or the comparison failed.
+    Different,
+}
+
+/// Whether `coreaudiod` started after the installed bundle was put in place (root ADR 0248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreAudioLoad {
+    StartedAfterInstall,
+    /// Started before or at the same time as the installation, or a time is unknown.
+    StartedBeforeOrUnknown,
+    NotRunning,
+}
+
+/// What `voxid driver install` does to the system (root ADR 0248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallAction {
+    Replace,
+    RestartOnly,
+    Nothing,
+}
+
+/// Chooses the action of `voxid driver install` without performing any I/O.
+#[must_use]
+pub const fn decide_install_action(
+    bundle: BundleMatch,
+    load: CoreAudioLoad,
+    force: bool,
+) -> InstallAction {
+    match (bundle, load, force) {
+        (_, _, true) | (BundleMatch::Different, _, _) => InstallAction::Replace,
+        (BundleMatch::Same, CoreAudioLoad::StartedBeforeOrUnknown, false) => {
+            InstallAction::RestartOnly
+        }
+        (
+            BundleMatch::Same,
+            CoreAudioLoad::StartedAfterInstall | CoreAudioLoad::NotRunning,
+            false,
+        ) => InstallAction::Nothing,
+    }
+}
+
+/// Compares the `coreaudiod` start times with the latest ctime in the installed bundle.
+///
+/// Both are durations since the Unix epoch. `None` means that the value could not be read.
+#[must_use]
+pub fn coreaudio_load(
+    start_times: Option<&[Duration]>,
+    latest_ctime: Option<Duration>,
+) -> CoreAudioLoad {
+    let Some(start_times) = start_times else {
+        return CoreAudioLoad::StartedBeforeOrUnknown;
+    };
+    match (start_times.iter().min(), latest_ctime) {
+        (None, _) => CoreAudioLoad::NotRunning,
+        (Some(earliest), Some(ctime)) if *earliest > ctime => CoreAudioLoad::StartedAfterInstall,
+        (Some(_), _) => CoreAudioLoad::StartedBeforeOrUnknown,
+    }
+}
+
+/// Generates the plan of `action` without performing any I/O.
 #[must_use]
 pub fn plan_install(
     bundle: &DriverBundleInfo,
     hal_dir: &Path,
     installed: &DriverInstallState,
+    action: InstallAction,
     restart: bool,
 ) -> InstallPlan {
+    let steps = match action {
+        InstallAction::Replace => replace_steps(bundle, hal_dir, installed),
+        InstallAction::RestartOnly | InstallAction::Nothing => Vec::new(),
+    };
+    let restart_step = (restart && !matches!(action, InstallAction::Nothing))
+        .then_some(InstallStep::RestartCoreAudio);
+    InstallPlan {
+        steps: steps.into_iter().chain(restart_step).collect(),
+    }
+}
+
+fn replace_steps(
+    bundle: &DriverBundleInfo,
+    hal_dir: &Path,
+    installed: &DriverInstallState,
+) -> Vec<InstallStep> {
     let staging = hal_dir.join(STAGING_BUNDLE_NAME);
     let target = hal_dir.join(DRIVER_BUNDLE_NAME);
     let previous = hal_dir.join(PREVIOUS_BUNDLE_NAME);
@@ -583,11 +660,7 @@ pub fn plan_install(
     if has_existing {
         steps.push(InstallStep::RemoveTree { path: previous });
     }
-    if restart {
-        steps.push(InstallStep::RestartCoreAudio);
-    }
-
-    InstallPlan { steps }
+    steps
 }
 
 /// Generates an uninstallation plan without performing any I/O.

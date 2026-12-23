@@ -5,7 +5,7 @@
 
 ## リポジトリ構成
 
-リポジトリは、5 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
+リポジトリは、6 つのクレートを持つ Cargo ワークスペースとして構成している（[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0002](adr/0002-virtual-audio-device-backend.md)）。
 コアライブラリ `voxid` は設定モデル、設定の検証、ステレオミキサー、レベルおよびラウドネスメーター、UI 状態モデル、および仮想音声デバイスバックエンド抽象化を提供し、CLI バイナリ `voxid` と GUI バイナリ `voxid-gui` はこのライブラリに依存する。
 `voxid-hal-driver` と `voxid-pipewire` はそれぞれ macOS と Linux 向けのプラットフォームバックエンドクレートである。
 
@@ -13,6 +13,7 @@
 | --- | --- |
 | `Cargo.toml` | ワークスペース定義（Rust edition 2024、ライセンス MIT、共通の依存クレートの版） |
 | `crates/voxid/` | コアライブラリ `voxid`（設定モデル、TOML の読み書き、検証、設定の編集操作、ステレオミキサー、レベルおよびラウドネスメーター、仮想音声デバイスバックエンド） |
+| `crates/voxid-shm/` | 共有メモリの配置とリングバッファのクレート `voxid-shm`。`voxid` と `voxid-hal-driver` が使う（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)） |
 | `crates/voxid-cli/` | CLI クレート `voxid-cli`（生成するバイナリ名は `voxid`） |
 | `crates/voxid-gui/` | GPUI を用いた 3 ペイン構成の GUI アプリケーション `voxid-gui`、ブラウザ試用エントリ `Trunk.toml`、`index.html`、および `audio-worklet.js`（生成するバイナリ名は `voxid-gui`） |
 | `crates/voxid-hal-driver/` | macOS の `AudioServerPlugIn` 用 `cdylib` クレート |
@@ -27,7 +28,7 @@
 | `.github/workflows/windows-cache.yml` | `windows-test` が復元する Windows の Rust キャッシュを、`main` への push、毎日 02:00（JST）、`main` での手動の起動で保存するワークフロー。キーが一致するキャッシュがあるときは、ビルドも保存もしない（上限 20 分、必須のチェックには含めない、[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)） |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
 | `scripts/ci-test-shard.sh` | 指定したパッケージの lib、bin、test の対象を、漏れも重なりもなく組に分け、指定した組の対象を `cargo test` の引数の形で出力するスクリプト。対象を決められないときは、何も出力せずに失敗する（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)） |
-| `scripts/macos/build-driver-bundle.sh` | macOS 用の `Voxid.driver` バンドルを組み立てるスクリプト（`--target`、`--skip-build` 対応、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)） |
+| `scripts/macos/build-driver-bundle.sh` | macOS 用の `Voxid.driver` バンドルを組み立てるスクリプト（`--target`、`--skip-build` 対応、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。`Info.plist` には、本体の版ではなく `crates/voxid-hal-driver/Cargo.toml` の版を書く（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)） |
 | `scripts/macos/generate-icns.sh` | `assets/icon.svg` から 10 サイズ（`16, 32, 128, 256, 512` ポイントおよび各 `@2x`）の `assets/Voxid.icns` を再生成するスクリプト（[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)） |
 | `scripts/macos/build-app-bundle.sh` | `voxid-gui`、`voxid`、`Voxid.driver`、既定アイコン `assets/Voxid.icns`（優先順: `--icon` > `VOXID_MACOS_ICON` > `assets/Voxid.icns`、`CFBundleIconFile = Voxid.icns`）、`uninstall-voxid.sh`、および `Contents/Info.plist` を署名前に配置して内側から外側へ署名し `Voxid.app` を組み立てるスクリプト（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)） |
 | `scripts/serve-web-demo.sh` | ブラウザ試用版を `trunk serve` でローカル配信するスクリプト |
@@ -72,6 +73,7 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 各関数は結果の設定を検証し、検証に失敗したときはエラーを返す。
 `voxid::mixer` モジュールは、ステレオミキサー、ルーティングエンジン、およびミキサースナップショットの TOML 変換を提供する（[ADR 0003](adr/0003-stereo-mixer-routing-and-snapshots.md)）。
 `voxid::backend` モジュールは、仮想音声デバイスバックエンドの `AudioBackend` トレイト、固定容量スロット管理、ロックフリーリングバッファ `SharedRing`、`MemoryAudioBackend`、および macOS 共有メモリバックエンド `MacOsShmAudioBackend` を提供する。
+このうち、`AudioBackend` と共通の型、`SharedRing`、`MemoryAudioBackend`、および共有メモリの配置と `ShmArena` は `voxid-shm` クレートにあり、`voxid` は同じパスで再公開する（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)）。
 `voxid::telemetry` モジュールは、エンジンが出すテレメトリと状態の型（`ChannelId`、`WaveformBucket`、SPSC ロックフリーリングバッファ `WaveformRing`、`IoClockMode`、`DeviceLatencyMetrics`、`AudioEngineStatus`）を提供し、エンジン、I/O、メータリング、IPC はこのモジュールに依存する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)）。`RECORDING_CHANNEL_ID`（`ChannelId(u32::MAX)`）は、録音に書いたサンプルから作るバケットの ID で、入力（0 から）と出力バス（10,000 から）の番号と重ならない（[root ADR 0237](adr/0237-live-recording-waveform-row.md)）。`voxid::ui_layout` モジュールは、`config.toml` に保存する GUI レイアウトの列挙型（`CenterPaneMode`、`SidebarTab`、`WaveformScope`、`Timebase`）を提供し、設定モデルはこのモジュールに依存する（[ADR 0094](adr/0094-persist-and-restore-ui-state.md)）。コアのモジュールは `voxid::host` → `voxid::engine`・`voxid::io` → `voxid::telemetry` → `voxid::config` → `voxid::ui_layout` の向きにだけ依存する（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `voxid::ui_state` モジュールは、プラットフォーム非依存の GUI 状態モデル `VoxidShellState`、チャンネルごとの 2D 波形履歴 `TrackWaveformHistory`、500 ms しきい値付き非ブロッキングローディング追跡器 `LoadingTracker`、およびユーザー同意確認専用モーダル状態 `ConsentPromptState` を提供する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)）。`ui_state` は `voxid::telemetry` と `voxid::ui_layout` の型を GUI 向けに再エクスポートし、コアのほかのモジュールは `ui_state` に依存しない（[ADR 0225](adr/0225-module-responsibilities-and-layering.md)）。
 `voxid::metering` モジュールは、48 kHz ステレオ音声の Peak、RMS、True Peak、Momentary ラウドネス、および Short-term ラウドネスを計算する `LevelMeter` を提供する（[ADR 0006](adr/0006-level-and-loudness-metering.md)）。
@@ -225,6 +227,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス文字列（`$TMPDIR` や `/tmp` 配下であること）による SHM 隔離判定を行わず、常に `MacOsShmAudioBackend::open_default()` でシステム既定の POSIX `/voxid-shm-v1` を開く（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 ファイルベースの隔離 SHM は、`cfg!(test)`、テスト専用コンストラクタ（`GuiEngineBridge::startup_for_test` / `VoxidApp::new_with_config_and_runtime_dir_for_test`）、または環境変数 `VOXID_TEST_SHM_FILE` が明示指定された場合のみ使用する。
 `VOXID_TEST_SHM_FILE` にパスが指定された場合はそのパスを `MacOsShmAudioBackend::open_file` で開き、`1` または `true` が指定された場合およびテストビルド時は `runtime_dir/voxid-shm-v1` を開く（未設定または空文字は `open_default()`）。
+動作中の Voxid の仮想デバイスを消さないために、既定の `/voxid-shm-v1` を初期化するテストは、環境変数 `VOXID_TEST_DEFAULT_SHM` が `1` のときだけ動き、ほかのときは理由を標準エラー出力に出して終える。CI は、`ci.yml` と `release-and-nightly.yml` の `build-and-test` でこの変数を設定する。
 また、`GuiEngineBridge` は `MacOsShmAudioBackend::shared_arena()` で得た `Arc<ShmArena>` を保持し、起動・バッファサイズ切替・モニタ切替再起動・設定リロードのすべての経路で `PlatformAudioIoDriver::set_virtual_shm_arena` に引き渡す（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
@@ -331,7 +334,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid monitor clear` | 物理モニター出力先デバイスの設定を解除し、稼働中エンジンへ即時反映する |
 | `voxid run [--foreground] [--wait-for-lock]` | 起動前にドライバ互換性とマイク権限を検査し、警告があれば標準エラー出力へ `voxid: warning:` 行を出しつつ、設定ファイルを読み込んで単一インスタンスロックとローカル IPC サーバーを伴うヘッドレス実行ループを開始する（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。設定ファイル不在時は自動作成せずエラーで終了する（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)）。`SIGINT`、`SIGTERM`、`SIGHUP` または IPC の停止要求を受けると終了コード 0 で終了する。`--wait-for-lock` を付けると、ほかのエンジンが動いている間は失敗せずに待つ（[root ADR 0242](adr/0242-service-daemon-waits-for-engine-lock.md)） |
 | `voxid driver status [--format <text\|json>]` | ドライバの導入状態、共有メモリプロトコルの互換性、およびマイク権限の状態を読み取り専用で表示する |
-| `voxid driver install --bundle <PATH> [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する |
+| `voxid driver install --bundle <PATH> [--force] [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、`coreaudiod` を再起動する。同じドライバーが導入済みで読み込み済みなら、何も変えず終了コード 0 で終了する。`--force` を付けると、同じドライバーでも配置と再起動を行う。プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)） |
 | `voxid driver uninstall [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを削除する。未導入のときは何も変更せず終了コード 0 で終了する |
 | `voxid service status` | Linux の systemd ユーザーユニットファイルの有無と内容の一致を表示する |
 | `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
@@ -360,9 +363,26 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `voxid bgm remove-track <TRACK_ID>` と `voxid foley remove <TRACK_ID>` はトラックを消し、`voxid foley play <TRACK_ID> <on|off>` は稼働中のエンジンへフォーリーループの再生と停止を送る。
 有効な `BgmDeck` 入力が無い構成では、GUI、CLI、IPC、および Local Bridge からの BGM の再生操作はエラーを返し、フォーリーループの再生も有効な `FoleyLoops` 入力が無ければエラーを返す（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
 `voxid run --help` と `voxid monitor --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
-`voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。
-`voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。
+`voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。ただし、`voxid driver install` のヘルプの文面は [root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md) に従う。
+`voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、行う手順があるのに実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。行う手順が無いときは、権限によらず終了コード 0 で終了する。
 `--dry-run` を付けたときはファイルを変更せず、計画された手順を表示して終了コード 0 で終了する。
+
+`voxid driver install` は、導入済みのバンドルと `--bundle` のバンドルを比べ、次の表のとおりに動作を選ぶ（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)）。
+
+| 導入済みのバンドル | `coreaudiod` の読み込み | `--force` | 動作 |
+| --- | --- | --- | --- |
+| 無い、または違う | 問わない | 問わない | 置き換えて `coreaudiod` を再起動する |
+| 同じ | 済んでいる | 無し | 何もしない |
+| 同じ | 済んでいない | 無し | `coreaudiod` だけを再起動する |
+| 同じ | 問わない | 有り | 置き換えて `coreaudiod` を再起動する |
+
+二つのバンドルは、相対パスの集合と全ファイルのバイト列が等しく、導入済みのバンドルの所有者とモードが配置のときの値と等しいときに、同じとみなす。
+ただし、主実行ファイル（`CFBundleExecutable` が指すファイル）だけが違うときは、両方が `codesign --verify --strict` に通り、CDHash が等しければ同じとみなす。
+通常のファイルとディレクトリのほかのもの（シンボリックリンクなど）があるときと、比べる途中で失敗したときは、違うとみなす。
+`coreaudiod` の読み込みは、最も早い `coreaudiod` の開始時刻が、導入済みのバンドルの全項目の ctime より後のときと、`coreaudiod` が動いていないときに、済んでいるとみなす。
+時刻が等しいときと、時刻を取れないときは、済んでいないとみなす。
+`--no-restart` は、どの動作からも再起動を除く。
+
 `killall coreaudiod` による再起動を伴うときは、再起動前に OS の既定入力・既定出力・既定システム出力デバイスの `DeviceUID` を保存し、再起動後に最大 5 秒間（100 ms 間隔で 50 回）再列挙を待機して残存しているデバイスを元の既定先へ復元する（[ADR 0115](adr/0115-fix-hal-sandbox-shm-vtable-and-preserve-os-audio-defaults.md)）。
 `voxid perf` サブコマンド群は、[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md) および [ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md) に従い `status`、`enable`、`disable`、`reset`、`report`、および `bench` を提供し、`--format text|json|chrome-trace`、`--top <N>`、`--out <PATH>`、および `--snapshot` を受け付け、テキスト出力と JSON 出力に `p99_upper_ns` と `rt_schedule` を含める。
 
@@ -517,7 +537,7 @@ Linux で `PipeWireStatus::Unreachable` の場合は `evaluate_preflight` が仮
 あわせて `Settings` モーダルに `SettingsTab::Driver`（`settings-nav-driver`）を追加し、`Compatibility` に応じた導入・更新・確認モーダル（`ConsentAction::UninstallDriver`）経由の非同期アンインストール操作とモーダル内ステータス表示（`preflight_status_message`）を提供し、導入とアンインストールを `is_driver_operation_in_progress` で相互排他する（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 `Compatibility::NotApplicable` ではドライバ操作ボタン（`settings-driver-install-btn`、`settings-driver-update-btn`、`settings-driver-uninstall-btn`）をすべて無効化する（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 また、`SettingsTab::Driver` には仮想デバイスの OS 側向き案内 `settings-driver-direction-guide` と `"Add Virtual I/O Pair"` ボタン（`settings-driver-add-virtual-pair-btn`）を配置し、`!op_in_progress && !self.trial_banner.is_native_only_disabled() && self.bridge.is_some()` かつ `Compatibility::Compatible`（または `Compatibility::NotApplicable && self.driver.platform() == Platform::Linux && matches!(self.driver.status().pipewire, Some(PipeWireStatus::Connected { .. }))`）のときのみ有効化して `add_virtual_io_pair()` を呼び、未導入・プロトコル不一致・PipeWire 未到達または未確認・`bridge == None`・`BrowserDemo` 時には無効表示とし、ブリッジの自動初期化や `config.toml` の自動生成を行わない（[root ADR 0218](adr/0218-bootstrap-default-config-on-clean-install.md)、[root ADR 0221](adr/0221-virtual-io-os-direction-labels-and-pair-action.md)）。
-ドライバ導入と削除は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `spawn_install` / `spawn_uninstall` によりバックグラウンドスレッドで `/usr/bin/osascript` の `with administrator privileges` 認証ダイアログや未生成開発環境での `scripts/macos/build-driver-bundle.sh` を非同期実行し、`build_osascript_uninstall_script` と `build_osascript_install_script` がパス引数へ `shell_single_quote` と `applescript_escape` を適用する）経由で行われ、500 ms 経過後は `LoadingTracker` スピナーを表示しつつ `tick_loading` ポーリングで結果を回収し、完了後およびウィンドウ再アクティブ時に `PreflightReport` と `driver_status` を再評価する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0062](adr/0062-async-driver-install-nonblocking-ui.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
+ドライバ導入と削除は `GuiDriverInstaller`（本番実装 `OsascriptDriverInstaller` は `spawn_install` / `spawn_uninstall` によりバックグラウンドスレッドで `/usr/bin/osascript` の `with administrator privileges` 認証ダイアログや未生成開発環境での `scripts/macos/build-driver-bundle.sh` を非同期実行し、`build_osascript_uninstall_script` と `build_osascript_install_script` がパス引数へ `shell_single_quote` と `applescript_escape` を適用し、導入にはいつも `--force` を付ける（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)））経由で行われ、500 ms 経過後は `LoadingTracker` スピナーを表示しつつ `tick_loading` ポーリングで結果を回収し、完了後およびウィンドウ再アクティブ時に `PreflightReport` と `driver_status` を再評価する（[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0062](adr/0062-async-driver-install-nonblocking-ui.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 Windows 版 `voxid-gui` は `#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]` を宣言してコンソールウィンドウの起動を抑止し、`WindowsDriverInstaller`、`WindowsDriverProbe` 注入、`CREATE_NO_WINDOW` 子プロセス設定、およびプラットフォーム別確認モーダル文言（`ConsentPromptState::uninstall_driver_for`）を使用する（[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md)）。
 また、macOS マイク権限要求（`macos_tcc::request_microphone_access`）は `BLOCK_HAS_COPY_DISPOSE` 付きの `copy_helper`・`dispose_helper` と `RawArcGuard` で `Arc` 参照カウントを厳密に管理し、macOS Dock アイコン生成（`set_macos_dock_icon`）は `create_owned_cg_data_provider` と `release_cg_data_box` により `CGDataProviderRelease` と連動してバッファを 1 回だけ解放し、GUI のフォルダ選択ダイアログ（`choose_asset_folder` / `choose_recording_folder`）は `pick_directory_via_system_dialog` 経由で `/usr/bin/osascript` または固定絶対パス候補 `TRUSTED_ZENITY_PATHS`（`resolve_trusted_binary_path`）のみを起動する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 左サイドバー下部のミキサーインスペクタでは、`self.desired_config` から対象チャンネルの `source_kind` / `target_kind` を参照して `insp-title-dev` の役割見出しを仮想入力で `"Virtual Input (OS Output)"`、仮想出力で `"Virtual Output (OS Input)"`、物理出力で `"Physical Output"`、非仮想入力または種別未取得の入力で `"Input"`、種別未取得の出力で `"Output"` として描画し、仮想入力・仮想出力選択時のみ補足行 `insp-virtual-direction-hint` で OS 側向きを案内する（`self.bridge == None` 時も含めて同一規則を適用し、左サイドバーの `virtual-outputs-header` は表示文言 `"Virtual Outputs"` を維持してホバーツールチップで OS 側向きを案内し、`Route to Virtual Outputs:` の見出し文言も維持する。[root ADR 0221](adr/0221-virtual-io-os-direction-labels-and-pair-action.md)）。あわせて、選択中の入出力デバイスおよびグループの表示名のインライン編集（`Enter` 確定・`Escape` キャンセル・空白文字のみの名前拒否。左サイドバーの行では、編集中は `S`・`D`・削除など行末のコントロールを隠し、入力欄と `Save`・`Cancel` に幅を空ける。[ADR 0012](adr/0012-gui-drag-group-and-device-rename.md)、[ADR 0032](adr/0032-sidebar-channel-context-menu-and-double-click-rename.md)）、Out グループ選択時の `ON`/`OFF`（`insp-grp-en`）および `Monitor` トグル（[ADR 0089](adr/0089-sidebar-output-channel-groups.md)、[ADR 0110](adr/0110-unify-on-off-toggle-presentation-and-active-color.md)）、入力チャンネルモード（`Stereo`、`Mono L`、`Mono R`、`Mono Sum`、[ADR 0077](adr/0077-input-mono-channel-routing-to-stereo.md)）、`SystemAudio` 選択時の `Mute OS Direct` トグル（`insp-sys-mute-direct`：`InputDevice::mute_system_output` により `CATapDescription` へ `CaTapMuteBehavior::Muted` を設定し、`setMuteBehavior:` 非対応環境ではエラーを報告、[ADR 0132](adr/0132-os-output-mute-and-system-audio-tap-mute.md)）、ゲイン（`-60.0` から `12.0` dB）、ステレオ定位（`-1.0` から `1.0`）、ディレイ補正（`0.0` から `500.0` ms）、位相反転、変換バイパス、および出力バスごとのセンド設定（`Route to Virtual Outputs:` の各行は `aligned_route_header_with_widths` / `aligned_route_row_responsive` / `route_column_toggle` と `effective_route_text_spacing()`（現行 `None`）により通常 `1.0x` 倍率かつ `330.0` px サイドバー内で右側操作列 `in-route-controls-*` を `ON`/`OFF` `44.0` px・`Pre`/`Post` `52.0` px・`-3`/`+3` 各 `36.0` px・間隔 `4.0` px の合計 `180.0` px で 1 行に固定整列し、未接続行は同幅スペーサを保持し、左側出力名 `in-route-label-*` は省略表示と `with_truncated_tooltip` を備える。[root ADR 0195](adr/0195-inspector-routing-alignment-and-labeled-toolbars.md)、[root ADR 0216](adr/0216-fix-inspector-route-row-wrap-and-divider-chrome.md)）を編集でき、数値は許容範囲へクランプされる。インスペクタ上端の水平スプリッタ（`inspector-height-divider`）をドラッグして高さを `280.0`〜`720.0` px の範囲で調整でき、上側のチャンネル一覧には最小高さ `120.0` px が常に残る。確定した高さは `UiLayoutConfig::inspector_height_px` としてデバウンス保存および終了時フラッシュで永続化され、再起動時に復元される（[ADR 0084](adr/0084-draggable-sidebar-inspector-height.md)）。
@@ -934,7 +954,7 @@ GUI では `Settings -> Advanced`（`SettingsTab::Advanced`）の単一箇所の
 初回導入ウィザード（`OnboardingWizard`、`OverlayKind::OnboardingWizard`）は仮想 I/O 未準備かつ `<base_dir(config_path)>/onboarding-state.toml` 未記録のときのみ起動し、準備済みまたは完了・スキップ後はスキップする。
 Windows の `SettingsTab::Driver` によるドライバ単体削除（`ElevationAction::Uninstall`）は `msiexec /i "<path>" REMOVE=DriverFeature /passive /norestart` を生成し、製品全体削除（`ElevationAction::UninstallProduct`、`/x`）と分離する（[ADR 0191](adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md) の該当箇所を置換）。
 
-パッケージングスクリプトとして、macOS の `scripts/macos/build-macos-pkg.sh`（製品 ID `com.github.tett23.voxid.pkg`、コンポーネント ID `com.github.tett23.voxid.pkg.{app,driver,daemon}`、`postinstall` は `stat -f %Su /dev/console` 使用、`--compression legacy` とコンポーネント再パックによる AppleDouble（`._*`）完全除外、`odc` および `Bom` 所有者の `0/0` 正規化、署名済み `uninstall-voxid.sh` の保持、ならびに最終 `.pkg` の `Voxid.icns` 含有と `._*` 0 件の自己検証、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/build-macos-dmg.sh`（`COPYFILE_DISABLE=1` と `._*` 除去、`diskutil image create from` 優先移行および旧 macOS 向け `hdiutil create` フォールバック、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/uninstall-voxid.sh`（`pkgutil --pkgs='^com\.github\.tett23\.voxid\.'` 反復）、Linux の `scripts/linux/build-deb.sh`（`Depends: libc6, libpipewire-0.3-0`、`Recommends: pipewire, wireplumber, pipewire-pulse`）、`build-rpm.sh`、`build-tarball.sh`、および Windows の `packaging/windows/VoxidSetup.wxs`、`scripts/windows/build-msi.ps1` を提供する。
+パッケージングスクリプトとして、macOS の `scripts/macos/build-macos-pkg.sh`（製品 ID `com.github.tett23.voxid.pkg`、コンポーネント ID `com.github.tett23.voxid.pkg.{app,driver,daemon}`、`postinstall` は `stat -f %Su /dev/console` 使用、ドライバーの `postinstall` は `--force` を付けずに `voxid driver install` を呼ぶので、同じドライバーの更新では `coreaudiod` を再起動しない（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)）、`--compression legacy` とコンポーネント再パックによる AppleDouble（`._*`）完全除外、`odc` および `Bom` 所有者の `0/0` 正規化、署名済み `uninstall-voxid.sh` の保持、ならびに最終 `.pkg` の `Voxid.icns` 含有と `._*` 0 件の自己検証、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/build-macos-dmg.sh`（`COPYFILE_DISABLE=1` と `._*` 除去、`diskutil image create from` 優先移行および旧 macOS 向け `hdiutil create` フォールバック、[ADR 0217](adr/0217-macos-installer-appledouble-exclusion-and-diskutil-dmg.md)）、`scripts/macos/uninstall-voxid.sh`（`pkgutil --pkgs='^com\.github\.tett23\.voxid\.'` 反復）、Linux の `scripts/linux/build-deb.sh`（`Depends: libc6, libpipewire-0.3-0`、`Recommends: pipewire, wireplumber, pipewire-pulse`）、`build-rpm.sh`、`build-tarball.sh`、および Windows の `packaging/windows/VoxidSetup.wxs`、`scripts/windows/build-msi.ps1` を提供する。
 
 ## バージョニングとリリースの付け方
 
@@ -944,6 +964,22 @@ Windows の `SettingsTab::Driver` によるドライバ単体削除（`Elevation
 リリースタグは `v*` 形式で作成する。
 `v*` タグのプッシュを契機に `.github/workflows/release-and-nightly.yml` が実行され、各ターゲットのリリースビルド、テスト、およびプレビュー生成を行う。
 次に出す版と各版の実装予定は [docs/roadmap.md](roadmap.md) で管理する。
+
+`Voxid.driver` の版は、本体の版と別に `crates/voxid-hal-driver/Cargo.toml` の `version` で管理し、ドライバーの振る舞いを変えたときに上げる（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)）。
+`crates/voxid-hal-driver/build.rs` は、ビルドした場所とシンボル名のハッシュをドライバーに残さないために、install name を `@rpath/Voxid` に固定し、ローカルシンボルを除いてリンクする。
+`release-and-nightly.yml` の macOS のジョブは、`otool -D` と `nm` でこの二つを確かめる。
+`voxid-shm` の版は `0.1.0` に固定し、リリースでは上げない。`voxid-shm` の変更でドライバーの振る舞いが変わったときは、ドライバーの版を上げる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)）。
+
+アドホック署名のドライバーのバイト列は、次のどれかが変わったときに限って変わりうる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md) `I3`）。
+
+- `voxid-hal-driver` と `voxid-shm` のソース
+- `scripts/macos/build-driver-bundle.sh`
+- `libc` の版と feature
+- ツールチェーンとプロファイル
+
+リポジトリの置き場所、`--target` の有無、`--workspace` でビルドしたか、本体の版、および `voxid` クレートのコードは、バイト列に影響しない。
+この性質を保つために、`voxid-hal-driver` は `voxid` に依存せず、`voxid-shm` だけに依存する。
+バイト列が変わったドライバーは、`voxid driver install` が違うドライバーとして置き換える。
 
 ## 技術前提
 

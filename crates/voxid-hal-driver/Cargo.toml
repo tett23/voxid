@@ -1,7 +1,10 @@
 [package]
 name = "voxid-hal-driver"
 description = "macOS CoreAudio AudioServerPlugIn HAL driver for voxid"
-version.workspace = true
+# Separate from the workspace version so that a release of voxid does not raise it.
+# Raise it when the behavior of the driver changes (root ADR 0248), also through a change of
+# `voxid-shm` (root ADR 0249).
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,4 +13,8 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+voxid-shm = { workspace = true }
+
+# `voxid` must stay out of [dependencies]: its changes would change the bytes of Voxid.driver.
+[dev-dependencies]
 voxid = { workspace = true }

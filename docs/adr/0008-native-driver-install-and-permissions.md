@@ -1,6 +1,6 @@
 # ADR 0008: ネイティブ仮想音声コンポーネントの導入、更新、削除とマイクの権限
 
-Status: accepted-pending
+Status: superseded-pending {"changes":[{"part":"実装すること / 特権の操作は人が行う（root でないときは必ず終了コード 77 で終わる決定）","by":["docs/adr/0248-skip-reinstalling-identical-hal-driver.md"],"kind":"replace"},{"part":"実装すること / macOS の導入と更新（必ず置き換えて coreaudiod を再起動する手順）","by":["docs/adr/0248-skip-reinstalling-identical-hal-driver.md"],"kind":"replace"},{"part":"CLI の呼び出しとヘルプ（voxid driver install の構文と --help の文面）","by":["docs/adr/0248-skip-reinstalling-identical-hal-driver.md"],"kind":"replace"},{"part":"不変条件 / I4（動作が「置き換え」のときに限る）","by":["docs/adr/0248-skip-reinstalling-identical-hal-driver.md"],"kind":"replace"}]}
 
 ## 文脈
 

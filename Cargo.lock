@@ -6174,6 +6174,7 @@ dependencies = [
  "serde_json",
  "symphonia",
  "toml 1.2.3+spec-1.1.0",
+ "voxid-shm",
 ]
 
 [[package]]
@@ -6211,6 +6212,7 @@ name = "voxid-hal-driver"
 version = "0.1.0"
 dependencies = [
  "voxid",
+ "voxid-shm",
 ]
 
 [[package]]
@@ -6221,6 +6223,13 @@ dependencies = [
  "pipewire",
  "toml 1.2.3+spec-1.1.0",
  "voxid",
+]
+
+[[package]]
+name = "voxid-shm"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

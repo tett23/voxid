@@ -3330,6 +3330,9 @@ mod tests {
 
     #[test]
     fn adr0147_i2_a2_open_default_virtual_shm_prefers_posix_arena() {
+        if !crate::default_shm::default_shm_allowed("adr0147_i2") {
+            return;
+        }
         let _backend = MacOsShmAudioBackend::open_named(crate::backend::SHM_ARENA_NAME)
             .expect("open_named POSIX SHM_ARENA_NAME");
 
@@ -3421,6 +3424,13 @@ mod tests {
             64,
             IoClockMode::OutputCallbackDirect,
         );
+
+        // Keep the virtual output away from the default shared memory.
+        let path =
+            std::env::temp_dir().join(format!("voxid-adr0180-i3-{}.shm", std::process::id()));
+        let backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
+        let _ = std::fs::remove_file(&path);
+        proc.set_virtual_shm_arena(backend.shared_arena(), &cfg);
 
         // Simulate `processed == 0` in `process_single_chunk`.
         proc.pool.set_max_block_frames_for_test(0);

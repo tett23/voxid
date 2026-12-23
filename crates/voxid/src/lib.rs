@@ -18,6 +18,9 @@ pub mod config;
 pub mod config_merge;
 pub mod config_migration;
 pub mod daemon;
+#[cfg(all(test, unix))]
+#[path = "../tests/common/default_shm.rs"]
+mod default_shm;
 pub mod diagnostics;
 pub mod driver;
 pub mod edit;

@@ -2,6 +2,8 @@
 //! (capture block decoupling + ASRC sawtooth compensation) and 16 ms low-latency VC mode
 //! (docs/adr/0123-fix-buf-512-crackling-and-low-latency.md).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
@@ -126,6 +128,7 @@ fn adr0123_i3_capture_block_decoupled_to_128_at_buf_512() {
     let (wf_tx, _wf_rx) = WaveformRing::new(16);
     let graph = AudioGraph::from_config(&cfg, rx, wf_tx).expect("graph");
     let mut driver = PlatformAudioIoDriver::new(512);
+    common::isolate_driver(&mut driver);
     driver.start_with_config(graph, &cfg).expect("start driver");
     let metrics = driver.stats().latency_metrics;
     assert_eq!(metrics.asrc_buffer_frames, 128);

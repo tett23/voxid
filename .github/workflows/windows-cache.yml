@@ -30,7 +30,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check workspace build on Windows
         if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo check -p voxid -p voxid-cli
-      - name: Build voxid and voxid-cli tests on Windows
+        run: cargo check -p voxid -p voxid-cli -p voxid-shm
+      - name: Build voxid, voxid-cli, and voxid-shm tests on Windows
         if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo test -p voxid -p voxid-cli --no-run
+        run: cargo test -p voxid -p voxid-cli -p voxid-shm --no-run

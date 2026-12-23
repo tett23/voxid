@@ -1,3 +1,5 @@
+mod common;
+
 use voxid::backend::SAMPLE_RATE_HZ;
 use voxid::capture::{AsrcConfig, CaptureBridgePool, CaptureSlotConfig};
 use voxid::config::{
@@ -24,6 +26,7 @@ fn adr0188_i3_smoothing_boundary_fade_frames() {
 fn adr0188_i2_a2_capture_latency_report_warns_on_mismatch_and_short_cycle() {
     // 1. Default policy is MatchOutput (ADR 0203) with output block_frames = 512.
     let mut driver = PlatformAudioIoDriver::new(512);
+    common::isolate_driver(&mut driver);
     assert_eq!(driver.capture_actual_buffer_frames(), 0);
     assert!(driver.capture_stream_metrics().is_empty());
 

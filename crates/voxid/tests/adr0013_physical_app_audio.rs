@@ -1,3 +1,5 @@
+mod common;
+
 use voxid::backend::{AudioBackendError, DeviceLifecycleState};
 use voxid::capture::{CaptureBridgePool, CaptureSlotConfig};
 use voxid::catalog::{
@@ -398,6 +400,7 @@ fn adr0013_nonexistent_pid_application_tap_fails_gracefully_and_faults_slot() {
     let (wf_tx, _wf_rx) = voxid::ui_state::WaveformRing::new(64);
     let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver
         .start_with_config(graph, &cfg)
         .expect("driver should start gracefully even when app tap fails");
@@ -451,6 +454,7 @@ fn adr0013_system_audio_slot_wiring_in_platform_driver() {
     let (wf_tx, _wf_rx) = voxid::ui_state::WaveformRing::new(64);
     let graph = AudioGraph::from_config(&cfg, cmd_rx, wf_tx).expect("graph");
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver
         .start_with_config(graph, &cfg)
         .expect("driver should wire SystemAudio slot without panicking");

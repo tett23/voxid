@@ -1,5 +1,6 @@
 //! `voxid driver` and `voxid service` subcommands
-//! (docs/adr/0008-native-driver-install-and-permissions.md).
+//! (docs/adr/0008-native-driver-install-and-permissions.md and
+//! docs/adr/0248-skip-reinstalling-identical-hal-driver.md).
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::env;
@@ -14,14 +15,15 @@ use voxid::driver::EXIT_UNAVAILABLE;
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::inspect::{
     RealPrivilegedOps, SystemAudioPermissionDetector, SystemMicrophonePermissionProvider,
-    collect_status, current_privilege, inspect_bundle, inspect_installed_bundle,
-    inspect_pipewire_status,
+    collect_status, current_privilege, inspect_bundle, inspect_bundle_match,
+    inspect_coreaudio_load, inspect_installed_bundle, inspect_pipewire_status,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::driver::{
-    Compatibility, DriverInstallState, DriverStatus, EXIT_IOERR, EXIT_NOPERM, HAL_PLUGIN_DIR,
-    PipeWireStatus, Platform, Privilege, execute, plan_install, plan_uninstall,
-    render_systemd_unit, systemd_user_unit_path, validate_bundle_protocol,
+    BundleMatch, Compatibility, CoreAudioLoad, DriverInstallState, DriverStatus, EXIT_IOERR,
+    EXIT_NOPERM, HAL_PLUGIN_DIR, InstallAction, PipeWireStatus, Platform, Privilege,
+    decide_install_action, execute, plan_install, plan_uninstall, render_systemd_unit,
+    systemd_user_unit_path, validate_bundle_protocol,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,8 +45,8 @@ pub enum DriverCommand {
     },
     #[command(
         about = "Install or update the HAL driver bundle (macOS, requires sudo)",
-        help_template = "{about}\n\nCopies the bundle to /Library/Audio/Plug-Ins/HAL/Voxid.driver, sets\nroot:wheel ownership, and restarts coreaudiod. Audio in all apps stops\nbriefly while coreaudiod restarts.\n\n{usage-heading} {usage}\n\n{all-args}{after-help}",
-        after_help = "Exit status:\n  0   installed or updated (or nothing to do on Linux)\n  65  the bundle is not a valid Voxid driver bundle\n  66  the bundle path does not exist\n  69  not supported on this platform\n  74  a file operation failed; the previous driver was restored\n  76  the bundle's shared-memory protocol version differs from this voxid\n  77  administrator rights are required; nothing was changed"
+        help_template = "{about}\n\nCopies the bundle to /Library/Audio/Plug-Ins/HAL/Voxid.driver, sets\nroot:wheel ownership, and restarts coreaudiod. Audio in all apps stops\nbriefly while coreaudiod restarts.\nIf the same driver is already installed and loaded, changes nothing and\ndoes not restart coreaudiod.\n\n{usage-heading} {usage}\n\n{all-args}{after-help}",
+        after_help = "Exit status:\n  0   installed, updated, or already up to date (or nothing to do on Linux)\n  65  the bundle is not a valid Voxid driver bundle\n  66  the bundle path does not exist\n  69  not supported on this platform\n  74  a file operation failed; the previous driver was restored\n  76  the bundle's shared-memory protocol version differs from this voxid\n  77  administrator rights are required; nothing was changed"
     )]
     Install {
         #[arg(
@@ -53,6 +55,11 @@ pub enum DriverCommand {
             help = "Path to the built Voxid.driver bundle"
         )]
         bundle: PathBuf,
+        #[arg(
+            long,
+            help = "Reinstall and restart coreaudiod even if the driver is unchanged"
+        )]
+        force: bool,
         #[arg(long, help = "Print the steps without changing anything")]
         dry_run: bool,
         #[arg(long, help = "Do not restart coreaudiod (restart or reboot later)")]
@@ -154,6 +161,7 @@ pub fn run_driver(command: DriverCommand) -> ExitCode {
         }
         DriverCommand::Install {
             bundle,
+            force,
             dry_run,
             no_restart,
         } => {
@@ -178,37 +186,47 @@ pub fn run_driver(command: DriverCommand) -> ExitCode {
             }
 
             let installed = inspect_installed_bundle(&hal_dir);
-            let plan = plan_install(&bundle_info, &hal_dir, &installed, !no_restart);
+            let (bundle_match, load) = if force {
+                // Replaced in any case, so there is nothing to compare.
+                (
+                    BundleMatch::Different,
+                    CoreAudioLoad::StartedBeforeOrUnknown,
+                )
+            } else {
+                (
+                    inspect_bundle_match(&installed, &bundle),
+                    inspect_coreaudio_load(&hal_dir),
+                )
+            };
+            let action = decide_install_action(bundle_match, load, force);
+            let plan = plan_install(&bundle_info, &hal_dir, &installed, action, !no_restart);
+            let message = install_message(action, !no_restart, &installed, &bundle_info.version);
             if dry_run {
+                if plan.steps.is_empty() {
+                    println!("{message}");
+                }
                 for step in &plan.steps {
                     println!("{step}");
                 }
                 return ExitCode::SUCCESS;
             }
 
-            let exe = current_exe_abs();
-            let abs_bundle = abs_path(&bundle);
-            let restart_flag = if no_restart { " --no-restart" } else { "" };
-            let retry = format!(
-                "sudo {} driver install --bundle {}{restart_flag}",
-                exe.display(),
-                abs_bundle.display()
-            );
-
-            let mut ops = RealPrivilegedOps;
-            if let Err(err) = execute(&plan, current_privilege(), &mut ops, &retry) {
-                eprintln!("error: {err}");
-                return ExitCode::from(err.exit_code());
+            if !plan.steps.is_empty() {
+                let retry = install_retry_command(
+                    &current_exe_abs(),
+                    &abs_path(&bundle),
+                    force,
+                    no_restart,
+                );
+                let mut ops = RealPrivilegedOps;
+                if let Err(err) = execute(&plan, current_privilege(), &mut ops, &retry) {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(err.exit_code());
+                }
             }
 
-            match installed {
-                DriverInstallState::Installed(prev) => println!(
-                    "updated Voxid.driver: {} -> {}",
-                    prev.version, bundle_info.version
-                ),
-                _ => println!("installed Voxid.driver ({})", bundle_info.version),
-            }
-            if no_restart {
+            println!("{message}");
+            if no_restart && action != InstallAction::Nothing {
                 eprintln!(
                     "note: coreaudiod was not restarted; restart coreaudiod or reboot your Mac before using the driver."
                 );
@@ -259,6 +277,40 @@ pub fn run_driver(command: DriverCommand) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// Line that `voxid driver install` prints after `action` succeeded (root ADR 0248).
+#[cfg(not(target_arch = "wasm32"))]
+fn install_message(
+    action: InstallAction,
+    restart: bool,
+    installed: &DriverInstallState,
+    version: &str,
+) -> String {
+    match (action, installed) {
+        (InstallAction::Replace, DriverInstallState::Installed(prev)) => {
+            format!("updated Voxid.driver: {} -> {version}", prev.version)
+        }
+        (InstallAction::Replace, _) => format!("installed Voxid.driver ({version})"),
+        (InstallAction::RestartOnly, _) if restart => format!(
+            "Voxid.driver is already up to date ({version}); restarted coreaudiod to load it."
+        ),
+        (InstallAction::RestartOnly | InstallAction::Nothing, _) => {
+            format!("Voxid.driver is already up to date ({version}); nothing was changed.")
+        }
+    }
+}
+
+/// Command shown to a user who lacks administrator rights.
+#[cfg(not(target_arch = "wasm32"))]
+fn install_retry_command(exe: &Path, bundle: &Path, force: bool, no_restart: bool) -> String {
+    format!(
+        "sudo {} driver install --bundle {}{}{}",
+        exe.display(),
+        bundle.display(),
+        if force { " --force" } else { "" },
+        if no_restart { " --no-restart" } else { "" },
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -435,4 +487,88 @@ fn render_status_json(status: &DriverStatus) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn json_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use voxid::driver::DriverBundleInfo;
+
+    #[test]
+    fn adr0248_i1_i3_install_message_tells_what_was_done() {
+        let installed = DriverInstallState::Installed(DriverBundleInfo {
+            path: PathBuf::from("/tmp/hal/Voxid.driver"),
+            bundle_id: "com.github.tett23.voxid.driver".to_string(),
+            version: "0.1.0".to_string(),
+            protocol_version: 3,
+        });
+        let nothing_changed = "Voxid.driver is already up to date (0.1.0); nothing was changed.";
+        for (action, restart, state, version, expected) in [
+            (
+                InstallAction::Nothing,
+                true,
+                &installed,
+                "0.1.0",
+                nothing_changed,
+            ),
+            (
+                InstallAction::Nothing,
+                false,
+                &installed,
+                "0.1.0",
+                nothing_changed,
+            ),
+            (
+                InstallAction::RestartOnly,
+                true,
+                &installed,
+                "0.1.0",
+                "Voxid.driver is already up to date (0.1.0); restarted coreaudiod to load it.",
+            ),
+            (
+                InstallAction::RestartOnly,
+                false,
+                &installed,
+                "0.1.0",
+                nothing_changed,
+            ),
+            (
+                InstallAction::Replace,
+                true,
+                &installed,
+                "0.2.0",
+                "updated Voxid.driver: 0.1.0 -> 0.2.0",
+            ),
+            (
+                InstallAction::Replace,
+                true,
+                &DriverInstallState::NotInstalled,
+                "0.2.0",
+                "installed Voxid.driver (0.2.0)",
+            ),
+        ] {
+            assert_eq!(
+                install_message(action, restart, state, version),
+                expected,
+                "{action:?}, restart={restart}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr0248_retry_command_keeps_force_and_no_restart() {
+        let command = |force, no_restart| {
+            install_retry_command(
+                Path::new("/opt/voxid"),
+                Path::new("/tmp/Voxid.driver"),
+                force,
+                no_restart,
+            )
+        };
+        let base = "sudo /opt/voxid driver install --bundle /tmp/Voxid.driver";
+        assert_eq!(command(false, false), base);
+        assert_eq!(command(true, false), format!("{base} --force"));
+        assert_eq!(command(false, true), format!("{base} --no-restart"));
+        assert_eq!(command(true, true), format!("{base} --force --no-restart"));
+    }
 }

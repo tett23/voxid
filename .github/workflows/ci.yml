@@ -84,6 +84,8 @@ jobs:
       contents: read
     env:
       CARGO_PROFILE_TEST_DEBUG: 0
+      # Run the tests that initialize /voxid-shm-v1 (crates/voxid/tests/common/default_shm.rs).
+      VOXID_TEST_DEFAULT_SHM: 1
     steps:
       - uses: actions/checkout@v7
         with:
@@ -234,14 +236,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install wasmtime
         uses: taiki-e/install-action@wasmtime
-      - name: Run this shard of the voxid tests on wasm32-wasip2
+      - name: Run this shard of the voxid and voxid-shm tests on wasm32-wasip2
         shell: bash
         run: |
-          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid)
-          cargo test -p voxid --target wasm32-wasip2 $targets
-      - name: Run voxid doctests on wasm32-wasip2
+          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid voxid-shm)
+          cargo test -p voxid -p voxid-shm --target wasm32-wasip2 $targets
+      - name: Run voxid and voxid-shm doctests on wasm32-wasip2
         if: strategy.job-index == 0
-        run: cargo test -p voxid --target wasm32-wasip2 --doc
+        run: cargo test -p voxid -p voxid-shm --target wasm32-wasip2 --doc
       - name: Build and verify voxid-cli on wasm32-wasip2
         if: strategy.job-index == 0
         run: |
@@ -269,16 +271,16 @@ jobs:
           shared-key: windows-test
           save-if: false
       - name: Check workspace build on Windows
-        run: cargo check -p voxid -p voxid-cli
-      - name: Run this shard of the voxid and voxid-cli tests on Windows
+        run: cargo check -p voxid -p voxid-cli -p voxid-shm
+      - name: Run this shard of the voxid, voxid-cli, and voxid-shm tests on Windows
         shell: bash
         run: |
-          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid voxid-cli)
-          cargo test -p voxid -p voxid-cli $targets
+          targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid voxid-cli voxid-shm)
+          cargo test -p voxid -p voxid-cli -p voxid-shm $targets
       # The same packages as above, so that no dependency is rebuilt with other features.
       - name: Run voxid doctests on Windows
         if: strategy.job-index == 0
-        run: cargo test -p voxid -p voxid-cli --doc
+        run: cargo test -p voxid -p voxid-cli -p voxid-shm --doc
 
   windows-gui-test:
     needs: changes

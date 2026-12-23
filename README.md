@@ -36,6 +36,7 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 
 The resident daemon can run as a user-level OS service (LaunchAgent, `systemd --user`, or a Windows task), installed with `voxid daemon install`.
 Run `voxid daemon install` again after updating Voxid by any means other than the macOS `.pkg`, which does it for you, so that the service definition matches the new version.
+Updating with the macOS `.pkg` briefly interrupts all audio on the Mac only when the virtual audio driver has changed (`root ADR 0248`).
 `Stop Engine & Quit` in the tray menu and `voxid daemon stop` stop the service until the next login (`root ADR 0242`).
 `voxid daemon restart` fails without stopping the daemon when `config.toml` does not exist; add `--allow-missing-config` to restart with the defaults in memory, as the desktop GUI does (`root ADR 0244`).
 

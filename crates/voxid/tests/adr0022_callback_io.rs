@@ -1,6 +1,8 @@
 //! Integration and zero-allocation tests for ADR 0022:
 //! callback-driven low-latency audio I/O (I1..I5, A1..A3).
 
+mod common;
+
 use voxid::config::{
     InputDevice, InputSoloMode, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind,
     SendTap, VoxidConfig,
@@ -88,6 +90,7 @@ fn adr0022_i1_i5_a1_a2_direct_callback_drives_graph_without_sleep_or_alloc() {
 
     let mut processor =
         DirectCallbackProcessor::from_config(graph, &cfg, 128, IoClockMode::OutputCallbackDirect);
+    common::isolate_processor(&mut processor, &cfg);
     assert!(!processor.uses_timer_thread());
     assert_eq!(processor.clock_mode(), IoClockMode::OutputCallbackDirect);
 
@@ -161,6 +164,7 @@ fn adr0022_i2_a1_virtual_only_uses_timer_fallback() {
     let graph = runtime.take_graph().unwrap();
 
     let mut driver = PlatformAudioIoDriver::new(128);
+    common::isolate_driver(&mut driver);
     driver.start_with_config(graph, &cfg).unwrap();
 
     assert_eq!(driver.stats().clock_mode, IoClockMode::TimerFallback);
@@ -199,6 +203,7 @@ fn adr0022_i3_i5_a1_a2_same_device_full_duplex_bypasses_input_ring_zero_alloc() 
 
     let mut processor =
         DirectCallbackProcessor::from_config(graph, &cfg, 128, IoClockMode::FullDuplexCallback);
+    common::isolate_processor(&mut processor, &cfg);
     assert!(!processor.uses_timer_thread());
     assert_eq!(processor.clock_mode(), IoClockMode::FullDuplexCallback);
     assert!(processor.is_direct_input_slot(0));
@@ -248,6 +253,7 @@ fn adr0022_i4_a1_mixed_same_and_async_inputs_merge_in_full_duplex() {
 
     let mut processor =
         DirectCallbackProcessor::from_config(graph, &cfg, 128, IoClockMode::FullDuplexCallback);
+    common::isolate_processor(&mut processor, &cfg);
     assert!(processor.is_direct_input_slot(0));
     assert!(!processor.is_direct_input_slot(1));
 
