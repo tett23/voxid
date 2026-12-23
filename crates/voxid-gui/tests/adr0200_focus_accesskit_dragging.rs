@@ -1056,7 +1056,7 @@ async fn adr0200_i5_a4_dragging_alternatives_and_untested_clicks(cx: &mut gpui::
         let done = window
             .update(&mut vcx, |app, _, _| {
                 let _ = app.tick_loading();
-                !app.is_se_add_in_progress()
+                !app.is_deck_add_in_progress()
             })
             .unwrap();
         if done {

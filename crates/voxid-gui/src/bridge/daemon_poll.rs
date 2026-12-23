@@ -337,7 +337,7 @@ impl GuiEngineBridge {
 
     /// Fails while the daemon does not respond. An operation that changes something before it
     /// sends its request calls this first.
-    pub(super) fn ensure_daemon_responds(&self) -> Result<(), EngineError> {
+    pub(crate) fn ensure_daemon_responds(&self) -> Result<(), EngineError> {
         if self.is_daemon_silent() {
             return Err(EngineError::Ipc(NOT_RESPONDING_MESSAGE.to_string()));
         }

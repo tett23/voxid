@@ -1442,12 +1442,12 @@ fn adr0240_ended_preview_redraws_once(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn adr0240_se_decoder_that_disappears_lets_the_next_addition_run(cx: &mut gpui::TestAppContext) {
+fn adr0240_file_check_that_disappears_lets_the_next_addition_run(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     use voxid::asset_catalog::AudioAssetEntry;
     use voxid::config::AudioAssetCategory;
 
-    let dir = adr0181_temp_dir("adr0240-se-worker");
+    let dir = adr0181_temp_dir("adr0251-lost-check");
     let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
     let app = cx
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
@@ -1459,27 +1459,119 @@ fn adr0240_se_decoder_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
         is_manual: true,
     };
     app.update(cx, |this, _cx| {
-        this.start_add_asset_as_se_button(&entry("first.wav"));
-        this.start_add_asset_as_se_button(&entry("second.wav"));
+        this.deck
+            .set_audio_file_check_for_test(|_| panic!("the check of this test never answers"));
         let ops = this.state.loading_tracker.active_count();
-        this.deck.lose_se_decoder_for_test();
-        assert!(this.poll_se_add());
-        assert_eq!(
-            this.last_error.as_deref(),
-            Some("background SE pad decoder disconnected unexpectedly")
-        );
-        let running = this.deck.se_add_in_flight_for_test().unwrap();
-        assert_eq!(running.asset.name, "second.wav");
-        assert!(this.deck.has_se_add_operation());
+        let wait = |this: &mut super::VoxidApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            this.last_error = None;
+            while !this.poll_deck_add() {
+                assert!(std::time::Instant::now() < deadline, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(
+                this.last_error.as_deref(),
+                Some("background audio file check ended unexpectedly")
+            );
+        };
+        this.start_add_asset(&entry("first.wav"), super::DeckAddTarget::Bgm);
+        this.start_add_asset(&entry("second.wav"), super::DeckAddTarget::Bgm);
+        wait(this);
+        assert!(this.is_deck_add_in_progress());
+        assert_eq!(this.state.loading_tracker.active_count(), ops + 1);
+        wait(this);
+        assert!(!this.is_deck_add_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), ops);
-
-        this.deck.lose_se_decoder_for_test();
-        assert!(this.poll_se_add());
-        assert!(!this.is_se_add_in_progress());
-        assert!(!this.deck.has_se_add_operation());
-        assert_eq!(this.state.loading_tracker.active_count(), ops - 1);
-        assert!(!this.poll_se_add());
+        assert!(!this.poll_deck_add());
     });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Presses on the name of `from`, drags it to the center of `to`, and leaves the button pressed.
+fn adr0251_drag(
+    vcx: &mut gpui::VisualTestContext,
+    from: &'static str,
+    to: &'static str,
+) -> gpui::Point<gpui::Pixels> {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let start = vcx.debug_bounds(from).unwrap().origin + point(px(12.0), px(10.0));
+    let end = vcx.debug_bounds(to).unwrap().center();
+    vcx.simulate_mouse_move(start, None, Modifiers::none());
+    vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    for position in [start + point(px(10.0), px(10.0)), end] {
+        vcx.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+    }
+    end
+}
+
+#[gpui::test]
+fn adr0251_i1_i2_a1_bgm_drop_returns_before_the_check(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, px, size};
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+    use voxid::asset_catalog::AudioAssetEntry;
+    use voxid::config::AudioAssetCategory;
+
+    const BUDGET: Duration = Duration::from_millis(100);
+
+    let dir = adr0181_temp_dir("adr0251-drop");
+    let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    let wav = dir.join("tone.wav");
+    let mut bytes = voxid::recording::write_wav_header_bytes(256 * 8).to_vec();
+    bytes.extend((0..512).flat_map(|_| 0.2_f32.to_le_bytes()));
+    std::fs::write(&wav, bytes).unwrap();
+    voxid::fs::save_config(&cfg_path, &voxid::config::VoxidConfig::default()).unwrap();
+
+    let window = cx.open_window(size(px(1360.0), px(1100.0)), |_, cx| {
+        super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    let (finish, finished) = mpsc::channel();
+    let finished = Mutex::new(finished);
+    window
+        .update(&mut vcx, |app, _, cx| {
+            app.layout_mut_for_test()
+                .select_sidebar_tab(super::SidebarTab::Assets);
+            app.assets_mut_for_test().catalog_mut_for_test().entries = vec![AudioAssetEntry {
+                id: "tone".to_string(),
+                name: "Tone".to_string(),
+                path: wav.display().to_string(),
+                category: AudioAssetCategory::Bgm,
+                is_manual: true,
+            }];
+            app.deck
+                .set_audio_file_check_for_test(move |_| finished.lock().unwrap().recv().unwrap());
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let end = adr0251_drag(&mut vcx, "asset-row-tone", "bgm-deck-card");
+    let started = Instant::now();
+    vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    let drop_time = started.elapsed();
+    window
+        .update(&mut vcx, |app, _, _| {
+            assert!(app.desired_config.bgm_deck.tracks.is_empty());
+            assert!(drop_time <= BUDGET, "the drop takes {drop_time:?}");
+            let started = Instant::now();
+            let _ = app.tick_ui_outcome();
+            let tick_time = started.elapsed();
+            assert!(tick_time <= BUDGET, "a tick takes {tick_time:?}");
+            assert!(app.desired_config.bgm_deck.tracks.is_empty());
+
+            finish.send(Ok(())).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.desired_config.bgm_deck.tracks.is_empty() {
+                assert!(Instant::now() < deadline, "{:?}", app.last_error);
+                let _ = app.tick_ui_outcome();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
+            assert_eq!(app.last_error, None);
+        })
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

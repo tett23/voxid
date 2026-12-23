@@ -1210,185 +1210,125 @@ impl VoxidApp {
         }
     }
 
-    /// Registers an asset on the deck that plays its category (ADR 0223).
+    /// Starts adding an asset to the deck that plays its category (ADR 0223).
     pub fn add_asset_to_default_deck(&mut self, entry: &AudioAssetEntry) {
-        match AssetDeck::for_category(entry.category) {
-            AssetDeck::Bgm => self.add_asset_to_bgm_deck(entry),
-            AssetDeck::Foley => self.add_asset_to_foley_loops(entry),
-            AssetDeck::SePad => self.start_add_asset_as_se_button(entry),
+        let target = match AssetDeck::for_category(entry.category) {
+            AssetDeck::Bgm => DeckAddTarget::Bgm,
+            AssetDeck::Foley => DeckAddTarget::Foley,
+            AssetDeck::SePad => self.selected_se_pad_target(),
+        };
+        self.start_add_asset(entry, target);
+    }
+
+    /// SE pads of the queue selected in the SE card (ADR 0076).
+    #[must_use]
+    pub fn selected_se_pad_target(&self) -> DeckAddTarget {
+        DeckAddTarget::SePad {
+            preferred_queue_id: self.layout.se_selected_queue_id().map(str::to_string),
         }
     }
 
-    /// Adds an asset as a BGM deck track and selects it without changing playback,
-    /// pushing an undo snapshot on success (ADR 0209, ADR 0223).
-    pub fn add_asset_to_bgm_deck(&mut self, entry: &AudioAssetEntry) {
-        if let Some(id) = self.add_asset_to_track_deck(entry, TrackDeck::Bgm) {
-            self.deck.select_bgm_track(id);
+    /// Starts adding an asset to a deck, and returns before its file is checked (root ADR 0251).
+    /// [`Self::poll_deck_add`] adds it. Ignores an asset that is already being added to `target`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn start_add_asset(&mut self, entry: &AudioAssetEntry, target: DeckAddTarget) {
+        let Some(bridge) = &self.bridge else {
+            return;
+        };
+        if let Err(err) = bridge.ensure_daemon_responds() {
+            self.last_error = Some(err.to_string());
+            return;
         }
-    }
-
-    /// Adds an asset as a stopped foley loop track, keeping the BGM selection and pushing an undo
-    /// snapshot on success (ADR 0213, ADR 0223).
-    pub fn add_asset_to_foley_loops(&mut self, entry: &AudioAssetEntry) {
-        self.add_asset_to_track_deck(entry, TrackDeck::Foley);
-    }
-
-    fn add_asset_to_track_deck(
-        &mut self,
-        entry: &AudioAssetEntry,
-        deck: TrackDeck,
-    ) -> Option<String> {
-        let prev = self.desired_config.clone();
-        match self.bridge.as_mut()?.add_track_from_asset(entry, deck) {
-            Ok(id) => {
-                self.sync_desired_from_bridge();
-                if prev != self.desired_config {
-                    self.push_config_undo(prev);
-                }
-                if self.set_bottom_deck_visible(true) {
-                    self.persist_ui_layout();
-                }
-                self.last_error = None;
-                Some(id)
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                None
-            }
+        let request = PendingDeckAdd {
+            asset: entry.clone(),
+            target,
+        };
+        if self.deck.is_add_pending(&request) {
+            return;
         }
+        if !self.deck.is_adding() {
+            let now_ms = self.now_ms();
+            let op_id = self
+                .state
+                .loading_tracker
+                .start("Adding audio...", now_ms, false);
+            self.deck.begin_add_operation(op_id);
+        }
+        self.deck.add(request);
     }
 
-    /// Registers an `SFX` or `Recorded` audio asset as a bottom SE pad button (ADR 0076).
-    pub fn add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
-        let preferred = self.layout.se_selected_queue_id().map(str::to_string);
-        self.add_asset_as_se_button_in_queue(entry, preferred.as_deref());
+    /// Adds an asset to a deck. The browser has no files to check (root ADR 0251).
+    #[cfg(target_family = "wasm")]
+    pub fn start_add_asset(&mut self, entry: &AudioAssetEntry, target: DeckAddTarget) {
+        self.finish_add_asset(&PendingDeckAdd {
+            asset: entry.clone(),
+            target,
+        });
     }
 
-    /// Registers an asset as an SE pad button targeting `preferred_queue_id` when enabled,
-    /// expanding the SE deck without triggering playback and pushing an undo snapshot (ADR 0209).
-    pub fn add_asset_as_se_button_in_queue(
-        &mut self,
-        entry: &AudioAssetEntry,
-        preferred_queue_id: Option<&str>,
-    ) {
-        let prev = self.desired_config.clone();
+    /// Adds the asset whose file has been checked. Waits while a value is dragged: undoing the
+    /// drag restores the configuration from its start, which does not have the asset
+    /// (root ADR 0251).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn poll_deck_add(&mut self) -> bool {
+        if self.drag_start_config_snapshot.is_some() {
+            return false;
+        }
+        let Some(outcome) = self.deck.poll_add() else {
+            return false;
+        };
+        match outcome.result {
+            Ok(()) => self.finish_add_asset(&outcome.request),
+            Err(err) => self.last_error = Some(err),
+        }
+        if let Some(op_id) = self.deck.start_next_add() {
+            self.state.loading_tracker.finish(op_id);
+        }
+        true
+    }
+
+    /// Adds an asset to the current configuration without starting playback, shows its deck, and
+    /// records one undo step (ADR 0209, ADR 0223). Selects an added BGM track.
+    fn finish_add_asset(&mut self, request: &PendingDeckAdd) {
         let Some(bridge) = &mut self.bridge else {
             return;
         };
-        match bridge.add_se_button_from_asset(entry, preferred_queue_id) {
-            Ok(_) => {
-                self.sync_desired_from_bridge();
-                self.reveal_se_deck();
-                if prev != self.desired_config {
-                    self.push_config_undo(prev);
-                }
-                self.last_error = None;
-            }
+        let PendingDeckAdd { asset, target } = request;
+        let added = match target {
+            DeckAddTarget::Bgm => bridge.add_track_from_asset(asset, TrackDeck::Bgm).map(Some),
+            DeckAddTarget::Foley => bridge
+                .add_track_from_asset(asset, TrackDeck::Foley)
+                .map(|_| None),
+            DeckAddTarget::SePad { preferred_queue_id } => bridge
+                .add_se_button_from_asset(asset, preferred_queue_id.as_deref())
+                .map(|_| None),
+        };
+        let bgm_track_id = match added {
+            Ok(bgm_track_id) => bgm_track_id,
             Err(err) => {
                 self.last_error = Some(err.to_string());
-            }
-        }
-    }
-
-    /// Starts adding an audio asset as an SE pad button without blocking the UI thread (ADR 0210).
-    pub fn start_add_asset_as_se_button(&mut self, entry: &AudioAssetEntry) {
-        let preferred = self.layout.se_selected_queue_id().map(str::to_string);
-        self.start_add_asset_as_se_button_in_queue(entry, preferred);
-    }
-
-    /// Starts adding an audio asset as an SE pad button in `preferred_queue_id` asynchronously (ADR 0210).
-    pub fn start_add_asset_as_se_button_in_queue(
-        &mut self,
-        entry: &AudioAssetEntry,
-        preferred_queue_id: Option<String>,
-    ) {
-        #[cfg(target_family = "wasm")]
-        {
-            self.add_asset_as_se_button_in_queue(entry, preferred_queue_id.as_deref());
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let request = PendingSeAddRequest {
-                asset: entry.clone(),
-                preferred_queue_id,
-            };
-            if self.deck.is_se_add_pending(&request) {
                 return;
             }
-            if !self.deck.has_se_add_operation() {
-                let now_ms = self.now_ms();
-                let op_id = self
-                    .state
-                    .loading_tracker
-                    .start("Adding SE Pad...", now_ms, false);
-                self.deck.begin_se_add_operation(op_id);
-            }
-            self.deck.add_se(request);
+        };
+        let prev = self.desired_config.clone();
+        self.sync_desired_from_bridge();
+        self.push_config_undo(prev);
+        if matches!(target, DeckAddTarget::SePad { .. }) {
+            self.reveal_se_deck();
+        } else if self.set_bottom_deck_visible(true) {
+            self.persist_ui_layout();
         }
+        if let Some(id) = bgm_track_id {
+            self.deck.select_bgm_track(id);
+        }
+        self.last_error = None;
     }
 
-    /// Polls the background SE pad decode worker and applies completed additions on the UI thread (ADR 0210).
-    pub fn poll_se_add(&mut self) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(answer) = self.deck.poll_se_add() else {
-                return false;
-            };
-            let Ok(outcome) = answer else {
-                self.last_error =
-                    Some("background SE pad decoder disconnected unexpectedly".to_string());
-                self.start_next_se_add();
-                return true;
-            };
-
-            match outcome.result {
-                Ok(clip) => {
-                    let prev = self.desired_config.clone();
-                    if let Some(bridge) = &mut self.bridge {
-                        match bridge.apply_predecoded_se_button(
-                            &outcome.request.asset,
-                            outcome.request.preferred_queue_id.as_deref(),
-                            clip,
-                        ) {
-                            Ok(_) => {
-                                self.sync_desired_from_bridge();
-                                self.reveal_se_deck();
-                                if prev != self.desired_config {
-                                    self.push_config_undo(prev);
-                                }
-                                self.last_error = None;
-                            }
-                            Err(err) => {
-                                self.last_error = Some(err.to_string());
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    self.last_error = Some(err);
-                }
-            }
-
-            self.start_next_se_add();
-            true
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            false
-        }
-    }
-
+    /// Returns `true` while an asset is being added to a deck (root ADR 0251).
     #[cfg(not(target_family = "wasm"))]
-    fn start_next_se_add(&mut self) {
-        if let Some(op_id) = self.deck.start_next_se_add() {
-            self.state.loading_tracker.finish(op_id);
-        }
-    }
-
-    /// Returns `true` while an async SE pad addition is decoding or queued (ADR 0210).
     #[must_use]
-    pub fn is_se_add_in_progress(&self) -> bool {
-        self.deck.is_adding_se()
+    pub fn is_deck_add_in_progress(&self) -> bool {
+        self.deck.is_adding()
     }
 
     /// Starts, switches, or stops the preview of `entry` (root ADR 0205, root ADR 0230).

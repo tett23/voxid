@@ -2,6 +2,8 @@
 //! (`I2`..`I5`, `A2`..`A3`).
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,8 +78,10 @@ fn adr0211_i2_i4_a2_recorded_add_registers_a_stopped_foley_loop(cx: &mut gpui::T
     window
         .update(cx, |app, _, _| {
             app.add_asset_to_default_deck(&rec_entry);
+            deck_support::finish_deck_adds(app);
             assert_eq!(app.last_error, None);
             app.add_asset_to_default_deck(&rec_entry);
+            deck_support::finish_deck_adds(app);
             assert_eq!(app.last_error, None);
 
             let tracks = app.foley_loop_tracks();
@@ -154,7 +158,7 @@ fn adr0211_i3_i5_a3_existing_se_pad_and_recorded_se_add_stay_one_shot(
                 category: AudioAssetCategory::Recorded,
                 is_manual: false,
             };
-            app.add_asset_as_se_button(&rec_entry);
+            deck_support::add_se_pad(app, &rec_entry);
             assert_eq!(app.last_error, None);
 
             let after_cfg = app.bridge_mut().unwrap().config();

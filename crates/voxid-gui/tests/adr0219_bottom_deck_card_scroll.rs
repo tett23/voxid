@@ -651,6 +651,7 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     drag_selector_to_selector(&mut vcx, "asset-row-a-drop", "foley-loops-card");
     w_drop
         .update(&mut vcx, |app, _, _| {
+            deck_support::finish_deck_adds(app);
             assert_eq!(app.last_error, None);
             assert_eq!(app.bgm_tracks().len(), 1);
             assert_eq!(app.foley_loop_tracks().len(), 1);

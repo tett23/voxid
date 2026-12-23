@@ -48,7 +48,6 @@ const ALLOWED_STRUCTURAL_CALLERS: &[&str] = &[
     "add_track_from_asset",
     "add_se_queue_input",
     "add_se_button_from_asset",
-    "apply_predecoded_se_button",
     "apply_structural_config_for_test",
     "add_output_device",
     "remove_device",

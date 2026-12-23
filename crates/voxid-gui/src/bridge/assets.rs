@@ -319,22 +319,16 @@ impl GuiEngineBridge {
         self.persist_metadata_only(next)
     }
 
-    /// Registers an asset as a track of `deck`, checking that the file decodes before changing any
-    /// state, and adding the deck's mixer input when it is missing. Never starts playback
-    /// (ADR 0209, ADR 0223).
+    /// Registers an asset as a track of `deck`, adding the deck's mixer input when it is missing.
+    /// Never starts playback (ADR 0209, ADR 0223). The caller has checked that the file decodes
+    /// (root ADR 0251).
     pub fn add_track_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
         deck: TrackDeck,
     ) -> Result<String, EngineError> {
-        #[cfg(not(target_family = "wasm"))]
-        let clip = SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
         let (next, id) = edit::add_track(&self.config, deck, &asset.name, &asset.path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(rt) = &mut self.runtime {
-            rt.stage_predecoded_clip(Path::new(&asset.path), clip);
-        }
         self.apply_structural_config(next)?;
         Ok(id)
     }
@@ -426,38 +420,16 @@ impl GuiEngineBridge {
         Ok((next, button))
     }
 
-    /// Applies an SE pad button using a pre-decoded clip, avoiding duplicate decoding in-process (ADR 0210).
-    pub fn apply_predecoded_se_button(
-        &mut self,
-        asset: &AudioAssetEntry,
-        preferred_queue_id: Option<&str>,
-        clip: voxid::file_source::DecodedAudioClip,
-    ) -> Result<SeButtonConfig, EngineError> {
-        let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
-        if let Some(rt) = &mut self.runtime {
-            rt.stage_predecoded_clip(Path::new(&asset.path), clip);
-        }
-        self.apply_structural_config(next)?;
-        Ok(button)
-    }
-
-    /// Registers an audio asset as an SE pad button, resolving or creating an enabled `SeQueue` input (ADR 0076).
+    /// Registers an audio asset as an SE pad button, resolving or creating an enabled `SeQueue`
+    /// input (ADR 0076). The caller has checked that the file decodes (root ADR 0251).
     pub fn add_se_button_from_asset(
         &mut self,
         asset: &AudioAssetEntry,
         preferred_queue_id: Option<&str>,
     ) -> Result<SeButtonConfig, EngineError> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let clip = SymphoniaAudioDecoder.decode_stereo_48khz(Path::new(&asset.path))?;
-            self.apply_predecoded_se_button(asset, preferred_queue_id, clip)
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
-            self.apply_structural_config(next)?;
-            Ok(button)
-        }
+        let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
+        self.apply_structural_config(next)?;
+        Ok(button)
     }
 
     #[doc(hidden)]

@@ -1,8 +1,13 @@
-//! Builders for configurations with BGM deck and foley loop tracks (root ADR 0223).
+//! Builders for configurations with BGM deck and foley loop tracks (root ADR 0223), and the end of
+//! the additions that run in the background (root ADR 0251).
 #![allow(dead_code)]
 
+use std::time::{Duration, Instant};
+
+use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{AudioTrackConfig, InputDevice, InputSourceKind, VoxidConfig};
 use voxid::edit::TrackDeck;
+use voxid_gui::app::{DeckAddTarget, VoxidApp};
 
 pub const BGM_INPUT: &str = "bgm-deck";
 pub const FOLEY_INPUT: &str = "foley-loops";
@@ -54,6 +59,27 @@ pub fn set_input_enabled(cfg: &mut VoxidConfig, kind: InputSourceKind, enabled: 
             input.enabled = enabled;
         }
     }
+}
+
+/// Ticks until no asset is being added to a deck.
+pub fn finish_deck_adds(app: &mut VoxidApp) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.is_deck_add_in_progress() {
+        assert!(Instant::now() < deadline, "the addition never ends");
+        let _ = app.tick_loading();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Adds an asset to a deck, and returns after the addition has ended.
+pub fn add_asset(app: &mut VoxidApp, entry: &AudioAssetEntry, target: DeckAddTarget) {
+    app.start_add_asset(entry, target);
+    finish_deck_adds(app);
+}
+
+/// Adds an asset as a pad of the selected SE queue, and returns after the addition has ended.
+pub fn add_se_pad(app: &mut VoxidApp, entry: &AudioAssetEntry) {
+    add_asset(app, entry, app.selected_se_pad_target());
 }
 
 /// Track ids in order, for asserting on a whole deck at once.

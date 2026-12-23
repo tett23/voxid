@@ -1121,7 +1121,7 @@ impl VoxidApp {
                     category: dragged.category,
                     is_manual: false,
                 };
-                this.add_asset_to_bgm_deck(&entry);
+                this.start_add_asset(&entry, DeckAddTarget::Bgm);
                 cx.notify();
             }))
             .child(header_row)
@@ -1309,7 +1309,7 @@ impl VoxidApp {
                     category: dragged.category,
                     is_manual: false,
                 };
-                this.add_asset_to_foley_loops(&entry);
+                this.start_add_asset(&entry, DeckAddTarget::Foley);
                 cx.notify();
             }))
             .child(header_row)
@@ -1473,7 +1473,8 @@ impl VoxidApp {
                     category: dragged.category,
                     is_manual: false,
                 };
-                this.start_add_asset_as_se_button(&entry);
+                let target = this.selected_se_pad_target();
+                this.start_add_asset(&entry, target);
                 cx.notify();
             }))
             .child(se_queues_header);
@@ -1589,9 +1590,11 @@ impl VoxidApp {
                                         category: dragged.category,
                                         is_manual: false,
                                     };
-                                    this.start_add_asset_as_se_button_in_queue(
+                                    this.start_add_asset(
                                         &entry,
-                                        Some(qid_drop.clone()),
+                                        DeckAddTarget::SePad {
+                                            preferred_queue_id: Some(qid_drop.clone()),
+                                        },
                                     );
                                     cx.notify();
                                 },

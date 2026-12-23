@@ -3,10 +3,11 @@
 //! 0-frame rejection, and `SeQueuesHeader` density budget.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
 use gpui::{VisualTestContext, size};
 use voxid::asset_catalog::AudioAssetEntry;
@@ -15,7 +16,7 @@ use voxid::config::{
 };
 use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
-use voxid_gui::app::VoxidApp;
+use voxid_gui::app::{DeckAddTarget, VoxidApp};
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -73,23 +74,13 @@ fn base_config() -> VoxidConfig {
 }
 
 fn wait_for_se_add_done(vcx: &mut VisualTestContext, window: gpui::WindowHandle<VoxidApp>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let done = window
-            .update(vcx, |app, _, _cx| {
-                let _ = app.tick_loading();
-                !app.is_se_add_in_progress()
-            })
-            .unwrap();
-        if done {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for async SE pad add completion"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    window
+        .update(vcx, |app, _, _| deck_support::finish_deck_adds(app))
+        .unwrap();
+}
+
+fn start_add_se_pad(app: &mut VoxidApp, entry: &AudioAssetEntry) {
+    app.start_add_asset(entry, app.selected_se_pad_target());
 }
 
 #[gpui::test]
@@ -111,14 +102,14 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
 
-    // 1. start_add_asset_as_se_button
+    // 1. Pad of the selected queue
     let entry_a = asset_entry("asset-a", "Alpha", &wav_a);
     window
         .update(&mut vcx, |app, _, _cx| {
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = true);
-            app.start_add_asset_as_se_button(&entry_a);
-            assert!(app.is_se_add_in_progress());
+            start_add_se_pad(app, &entry_a);
+            assert!(app.is_deck_add_in_progress());
             assert!(app.state.loading_tracker.active_count() >= 1);
         })
         .unwrap();
@@ -135,12 +126,17 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
         })
         .unwrap();
 
-    // 2. start_add_asset_as_se_button_in_queue
+    // 2. Pad of a given queue
     let entry_b = asset_entry("asset-b", "Bravo", &wav_b);
     window
         .update(&mut vcx, |app, _, _cx| {
-            app.start_add_asset_as_se_button_in_queue(&entry_b, Some("q-b".to_string()));
-            assert!(app.is_se_add_in_progress());
+            app.start_add_asset(
+                &entry_b,
+                DeckAddTarget::SePad {
+                    preferred_queue_id: Some("q-b".to_string()),
+                },
+            );
+            assert!(app.is_deck_add_in_progress());
             assert!(app.state.loading_tracker.active_count() >= 1);
         })
         .unwrap();
@@ -162,8 +158,8 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
         .unwrap();
     window
         .update(&mut vcx, |app, _, _cx| {
-            app.start_add_asset_as_se_button(&zero_entry);
-            assert!(app.is_se_add_in_progress());
+            start_add_se_pad(app, &zero_entry);
+            assert!(app.is_deck_add_in_progress());
         })
         .unwrap();
     wait_for_se_add_done(&mut vcx, window);
@@ -209,12 +205,12 @@ fn adr0210_i5_a5_duplicate_click_dedup_fifo_order_and_header_budget(cx: &mut gpu
     window
         .update(&mut vcx, |app, _, _cx| {
             // Duplicate rapid clicks on the same path must be deduplicated.
-            app.start_add_asset_as_se_button(&same_entry);
-            app.start_add_asset_as_se_button(&same_entry);
+            start_add_se_pad(app, &same_entry);
+            start_add_se_pad(app, &same_entry);
             // Distinct paths with same display name + another distinct path queue in FIFO order.
-            app.start_add_asset_as_se_button(&other1);
-            app.start_add_asset_as_se_button(&other2);
-            assert!(app.is_se_add_in_progress());
+            start_add_se_pad(app, &other1);
+            start_add_se_pad(app, &other2);
+            assert!(app.is_deck_add_in_progress());
             assert_eq!(app.state.loading_tracker.active_count(), 1);
         })
         .unwrap();
