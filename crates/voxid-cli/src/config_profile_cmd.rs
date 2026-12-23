@@ -8,6 +8,7 @@ use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
 
 use crate::engine_cmd::{CliResult, notify_live_engine};
+use crate::mixer_cmd::{ConfigChange, lock_config};
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigProfileCommand {
@@ -109,15 +110,19 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
             activate,
             force,
         } => {
-            let config = vfs::load_config(path)?.unwrap_or_default();
+            let lock = lock_config(path)?;
+            let config = lock.load_config()?.unwrap_or_default();
             let display_name = name.unwrap_or_else(|| id.clone());
             let profile =
                 ConfigProfile::from_config(&id, display_name, description, include_audio, &config);
-            vfs::save_config_profile_with_overwrite(path, &profile, force)?;
+            vfs::save_config_profile_with_overwrite(&lock, &profile, force)?;
             if activate {
                 let mut next = config;
                 next.active_config_profile = Some(id.clone());
-                vfs::save_config(path, &next)?;
+                lock.save_config(&next)?;
+            }
+            drop(lock);
+            if activate {
                 notify_live_engine(IpcRequest::ReloadConfig)?;
             }
             println!("saved configuration profile `{id}`");
@@ -132,21 +137,19 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
                 )
                 .into());
             }
-            let current = vfs::load_config(path)?.unwrap_or_default();
-            let (_next, profile) = vfs::switch_active_config_profile(path, &current, &id)?;
-            if let Err(err) = notify_live_engine(IpcRequest::ReloadConfig) {
-                let _ = vfs::save_config(path, &current);
-                return Err(err);
-            }
-            println!(
-                "switched configuration profile to `{}` ({})",
-                profile.id, profile.name
-            );
+            let mut profile_name = String::new();
+            let change = ConfigChange::apply(path, |lock, current| {
+                let (next, profile) = vfs::switch_active_config_profile(lock, current, &id)?;
+                profile_name = profile.name;
+                Ok(next)
+            })?;
+            change.notify_or_undo(IpcRequest::ReloadConfig)?;
+            println!("switched configuration profile to `{id}` ({profile_name})");
             Ok(())
         }
         ConfigProfileCommand::Rename { id, new_id, name } => {
             let (profile, updated_cfg) =
-                vfs::rename_config_profile(path, &id, &new_id, name.as_deref())?;
+                vfs::rename_config_profile(&lock_config(path)?, &id, &new_id, name.as_deref())?;
             if updated_cfg.is_some() {
                 notify_live_engine(IpcRequest::ReloadConfig)?;
             }
@@ -157,8 +160,10 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
             id,
             fallback_inline,
         } => {
-            let current = vfs::load_config(path)?.unwrap_or_default();
-            let updated_cfg = vfs::delete_config_profile(path, &id, &current, fallback_inline)?;
+            let lock = lock_config(path)?;
+            let current = lock.load_config()?.unwrap_or_default();
+            let updated_cfg = vfs::delete_config_profile(&lock, &id, &current, fallback_inline)?;
+            drop(lock);
             if updated_cfg.is_some() {
                 notify_live_engine(IpcRequest::ReloadConfig)?;
                 println!("deleted active configuration profile `{id}` (fell back to inline)");
@@ -183,6 +188,7 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
         } => {
             let profile = vfs::import_config_profile(
                 path,
+                vfs::CONFIG_LOCK_WAIT,
                 &input_path,
                 id.as_deref(),
                 name.as_deref(),

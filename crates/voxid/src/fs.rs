@@ -3,12 +3,15 @@
 //!
 //! Layout next to `config.toml`: `snapshots/<id>.toml` and
 //! `profiles/<id>.toml`.
+//!
+//! A program that reads `config.toml` or a configuration profile and writes back a change
+//! holds a [`ConfigLock`] from the read to the write (root ADR 0247).
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::chain::{
     ChainExportError, ChainImportError, MAX_CHAIN_BYTES, PortableChainPreset, parse_portable_chain,
@@ -72,6 +75,11 @@ pub enum FsError {
     InvalidId {
         id: String,
     },
+    /// Another program held the [`ConfigLock`] of `path` for all of `waited`.
+    ConfigBusy {
+        path: PathBuf,
+        waited: Duration,
+    },
     ChainImport(ChainImportError),
     ChainExport(ChainExportError),
 }
@@ -123,6 +131,12 @@ impl fmt::Display for FsError {
                 f,
                 "invalid id `{id}`: use letters, digits, `-`, `_`, and `.` without a leading `.`"
             ),
+            FsError::ConfigBusy { path, waited } => write!(
+                f,
+                "`{}` is being changed by another program (waited {} s); nothing was changed",
+                path.display(),
+                waited.as_secs_f32()
+            ),
             FsError::ChainImport(err) => write!(f, "{err}"),
             FsError::ChainExport(err) => write!(f, "{err}"),
         }
@@ -137,6 +151,115 @@ impl std::error::Error for FsError {
             FsError::Invalid { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+/// How long [`save_config`] and the CLI wait for a [`ConfigLock`].
+pub const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// How often [`ConfigLock::acquire`] tries a lock that another writer holds.
+const CONFIG_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Exclusive right to change `config.toml` and `config-profiles/`, held from the read to the
+/// write (root ADR 0247). Dropping it lets the next writer in.
+///
+/// Do not hold it while waiting for the daemon, standard input, or audio files, and do not call
+/// [`save_config`] while holding it: a second lock in the same process waits like any other.
+#[derive(Debug)]
+pub struct ConfigLock {
+    config_path: PathBuf,
+    /// `None` when the file system has no locks, or when [`Self::acquire_or_unlocked`] gave up.
+    _file: Option<File>,
+}
+
+impl ConfigLock {
+    /// Waits up to `wait` for the lock, then returns [`FsError::ConfigBusy`].
+    pub fn acquire(config_path: &Path, wait: Duration) -> Result<Self, FsError> {
+        let lock_path = config_lock_path(config_path);
+        let io_error = |source| FsError::Io {
+            path: lock_path.clone(),
+            source,
+        };
+        let file = open_lock_file(&lock_path).map_err(io_error)?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self::new(config_path, Some(file))),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(err)) if err.kind() == io::ErrorKind::Interrupted => {}
+                // Some network file systems have no locks. Writing without one is no worse than
+                // before root ADR 0247, while refusing would make the configuration read-only.
+                Err(TryLockError::Error(_)) => return Ok(Self::new(config_path, None)),
+            }
+            let Some(rest) = wait
+                .checked_sub(started.elapsed())
+                .filter(|rest| !rest.is_zero())
+            else {
+                return Err(FsError::ConfigBusy {
+                    path: config_path.to_path_buf(),
+                    waited: wait,
+                });
+            };
+            std::thread::sleep(rest.min(CONFIG_LOCK_POLL_INTERVAL));
+        }
+    }
+
+    /// Same as [`Self::acquire`], but goes on without the lock when the wait is over. Only for a
+    /// GUI that is closing and has no other place to keep its edits.
+    pub fn acquire_or_unlocked(config_path: &Path, wait: Duration) -> Result<Self, FsError> {
+        match Self::acquire(config_path, wait) {
+            Err(FsError::ConfigBusy { .. }) => Ok(Self::new(config_path, None)),
+            result => result,
+        }
+    }
+
+    fn new(config_path: &Path, file: Option<File>) -> Self {
+        Self {
+            config_path: config_path.to_path_buf(),
+            _file: file,
+        }
+    }
+
+    /// Path of the locked `config.toml`.
+    #[must_use]
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    /// See [`load_config`].
+    pub fn load_config(&self) -> Result<Option<VoxidConfig>, FsError> {
+        load_config(&self.config_path)
+    }
+
+    /// Validates and writes `config.toml` atomically: the canonical TOML is
+    /// written to a temporary file in the same directory, synced, and renamed
+    /// over the target. A file written before the ADR 0223 migration is backed up first.
+    pub fn save_config(&self, config: &VoxidConfig) -> Result<(), FsError> {
+        write_config(&self.config_path, config)
+    }
+}
+
+/// The lock file is never deleted: a writer could otherwise lock a deleted file while another
+/// locks its replacement. `config.toml` itself cannot be locked, as every save replaces it.
+fn config_lock_path(config_path: &Path) -> PathBuf {
+    let name = config_path.file_name().unwrap_or_default();
+    config_path.with_file_name(format!(".{}.lock", name.to_string_lossy()))
+}
+
+fn open_lock_file(lock_path: &Path) -> io::Result<File> {
+    fs::create_dir_all(base_dir(lock_path))?;
+    let opened = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path);
+    match opened {
+        // The file may belong to another user, as after `sudo voxid`. Reading is enough to lock.
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            File::open(lock_path).map_err(|_| err)
+        }
+        opened => opened,
     }
 }
 
@@ -184,7 +307,7 @@ pub fn pre_migration_backup_path(config_path: &Path) -> PathBuf {
 /// Copies the file on disk to [`pre_migration_backup_path`] when overwriting it would lose
 /// per-asset file inputs (ADR 0223). An existing backup is never replaced.
 ///
-/// Every writer of `config.toml` goes through [`save_config`], so checking the file itself covers
+/// Every writer of `config.toml` goes through [`write_config`], so checking the file itself covers
 /// the GUI, the daemon, and the CLI without any of them tracking whether a migration happened.
 fn back_up_before_migrating(path: &Path) -> Result<(), FsError> {
     let backup = pre_migration_backup_path(path);
@@ -209,10 +332,13 @@ fn back_up_before_migrating(path: &Path) -> Result<(), FsError> {
         })
 }
 
-/// Validates and writes `config.toml` atomically: the canonical TOML is
-/// written to a temporary file in the same directory, synced, and renamed
-/// over the target. A file written before the ADR 0223 migration is backed up first.
+/// Replaces the whole `config.toml` under a [`ConfigLock`] of its own. To change what the file
+/// says, hold a [`ConfigLock`] from the read and use [`ConfigLock::save_config`].
 pub fn save_config(path: &Path, config: &VoxidConfig) -> Result<(), FsError> {
+    ConfigLock::acquire(path, CONFIG_LOCK_WAIT)?.save_config(config)
+}
+
+fn write_config(path: &Path, config: &VoxidConfig) -> Result<(), FsError> {
     config.validate().map_err(|source| FsError::Invalid {
         path: path.to_path_buf(),
         source,
@@ -440,10 +566,11 @@ pub fn delete_profile(config_path: &Path, id: &str, config: &VoxidConfig) -> Res
 /// Atomically switches `VoxidConfig::active_profile` to `id` after loading and validating
 /// `profiles/<id>.toml`, synchronizing any `VoiceConversion` nodes and saving `config.toml` (ADR 0038).
 pub fn switch_active_profile(
-    config_path: &Path,
+    lock: &ConfigLock,
     config: &VoxidConfig,
     id: &str,
 ) -> Result<(VoxidConfig, VoiceProfileConfig), FsError> {
+    let config_path = lock.config_path();
     let profile = load_profile(config_path, id)?;
     let next = crate::edit::apply_voice_profile_to_config(config, &profile).map_err(|e| {
         let source = match e {
@@ -455,7 +582,7 @@ pub fn switch_active_profile(
             source,
         }
     })?;
-    save_config(config_path, &next)?;
+    lock.save_config(&next)?;
     Ok((next, profile))
 }
 
@@ -524,7 +651,8 @@ pub fn list_config_profiles(config_path: &Path) -> Result<Vec<ConfigProfile>, Fs
 }
 
 /// Validates and atomically writes `config-profiles/<id>.toml` next to `config_path` (ADR 0167).
-pub fn save_config_profile(config_path: &Path, profile: &ConfigProfile) -> Result<(), FsError> {
+pub fn save_config_profile(lock: &ConfigLock, profile: &ConfigProfile) -> Result<(), FsError> {
+    let config_path = lock.config_path();
     let path = config_profile_path(config_path, &profile.id)?;
     profile.validate().map_err(|source| FsError::Invalid {
         path: path.clone(),
@@ -545,45 +673,48 @@ pub fn save_config_profile(config_path: &Path, profile: &ConfigProfile) -> Resul
 
 /// Validates and writes a configuration profile, rejecting collisions unless `force` is `true` (ADR 0167).
 pub fn save_config_profile_with_overwrite(
-    config_path: &Path,
+    lock: &ConfigLock,
     profile: &ConfigProfile,
     force: bool,
 ) -> Result<(), FsError> {
+    let config_path = lock.config_path();
     let path = config_profile_path(config_path, &profile.id)?;
     if !force && path.exists() {
         return Err(FsError::ConfigProfileAlreadyExists {
             id: profile.id.clone(),
         });
     }
-    save_config_profile(config_path, profile)
+    save_config_profile(lock, profile)
 }
 
 /// Duplicates `config-profiles/<source_id>.toml` to `<target_id>.toml` without changing the active profile (ADR 0167).
 pub fn duplicate_config_profile(
-    config_path: &Path,
+    lock: &ConfigLock,
     source_id: &str,
     target_id: &str,
     new_name: Option<&str>,
     force: bool,
 ) -> Result<ConfigProfile, FsError> {
+    let config_path = lock.config_path();
     let _ = config_profile_path(config_path, target_id)?;
     let mut duplicated = load_config_profile(config_path, source_id)?;
     duplicated.id = target_id.to_string();
     if let Some(name) = new_name {
         duplicated.name = name.to_string();
     }
-    save_config_profile_with_overwrite(config_path, &duplicated, force)?;
+    save_config_profile_with_overwrite(lock, &duplicated, force)?;
     Ok(duplicated)
 }
 
 /// Renames `config-profiles/<old_id>.toml` to `<new_id>.toml` and atomically updates
 /// `active_config_profile` and `obs_websocket.scene_bindings[].config_profile_id` in `config.toml` (ADR 0167).
 pub fn rename_config_profile(
-    config_path: &Path,
+    lock: &ConfigLock,
     old_id: &str,
     new_id: &str,
     new_name: Option<&str>,
 ) -> Result<(ConfigProfile, Option<VoxidConfig>), FsError> {
+    let config_path = lock.config_path();
     let old_path = config_profile_path(config_path, old_id)?;
     let new_path = config_profile_path(config_path, new_id)?;
     let mut profile = load_config_profile(config_path, old_id)?;
@@ -600,11 +731,11 @@ pub fn rename_config_profile(
         path: new_path.clone(),
         source,
     })?;
-    save_config_profile(config_path, &profile)?;
+    save_config_profile(lock, &profile)?;
 
     let mut updated_config = None;
     if old_id != new_id {
-        if let Some(mut cfg) = load_config(config_path)? {
+        if let Some(mut cfg) = lock.load_config()? {
             let mut changed = false;
             if cfg.active_config_profile.as_deref() == Some(old_id) {
                 cfg.active_config_profile = Some(new_id.to_string());
@@ -617,7 +748,7 @@ pub fn rename_config_profile(
                 }
             }
             if changed {
-                if let Err(err) = save_config(config_path, &cfg) {
+                if let Err(err) = lock.save_config(&cfg) {
                     let _ = fs::remove_file(&new_path);
                     return Err(err);
                 }
@@ -644,11 +775,12 @@ pub fn rename_config_profile(
 /// `fallback_inline` is `true`, in which case `active_config_profile` is cleared
 /// and `config.toml` is saved atomically before removing the file.
 pub fn delete_config_profile(
-    config_path: &Path,
+    lock: &ConfigLock,
     id: &str,
     config: &VoxidConfig,
     fallback_inline: bool,
 ) -> Result<Option<VoxidConfig>, FsError> {
+    let config_path = lock.config_path();
     let path = config_profile_path(config_path, id)?;
     let is_active = config.active_config_profile.as_deref() == Some(id);
     if is_active && !fallback_inline {
@@ -663,7 +795,7 @@ pub fn delete_config_profile(
     let updated = if is_active {
         let mut next = config.clone();
         next.active_config_profile = None;
-        save_config(config_path, &next)?;
+        lock.save_config(&next)?;
         Some(next)
     } else {
         None
@@ -708,8 +840,11 @@ pub fn export_config_profile(
 
 /// Validates and imports an external TOML file into `config-profiles/<id>.toml` without
 /// touching root `config.toml` (ADR 0167).
+///
+/// Reads `input_path`, which may be a pipe, before it waits up to `wait` for the [`ConfigLock`].
 pub fn import_config_profile(
     config_path: &Path,
+    wait: Duration,
     input_path: &Path,
     id_override: Option<&str>,
     name_override: Option<&str>,
@@ -729,7 +864,8 @@ pub fn import_config_profile(
     if let Some(name) = name_override {
         profile.name = name.to_string();
     }
-    save_config_profile_with_overwrite(config_path, &profile, force)?;
+    let lock = ConfigLock::acquire(config_path, wait)?;
+    save_config_profile_with_overwrite(&lock, &profile, force)?;
     Ok(profile)
 }
 
@@ -737,10 +873,11 @@ pub fn import_config_profile(
 /// settings, validates the candidate (including `recording.target`), and writes `config.toml`
 /// atomically (ADR 0167).
 pub fn switch_active_config_profile(
-    config_path: &Path,
+    lock: &ConfigLock,
     config: &VoxidConfig,
     id: &str,
 ) -> Result<(VoxidConfig, ConfigProfile), FsError> {
+    let config_path = lock.config_path();
     let profile = load_config_profile(config_path, id)?;
     let mut candidate = crate::config::merge_config_profile(config, &profile);
     candidate.active_config_profile = Some(id.to_string());
@@ -748,7 +885,7 @@ pub fn switch_active_config_profile(
         path: config_path.to_path_buf(),
         source,
     })?;
-    save_config(config_path, &candidate)?;
+    lock.save_config(&candidate)?;
     Ok((candidate, profile))
 }
 
@@ -1401,6 +1538,114 @@ mod tests {
         assert!(dir.join("note.txt").exists() && dir.join("dir.wav").exists());
         remove_stale_wav_files(&dir.join("missing"), hour, modified);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn lock_test_config(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vx247-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+
+    fn is_busy(result: &Result<ConfigLock, FsError>) -> bool {
+        matches!(result, Err(FsError::ConfigBusy { .. }))
+    }
+
+    #[test]
+    fn adr0247_i1_concurrent_writers_keep_every_change() {
+        const WRITERS: usize = 4;
+        const CHANGES: usize = 6;
+        let path = lock_test_config("writers");
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let path = &path;
+                scope.spawn(move || {
+                    for i in 0..CHANGES {
+                        let lock = ConfigLock::acquire(path, Duration::from_secs(60)).unwrap();
+                        let mut config = lock.load_config().unwrap().unwrap_or_default();
+                        let id = format!("w{writer}-{i}");
+                        config
+                            .inputs
+                            .push(crate::config::InputDevice::new(&*id, &*id));
+                        lock.save_config(&config).unwrap();
+                    }
+                });
+            }
+        });
+        let config = load_config(&path).unwrap().unwrap();
+        assert_eq!(config.inputs.len(), WRITERS * CHANGES);
+        let _ = fs::remove_dir_all(base_dir(&path));
+    }
+
+    #[test]
+    fn adr0247_i4_busy_lock_is_reported_and_the_file_stays() {
+        let path = lock_test_config("busy");
+        save_config(&path, &VoxidConfig::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let held = ConfigLock::acquire(&path, Duration::ZERO).unwrap();
+
+        assert!(is_busy(&ConfigLock::acquire(&path, Duration::ZERO)));
+        let started = Instant::now();
+        let wait = Duration::from_millis(50);
+        assert!(is_busy(&ConfigLock::acquire(&path, wait)));
+        assert!(started.elapsed() >= wait);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        ConfigLock::acquire_or_unlocked(&path, Duration::ZERO).unwrap();
+
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| ConfigLock::acquire(&path, Duration::from_secs(60)));
+            std::thread::sleep(CONFIG_LOCK_POLL_INTERVAL * 4);
+            assert!(!waiting.is_finished());
+            drop(held);
+            waiting.join().unwrap().unwrap();
+        });
+        let _ = fs::remove_dir_all(base_dir(&path));
+    }
+
+    /// The test process starts itself as the holder, which `HOLDER_ENV` tells apart.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn adr0247_i5_lock_of_a_killed_process_is_free() {
+        const HOLDER_ENV: &str = "VOXID_TEST_ADR0247_HOLD";
+        if let Some(path) = std::env::var_os(HOLDER_ENV) {
+            let _held = ConfigLock::acquire(Path::new(&path), Duration::ZERO).unwrap();
+            fs::write(Path::new(&path).with_extension("ready"), "").unwrap();
+            std::thread::sleep(Duration::from_secs(600));
+            return;
+        }
+        let path = lock_test_config("killed");
+        let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fs::tests::adr0247_i5_lock_of_a_killed_process_is_free",
+            ])
+            .env(HOLDER_ENV, &path)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while !path.with_extension("ready").exists() {
+            assert!(holder.try_wait().unwrap().is_none(), "the holder ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let while_held = ConfigLock::acquire(&path, Duration::ZERO);
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        assert!(is_busy(&while_held));
+        ConfigLock::acquire(&path, Duration::from_secs(10)).unwrap();
+        let _ = fs::remove_dir_all(base_dir(&path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0247_i1_read_only_lock_file_still_locks() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = lock_test_config("readonly");
+        let lock_path = config_lock_path(&path);
+        fs::write(&lock_path, "").unwrap();
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o444)).unwrap();
+        let _held = ConfigLock::acquire(&path, Duration::ZERO).unwrap();
+        assert!(is_busy(&ConfigLock::acquire(&path, Duration::ZERO)));
+        let _ = fs::remove_dir_all(base_dir(&path));
     }
 
     #[test]

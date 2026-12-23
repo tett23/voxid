@@ -2,6 +2,8 @@
 
 use super::*;
 use voxid::config_merge::merge_unsaved;
+#[cfg(not(target_family = "wasm"))]
+use voxid::fs::ConfigLock;
 
 /// Debounce interval before flushing single-parameter edits to `config.toml` (ADR 0072).
 #[cfg(not(target_family = "wasm"))]
@@ -126,6 +128,14 @@ pub(in crate::bridge) enum SavePlan {
     OverInvalid(VoxidConfig),
 }
 
+/// How long a save waits on the UI thread for another writer of `config.toml` (root ADR 0247).
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::bridge) const SAVE_LOCK_WAIT: Duration = Duration::from_millis(250);
+
+/// How long the last save waits before it writes without the lock (root ADR 0247).
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::bridge) const SHUTDOWN_LOCK_WAIT: Duration = Duration::from_secs(1);
+
 /// A finished write of `config.toml`.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone, PartialEq)]
@@ -183,7 +193,7 @@ pub(in crate::bridge) fn plan_save(
 /// next reload still brings the external changes to the GUI and the daemon.
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) fn write_save_plan(
-    config_path: &Path,
+    lock: &ConfigLock,
     plan: SavePlan,
     last_written_toml: &mut Option<String>,
     config_save_count: &mut u64,
@@ -207,7 +217,7 @@ pub(in crate::bridge) fn write_save_plan(
         } => (config, Some(dropped_keys)),
         SavePlan::Own(config) | SavePlan::OverInvalid(config) => (config, None),
     };
-    vfs::save_config(config_path, &config)
+    lock.save_config(&config)
         .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
     if merged.is_none()
         && let Ok(toml_str) = config.to_toml_string()
@@ -225,25 +235,25 @@ pub(in crate::bridge) fn write_save_plan(
 /// Writes `plan` and brings the file of the active configuration profile up to date.
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn save_plan_and_record_parts(
-    config_path: &Path,
+    lock: &ConfigLock,
     plan: SavePlan,
     config_profiles: &mut Vec<ConfigProfile>,
     last_written_toml: &mut Option<String>,
     config_save_count: &mut u64,
 ) -> Result<SavedConfig, EngineError> {
-    let saved = write_save_plan(config_path, plan, last_written_toml, config_save_count)?;
+    let saved = write_save_plan(lock, plan, last_written_toml, config_save_count)?;
     let cfg = &saved.config;
     if saved.written
         && let Some(ref active_cp_id) = cfg.active_config_profile
     {
-        let existing = vfs::load_config_profile(config_path, active_cp_id).ok();
+        let existing = vfs::load_config_profile(lock.config_path(), active_cp_id).ok();
         let (name, description, include_audio) = match existing {
             Some(ref cp) => (cp.name.clone(), cp.description.clone(), cp.audio.is_some()),
             None => (active_cp_id.clone(), None, false),
         };
         let updated =
             ConfigProfile::from_config(active_cp_id, name, description, include_audio, cfg);
-        vfs::save_config_profile(config_path, &updated)
+        vfs::save_config_profile(lock, &updated)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         if let Some(slot) = config_profiles.iter_mut().find(|p| p.id == *active_cp_id) {
             *slot = updated;
@@ -281,6 +291,14 @@ impl GuiEngineBridge {
         &self.config_path
     }
 
+    /// Takes the lock for one write. It must be dropped before the next save or request to the
+    /// daemon (root ADR 0247).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn lock_config(&self) -> Result<ConfigLock, EngineError> {
+        ConfigLock::acquire(&self.config_path, SAVE_LOCK_WAIT)
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn save_config_and_record(
         &mut self,
@@ -298,7 +316,7 @@ impl GuiEngineBridge {
     #[cfg(not(target_family = "wasm"))]
     fn save_plan_and_record(&mut self, plan: SavePlan) -> Result<VoxidConfig, EngineError> {
         let saved = save_plan_and_record_parts(
-            &self.config_path,
+            &self.lock_config()?,
             plan,
             &mut self.config_profiles,
             &mut self.last_written_toml,

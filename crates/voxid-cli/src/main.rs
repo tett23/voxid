@@ -19,8 +19,8 @@ use std::process::ExitCode;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use engine_cmd::{BusCommand, CliResult, MonitorCommand, ToggleState};
 use mixer_cmd::{
-    DuckingCommand, GroupCommand, SendCommand, SnapshotCommand, SoloArg, modify_and_sync,
-    reject_output_kind,
+    DuckingCommand, GroupCommand, SendCommand, SnapshotCommand, SoloArg, lock_config,
+    modify_and_sync, reject_output_kind,
 };
 use voxid::config::{
     BgmDeckConfig, BgmTransitionMode, InputSourceKind, RecordingTarget, VoxidConfig,
@@ -859,6 +859,7 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             IpcRequest::ReloadConfig,
         ),
         DevicesCommand::Rename { target, name } => {
+            let lock = lock_config(path)?;
             let (config, _) = load_or_default(path)?;
             let kind_opt = target.kind.map(Into::into);
             let next = edit::rename_device(&config, kind_opt, &target.id, &name)?;
@@ -872,7 +873,8 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
                     }
                 }
             };
-            vfs::save_config(path, &next)?;
+            lock.save_config(&next)?;
+            drop(lock);
             if let Err(err) = engine_cmd::notify_live_engine(IpcRequest::ReloadConfig) {
                 eprintln!("voxid: warning: failed to reload running engine: {err}");
             }
@@ -1313,6 +1315,13 @@ fn parse_recording_target(raw: &str) -> CliResult<RecordingTarget> {
     }
 }
 
+fn save_recording_dir(path: &Path, output_dir: Option<String>) -> CliResult<()> {
+    let lock = lock_config(path)?;
+    let (mut config, _) = load_or_default(path)?;
+    config.recording.output_dir = output_dir;
+    Ok(lock.save_config(&config)?)
+}
+
 fn run_record(path: &Path, command: RecordCommand) -> CliResult<()> {
     match command {
         RecordCommand::Start { target } => {
@@ -1326,18 +1335,14 @@ fn run_record(path: &Path, command: RecordCommand) -> CliResult<()> {
             reset,
         } => {
             if reset {
-                let (mut config, _) = load_or_default(path)?;
-                config.recording.output_dir = None;
-                vfs::save_config(path, &config)?;
+                save_recording_dir(path, None)?;
                 engine_cmd::notify_live_engine(IpcRequest::SetRecordingOutputDir {
                     output_dir: None,
                 })?;
                 println!("{}", vfs::resolve_recording_dir(path, None).display());
                 Ok(())
             } else if let Some(dir) = dir_arg {
-                let (mut config, _) = load_or_default(path)?;
-                config.recording.output_dir = Some(dir.clone());
-                vfs::save_config(path, &config)?;
+                save_recording_dir(path, Some(dir.clone()))?;
                 engine_cmd::notify_live_engine(IpcRequest::SetRecordingOutputDir {
                     output_dir: Some(dir.clone()),
                 })?;

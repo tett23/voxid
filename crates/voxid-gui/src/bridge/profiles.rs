@@ -390,7 +390,7 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
-        vfs::save_config_profile_with_overwrite(&self.config_path, &profile, force)
+        vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(target_family = "wasm")]
         {
@@ -431,7 +431,7 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
-        vfs::save_config_profile_with_overwrite(&self.config_path, &profile, force)
+        vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(target_family = "wasm")]
         {
@@ -529,7 +529,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         match self.plan_save(&norm).and_then(|plan| {
             write_save_plan(
-                &self.config_path,
+                &self.lock_config()?,
                 plan,
                 &mut self.last_written_toml,
                 &mut self.config_save_count,
@@ -569,9 +569,14 @@ impl GuiEngineBridge {
         force: bool,
     ) -> Result<ConfigProfile, EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        let dup =
-            vfs::duplicate_config_profile(&self.config_path, source_id, target_id, new_name, force)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let dup = vfs::duplicate_config_profile(
+            &self.lock_config()?,
+            source_id,
+            target_id,
+            new_name,
+            force,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(target_family = "wasm")]
         let dup = {
             if !voxid::config::is_valid_config_profile_id(target_id) {
@@ -620,7 +625,7 @@ impl GuiEngineBridge {
     ) -> Result<ConfigProfile, EngineError> {
         #[cfg(not(target_family = "wasm"))]
         let (renamed, updated_cfg) =
-            vfs::rename_config_profile(&self.config_path, old_id, new_id, new_name)
+            vfs::rename_config_profile(&self.lock_config()?, old_id, new_id, new_name)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
         if let Some(cfg) = updated_cfg {
@@ -672,10 +677,11 @@ impl GuiEngineBridge {
         fallback_inline: bool,
     ) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        if let Some(updated_cfg) =
-            vfs::delete_config_profile(&self.config_path, id, &self.config, fallback_inline)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?
-        {
+        let updated_cfg =
+            vfs::delete_config_profile(&self.lock_config()?, id, &self.config, fallback_inline)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(updated_cfg) = updated_cfg {
             self.config = updated_cfg.normalized();
             if let Some(rt) = self.runtime.as_mut() {
                 rt.sync_config(self.config.clone());
@@ -718,6 +724,7 @@ impl GuiEngineBridge {
     ) -> Result<ConfigProfile, EngineError> {
         let imported = vfs::import_config_profile(
             &self.config_path,
+            SAVE_LOCK_WAIT,
             input_path,
             id_override,
             name_override,

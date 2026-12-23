@@ -691,7 +691,7 @@ mod tests {
         let mut scene = host.runtime.config().clone();
         input_mut(&mut scene, "line").gain_db = -20.0;
         crate::fs::save_config_profile(
-            &host.path,
+            &crate::fs::ConfigLock::acquire(&host.path, Duration::ZERO).unwrap(),
             &crate::config::ConfigProfile::from_config("live", "Live", None, false, &scene),
         )
         .unwrap();

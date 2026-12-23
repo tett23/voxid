@@ -9,9 +9,10 @@ use clap::{Subcommand, ValueEnum};
 use voxid::config::{
     DuckingTarget, GroupKind, InputSoloMode, SendTap, SidechainDuckingConfig, VoxidConfig,
 };
+use voxid::config_merge::merge_unsaved;
 use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
 use voxid::engine::IpcRequest;
-use voxid::fs as vfs;
+use voxid::fs::{self as vfs, CONFIG_LOCK_WAIT, ConfigLock};
 
 use crate::engine_cmd::{self, CliResult, ToggleState};
 
@@ -250,22 +251,91 @@ pub enum DuckingCommand {
     },
 }
 
-/// Captures `config.toml` bytes, applies `edit_fn`, saves atomically, and notifies
-/// the live engine; rolls back `config.toml` if IPC synchronization fails.
+/// Applies `edit_fn` to `config.toml` and notifies the live engine; undoes the change if the
+/// engine refuses it (root ADR 0247).
+///
+/// `edit_fn` runs under the [`ConfigLock`], so it must not wait for the daemon or for input.
 pub fn modify_and_sync(
     path: &Path,
     edit_fn: impl FnOnce(&VoxidConfig) -> CliResult<VoxidConfig>,
     request: IpcRequest,
 ) -> CliResult<()> {
-    let original = read_optional_bytes(path)?;
-    let config = vfs::load_config(path)?.unwrap_or_default();
-    let next = edit_fn(&config)?;
-    vfs::save_config(path, &next)?;
-    if let Err(err) = engine_cmd::notify_live_engine(request) {
-        let _ = restore_optional_bytes(path, original.as_deref());
-        return Err(err);
+    let change = ConfigChange::apply(path, |lock, config| {
+        let next = edit_fn(config)?;
+        lock.save_config(&next)?;
+        Ok(next)
+    })?;
+    change.notify_or_undo(request)
+}
+
+/// Takes the lock under which a command reads and changes `config.toml` (root ADR 0247).
+pub fn lock_config(path: &Path) -> CliResult<ConfigLock> {
+    Ok(ConfigLock::acquire(path, CONFIG_LOCK_WAIT)?)
+}
+
+/// A finished change of `config.toml` that the live engine may still refuse (root ADR 0247).
+#[must_use]
+pub struct ConfigChange<'a> {
+    path: &'a Path,
+    original: Option<Vec<u8>>,
+    before: VoxidConfig,
+    written: Option<Vec<u8>>,
+    after: VoxidConfig,
+}
+
+impl<'a> ConfigChange<'a> {
+    /// Runs `write` with the current configuration under the lock. `write` saves the change and
+    /// returns the configuration that it saved.
+    pub fn apply(
+        path: &'a Path,
+        write: impl FnOnce(&ConfigLock, &VoxidConfig) -> CliResult<VoxidConfig>,
+    ) -> CliResult<Self> {
+        let lock = lock_config(path)?;
+        let original = read_optional_bytes(path)?;
+        let before = lock.load_config()?.unwrap_or_default();
+        let after = write(&lock, &before)?;
+        let written = read_optional_bytes(path)?;
+        Ok(Self {
+            path,
+            original,
+            before,
+            written,
+            after,
+        })
     }
-    Ok(())
+
+    /// Sends `request` to the live engine without the lock, and undoes the change on failure.
+    pub fn notify_or_undo(self, request: IpcRequest) -> CliResult<()> {
+        let Err(err) = engine_cmd::notify_live_engine(request) else {
+            return Ok(());
+        };
+        if self.undo().is_err() {
+            eprintln!(
+                "voxid: warning: could not undo the change in `{}`",
+                self.path.display()
+            );
+        }
+        Err(err)
+    }
+
+    /// Takes back this change and keeps what other programs have changed since.
+    fn undo(&self) -> CliResult<()> {
+        let lock = lock_config(self.path)?;
+        if read_optional_bytes(self.path)? == self.written {
+            return Ok(restore_optional_bytes(self.path, self.original.as_deref())?);
+        }
+        // Another program deleted the file, and the change with it.
+        let Some(current) = lock.load_config()? else {
+            return Ok(());
+        };
+        let undone = merge_unsaved(&self.after, &self.before, &current)?;
+        lock.save_config(&undone.config)?;
+        if undone.dropped_keys.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("still changed: {}", undone.dropped_keys.join(", ")).into())
+        }
+    }
 }
 
 fn read_optional_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -590,7 +660,30 @@ pub fn run_ducking(path: &Path, command: DuckingCommand) -> CliResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use voxid::config::{InputDevice, OutputDevice};
+
+    #[test]
+    fn adr0247_i1_no_other_writer_enters_between_the_read_and_the_write() {
+        let dir = std::env::temp_dir().join(format!("vx247-between-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let change = ConfigChange::apply(&path, |lock, config| {
+            assert!(matches!(
+                ConfigLock::acquire(&path, Duration::ZERO),
+                Err(vfs::FsError::ConfigBusy { .. })
+            ));
+            let mut next = config.clone();
+            next.inputs.push(InputDevice::new("mic-1", "Mic 1"));
+            lock.save_config(&next)?;
+            Ok(next)
+        })
+        .unwrap();
+        ConfigLock::acquire(&path, Duration::ZERO).unwrap();
+        change.undo().unwrap();
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn adr0039_a3_cli_ducking_crud_updates_config_toml() {

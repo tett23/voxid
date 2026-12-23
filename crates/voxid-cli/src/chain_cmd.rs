@@ -13,7 +13,8 @@ use voxid::config::ConfigProfile;
 use voxid::engine::IpcRequest;
 use voxid::fs as vfs;
 
-use crate::engine_cmd::{CliResult, notify_live_engine};
+use crate::engine_cmd::CliResult;
+use crate::mixer_cmd::ConfigChange;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ChainModeArg {
@@ -186,7 +187,6 @@ pub fn run_chain(config_path: &Path, command: ChainCommand) -> CliResult<()> {
             }
 
             let mapping = parse_slot_mappings(&maps, &preset)?;
-            let current = vfs::load_config(config_path)?.unwrap_or_default();
             let apply_mode =
                 mode.map(ChainApplyMode::from)
                     .unwrap_or(if as_config_profile.is_some() {
@@ -194,55 +194,49 @@ pub fn run_chain(config_path: &Path, command: ChainCommand) -> CliResult<()> {
                     } else {
                         ChainApplyMode::InsertIntoCurrent
                     });
-            let candidate = apply_portable_chain(
-                &current,
-                &preset,
-                &mapping,
-                &ChainApplyOptions {
-                    mode: apply_mode,
-                    apply_master_eq: true,
-                    apply_howling_guard: true,
-                },
-            )
-            .map_err(|err| err.user_message_en())?;
-
             let existing_profiles = vfs::list_profiles(config_path).unwrap_or_default();
-            let conflicts = check_embedded_voice_profile_conflicts(&preset, &existing_profiles);
-            for conflict in &conflicts {
-                eprintln!(
-                    "voxid: warning: embedded voice profile `{}` conflicts with existing `{}`; keeping local copy",
-                    conflict.id, conflict.existing_name
-                );
-            }
 
-            if let Some(profile_id) = as_config_profile {
+            let change = ConfigChange::apply(config_path, |lock, current| {
+                let candidate = apply_portable_chain(
+                    current,
+                    &preset,
+                    &mapping,
+                    &ChainApplyOptions {
+                        mode: apply_mode,
+                        apply_master_eq: true,
+                        apply_howling_guard: true,
+                    },
+                )
+                .map_err(|err| err.user_message_en())?;
+                let Some(profile_id) = &as_config_profile else {
+                    lock.save_config(&candidate)?;
+                    return Ok(candidate);
+                };
                 let profile = ConfigProfile::from_config(
-                    &profile_id,
+                    profile_id,
                     preset.metadata.name.clone(),
                     preset.metadata.description.clone(),
                     false,
                     &candidate,
                 );
-                vfs::save_config_profile_with_overwrite(config_path, &profile, false)?;
-                let (_next, saved) =
-                    vfs::switch_active_config_profile(config_path, &current, &profile_id)?;
-                if let Err(err) = notify_live_engine(IpcRequest::ReloadConfig) {
-                    let _ = vfs::save_config(config_path, &current);
-                    return Err(err);
-                }
-                save_non_conflicting_embedded_profiles(config_path, &preset, &existing_profiles);
-                println!(
-                    "imported portable chain `{}` as configuration profile `{}`",
-                    preset.metadata.name, saved.id
+                vfs::save_config_profile_with_overwrite(lock, &profile, false)?;
+                let (next, _) = vfs::switch_active_config_profile(lock, current, profile_id)?;
+                Ok(next)
+            })?;
+            for conflict in check_embedded_voice_profile_conflicts(&preset, &existing_profiles) {
+                eprintln!(
+                    "voxid: warning: embedded voice profile `{}` conflicts with existing `{}`; keeping local copy",
+                    conflict.id, conflict.existing_name
                 );
-            } else {
-                vfs::save_config(config_path, &candidate)?;
-                if let Err(err) = notify_live_engine(IpcRequest::ReloadConfig) {
-                    let _ = vfs::save_config(config_path, &current);
-                    return Err(err);
-                }
-                save_non_conflicting_embedded_profiles(config_path, &preset, &existing_profiles);
-                println!("imported portable chain `{}`", preset.metadata.name);
+            }
+            change.notify_or_undo(IpcRequest::ReloadConfig)?;
+            save_non_conflicting_embedded_profiles(config_path, &preset, &existing_profiles);
+            match as_config_profile {
+                Some(profile_id) => println!(
+                    "imported portable chain `{}` as configuration profile `{profile_id}`",
+                    preset.metadata.name
+                ),
+                None => println!("imported portable chain `{}`", preset.metadata.name),
             }
             Ok(())
         }
