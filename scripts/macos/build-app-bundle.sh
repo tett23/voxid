@@ -271,7 +271,9 @@ fi
 sign_target "$STAGING_DIR/Contents/Resources/Voxid.driver" 0
 sign_target "$STAGING_DIR/Contents/MacOS/voxid" 1
 sign_target "$STAGING_DIR/Contents/MacOS/voxid-gui" 1
-sign_target "$STAGING_DIR" 0
+# Signing the bundle signs its main executable (voxid-gui) again, so without the
+# entitlements here that executable would lose them.
+sign_target "$STAGING_DIR" 1
 
 codesign --verify --deep --strict "$STAGING_DIR"
 
