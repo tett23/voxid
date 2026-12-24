@@ -305,6 +305,8 @@ jobs:
         run: cargo test -p voxid-gui --test adr0226_gui_always_attach
       - name: Run voxid-gui root ADR 0227 GUI restart tests on Windows
         run: cargo test -p voxid-gui --test adr0227_tray_restart_gui
+      - name: Run voxid-gui root ADR 0253 auto-attach tests (I1 to I3) on Windows
+        run: cargo test -p voxid-gui --test adr0253_auto_attach -- adr0253_i1_
 
   ci:
     needs: [changes, adr, lint, build-and-test, test-gui, wasm-web, wasi-test, windows-test, windows-gui-test]
