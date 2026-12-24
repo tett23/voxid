@@ -147,6 +147,8 @@ impl Drop for TestDaemon {
     }
 }
 
+/// Asks the daemon for `Hello` and its configuration once. Returns `Ok(None)` when it did not
+/// answer, so that the caller may ask again until its deadline (root ADR 0226 section 1).
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn try_attach_daemon(
     endpoint: &IpcEndpoint,
@@ -155,7 +157,7 @@ pub(super) fn try_attach_daemon(
 ) -> Result<Option<AttachedDaemonInfo>, EngineError> {
     let mut client =
         PersistentIpcClient::new(endpoint).with_legacy_mock_fallback(allow_legacy_mock);
-    match client.connect_and_hello() {
+    match client.try_hello() {
         Ok(IpcResponse::Hello {
             protocol_version,
             telemetry_shm_name,
@@ -223,8 +225,8 @@ pub(super) fn try_attach_daemon(
                 Ok(None)
             }
         }
-        Err(EngineError::NotRunning) => Ok(None),
-        Err(err) => Err(err),
+        Err(HelloFailure::Unanswered(_)) => Ok(None),
+        Err(HelloFailure::Rejected(err)) => Err(err),
         Ok(_) => Err(EngineError::Ipc(
             "unexpected IPC response to Hello handshake".to_string(),
         )),

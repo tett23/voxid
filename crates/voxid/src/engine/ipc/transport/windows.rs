@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::engine::ipc::IpcWaitOutcome;
+use crate::engine::ipc::{HelloFailure, IpcWaitOutcome};
 use crate::engine::{EngineError, PeerCredentials, PeerUserId};
 use crate::win32::{
     CancelIoEx, ConnectNamedPipe, CreateEventW, CreateFileW, CreateNamedPipeW, DisconnectNamedPipe,
@@ -588,7 +588,7 @@ pub(in crate::engine::ipc) fn activate(stream: &mut AcceptedStream) -> io::Resul
 pub(in crate::engine::ipc) fn connect(
     endpoint: &IpcEndpoint,
     io_timeout: Duration,
-) -> Result<ClientStream, EngineError> {
+) -> Result<ClientStream, HelloFailure> {
     let name = to_wide(endpoint.pipe_name());
     let deadline = Instant::now() + io_timeout;
     loop {
@@ -613,20 +613,24 @@ pub(in crate::engine::ipc) fn connect(
         }
         // SAFETY: No arguments.
         match unsafe { GetLastError() } {
-            ERROR_FILE_NOT_FOUND => return Err(EngineError::NotRunning),
+            ERROR_FILE_NOT_FOUND => {
+                return Err(HelloFailure::Unanswered(EngineError::NotRunning));
+            }
             ERROR_PIPE_BUSY => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err(EngineError::Ipc(format!("connect {endpoint}: pipe busy")));
+                    return Err(HelloFailure::Unanswered(EngineError::Ipc(format!(
+                        "connect {endpoint}: pipe busy"
+                    ))));
                 }
                 // SAFETY: `name` is NUL-terminated UTF-16.
                 let _ = unsafe { WaitNamedPipeW(name.as_ptr(), timeout_ms(Some(remaining))) };
             }
             err => {
-                return Err(EngineError::Ipc(format!(
+                return Err(HelloFailure::Rejected(EngineError::Ipc(format!(
                     "connect {endpoint}: {}",
                     io::Error::from_raw_os_error(err as i32)
-                )));
+                ))));
             }
         }
     }

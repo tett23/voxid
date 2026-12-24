@@ -10,7 +10,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::engine::ipc::{IpcWaitOutcome, MAX_IPC_CONNECTIONS};
+use crate::engine::ipc::{HelloFailure, IpcWaitOutcome, MAX_IPC_CONNECTIONS};
 use crate::engine::lock::{current_euid, ensure_private_dir, socket_file_path};
 use crate::engine::{EngineError, PeerCredentials, PeerUserId};
 
@@ -211,7 +211,7 @@ pub(in crate::engine::ipc) fn activate(stream: &mut AcceptedStream) -> io::Resul
 pub(in crate::engine::ipc) fn connect(
     endpoint: &IpcEndpoint,
     io_timeout: Duration,
-) -> Result<ClientStream, EngineError> {
+) -> Result<ClientStream, HelloFailure> {
     let stream = match UnixStream::connect(endpoint.path()) {
         Ok(s) => s,
         Err(e)
@@ -220,9 +220,13 @@ pub(in crate::engine::ipc) fn connect(
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Err(EngineError::NotRunning);
+            return Err(HelloFailure::Unanswered(EngineError::NotRunning));
         }
-        Err(e) => return Err(EngineError::Ipc(format!("connect: {e}"))),
+        Err(e) => {
+            return Err(HelloFailure::Rejected(EngineError::Ipc(format!(
+                "connect: {e}"
+            ))));
+        }
     };
     let _ = stream.set_read_timeout(Some(io_timeout));
     let _ = stream.set_write_timeout(Some(io_timeout));

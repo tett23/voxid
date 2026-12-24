@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxid::engine::{
-    EngineError, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, IpcServer, PeerCredentials,
-    PeerUserId, RuntimeLock, TELEMETRY_SHM_CAPACITY, TelemetryShmReader, TelemetryShmWriter,
-    engine_endpoint, negotiate_hello_response, send_ipc_request,
+    EngineError, HelloFailure, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, IpcServer,
+    PeerCredentials, PeerUserId, PersistentIpcClient, RuntimeLock, TELEMETRY_SHM_CAPACITY,
+    TelemetryShmReader, TelemetryShmWriter, engine_endpoint, negotiate_hello_response,
+    send_ipc_request,
 };
 use voxid::telemetry::{ChannelId, WaveformBucket};
 
@@ -228,4 +229,26 @@ fn adr0226_i14_telemetry_shm_roundtrip() {
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Waiting for a daemon may continue after a missing or silent daemon (root ADR 0226 section 1).
+#[test]
+fn adr0226_i6_hello_without_an_answer_is_unanswered() {
+    let dir = temp_dir("i6h");
+    let mut client = PersistentIpcClient::new(engine_endpoint(&dir))
+        .with_timeouts(Duration::from_millis(50), Duration::from_millis(50));
+    assert_eq!(
+        client.try_hello(),
+        Err(HelloFailure::Unanswered(EngineError::NotRunning)),
+        "no endpoint"
+    );
+
+    let silent = IpcServer::bind(engine_endpoint(&dir)).expect("bind endpoint");
+    let failure = client.try_hello().expect_err("the server never answers");
+    assert!(
+        matches!(failure, HelloFailure::Unanswered(EngineError::Ipc(_))),
+        "got {failure:?}"
+    );
+    drop(silent);
+    let _ = std::fs::remove_dir_all(&dir);
 }

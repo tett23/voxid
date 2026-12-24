@@ -665,6 +665,35 @@ fn exchange_frame_on_stream(
     read_frame(stream)
 }
 
+/// Why a connection attempt with `Hello` failed (root ADR 0226 section 1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HelloFailure {
+    /// No daemon answered: none listens, or the connection was dropped or timed out before the
+    /// answer. A later attempt may succeed.
+    Unanswered(EngineError),
+    /// The endpoint cannot be used, or the answer is invalid or of another protocol version.
+    /// Trying again gives the same result.
+    Rejected(EngineError),
+}
+
+impl From<HelloFailure> for EngineError {
+    fn from(failure: HelloFailure) -> Self {
+        match failure {
+            HelloFailure::Unanswered(err) | HelloFailure::Rejected(err) => err,
+        }
+    }
+}
+
+impl From<FrameIoError> for HelloFailure {
+    fn from(err: FrameIoError) -> Self {
+        if is_reconnectable_io_error(&err) {
+            Self::Unanswered(err.into())
+        } else {
+            Self::Rejected(err.into())
+        }
+    }
+}
+
 /// Persistent client holding a reusable engine connection with automatic
 /// single reconnect + `Hello` renegotiation on disconnect (ADR 0166).
 pub struct PersistentIpcClient {
@@ -756,15 +785,20 @@ impl PersistentIpcClient {
 
     /// Opens a fresh connection and performs the `Hello` handshake once.
     pub fn connect_and_hello(&mut self) -> Result<IpcResponse, EngineError> {
+        self.try_hello().map_err(EngineError::from)
+    }
+
+    /// Same as [`Self::connect_and_hello`], but tells a daemon that did not answer from one whose
+    /// answer cannot be used.
+    pub fn try_hello(&mut self) -> Result<IpcResponse, HelloFailure> {
         self.stream = None;
         let mut stream = transport::connect(&self.endpoint, CLIENT_IO_TIMEOUT)?;
         let _ = stream.set_read_timeout(Some(self.read_timeout));
         let _ = stream.set_write_timeout(Some(self.write_timeout));
 
         let hello_bytes = encode_hello_req(IPC_PROTOCOL_VERSION);
-        let (rk, rp) = exchange_frame_on_stream(&mut stream, IpcFrameKind::HelloReq, &hello_bytes)
-            .map_err(EngineError::from)?;
-        let resp = decode_frame_to_response(rk, &rp)?;
+        let (rk, rp) = exchange_frame_on_stream(&mut stream, IpcFrameKind::HelloReq, &hello_bytes)?;
+        let resp = decode_frame_to_response(rk, &rp).map_err(HelloFailure::Rejected)?;
         match &resp {
             IpcResponse::Hello {
                 protocol_version,
@@ -773,13 +807,13 @@ impl PersistentIpcClient {
                 ..
             } => {
                 if *protocol_version != IPC_PROTOCOL_VERSION {
-                    return Err(EngineError::ProtocolMismatch {
+                    return Err(HelloFailure::Rejected(EngineError::ProtocolMismatch {
                         expected: IPC_PROTOCOL_VERSION,
                         actual: *protocol_version,
                         message: format!(
                             "IPC protocol mismatch: client={IPC_PROTOCOL_VERSION}, daemon={protocol_version}"
                         ),
-                    });
+                    }));
                 }
                 self.negotiated_revision = Some(*config_revision);
                 self.negotiated_telemetry_shm_name = telemetry_shm_name.clone();
@@ -787,11 +821,11 @@ impl PersistentIpcClient {
                 Ok(resp)
             }
             IpcResponse::Error { code, message } if code == "protocol_mismatch" => {
-                Err(EngineError::ProtocolMismatch {
+                Err(HelloFailure::Rejected(EngineError::ProtocolMismatch {
                     expected: IPC_PROTOCOL_VERSION,
                     actual: 0,
                     message: message.clone(),
-                })
+                }))
             }
             IpcResponse::Ok if self.allow_legacy_mock => {
                 self.hello_on_connect = false;
@@ -807,9 +841,9 @@ impl PersistentIpcClient {
             }
             other => {
                 self.stream = Some(stream);
-                Err(EngineError::Ipc(format!(
+                Err(HelloFailure::Rejected(EngineError::Ipc(format!(
                     "unexpected IPC response to Hello handshake: {other:?}"
-                )))
+                ))))
             }
         }
     }

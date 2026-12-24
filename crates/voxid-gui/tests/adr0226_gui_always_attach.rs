@@ -52,6 +52,15 @@ fn spawn_mock_daemon(
     protocol_version: u32,
 ) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let lock = RuntimeLock::acquire(rt_dir).expect("acquire lock");
+    serve_mock_daemon(lock, rt_dir, protocol_version)
+}
+
+/// Binds the engine endpoint and answers on it while holding `lock`.
+fn serve_mock_daemon(
+    lock: RuntimeLock,
+    rt_dir: &Path,
+    protocol_version: u32,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let server = IpcServer::bind(engine_endpoint(rt_dir)).expect("bind endpoint");
     let runtime =
         AudioEngineRuntime::new_in_process(VoxidConfig::default(), RuntimeMode::HeadlessDaemon)
@@ -246,6 +255,101 @@ fn adr0226_i6_no_runtime_on_failure() {
     assert!(matches!(err, EngineError::NotRunning), "got {err:?}");
     assert!(!voxid::engine::is_runtime_lock_held(&rt_silent));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Accepts connections on the endpoint, hands each one to `answer`, and counts them until `stop`.
+#[cfg(unix)]
+fn spawn_raw_endpoint(
+    rt_dir: &Path,
+    stop: &Arc<AtomicBool>,
+    answer: fn(std::os::unix::net::UnixStream),
+) -> std::thread::JoinHandle<usize> {
+    let listener =
+        std::os::unix::net::UnixListener::bind(voxid::engine::socket_file_path(rt_dir)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::clone(stop);
+    std::thread::spawn(move || {
+        let mut accepted = 0;
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    accepted += 1;
+                    answer(stream);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        accepted
+    })
+}
+
+/// A daemon that drops the first connection and answers later is attached within the wait.
+#[cfg(unix)]
+#[test]
+fn adr0226_i5_hello_is_retried_after_a_dropped_connection() {
+    let dir = temp_dir("i5r");
+    let rt_dir = dir.join("rt");
+    let cfg_path = dir.join("config.toml");
+    vfs::save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+    let lock = RuntimeLock::acquire(&rt_dir).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(voxid::engine::socket_file_path(&rt_dir)).unwrap();
+    let daemon_rt = rt_dir.clone();
+    let daemon = std::thread::spawn(move || {
+        drop(listener.accept().unwrap());
+        drop(listener);
+        let _ = fs::remove_file(voxid::engine::socket_file_path(&daemon_rt));
+        serve_mock_daemon(lock, &daemon_rt, IPC_PROTOCOL_VERSION)
+    });
+
+    let bridge =
+        GuiEngineBridge::startup_with_spawner(cfg_path, rt_dir, Duration::from_secs(20), no_spawn);
+    let (stop, handle) = daemon.join().unwrap();
+    let attached = bridge.map(|mut bridge| {
+        let mode = bridge.mode();
+        bridge.shutdown().unwrap();
+        mode
+    });
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(attached.expect("attach"), RuntimeMode::AttachedClient);
+}
+
+/// A daemon that never answers ends the wait as `AlreadyRunning`; an invalid answer ends it at once.
+#[cfg(unix)]
+#[test]
+fn adr0226_i6_unanswered_hello_waits_and_invalid_answer_does_not() {
+    use std::io::{Read, Write};
+
+    let dir = temp_dir("i6r");
+    let cfg_path = dir.join("config.toml");
+    vfs::save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+    let start = |label: &str, wait: Duration, answer: fn(std::os::unix::net::UnixStream)| {
+        let rt_dir = dir.join(label);
+        let _lock = RuntimeLock::acquire(&rt_dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let endpoint = spawn_raw_endpoint(&rt_dir, &stop, answer);
+        let err = GuiEngineBridge::startup_with_spawner(cfg_path.clone(), rt_dir, wait, no_spawn)
+            .err()
+            .expect("startup must fail");
+        stop.store(true, Ordering::Relaxed);
+        (err, endpoint.join().unwrap())
+    };
+
+    let (err, accepted) = start("drop", Duration::from_millis(200), drop);
+    assert!(matches!(err, EngineError::AlreadyRunning), "got {err:?}");
+    assert!(accepted > 1, "Hello must be sent again");
+
+    let (err, accepted) = start("junk", Duration::from_secs(20), |mut stream| {
+        let mut request = [0_u8; 16];
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.read(&mut request);
+        let _ = stream.write_all(&[0xFF; 64]);
+    });
+    assert!(matches!(err, EngineError::Ipc(_)), "got {err:?}");
+    assert_eq!(accepted, 1, "an invalid answer must not be retried");
     let _ = fs::remove_dir_all(&dir);
 }
 
