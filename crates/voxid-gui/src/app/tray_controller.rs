@@ -184,13 +184,11 @@ impl VoxidApp {
     /// Captures the live guard context evaluated before quitting (ADR 0175).
     #[must_use]
     pub fn quit_guard_context(&self) -> QuitGuardContext {
-        let (recording_active, recording_elapsed_ms) = self.bridge.as_ref().map_or_else(
-            || {
-                (
-                    self.state.audio_status.recording_active,
-                    self.state.audio_status.recording_elapsed_ms,
-                )
-            },
+        let (recording_active, recording_elapsed_ms) = self.bridge.as_ref().map_or(
+            (
+                self.state.audio_status.recording_active,
+                self.state.audio_status.recording_elapsed_ms,
+            ),
             |bridge| bridge.is_recording_active_for_quit(&self.state.audio_status),
         );
         QuitGuardContext {
