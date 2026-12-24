@@ -24,7 +24,7 @@
 | `docs/research/` | 技術調査の記録と図解 |
 | `docs/mockups/` | UI モックと画面構成の解説 |
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
-| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー。Rust のキャッシュは `main` への push でだけ保存し、`windows-test` は復元だけを行う（[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)）。`test-gui`、`windows-test`、`wasi-test` は、テストの対象を matrix で二つの組に分けて並列に動かし、どちらかの組が失敗すると必須のチェックの `ci` も失敗する。doctest と、`wasi-test` の `voxid-cli` のビルドと起動の確認は、最初の組だけで動かす（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)） |
+| `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー。Rust のキャッシュは `main` への push でだけ保存し、`windows-test` は復元だけを行う（[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)）。`test-gui`、`windows-test`、`wasi-test` は、テストの対象を matrix で二つの組に分けて並列に動かし、どちらかの組が失敗すると必須のチェックの `ci` も失敗する。doctest と、`wasi-test` の `voxid-cli` のビルドと起動の確認は、最初の組だけで動かす（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)）。`windows-gui-test` は、`system-tray` を有効にしたビルドの検査とテストを、matrix で並列に動かす（[root ADR 0174](adr/0174-tray-daemon-status-and-restart.md)） |
 | `.github/workflows/windows-cache.yml` | `windows-test` が復元する Windows の Rust キャッシュを、`main` への push、毎日 02:00（JST）、`main` での手動の起動で保存するワークフロー。キーが一致するキャッシュがあるときは、ビルドも保存もしない（上限 20 分、必須のチェックには含めない、[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)） |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
 | `scripts/ci-test-shard.sh` | 指定したパッケージの lib、bin、test の対象を、漏れも重なりもなく組に分け、指定した組の対象を `cargo test` の引数の形で出力するスクリプト。対象を決められないときは、何も出力せずに失敗する（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)） |
@@ -751,7 +751,7 @@ GUI は、操作が無くても、[問い合わせのスレッド](#デーモン
 - GUI が頼んだ再起動: `Restarting` の間は `Status` を問い合わせず、止まったと扱わない。再起動が失敗したときは `STOPPED` にし、診断モーダルを開いていなければ理由を `last_error` に出す。
 録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
 `request_daemon_restart` は評価の初めに `cancel_gui_restart` で開いている GUI の再起動の確認を閉じる（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
-CI の `windows-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
+CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
 
 #### デーモンへの問い合わせのスレッド
 
