@@ -1,6 +1,6 @@
 # ADR 0253: 起動時につながらなかったデーモンが応答したら、GUI が自動でつなぐ
 
-Status: accepted-pending {"depends":["docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0240-split-voxid-app-state-by-responsibility.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0243-poll-daemon-off-ui-thread.md"]}
+Status: accepted {"depends":["docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0240-split-voxid-app-state-by-responsibility.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0243-poll-daemon-off-ui-thread.md"]}
 
 ## 文脈
 
