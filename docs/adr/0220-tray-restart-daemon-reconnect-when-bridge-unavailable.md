@@ -1,6 +1,6 @@
 # ADR 0220: self.bridge 不在時におけるトレイ Restart Daemon の非同期再接続対応
 
-Status: accepted {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 1. 非同期ブリッジ再初期化ヘルパ `start_bridge_reinit` の共通化と全入口ガード","by":["docs/adr/0253-attach-automatically-when-late-daemon-answers.md"],"kind":"supplement","note":"手動の再接続は自動の接続を止めて始まり、つながると取り消しの履歴を消す。"}],"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md"]}
 
 ## 文脈
 
