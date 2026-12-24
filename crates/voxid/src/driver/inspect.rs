@@ -1500,22 +1500,22 @@ impl PrivilegedOps for RealPrivilegedOps {
         };
         match step {
             InstallStep::EnsureDir { path, mode } => {
-                fs::create_dir_all(path).map_err(&io_err)?;
-                set_mode(path, *mode).map_err(&io_err)
+                fs::create_dir_all(path).map_err(io_err)?;
+                set_mode(path, *mode).map_err(io_err)
             }
             InstallStep::CopyTree { from, to } => {
                 if to.exists() {
-                    fs::remove_dir_all(to).map_err(&io_err)?;
+                    fs::remove_dir_all(to).map_err(io_err)?;
                 }
-                copy_dir_recursive(from, to).map_err(&io_err)
+                copy_dir_recursive(from, to).map_err(io_err)
             }
             InstallStep::NormalizeOwnershipAndModes { path } => {
-                normalize_tree(path).map_err(&io_err)
+                normalize_tree(path).map_err(io_err)
             }
-            InstallStep::Rename { from, to } => fs::rename(from, to).map_err(&io_err),
+            InstallStep::Rename { from, to } => fs::rename(from, to).map_err(io_err),
             InstallStep::RemoveTree { path } => {
                 if path.exists() {
-                    fs::remove_dir_all(path).map_err(&io_err)?;
+                    fs::remove_dir_all(path).map_err(io_err)?;
                 }
                 Ok(())
             }
@@ -1526,7 +1526,7 @@ impl PrivilegedOps for RealPrivilegedOps {
                 let status = Command::new("/usr/bin/killall")
                     .arg("coreaudiod")
                     .status()
-                    .map_err(&io_err)?;
+                    .map_err(io_err)?;
                 if status.success() {
                     #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
                     {
