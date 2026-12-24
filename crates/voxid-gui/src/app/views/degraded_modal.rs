@@ -185,13 +185,22 @@ impl VoxidApp {
         success_msg: &str,
         failure_prefix: &str,
     ) {
-        self.degraded_diagnosis_modal.active_action = None;
         let _ = self.drain_bridge_warnings();
         if let Some(bridge) = &mut self.bridge
             && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
         {
             bridge.refresh_io_diagnostics();
         }
+        self.show_degraded_recovery_result(success_msg, failure_prefix);
+    }
+
+    /// Shows the result of a recovery action from what the bridge already knows.
+    pub(in crate::app) fn show_degraded_recovery_result(
+        &mut self,
+        success_msg: &str,
+        failure_prefix: &str,
+    ) {
+        self.degraded_diagnosis_modal.active_action = None;
         let is_degraded = self
             .bridge
             .as_ref()

@@ -122,7 +122,7 @@ pub(super) struct DaemonPoll {
     past_reconnects: u64,
     reconnects: u64,
     telemetry_shm_name: Option<String>,
-    reattach_needed: bool,
+    pub(super) reattach_needed: bool,
     reattached: bool,
     /// Configuration of the GUI when it asked for that of the daemon to attach again, or for a
     /// restart of the daemon.

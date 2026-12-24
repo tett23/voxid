@@ -27,6 +27,10 @@ pub(crate) struct AttachedDaemonInfo {
     config_revision: u64,
     telemetry_reader: Option<voxid::engine::TelemetryShmReader>,
     poll_enabled: bool,
+    /// `None` when the daemon did not answer the request for it (root ADR 0253 section 1).
+    status: Option<AudioEngineStatus>,
+    io_diagnostics: Option<voxid::engine::IoDiagnosticsSnapshot>,
+    catalog: Option<CatalogSnapshot>,
     client: PersistentIpcClient,
 }
 
@@ -147,89 +151,189 @@ impl Drop for TestDaemon {
     }
 }
 
-/// Asks the daemon for `Hello` and its configuration once. Returns `Ok(None)` when it did not
-/// answer, so that the caller may ask again until its deadline (root ADR 0226 section 1).
+/// Daemon that has answered `Hello`, on the connection that asked for it.
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn try_attach_daemon(
+struct GreetedDaemon {
+    client: PersistentIpcClient,
+    config_revision: u64,
+    telemetry_shm_name: Option<String>,
+    /// Test mock server that only answers Status/GetConfig.
+    is_legacy_mock: bool,
+}
+
+/// Connects to the daemon and sends `Hello` once.
+#[cfg(not(target_family = "wasm"))]
+fn greet_daemon(
     endpoint: &IpcEndpoint,
     allow_legacy_mock: bool,
-    fallback_config: &VoxidConfig,
-) -> Result<Option<AttachedDaemonInfo>, EngineError> {
+) -> Result<GreetedDaemon, HelloFailure> {
     let mut client =
         PersistentIpcClient::new(endpoint).with_legacy_mock_fallback(allow_legacy_mock);
-    match client.try_hello() {
-        Ok(IpcResponse::Hello {
+    let is_legacy_mock = match client.try_hello()? {
+        IpcResponse::Hello {
             protocol_version,
             telemetry_shm_name,
             config_revision,
             ..
-        }) => {
+        } => {
             if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
-                return Err(EngineError::ProtocolMismatch {
+                return Err(HelloFailure::Rejected(EngineError::ProtocolMismatch {
                     expected: voxid::engine::IPC_PROTOCOL_VERSION,
                     actual: protocol_version,
                     message: format!(
                         "IPC protocol mismatch: client={}, daemon={protocol_version}",
                         voxid::engine::IPC_PROTOCOL_VERSION
                     ),
-                });
+                }));
             }
-            let config = match client.send(&IpcRequest::GetConfig) {
-                Ok(IpcResponse::Config(remote)) => remote.normalized(),
-                Ok(_) | Err(_) => return Ok(None),
-            };
-            let telemetry_reader = telemetry_shm_name
-                .as_deref()
-                .and_then(|spec| voxid::engine::TelemetryShmReader::open_from_spec(spec).ok());
-            let poll_enabled = telemetry_reader.is_none();
-            Ok(Some(AttachedDaemonInfo {
-                config,
-                config_revision,
-                telemetry_reader,
-                poll_enabled,
+            return Ok(GreetedDaemon {
                 client,
-            }))
+                config_revision,
+                telemetry_shm_name,
+                is_legacy_mock: false,
+            });
         }
-        Ok(IpcResponse::Ok) if allow_legacy_mock => {
-            // Backward compatibility for test mock servers that only answer Status/GetConfig.
-            if let Ok(IpcResponse::Status(st)) = client.send(&IpcRequest::Status) {
-                let config = match client.send(&IpcRequest::GetConfig) {
-                    Ok(IpcResponse::Config(remote)) => remote.normalized(),
-                    _ => fallback_config.clone(),
-                };
-                Ok(Some(AttachedDaemonInfo {
-                    config,
-                    config_revision: st.config_revision,
-                    telemetry_reader: None,
-                    poll_enabled: false,
-                    client,
-                }))
-            } else {
-                Ok(None)
-            }
+        IpcResponse::Ok => allow_legacy_mock,
+        IpcResponse::Error { code, .. } => allow_legacy_mock && code == "invalid_request",
+        _ => false,
+    };
+    if !is_legacy_mock {
+        return Err(HelloFailure::Rejected(EngineError::Ipc(
+            "unexpected IPC response to Hello handshake".to_string(),
+        )));
+    }
+    match client.send(&IpcRequest::Status) {
+        Ok(IpcResponse::Status(status)) => Ok(GreetedDaemon {
+            client,
+            config_revision: status.config_revision,
+            telemetry_shm_name: None,
+            is_legacy_mock,
+        }),
+        _ => Err(HelloFailure::Unanswered(EngineError::NotRunning)),
+    }
+}
+
+/// Reads the configuration of a daemon that has answered `Hello`, and then what the GUI shows
+/// first, so that the UI thread does not have to ask for it (root ADR 0253 section 4). Only the
+/// configuration is needed to attach. Asks nothing more once `is_stopped`.
+#[cfg(not(target_family = "wasm"))]
+fn read_attached_daemon(
+    greeted: GreetedDaemon,
+    fallback_config: &VoxidConfig,
+    is_stopped: &dyn Fn() -> bool,
+) -> Result<AttachedDaemonInfo, HelloFailure> {
+    let GreetedDaemon {
+        mut client,
+        config_revision,
+        telemetry_shm_name,
+        is_legacy_mock,
+    } = greeted;
+    let config = match client.send(&IpcRequest::GetConfig) {
+        Ok(IpcResponse::Config(remote)) => remote.normalized(),
+        _ if is_legacy_mock => fallback_config.clone(),
+        Ok(_) => {
+            return Err(HelloFailure::Rejected(EngineError::Ipc(
+                "unexpected IPC response to GetConfig".to_string(),
+            )));
         }
-        Ok(IpcResponse::Error { code, .. }) if allow_legacy_mock && code == "invalid_request" => {
-            if let Ok(IpcResponse::Status(st)) = client.send(&IpcRequest::Status) {
-                let config = match client.send(&IpcRequest::GetConfig) {
-                    Ok(IpcResponse::Config(remote)) => remote.normalized(),
-                    _ => fallback_config.clone(),
-                };
-                Ok(Some(AttachedDaemonInfo {
-                    config,
-                    config_revision: st.config_revision,
-                    telemetry_reader: None,
-                    poll_enabled: false,
-                    client,
-                }))
-            } else {
-                Ok(None)
-            }
+        // The connection stays open only when an answer arrived that could not be decoded.
+        Err(err)
+            if client.is_connected() || matches!(err, EngineError::ProtocolMismatch { .. }) =>
+        {
+            return Err(HelloFailure::Rejected(err));
         }
+        Err(err) => return Err(HelloFailure::Unanswered(err)),
+    };
+    let telemetry_reader = telemetry_shm_name
+        .as_deref()
+        .and_then(|spec| voxid::engine::TelemetryShmReader::open_from_spec(spec).ok());
+    let poll_enabled = telemetry_reader.is_none() && !is_legacy_mock;
+    let mut ask = |request: IpcRequest| {
+        if is_stopped() {
+            return None;
+        }
+        client.send(&request).ok()
+    };
+    let status = match ask(IpcRequest::Status) {
+        Some(IpcResponse::Status(status)) => Some(status),
+        _ => None,
+    };
+    let io_diagnostics = match ask(IpcRequest::IoDiagnostics) {
+        Some(IpcResponse::IoDiagnostics(diagnostics)) => Some(diagnostics),
+        _ => None,
+    };
+    let catalog = match ask(IpcRequest::CatalogList) {
+        Some(IpcResponse::Catalog(catalog)) => Some(catalog),
+        _ => None,
+    };
+    Ok(AttachedDaemonInfo {
+        config,
+        config_revision,
+        telemetry_reader,
+        poll_enabled,
+        status,
+        io_diagnostics,
+        catalog,
+        client,
+    })
+}
+
+/// Asks the daemon for `Hello` and its configuration once. Returns `Ok(None)` when it did not
+/// answer, so that the caller may ask again until its deadline (root ADR 0226 section 1).
+#[cfg(not(target_family = "wasm"))]
+fn try_attach_daemon(
+    endpoint: &IpcEndpoint,
+    fallback_config: &VoxidConfig,
+) -> Result<Option<AttachedDaemonInfo>, EngineError> {
+    match greet_daemon(endpoint, true) {
+        Ok(greeted) => Ok(read_attached_daemon(greeted, fallback_config, &|| false).ok()),
         Err(HelloFailure::Unanswered(_)) => Ok(None),
         Err(HelloFailure::Rejected(err)) => Err(err),
-        Ok(_) => Err(EngineError::Ipc(
-            "unexpected IPC response to Hello handshake".to_string(),
-        )),
+    }
+}
+
+/// `config.toml` as it was before the daemon was asked for its configuration.
+#[cfg(not(target_family = "wasm"))]
+struct LoadedConfigFile {
+    text: Option<String>,
+    exists: bool,
+    config: VoxidConfig,
+    migration: Option<voxid::config::MigrationReport>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl LoadedConfigFile {
+    fn read(config_path: &Path) -> Result<Self, EngineError> {
+        let invalid = |message: String| EngineError::InvalidConfig(message);
+        let text = std::fs::read_to_string(config_path).ok();
+        let loaded =
+            vfs::load_config_with_report(config_path).map_err(|e| invalid(e.to_string()))?;
+        let exists = loaded.is_some();
+        let (config, migration) = loaded.unwrap_or_default();
+        let config = config.normalized();
+        config.validate().map_err(|e| invalid(e.to_string()))?;
+        Ok(Self {
+            text,
+            exists,
+            config,
+            migration,
+        })
+    }
+
+    fn into_prepared(
+        self,
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        info: AttachedDaemonInfo,
+    ) -> PreparedBridgeReinit {
+        PreparedBridgeReinit {
+            config_path,
+            runtime_dir,
+            info: Box::new(info),
+            config_text: self.text,
+            migration: self.migration,
+            test_daemon: None,
+        }
     }
 }
 
@@ -381,38 +485,19 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: impl FnOnce(&Path, &Path, bool) -> Result<(), EngineError>,
     ) -> Result<PreparedBridgeReinit, EngineError> {
-        let config_text = std::fs::read_to_string(&config_path).ok();
-        let loaded = vfs::load_config_with_report(&config_path)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        let config_exists = loaded.is_some();
-        let (config, migration) = loaded.unwrap_or_default();
-        let config = config.normalized();
-        config
-            .validate()
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-
+        let file = LoadedConfigFile::read(&config_path)?;
         let endpoint = engine_endpoint(&runtime_dir);
-        let attached = |info: AttachedDaemonInfo, config_path: PathBuf, runtime_dir: PathBuf| {
-            PreparedBridgeReinit {
-                config_path,
-                runtime_dir,
-                info: Box::new(info),
-                config_text: config_text.clone(),
-                migration: migration.clone(),
-                test_daemon: None,
-            }
-        };
-        if let Some(info) = try_attach_daemon(&endpoint, true, &config)? {
-            return Ok(attached(info, config_path, runtime_dir));
+        if let Some(info) = try_attach_daemon(&endpoint, &file.config)? {
+            return Ok(file.into_prepared(config_path, runtime_dir, info));
         }
         // Avoid spawning a duplicate daemon if another process already holds engine.lock (root ADR 0220).
         if !voxid::engine::is_runtime_lock_held(&runtime_dir) {
-            spawn_daemon(&config_path, &runtime_dir, config_exists)?;
+            spawn_daemon(&config_path, &runtime_dir, file.exists)?;
         }
         let deadline = Instant::now() + autostart_timeout;
         loop {
-            match try_attach_daemon(&endpoint, true, &config)? {
-                Some(info) => return Ok(attached(info, config_path, runtime_dir)),
+            match try_attach_daemon(&endpoint, &file.config)? {
+                Some(info) => return Ok(file.into_prepared(config_path, runtime_dir, info)),
                 None if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(25));
                 }
@@ -422,6 +507,23 @@ impl GuiEngineBridge {
                 None => return Err(EngineError::NotRunning),
             }
         }
+    }
+
+    /// Attaches to a daemon that answers now. Starts none, and only sends requests that read
+    /// (root ADR 0253 section 1). Ends early once `is_stopped`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn prepare_auto_attach(
+        config_path: &Path,
+        runtime_dir: &Path,
+        is_stopped: &dyn Fn() -> bool,
+    ) -> Result<PreparedBridgeReinit, HelloFailure> {
+        let greeted = greet_daemon(&engine_endpoint(runtime_dir), false)?;
+        if is_stopped() {
+            return Err(HelloFailure::Unanswered(EngineError::NotRunning));
+        }
+        let file = LoadedConfigFile::read(config_path).map_err(HelloFailure::Rejected)?;
+        let info = read_attached_daemon(greeted, &file.config, is_stopped)?;
+        Ok(file.into_prepared(config_path.to_path_buf(), runtime_dir.to_path_buf(), info))
     }
 
     /// Starts a daemon on a thread of the test process with everything under
@@ -553,7 +655,7 @@ impl GuiEngineBridge {
             last_telemetry_poll_at: None,
             config_revision: info.config_revision,
             catalog: Box::new(NativeAudioSourceCatalog::new()),
-            last_catalog: None,
+            last_catalog: info.catalog,
             catalog_overridden: false,
             platform: Platform::current(),
             hal_dir: default_hal_dir(),
@@ -578,13 +680,19 @@ impl GuiEngineBridge {
             preview: super::preview::PreviewClient::default(),
             test_daemon,
         };
-        if let Ok(IpcResponse::Status(status)) = bridge.send_attached_request(&IpcRequest::Status) {
-            bridge.observe_recording_status(&status);
-            if let Ok(mut guard) = bridge.last_attached_status.lock() {
-                *guard = Some(status);
+        match info.status {
+            Some(status) => {
+                bridge.observe_recording_status(&status);
+                bridge.remember_status(status);
             }
+            // The first answer of the periodic question brings the state in.
+            None => bridge.poll.reattach_needed = true,
         }
-        bridge.refresh_io_diagnostics();
+        bridge.apply_io_diagnostics(
+            info.io_diagnostics
+                .map(IpcResponse::IoDiagnostics)
+                .ok_or(EngineError::NotRunning),
+        );
         bridge
     }
 
