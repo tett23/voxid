@@ -174,7 +174,7 @@ impl VoxidApp {
         if should_update_modal {
             self.show_degraded_recovery_result(
                 "Audio engine reconnected.",
-                "Audio engine bridge is unavailable",
+                "Audio engine reconnected with a problem",
             );
         }
     }

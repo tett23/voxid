@@ -755,6 +755,7 @@ fn adr0253_i9_edits_before_attaching_are_reported_and_not_undone(cx: &mut TestAp
             let file = fs::read_to_string(dir.config_path()).unwrap();
             let app = open_app(cx, &dir);
             app.update(cx, |app, _| {
+                app.open_degraded_diagnosis_modal();
                 for _ in 0..edits {
                     edit(app);
                 }
@@ -773,6 +774,17 @@ fn adr0253_i9_edits_before_attaching_are_reported_and_not_undone(cx: &mut TestAp
                     (edits > 0).then_some(EDITS_NOT_KEPT),
                     "manual {manual}, edits {edits}"
                 );
+                match app.degraded_diagnosis_modal.feedback.as_ref().unwrap() {
+                    DegradedRecoveryFeedback::Failed { message } => assert_eq!(
+                        (edits > 0, message.as_str()),
+                        (
+                            true,
+                            format!("Audio engine reconnected with a problem: {EDITS_NOT_KEPT}")
+                                .as_str()
+                        )
+                    ),
+                    feedback => assert_eq!(edits, 0, "{feedback:?}"),
+                }
                 assert!(!app.undo_config() && !app.redo_config());
 
                 let _ = tick_for(app, SEVERAL_ATTEMPTS);
