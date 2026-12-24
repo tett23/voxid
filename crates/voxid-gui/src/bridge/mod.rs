@@ -50,7 +50,7 @@ use voxid::engine::{
 };
 #[cfg(not(target_family = "wasm"))]
 use voxid::engine::{
-    IpcEndpoint, IpcRequest, ObsConnectionState, ObsInboundEvent, ObsWebSocketClient,
+    HelloFailure, IpcEndpoint, IpcRequest, ObsConnectionState, ObsInboundEvent, ObsWebSocketClient,
     PersistentIpcClient, apply_obs_disconnect_policy, apply_obs_scene_binding_with_config_profile,
     engine_endpoint, find_obs_scene_binding, send_ipc_request,
 };
