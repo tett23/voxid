@@ -287,6 +287,12 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 5
+    # Two runners, because without a cache both parts together exceed the 5-minute budget
+    # (docs/adr/0027-standard-ci-duration-budget.md, docs/adr/0174-tray-daemon-status-and-restart.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [check, test]
     permissions:
       contents: read
     steps:
@@ -296,15 +302,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check voxid-gui system-tray build on Windows
+        if: matrix.part == 'check'
         run: cargo check -p voxid-gui --features system-tray
       - name: Run voxid-gui ADR 0191 terminal-free tests on Windows
+        if: matrix.part == 'test'
         run: cargo test -p voxid-gui --test adr0191_windows_terminal_free
       - name: Run voxid-gui root ADR 0226 always-attach tests on Windows
+        if: matrix.part == 'test'
         run: cargo test -p voxid-gui --test adr0226_gui_always_attach
       - name: Run voxid-gui root ADR 0227 GUI restart tests on Windows
+        if: matrix.part == 'test'
         run: cargo test -p voxid-gui --test adr0227_tray_restart_gui
+      - name: Run voxid-gui root ADR 0253 auto-attach tests (I1 to I3) on Windows
+        if: matrix.part == 'test'
+        run: cargo test -p voxid-gui --test adr0253_auto_attach -- adr0253_i1_
 
   ci:
     needs: [changes, adr, lint, build-and-test, test-gui, wasm-web, wasi-test, windows-test, windows-gui-test]

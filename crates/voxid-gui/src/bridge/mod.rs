@@ -553,6 +553,24 @@ impl GuiEngineBridge {
             }
             return status;
         }
+        self.stopped_status()
+    }
+
+    /// Same as [`Self::status`], but the last known state of an attached daemon instead of a new
+    /// answer (root ADR 0253 section 4).
+    #[must_use]
+    pub(crate) fn known_status(&self) -> AudioEngineStatus {
+        #[cfg(not(target_family = "wasm"))]
+        if self.mode == RuntimeMode::AttachedClient {
+            return self
+                .last_attached_status()
+                .unwrap_or_else(|| self.stopped_status());
+        }
+        self.status()
+    }
+
+    /// State shown for an engine that does not report its own.
+    fn stopped_status(&self) -> AudioEngineStatus {
         let sr = self.config.audio.sample_rate.max(1);
         let frames = self.config.audio.buffer_frames;
         #[cfg(not(target_family = "wasm"))]

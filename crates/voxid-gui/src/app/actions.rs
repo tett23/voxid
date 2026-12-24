@@ -31,16 +31,30 @@ pub type AppEffect = BridgeEffect;
 impl VoxidApp {
     /// Synchronizes `self.desired_config` from `bridge.committed_config()` and re-projects `self.state`.
     pub fn sync_desired_from_bridge(&mut self) {
-        let prev_graph = self.desired_config.graph.clone();
         let prev_se_queues = self.desired_config.se_queues.clone();
-        if let Some(bridge) = &self.bridge {
-            self.desired_config = bridge.committed_config().clone();
-        }
-        self.follow_graph_change(prev_graph.as_ref());
+        self.take_desired_from_bridge();
         if self.desired_config.se_queues != prev_se_queues {
             let _ = self.refresh_se_queue_statuses();
         }
         self.project_desired_config_into_state();
+    }
+
+    fn take_desired_from_bridge(&mut self) {
+        let prev_graph = self.desired_config.graph.clone();
+        if let Some(bridge) = &self.bridge {
+            self.desired_config = bridge.committed_config().clone();
+        }
+        self.follow_graph_change(prev_graph.as_ref());
+    }
+
+    /// Shows the configuration and the state that came with a newly attached bridge, without
+    /// asking the daemon (root ADR 0253 section 4). The periodic question brings the SE queues.
+    pub(crate) fn show_attached_bridge(&mut self) {
+        self.take_desired_from_bridge();
+        self.project_desired_config();
+        if let Some(bridge) = &self.bridge {
+            self.state.audio_status = bridge.known_status();
+        }
     }
 
     pub(crate) fn commit_config_snapshot(

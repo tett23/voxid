@@ -378,6 +378,9 @@ impl VoxidApp {
     #[doc(hidden)]
     pub fn detach_bridge_for_test(&mut self) {
         self.bridge = None;
+        // It would attach to the test daemon again.
+        #[cfg(not(target_family = "wasm"))]
+        self.bridge_link.disable_auto_attach_for_test();
     }
 
     #[doc(hidden)]

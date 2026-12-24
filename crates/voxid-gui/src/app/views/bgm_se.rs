@@ -1354,8 +1354,8 @@ impl VoxidApp {
             .map_or(0, |b| b.config().se_buttons.len());
         let compact_mode = self.is_se_compact_mode();
         let (visible_buttons, page, total_pages) = self.visible_se_buttons();
-        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or_else(
-            || (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
+        let (bridge_enabled, bridge_port, bridge_addr) = self.bridge.as_ref().map_or(
+            (false, voxid::config::DEFAULT_LOCAL_BRIDGE_PORT, None),
             |b| {
                 let cfg = &b.config().local_bridge;
                 // The daemon owns the local bridge; the GUI does not know its bound address.

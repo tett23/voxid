@@ -156,7 +156,7 @@ mod workspace_ui;
 
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
-use self::bridge_link::{BridgeReinitCompletion, DaemonChange};
+use self::bridge_link::{AutoAttachEvent, BridgeReinitCompletion, DaemonChange};
 pub use self::config_profile_form::ConfigProfileForm;
 pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::form_drafts::{AssetTextField, FolderPickerCompletion, FormDrafts, SettingsTab};
@@ -1006,6 +1006,17 @@ pub fn startup_failure_lifecycle(
     }
 }
 
+/// Shown when the configuration of the daemon replaces edits made without it (root ADR 0253).
+const EDITS_NOT_KEPT: &str = "Changes made before the audio service connected were not kept.";
+
+/// Joins two messages for the error banner, in the form of several bridge warnings.
+fn join_messages(first: Option<String>, second: Option<&str>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} | {second}")),
+        (first, second) => first.or_else(|| second.map(str::to_string)),
+    }
+}
+
 /// Returns whether `keystroke` matches the OS-standard settings shortcut
 /// (`Cmd+,` on macOS, `Ctrl+,` on other platforms).
 #[must_use]
@@ -1196,7 +1207,7 @@ impl VoxidApp {
 
         let catalog_snapshot = bridge
             .as_mut()
-            .and_then(|b| b.refresh_catalog().ok())
+            .and_then(|b| b.initial_catalog().ok())
             .unwrap_or_else(|| {
                 if cfg!(target_family = "wasm") {
                     CatalogSnapshot::wasm_browser_demo()
@@ -1364,6 +1375,10 @@ impl VoxidApp {
             #[cfg(test)]
             node_editor_build_count_for_test: Cell::new(0),
         };
+        #[cfg(not(target_family = "wasm"))]
+        if app.bridge.is_none() {
+            app.bridge_link.record_attach_error(app.last_error.clone());
+        }
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         app.project_selected_monitor_device_idx();
         let _ = app.refresh_se_queue_statuses();
@@ -1580,17 +1595,27 @@ impl VoxidApp {
         }
     }
 
+    /// Takes over a new bridge. The UI thread asks the daemon nothing here (root ADR 0253 section 4).
     pub(crate) fn apply_reinitialized_bridge(&mut self, new_bridge: GuiEngineBridge) {
-        new_bridge.sync_into_shell_state(&mut self.state, &mut self.output_monitor_enabled);
+        // Without a bridge the screen starts from the default configuration.
+        let drops_edits = self.bridge.is_none()
+            && self.desired_config.clone().normalized() != VoxidConfig::default().normalized();
         self.bridge = Some(new_bridge);
         // The preview belonged to the replaced bridge (root ADR 0230).
         self.clear_preview_state();
-        self.sync_desired_from_bridge();
+        self.show_attached_bridge();
+        // They hold configurations that do not come from the one of the daemon.
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.drag_start_config_snapshot = None;
         self.last_error = None;
         let _ = self.drain_bridge_warnings();
+        if drops_edits {
+            self.last_error = join_messages(self.last_error.take(), Some(EDITS_NOT_KEPT));
+        }
 
         if let Some(b) = &mut self.bridge
-            && let Ok(snap) = b.refresh_catalog()
+            && let Ok(snap) = b.initial_catalog()
         {
             self.catalog_snapshot = snap;
         }

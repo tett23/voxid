@@ -125,27 +125,18 @@ impl VoxidApp {
         {
             let Some(BridgeReinitCompletion { op_id, result }) = self.bridge_link.poll_reinit()
             else {
-                return false;
+                return self.poll_auto_attach();
             };
             if let Some(op_id) = op_id {
                 self.state.loading_tracker.finish(op_id);
             }
-            let should_update_modal = self.ui.is_degraded_diagnosis_open()
-                || self.degraded_diagnosis_modal.active_action.is_some();
             match result {
-                Ok(prepared) => {
-                    let new_bridge = GuiEngineBridge::finish_reinit(prepared);
-                    self.apply_reinitialized_bridge(new_bridge);
-                    if should_update_modal {
-                        self.finalize_degraded_recovery_action(
-                            "Audio engine reconnected.",
-                            "Audio engine bridge is unavailable",
-                        );
-                    }
-                }
+                Ok(prepared) => self.attach_prepared_bridge(prepared, None),
                 Err(detail) => {
+                    let should_update_modal = self.should_show_attach_result();
                     self.degraded_diagnosis_modal.active_action = None;
                     self.last_error = Some(detail.clone());
+                    self.bridge_link.record_attach_error(Some(detail.clone()));
                     if should_update_modal {
                         self.degraded_diagnosis_modal.feedback =
                             Some(DegradedRecoveryFeedback::Failed {
@@ -159,6 +150,71 @@ impl VoxidApp {
         #[cfg(target_family = "wasm")]
         {
             false
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn should_show_attach_result(&self) -> bool {
+        self.ui.is_degraded_diagnosis_open()
+            || self.degraded_diagnosis_modal.active_action.is_some()
+    }
+
+    /// Takes over a prepared bridge. `kept_error` stays shown before what the bridge reports.
+    #[cfg(not(target_family = "wasm"))]
+    fn attach_prepared_bridge(
+        &mut self,
+        prepared: crate::bridge::PreparedBridgeReinit,
+        kept_error: Option<String>,
+    ) {
+        let should_update_modal = self.should_show_attach_result();
+        self.bridge_link.record_attach_error(None);
+        self.apply_reinitialized_bridge(GuiEngineBridge::finish_reinit(prepared));
+        let reported = self.last_error.take();
+        self.last_error = join_messages(kept_error, reported.as_deref());
+        if should_update_modal {
+            self.show_degraded_recovery_result(
+                "Audio engine reconnected.",
+                "Audio engine reconnected with a problem",
+            );
+        }
+    }
+
+    /// Attaches to a daemon that answers while no bridge is connected, without an operation of the
+    /// user, and returns `true` when something shown has changed (root ADR 0253).
+    #[cfg(not(target_family = "wasm"))]
+    fn poll_auto_attach(&mut self) -> bool {
+        if self.bridge.is_some()
+            || self.is_bridge_reinit_in_progress()
+            || self.resident.is_quit_committed()
+        {
+            self.bridge_link.stop_auto_attach();
+            return false;
+        }
+        match self.bridge_link.poll_auto_attach() {
+            None => false,
+            Some(AutoAttachEvent::Attached(prepared)) => {
+                let not_running = voxid::engine::EngineError::NotRunning.to_string();
+                let unrelated = self.last_error.take().filter(|message| {
+                    *message != not_running && !self.bridge_link.is_attach_error(message)
+                });
+                self.bridge_link.record_reinit_outcome(None);
+                self.attach_prepared_bridge(*prepared, unrelated);
+                true
+            }
+            Some(AutoAttachEvent::Refused(err)) => {
+                let changed = self.bridge_link.record_refusal(&err);
+                let is_replaceable = self
+                    .last_error
+                    .as_deref()
+                    .is_none_or(|message| self.bridge_link.is_attach_error(message));
+                let message = err.to_string();
+                if !is_replaceable || self.last_error.as_ref() == Some(&message) {
+                    return changed;
+                }
+                self.last_error = Some(message.clone());
+                self.bridge_link.record_attach_error(Some(message));
+                true
+            }
         }
     }
 

@@ -102,6 +102,19 @@ impl GuiEngineBridge {
             self.last_catalog = Some(snap.clone());
             return Ok(snap);
         }
+        self.refresh_local_catalog()
+    }
+
+    /// Returns the catalog that came with the attachment, or lists the sources in this process.
+    /// Asks the daemon nothing (root ADR 0253 section 4).
+    pub(crate) fn initial_catalog(&mut self) -> Result<CatalogSnapshot, EngineError> {
+        match &self.last_catalog {
+            Some(snap) => Ok(snap.clone()),
+            None => self.refresh_local_catalog(),
+        }
+    }
+
+    fn refresh_local_catalog(&mut self) -> Result<CatalogSnapshot, EngineError> {
         let snap = self
             .catalog
             .snapshot()

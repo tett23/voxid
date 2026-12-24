@@ -5,12 +5,92 @@ use std::path::PathBuf;
 use voxid::ui_state::OperationId;
 
 #[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+#[cfg(not(target_family = "wasm"))]
+use std::thread::JoinHandle;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
+
+#[cfg(not(target_family = "wasm"))]
+use voxid::engine::{EngineError, HelloFailure};
+
+#[cfg(not(target_family = "wasm"))]
 use crate::bridge::{
     CliServiceStopper, DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, GuiEngineBridge,
     PreparedBridgeReinit, ServiceStopper,
 };
 use crate::bridge::{DaemonLogOpener, OsDaemonLogOpener};
 use crate::tray::DaemonLifecycleState;
+
+/// Wait before each automatic attempt to attach (root ADR 0253 section 6).
+#[cfg(not(target_family = "wasm"))]
+const AUTO_ATTACH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Exchange with the thread that tries to attach while no bridge is connected (root ADR 0253).
+#[cfg(not(target_family = "wasm"))]
+struct AutoAttach {
+    events: Receiver<AutoAttachEvent>,
+    /// Dropping it ends a thread that waits for its next attempt at once. `None` once stopped.
+    stop: Option<Sender<()>>,
+    /// Kept to see whether the thread has ended. The UI thread never joins it.
+    thread: JoinHandle<()>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) enum AutoAttachEvent {
+    Attached(Box<PreparedBridgeReinit>),
+    /// The daemon answered, but it cannot be attached. Sent only when the reason changes.
+    Refused(EngineError),
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AutoAttach {
+    fn spawn(
+        config_path: PathBuf,
+        runtime_dir: PathBuf,
+        interval: Duration,
+    ) -> std::io::Result<Self> {
+        let (event_tx, events) = channel();
+        let (stop, stop_rx) = channel();
+        let thread = std::thread::Builder::new()
+            .name("voxid-auto-attach".to_string())
+            .spawn(move || {
+                try_to_attach(&config_path, &runtime_dir, interval, &stop_rx, &event_tx)
+            })?;
+        Ok(Self {
+            events,
+            stop: Some(stop),
+            thread,
+        })
+    }
+}
+
+/// Tries to attach until it succeeds or is stopped. The wait comes first, because another attempt
+/// has just failed whenever this starts.
+#[cfg(not(target_family = "wasm"))]
+fn try_to_attach(
+    config_path: &std::path::Path,
+    runtime_dir: &std::path::Path,
+    interval: Duration,
+    stop: &Receiver<()>,
+    events: &Sender<AutoAttachEvent>,
+) {
+    let is_stopped = || matches!(stop.try_recv(), Err(TryRecvError::Disconnected));
+    let mut last_refusal = None;
+    while matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
+        match GuiEngineBridge::prepare_auto_attach(config_path, runtime_dir, &is_stopped) {
+            Ok(prepared) => {
+                let _ = events.send(AutoAttachEvent::Attached(Box::new(prepared)));
+                return;
+            }
+            Err(HelloFailure::Rejected(err)) if last_refusal.as_ref() != Some(&err) => {
+                last_refusal = Some(err.clone());
+                let _ = events.send(AutoAttachEvent::Refused(err));
+            }
+            Err(_) => {}
+        }
+    }
+}
 
 /// Finished reconnection: the loading operation to finish and the bridge to install.
 #[cfg(not(target_family = "wasm"))]
@@ -53,6 +133,14 @@ pub struct BridgeLink {
     daemon_reconnect_count: u64,
     #[cfg(not(target_family = "wasm"))]
     service_stopper: Box<dyn ServiceStopper>,
+    #[cfg(not(target_family = "wasm"))]
+    auto_attach: Option<AutoAttach>,
+    /// `None` disables the automatic attempts.
+    #[cfg(not(target_family = "wasm"))]
+    auto_attach_interval: Option<Duration>,
+    /// Text of the last failure to attach that was shown as `last_error`.
+    #[cfg(not(target_family = "wasm"))]
+    attach_error: Option<String>,
 }
 
 impl BridgeLink {
@@ -82,6 +170,12 @@ impl BridgeLink {
             daemon_reconnect_count: 0,
             #[cfg(not(target_family = "wasm"))]
             service_stopper: Box::new(CliServiceStopper),
+            #[cfg(not(target_family = "wasm"))]
+            auto_attach: None,
+            #[cfg(not(target_family = "wasm"))]
+            auto_attach_interval: Some(AUTO_ATTACH_INTERVAL),
+            #[cfg(not(target_family = "wasm"))]
+            attach_error: None,
         }
     }
 
@@ -110,9 +204,76 @@ impl BridgeLink {
         &self.disconnected_daemon_lifecycle
     }
 
-    /// Prepares a new bridge on a worker thread; [`Self::poll_reinit`] returns it.
+    /// Keeps an automatic attempt to attach running, and returns what its thread has reported
+    /// (root ADR 0253). The caller calls [`Self::stop_auto_attach`] when none may run.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_auto_attach(&mut self) -> Option<AutoAttachEvent> {
+        let interval = self.auto_attach_interval?;
+        // A stopped thread may still be in an attempt, and two must not overlap.
+        let may_start = match &self.auto_attach {
+            Some(running) if running.stop.is_some() => match running.events.try_recv() {
+                Ok(AutoAttachEvent::Attached(prepared)) => {
+                    self.auto_attach = None;
+                    return Some(AutoAttachEvent::Attached(prepared));
+                }
+                Ok(refused) => return Some(refused),
+                Err(TryRecvError::Empty) => false,
+                Err(TryRecvError::Disconnected) => true,
+            },
+            Some(stopped) => stopped.thread.is_finished(),
+            None => true,
+        };
+        if may_start {
+            // Without a thread nothing is tried, and the next call starts one.
+            self.auto_attach = AutoAttach::spawn(
+                self.bridge_config_path.clone(),
+                self.bridge_runtime_dir.clone(),
+                interval,
+            )
+            .ok();
+        }
+        None
+    }
+
+    /// Stops the automatic attempts and drops their results, without waiting for the thread.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn stop_auto_attach(&mut self) {
+        let Some(auto_attach) = &mut self.auto_attach else {
+            return;
+        };
+        auto_attach.stop = None;
+        if auto_attach.thread.is_finished() {
+            self.auto_attach = None;
+        } else {
+            while auto_attach.events.try_recv().is_ok() {}
+        }
+    }
+
+    /// Records a daemon that answered but cannot be attached, and returns `true` when that changes
+    /// [`Self::disconnected_lifecycle`].
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record_refusal(&mut self, err: &EngineError) -> bool {
+        let lifecycle = super::startup_failure_lifecycle(err);
+        std::mem::replace(&mut self.disconnected_daemon_lifecycle, lifecycle.clone()) != lifecycle
+    }
+
+    /// Records the failure to attach that is shown as `last_error`, if any.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record_attach_error(&mut self, message: Option<String>) {
+        self.attach_error = message;
+    }
+
+    /// Returns `true` when `message` was shown for a failure to attach.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn is_attach_error(&self, message: &str) -> bool {
+        self.attach_error.as_deref() == Some(message)
+    }
+
+    /// Prepares a new bridge on a worker thread; [`Self::poll_reinit`] returns it. Replaces the
+    /// automatic attempts, because this one may also start the daemon (root ADR 0253 section 2).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn start_reinit(&mut self, op_id: OperationId) {
+        self.stop_auto_attach();
         self.bridge_reinit_op_id = Some(op_id);
         let config_path = self.bridge_config_path.clone();
         let runtime_dir = self.bridge_runtime_dir.clone();
@@ -139,8 +300,6 @@ impl BridgeLink {
     /// [`Self::disconnected_lifecycle`].
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn poll_reinit(&mut self) -> Option<BridgeReinitCompletion> {
-        use std::sync::mpsc::TryRecvError;
-
         let result = match self.bridge_reinit_rx.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
@@ -223,6 +382,19 @@ impl BridgeLink {
     #[cfg(not(target_family = "wasm"))]
     pub fn set_service_stopper_for_test(&mut self, stopper: Box<dyn ServiceStopper>) {
         self.service_stopper = stopper;
+    }
+
+    /// Changes the wait before each automatic attempt that starts from now on.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_auto_attach_interval_for_test(&mut self, interval: Duration) {
+        self.auto_attach_interval = Some(interval);
+    }
+
+    /// Ends the automatic attempts for good.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn disable_auto_attach_for_test(&mut self) {
+        self.stop_auto_attach();
+        self.auto_attach_interval = None;
     }
 
     /// Marks a reconnection as running, or not, without a worker thread.

@@ -1030,14 +1030,19 @@ impl VoxidApp {
 
     /// Projects `self.desired_config` into `self.state` and UI selection fields (ADR 0158).
     pub(crate) fn project_desired_config_into_state(&mut self) {
+        self.project_desired_config();
+        if let Some(bridge) = &self.bridge {
+            self.state.audio_status = bridge.status();
+        }
+    }
+
+    /// Same as [`Self::project_desired_config_into_state`], without asking for the engine status.
+    pub(super) fn project_desired_config(&mut self) {
         crate::bridge::sync_config_into_shell_state(
             &self.desired_config,
             &mut self.state,
             &mut self.output_monitor_enabled,
         );
-        if let Some(bridge) = &self.bridge {
-            self.state.audio_status = bridge.status();
-        }
         self.project_selected_monitor_device_idx();
         let bgm_enabled = self.is_bgm_deck_enabled();
         let foley_enabled = self.is_foley_deck_enabled();

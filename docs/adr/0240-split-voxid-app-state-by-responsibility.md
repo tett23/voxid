@@ -1,6 +1,6 @@
 # ADR 0240: `VoxidApp` の状態を責務ごとの型に分ける
 
-Status: accepted-pending {"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0225-module-responsibilities-and-layering.md","docs/adr/0229-allow-features-to-depend-on-bridge-facade.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 2. 境界","by":["docs/adr/0253-attach-automatically-when-late-daemon-answers.md"],"kind":"supplement","note":"`BridgeLink` が `GuiEngineBridge` を呼ぶ例外に、自動の接続の関数を足す。"}],"depends":["docs/adr/0178-gui-architecture-and-ui-component-catalog.md","docs/adr/0222-isolate-waveform-redraw-and-adjustable-refresh-rate.md","docs/adr/0225-module-responsibilities-and-layering.md","docs/adr/0229-allow-features-to-depend-on-bridge-facade.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
