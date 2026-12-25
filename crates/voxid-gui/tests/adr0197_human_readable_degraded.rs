@@ -717,6 +717,8 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
 
     app.update(cx, |this, _cx| {
         this.state.audio_status = healthy_status(512);
+        this.driver_mut_for_test()
+            .set_preflight_for_test(compatible_preflight());
         this.set_audio_file_picker_for_test(Box::new(MockAudioFilePicker {
             supported: true,
             response: Some(valid_wav_str.clone()),

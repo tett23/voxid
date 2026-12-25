@@ -8,6 +8,7 @@ use gpui::{
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, px, size,
 };
 use voxid::config::{ChannelGroup, GroupKind, InputDevice, OutputDevice, VoxidConfig};
+use voxid::driver::{Compatibility, MicrophonePermission, PreflightReport, SystemAudioPermission};
 use voxid::fs as vfs;
 use voxid::ui_state::{ChannelId, GroupId, IoDirection, SelectionTarget, UiBlockingReason};
 use voxid_gui::app::{ContextMenuState, VoxidApp};
@@ -21,6 +22,17 @@ fn temp_dir(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Without warnings, whether or not the audio driver of the OS is installed.
+fn preflight_without_warnings() -> PreflightReport {
+    PreflightReport {
+        compatibility: Compatibility::NotApplicable,
+        microphone: MicrophonePermission::NotApplicable,
+        system_audio: SystemAudioPermission::NotApplicable,
+        warnings: Vec::new(),
+        virtual_routing_ready: true,
+    }
 }
 
 fn sample_config() -> VoxidConfig {
@@ -50,7 +62,11 @@ fn adr0032_i1_a1_channel_context_menu_open_and_dismiss(cx: &mut gpui::TestAppCon
     vfs::save_config(&cfg_path, &sample_config()).unwrap();
 
     let window = cx.add_window(|_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir)
+        let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir);
+        // The banner pushes the rows out of the visible part of the sidebar.
+        app.driver_mut_for_test()
+            .set_preflight_for_test(preflight_without_warnings());
+        app
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

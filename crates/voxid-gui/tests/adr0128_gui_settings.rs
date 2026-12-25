@@ -169,6 +169,8 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
     let cfg_path = dir.join("config.toml");
     let bgm_extra_a = dir.join("bgm_extra_a");
     let bgm_extra_b = dir.join("bgm_extra_b");
+    // config.toml separates the directories with `/` on every OS.
+    let in_config = |dir: &PathBuf| dir.display().to_string().replace('\\', "/");
     fs::create_dir_all(&bgm_extra_a).unwrap();
     fs::create_dir_all(&bgm_extra_b).unwrap();
     fs::write(bgm_extra_a.join("song_a.wav"), b"RIFF0000WAVE").unwrap();
@@ -238,8 +240,8 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
         saved.assets.asset_dirs.bgm,
         vec![
             "assets/bgm".to_string(),
-            bgm_extra_a.display().to_string(),
-            bgm_extra_b.display().to_string(),
+            in_config(&bgm_extra_a),
+            in_config(&bgm_extra_b),
         ]
     );
 
@@ -247,7 +249,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |app, cx| {
-            app.remove_asset_load_dir(&bgm_extra_a.display().to_string());
+            app.remove_asset_load_dir(&in_config(&bgm_extra_a));
             assert!(app.forms().asset_settings_error().is_none());
             assert!(
                 !app.assets()
@@ -272,7 +274,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
     let after_remove = load_config(&cfg_path).unwrap().unwrap();
     assert_eq!(
         after_remove.assets.asset_dirs.bgm,
-        vec!["assets/bgm".to_string(), bgm_extra_b.display().to_string()]
+        vec!["assets/bgm".to_string(), in_config(&bgm_extra_b)]
     );
 
     let _ = fs::remove_dir_all(&dir);

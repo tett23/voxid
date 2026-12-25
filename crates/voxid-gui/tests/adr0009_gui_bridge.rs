@@ -56,6 +56,8 @@ fn adr0009_i1_a1_gui_startup_selects_attached_or_embedded_mode() {
         GuiEngineBridge::startup_for_test(cfg_path_embedded, rt_dir_embedded.clone()).unwrap();
     assert_eq!(bridge.mode(), RuntimeMode::AttachedClient);
     assert!(lock_file_path(&rt_dir_embedded).exists());
+    // Windows uses a named pipe instead.
+    #[cfg(unix)]
     assert!(socket_file_path(&rt_dir_embedded).exists());
     bridge.shutdown().unwrap();
 
