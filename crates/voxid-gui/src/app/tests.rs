@@ -1072,8 +1072,7 @@ fn adr0181_temp_dir(label: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("voxid-adr0181-{label}-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("voxid-{label}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -1360,11 +1359,21 @@ fn adr0238_new_connection_is_unknown_until_the_next_tick(cx: &mut gpui::TestAppC
         let bridge = this.bridge.take().unwrap();
         this.apply_reinitialized_bridge(bridge);
         assert_eq!(this.deck.playback().bgm_phase(), None);
-        let _ = this.tick_ui_outcome();
+        // The clock stands still, so the interval never passes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while this.deck.playback().bgm_phase().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the playback state was not read without waiting for the interval; \
+                 last_error: {:?}",
+                this.last_error
+            );
+            let _ = this.tick_ui_outcome();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         assert_eq!(
             this.deck.playback().bgm_phase(),
-            Some(BgmPlaybackPhase::Stopped),
-            "read without waiting for the interval"
+            Some(BgmPlaybackPhase::Stopped)
         );
     });
     let _ = std::fs::remove_dir_all(&dir);
@@ -1466,7 +1475,11 @@ fn adr0240_file_check_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             this.last_error = None;
             while !this.poll_deck_add() {
-                assert!(std::time::Instant::now() < deadline, "timed out");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the file check did not end; last_error: {:?}",
+                    this.last_error
+                );
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             assert_eq!(
@@ -1476,6 +1489,11 @@ fn adr0240_file_check_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
         };
         this.start_add_asset(&entry("first.wav"), super::DeckAddTarget::Bgm);
         this.start_add_asset(&entry("second.wav"), super::DeckAddTarget::Bgm);
+        assert!(
+            this.is_deck_add_in_progress(),
+            "the additions did not start; last_error: {:?}",
+            this.last_error
+        );
         wait(this);
         assert!(this.is_deck_add_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), ops + 1);

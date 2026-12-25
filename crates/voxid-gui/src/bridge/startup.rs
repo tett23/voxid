@@ -21,6 +21,33 @@ pub const DAEMON_AUTOSTART_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(not(target_family = "wasm"))]
 const TEST_DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Longest socket path that every Unix accepts: `sun_path` of macOS holds 104 bytes with the
+/// final NUL.
+#[cfg(unix)]
+const MAX_SOCKET_PATH_LEN: usize = 103;
+
+/// Length of `/var/folders/<2 characters>/<30 characters>/T/`, the temporary directory of macOS.
+#[cfg(unix)]
+const MACOS_TEMP_DIR_LEN: usize = 49;
+
+/// Panics when macOS would reject the `engine.sock` of a test, so that such a test also fails
+/// on Linux, whose temporary directory is shorter (root ADR 0258 I5).
+#[cfg(unix)]
+fn assert_socket_path_fits(runtime_dir: &Path, temp_dir: &Path) {
+    let socket = voxid::engine::socket_file_path(runtime_dir);
+    let len = socket
+        .strip_prefix(temp_dir)
+        .map_or(socket.as_os_str().len(), |rest| {
+            MACOS_TEMP_DIR_LEN + rest.as_os_str().len()
+        });
+    assert!(
+        len <= MAX_SOCKET_PATH_LEN,
+        "{} is {len} bytes long on macOS, which accepts {MAX_SOCKET_PATH_LEN}; \
+         use a shorter directory name",
+        socket.display()
+    );
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct AttachedDaemonInfo {
     config: VoxidConfig,
@@ -64,7 +91,13 @@ impl TestDaemon {
     /// Starts a daemon for `config_path` whose lock, endpoint, telemetry, log,
     /// and virtual-device SHM all live under `runtime_dir`, and waits until it
     /// answers `Hello`. A missing `config.toml` starts with the defaults.
+    ///
+    /// # Panics
+    ///
+    /// On Unix, when the path of `engine.sock` would be too long on macOS.
     pub fn start(config_path: &Path, runtime_dir: &Path) -> Result<Self, EngineError> {
+        #[cfg(unix)]
+        assert_socket_path_fits(runtime_dir, &std::env::temp_dir());
         std::fs::create_dir_all(runtime_dir).map_err(|e| EngineError::Ipc(e.to_string()))?;
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let options = voxid::host::DaemonRunOptions {
@@ -82,6 +115,7 @@ impl TestDaemon {
                 std::env::var_os("VOXID_TEST_SHM_FILE")
                     .map_or_else(|| runtime_dir.join("voxid-shm-v1"), PathBuf::from),
             ),
+            process_taps: false,
             log_dir: Some(runtime_dir.join("logs")),
         };
         let config_path = config_path.to_path_buf();
@@ -833,5 +867,45 @@ impl GuiEngineBridge {
             #[cfg(not(target_family = "wasm"))]
             test_daemon: None,
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Runtime directory under `parent` whose `engine.sock` adds `len` bytes to `parent`.
+    fn runtime_dir(parent: &Path, len: usize) -> PathBuf {
+        parent.join("a".repeat(len - "/engine.sock".len()))
+    }
+
+    fn accepts(runtime_dir: &Path, temp_dir: &Path) -> bool {
+        std::panic::catch_unwind(|| assert_socket_path_fits(runtime_dir, temp_dir)).is_ok()
+    }
+
+    #[test]
+    fn adr0258_i5_socket_path_limit() {
+        // The temporary directory counts as 49 bytes, however long it is and whether or not it
+        // ends with a slash.
+        for temp_dir in [
+            "/tmp",
+            "/tmp/",
+            "/tmp/a-directory-that-is-much-longer-than-49-bytes-on-its-own",
+        ] {
+            let temp_dir = Path::new(temp_dir);
+            assert!(accepts(&runtime_dir(temp_dir, 103 - 49), temp_dir));
+            assert!(!accepts(&runtime_dir(temp_dir, 104 - 49), temp_dir));
+        }
+        // Another directory counts as it is.
+        let (home, temp_dir) = (Path::new("/home/me"), Path::new("/tmp"));
+        assert!(accepts(&runtime_dir(home, 103 - 9), temp_dir));
+        assert!(!accepts(&runtime_dir(home, 104 - 9), temp_dir));
+
+        let too_long = runtime_dir(&std::env::temp_dir(), 104 - 49);
+        let start = std::panic::catch_unwind(|| {
+            TestDaemon::start(&too_long.join("config.toml"), &too_long).map(drop)
+        });
+        assert!(start.is_err(), "TestDaemon::start must check the path");
+        assert!(!too_long.exists());
     }
 }

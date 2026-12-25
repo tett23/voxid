@@ -85,6 +85,17 @@ pub fn steps_using<'a>(job: &[&'a str], action: &str) -> Vec<Vec<&'a str>> {
         .collect()
 }
 
+/// Commands of the `run` of a step, one for each line.
+pub fn commands<'a>(step: &[&'a str]) -> Vec<&'a str> {
+    step.iter()
+        .map(|line| {
+            let entry = line.trim();
+            let entry = entry.strip_prefix("- ").unwrap_or(entry);
+            entry.strip_prefix("run:").unwrap_or(entry).trim()
+        })
+        .collect()
+}
+
 /// Replace `from` inside one job only, and require that it was there.
 pub fn edit_job(yaml: &str, name: &str, from: &str, to: &str) -> String {
     let start = yaml

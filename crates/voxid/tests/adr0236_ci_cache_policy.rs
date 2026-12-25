@@ -31,17 +31,6 @@ fn inputs<'a>(step: &[&'a str], excluded: &str) -> Vec<&'a str> {
     inputs
 }
 
-/// Commands of the `run` of a step, one for each line.
-fn commands<'a>(step: &[&'a str]) -> Vec<&'a str> {
-    step.iter()
-        .map(|line| {
-            let entry = line.trim();
-            let entry = entry.strip_prefix("- ").unwrap_or(entry);
-            entry.strip_prefix("run:").unwrap_or(entry).trim()
-        })
-        .collect()
-}
-
 /// Build commands of a job with their directories, in order, without `--no-run`, the targets of
 /// a shard, and the `--doc` commands, which build nothing that the cache keeps.
 fn build_commands(job: &[&str]) -> Vec<String> {

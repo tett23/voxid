@@ -23,18 +23,23 @@ fn job_allows_default_shm(yaml: &str, name: &str) -> bool {
 
 #[test]
 fn ci_jobs_run_the_default_shm_tests() {
-    for (workflow, yaml) in [
-        ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+    for (workflow, job, yaml) in [
+        (
+            "ci.yml",
+            "build-and-test",
+            include_str!("../../../.github/workflows/ci.yml"),
+        ),
         (
             "release-and-nightly.yml",
+            "test",
             include_str!("../../../.github/workflows/release-and-nightly.yml"),
         ),
     ] {
         assert!(
-            job_allows_default_shm(yaml, "build-and-test"),
-            "{workflow}: build-and-test must set VOXID_TEST_DEFAULT_SHM: 1"
+            job_allows_default_shm(yaml, job),
+            "{workflow}: {job} must set VOXID_TEST_DEFAULT_SHM: 1"
         );
         let removed = yaml.replace("VOXID_TEST_DEFAULT_SHM: 1", "VOXID_TEST_DEFAULT_SHM: 0");
-        assert!(!job_allows_default_shm(&removed, "build-and-test"));
+        assert!(!job_allows_default_shm(&removed, job));
     }
 }

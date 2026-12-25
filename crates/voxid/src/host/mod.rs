@@ -87,6 +87,10 @@ pub struct DaemonRunOptions {
     /// macOS only: file backing the virtual-device SHM arena instead of the
     /// shared `/voxid-shm-v1` segment (isolated tests).
     pub virtual_shm_file: Option<PathBuf>,
+    /// macOS only: whether system audio and application inputs open process taps. Tests turn it
+    /// off, because opening one blocks for minutes on the macOS runners of GitHub, where nobody can
+    /// answer for a permission (root ADR 0258). Without it, those inputs stay silent.
+    pub process_taps: bool,
     /// Directory of `daemon.log` instead of the default one. When set, the
     /// daemon runs inside another process (tests), so it leaves the
     /// service manager's `daemon-bootstrap.log` and the process stdio alone.
@@ -108,6 +112,7 @@ impl DaemonRunOptions {
             virtual_shm_file: std::env::var_os("VOXID_TEST_SHM_FILE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            process_taps: true,
             log_dir: None,
         }
     }
@@ -170,6 +175,7 @@ pub fn run_headless_daemon_with(
         stop_flag,
         telemetry_shm_spec,
         virtual_shm_file,
+        process_taps,
         log_dir,
     } = options;
     let mut install_stop_handler = Some(hooks.install_stop_handler);
@@ -355,6 +361,10 @@ pub fn run_headless_daemon_with(
         #[cfg(target_os = "linux")]
         &virtual_device_ids,
     );
+    #[cfg(target_os = "macos")]
+    io_driver.set_process_taps_enabled(process_taps);
+    #[cfg(not(target_os = "macos"))]
+    let _ = process_taps;
     if let Some(graph) = runtime.take_graph() {
         let outcome = io_driver.start_with_config_and_fallback(
             graph,

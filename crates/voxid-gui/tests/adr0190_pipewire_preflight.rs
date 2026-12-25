@@ -18,10 +18,8 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "voxid-adr0190-gui-{label}-{}-{n}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("voxid-adr0190-{label}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -38,7 +36,7 @@ fn sample_config() -> VoxidConfig {
 fn adr0190_i5_a3_linux_pipewire_unavailable_banner_has_no_sudo_and_only_refresh(
     cx: &mut gpui::TestAppContext,
 ) {
-    let dir = temp_dir("pipewire-banner");
+    let dir = temp_dir("banner");
     let cfg_path = dir.join("config.toml");
     let runtime_dir = dir.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();

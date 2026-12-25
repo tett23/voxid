@@ -15,14 +15,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-test:
-    name: Build & Test (${{ matrix.target }})
+  # `build` and `test` do not wait for each other, so that a failure of one does not hide the
+  # result of the other (docs/adr/0258-align-nightly-tests-with-ci-and-report-failures.md).
+  build:
+    name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    env:
-      # Run the tests that initialize /voxid-shm-v1 (crates/voxid/tests/common/default_shm.rs).
-      VOXID_TEST_DEFAULT_SHM: 1
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +99,10 @@ jobs:
           pkg="target/macos-pkg/Voxid-macos-aarch64.pkg"
           pkgutil --payload-files "$pkg" > target/macos-pkg-files.txt
           grep -q "Contents/Resources/Voxid\.icns$" target/macos-pkg-files.txt
-          ! grep -E '(^|/)\._' target/macos-pkg-files.txt
+          if grep -E '(^|/)\._' target/macos-pkg-files.txt; then
+            echo "error: $pkg contains AppleDouble files" >&2
+            exit 1
+          fi
           rm -rf target/macos-pkg-expanded
           pkgutil --expand-full "$pkg" target/macos-pkg-expanded
           codesign --verify --deep --strict target/macos-pkg-expanded/VoxidApp.pkg/Payload/Applications/Voxid.app
@@ -109,7 +111,10 @@ jobs:
           scripts/macos/build-macos-dmg.sh --app "$app" --out-dir target/macos-dmg --arch aarch64 > "$dmg_log" 2>&1
           cat "$dmg_log"
           if diskutil help image create from >/dev/null 2>&1; then
-            ! grep -q "hdiutil: WARNING:" "$dmg_log"
+            if grep "hdiutil: WARNING:" "$dmg_log"; then
+              echo "error: hdiutil warned while building the disk image" >&2
+              exit 1
+            fi
           fi
           dmg="target/macos-dmg/Voxid-macos-aarch64.dmg"
           hdiutil verify "$dmg"
@@ -121,7 +126,10 @@ jobs:
           fi
           test -d target/macos-dmg-mnt/Voxid.app
           test "$(readlink target/macos-dmg-mnt/Applications)" = "/Applications"
-          ! find target/macos-dmg-mnt -name '._*' | grep -q .
+          if find target/macos-dmg-mnt -name '._*' | grep .; then
+            echo "error: $dmg contains AppleDouble files" >&2
+            exit 1
+          fi
           if diskutil help image create from >/dev/null 2>&1; then
             diskutil eject target/macos-dmg-mnt
           else
@@ -162,13 +170,80 @@ jobs:
           path: target/tray-preview-${{ matrix.target }}/
           if-no-files-found: error
 
-      - name: Run workspace tests
-        if: runner.os != 'Linux'
-        run: cargo test --workspace --target ${{ matrix.target }}
+  # The conditions are those of ci.yml, with two differences:
+  # - macOS, and every package on Windows, are tested only here: they do not fit into the
+  #   5-minute budget of ci.yml (docs/adr/0027-standard-ci-duration-budget.md).
+  # - --no-fail-fast and the steps that run after a failure show every failure at once, because
+  #   the next run is a day later.
+  test:
+    name: Test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      # Run the tests that initialize /voxid-shm-v1 (crates/voxid/tests/common/default_shm.rs).
+      VOXID_TEST_DEFAULT_SHM: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
 
-      - name: Run workspace and native-pipewire tests (Linux)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          cargo test --workspace --target ${{ matrix.target }}
-          cargo test -p voxid-pipewire --features native-pipewire --target ${{ matrix.target }}
-          cargo test -p voxid-cli --features native-pipewire --target ${{ matrix.target }}
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libclang-dev \
+            libasound2-dev \
+            libpipewire-0.3-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev
+
+      - name: Install Linux packages for the audio tests
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-linux-packages.sh install "$RUNNER_TEMP/linux-packages"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Start headless audio daemon and virtual devices (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-headless-audio.sh
+
+      - name: Test every package except voxid-gui
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --exclude voxid-gui --no-fail-fast
+
+      - name: Test voxid-gui
+        if: ${{ !cancelled() }}
+        run: cargo test -p voxid-gui --no-fail-fast -- --test-threads=1
+
+      - name: Test voxid-pipewire with native-pipewire (Linux)
+        if: ${{ runner.os == 'Linux' && !cancelled() }}
+        run: cargo test -p voxid-pipewire --features native-pipewire --no-fail-fast
+
+      - name: Test voxid-cli with native-pipewire (Linux)
+        if: ${{ runner.os == 'Linux' && !cancelled() }}
+        run: cargo test -p voxid-cli --features native-pipewire --no-fail-fast

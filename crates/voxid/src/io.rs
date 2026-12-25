@@ -1526,8 +1526,12 @@ fn open_macos_capture_stream(
     inp: &crate::config::InputDevice,
     producer: CaptureProducer,
     requested_frames: u32,
+    process_taps_enabled: bool,
 ) -> Result<Option<crate::io_macos::MacOsCaptureStream>, EngineError> {
     match inp.source_kind {
+        InputSourceKind::SystemAudio | InputSourceKind::Application if !process_taps_enabled => {
+            Ok(None)
+        }
         InputSourceKind::PhysicalDevice => {
             let uid_opt = inp.driver_device.as_deref().filter(|s| !s.is_empty());
             crate::io_macos::MacOsInputStream::open(uid_opt, producer, Some(requested_frames))
@@ -1577,7 +1581,7 @@ pub fn open_macos_capture_stream_for_test(
     let producer = pool.producer(0).ok_or_else(|| {
         EngineError::InvalidConfig("missing capture producer for slot 0".to_string())
     })?;
-    open_macos_capture_stream(inp, producer, requested_frames).map(|opt| opt.is_some())
+    open_macos_capture_stream(inp, producer, requested_frames, true).map(|opt| opt.is_some())
 }
 
 /// Result of starting a [`PlatformAudioIoDriver`] with config-driven selection
@@ -1612,6 +1616,8 @@ pub struct PlatformAudioIoDriver {
     slot_enabled_handles: Vec<Option<Arc<AtomicBool>>>,
     #[cfg(any(unix, target_os = "windows"))]
     virtual_input_enabled: Vec<Option<Arc<AtomicBool>>>,
+    #[cfg(target_os = "macos")]
+    process_taps_enabled: bool,
     #[cfg(target_os = "macos")]
     direct_input_slots: [bool; MAX_IO_SLOTS],
     #[cfg(target_os = "macos")]
@@ -1666,6 +1672,8 @@ impl PlatformAudioIoDriver {
             #[cfg(any(unix, target_os = "windows"))]
             virtual_input_enabled: Vec::new(),
             #[cfg(target_os = "macos")]
+            process_taps_enabled: true,
+            #[cfg(target_os = "macos")]
             direct_input_slots: [false; MAX_IO_SLOTS],
             #[cfg(target_os = "macos")]
             input_producers: Vec::new(),
@@ -1709,6 +1717,13 @@ impl PlatformAudioIoDriver {
         >,
     ) {
         self.virtual_device_ids = device_ids;
+    }
+
+    /// Turns process taps on or off, from the next start on. Without them, system audio and
+    /// application inputs stay silent (root ADR 0258).
+    #[cfg(target_os = "macos")]
+    pub fn set_process_taps_enabled(&mut self, enabled: bool) {
+        self.process_taps_enabled = enabled;
     }
 
     /// Attaches a unified shared-memory arena for virtual audio I/O (ADR 0125, ADR 0191).
@@ -2027,7 +2042,12 @@ impl PlatformAudioIoDriver {
                     handle.fetch_add(1, Ordering::Release);
                 }
                 producer.reset_for_reconnect(true);
-                match open_macos_capture_stream(&inp, producer.clone(), capture_frames) {
+                match open_macos_capture_stream(
+                    &inp,
+                    producer.clone(),
+                    capture_frames,
+                    self.process_taps_enabled,
+                ) {
                     Ok(stream) => {
                         if let Some(ref s) = stream {
                             opened_report = Some(CaptureStreamLatencyReport {
@@ -2479,7 +2499,12 @@ impl PlatformAudioIoDriver {
                             let capture_frames =
                                 capture_block_frames_for_policy(n, self.capture_block_policy)
                                     as u32;
-                            match open_macos_capture_stream(inp, producer, capture_frames) {
+                            match open_macos_capture_stream(
+                                inp,
+                                producer,
+                                capture_frames,
+                                self.process_taps_enabled,
+                            ) {
                                 Ok(stream) => {
                                     if let Some(ref s) = stream {
                                         self.record_capture_stream_metrics(
@@ -2823,7 +2848,12 @@ impl PlatformAudioIoDriver {
             {
                 let capture_frames =
                     capture_block_frames_for_policy(n, self.capture_block_policy) as u32;
-                match open_macos_capture_stream(inp, producer, capture_frames) {
+                match open_macos_capture_stream(
+                    inp,
+                    producer,
+                    capture_frames,
+                    self.process_taps_enabled,
+                ) {
                     Ok(stream) => {
                         if let Some(ref s) = stream {
                             self.record_capture_stream_metrics(CaptureStreamLatencyReport {
@@ -3211,6 +3241,32 @@ mod tests {
     };
     use crate::config::{InputDevice, MixerSend, OutputDevice, SendTap};
     use crate::engine::{AudioEngineRuntime, RuntimeMode};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0258_inputs_stay_silent_without_process_taps() {
+        let mut cfg = VoxidConfig::default();
+        let mut system = InputDevice::new("system", "System Audio");
+        system.source_kind = InputSourceKind::SystemAudio;
+        let mut app = InputDevice::new("app", "App");
+        app.source_kind = InputSourceKind::Application;
+        app.app_selector = Some(crate::config::AppAudioSelector {
+            bundle_id: Some("com.example.missing".to_string()),
+            process_name: None,
+            pid: None,
+        });
+        cfg.inputs = vec![system, app];
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .expect("runtime")
+            .into_graph();
+
+        let mut driver = PlatformAudioIoDriver::new(128);
+        driver.set_process_taps_enabled(false);
+        let outcome = driver.start_with_config_and_fallback(graph, &cfg, "test");
+        assert!(outcome.unrecovered_graph.is_none());
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        assert!(driver.faulted_devices().is_empty());
+    }
 
     #[test]
     fn adr0125_i9_a4_virtual_input_and_output_transfer_pcm_via_shm_slot_region() {

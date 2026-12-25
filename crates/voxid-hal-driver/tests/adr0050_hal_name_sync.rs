@@ -1,3 +1,6 @@
+// `attach_shm`, `sync_names_from_shm`, and `ShmArena` exist only on Unix.
+#![cfg(unix)]
+
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, ShmArena, VirtualDeviceSpec,
 };

@@ -1,7 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, TestAppContext};
 use voxid::diagnostics::DaemonLogPaths;
@@ -114,12 +113,8 @@ fn adr0182_i9_a8_tray_open_logs_menu_and_enablement() {
 
 #[gpui::test]
 fn adr0182_i9_i10_a8_dispatch_open_logs_uses_opener_and_reports_error(cx: &mut TestAppContext) {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let base_dir =
-        std::env::temp_dir().join(format!("voxid-adr0182-gui-{}-{nanos}", std::process::id()));
+    let base_dir = std::env::temp_dir().join(format!("voxid-adr0182-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
     let rt_dir = base_dir.join("rt");
     let cfg_path = base_dir.join("config.toml");
     let custom_dir = base_dir.join("custom-logs");

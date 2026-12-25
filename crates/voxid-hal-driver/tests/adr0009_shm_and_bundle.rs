@@ -1,3 +1,6 @@
+// `attach_shm`, `sync_names_from_shm`, and `ShmArena` exist only on Unix.
+#![cfg(unix)]
+
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]

@@ -9,6 +9,7 @@ use gpui::{
 
 use voxid::catalog::{CatalogAppEntry, CatalogCapabilities, CatalogDeviceEntry, CatalogSnapshot};
 use voxid::config::{InputDevice, InputSoloMode, InputSourceKind, VoxidConfig};
+use voxid::driver::{Compatibility, MicrophonePermission, PreflightReport, SystemAudioPermission};
 use voxid::fs::save_config;
 use voxid_gui::app::{PickerKind, VoxidApp};
 
@@ -21,6 +22,17 @@ fn temp_dir(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Without warnings, whether or not the audio driver of the OS is installed.
+fn preflight_without_warnings() -> PreflightReport {
+    PreflightReport {
+        compatibility: Compatibility::NotApplicable,
+        microphone: MicrophonePermission::NotApplicable,
+        system_audio: SystemAudioPermission::NotApplicable,
+        warnings: Vec::new(),
+        virtual_routing_ready: true,
+    }
 }
 
 fn config_with_many_inputs(count: usize) -> VoxidConfig {
@@ -106,7 +118,12 @@ async fn adr0103_i1_i2_i3_a1_a2_picker_scroll_does_not_scroll_sidebar(
     save_config(&cfg_path, &config_with_many_inputs(24)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+        let mut app =
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone());
+        // The banner pushes the picker out of the visible part of the sidebar.
+        app.driver_mut_for_test()
+            .set_preflight_for_test(preflight_without_warnings());
+        app
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -228,7 +245,12 @@ async fn adr0103_i4_a3_sidebar_scroll_works_after_closing_picker(cx: &mut gpui::
     save_config(&cfg_path, &config_with_many_inputs(24)).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_window, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
+        let mut app =
+            VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone());
+        // The banner pushes the picker out of the visible part of the sidebar.
+        app.driver_mut_for_test()
+            .set_preflight_for_test(preflight_without_warnings());
+        app
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();

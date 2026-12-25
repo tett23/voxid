@@ -7,6 +7,7 @@ mod deck_support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, VisualTestContext,
@@ -127,6 +128,20 @@ fn update<R>(
     out
 }
 
+/// Waits until an SE sounds: the audio thread takes the trigger at its next block, after the
+/// answer to the trigger.
+fn wait_for_se(app: &VoxidApp, context: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let statuses = app.se_queue_statuses();
+        if statuses.iter().any(|s| s.active + s.queued > 0) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{context}: {statuses:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn bounds(vcx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
     vcx.debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected selector `{selector}`"))
@@ -244,6 +259,7 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
         app.bgm_play();
         app.toggle_foley_loop("foley-1");
         assert!(app.trigger_se_button("se-1"));
+        wait_for_se(app, "the pad must sound");
         // Sync the saved layout with the app so that only the visibility can differ below.
         app.set_ui_text_scale(1.1);
         assert_eq!(app.last_error, None);
@@ -414,10 +430,9 @@ fn adr0232_i6_a1_closing_releases_search_focus_and_menus(cx: &mut gpui::TestAppC
         press(&mut vcx, "f1");
         update(&mut vcx, window, |app| {
             assert_eq!(app.deck().se_search_text(), "");
-            let statuses = app.se_queue_statuses();
-            assert!(
-                statuses.iter().any(|s| s.active + s.queued > 0),
-                "the shortcut must sound (by_reload = {by_reload}): {statuses:?}"
+            wait_for_se(
+                app,
+                &format!("the shortcut must sound (by_reload = {by_reload})"),
             );
         });
         // Bring the saved layout back to open for the next round.
