@@ -89,6 +89,8 @@ fn adr0245_i2_sharded_jobs_use_strategy_context() {
         assert_eq!(check_i2(CI_WORKFLOW, name, packages), Ok(()));
 
         let start = CI_WORKFLOW.find(&format!("\n  {name}:")).unwrap();
+        // Edit the steps that test, not the ones that set the job up.
+        let start = start + CI_WORKFLOW[start..].find("- name: Run this shard").unwrap();
         let (before, job) = CI_WORKFLOW.split_at(start);
         for (from, to) in [
             ("${{ strategy.job-total }}", "2"),

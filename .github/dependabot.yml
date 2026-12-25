@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Updates rust-toolchain.toml (docs/adr/0256-pin-rust-and-warm-ci-caches.md).
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
