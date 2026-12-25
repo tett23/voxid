@@ -94,10 +94,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: packages
+        run: bash scripts/ci-linux-packages.sh key >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: package-cache
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+        with:
+          path: ~/linux-packages
+          key: ${{ steps.packages.outputs.key }}
+          # Empty on main, so that packages of an older image are not saved under the new key.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && steps.packages.outputs.prefix || '' }}
+      - name: Install Linux packages
+        run: bash scripts/ci-linux-packages.sh install ~/linux-packages
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.package-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/linux-packages
+          key: ${{ steps.packages.outputs.key }}
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins libpipewire-0.3-dev libclang-dev pkg-config
           mkdir -p /tmp/voxid-ci-runtime
           chmod 700 /tmp/voxid-ci-runtime
           echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
@@ -152,10 +168,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: packages
+        run: bash scripts/ci-linux-packages.sh key >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: package-cache
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+        with:
+          path: ~/linux-packages
+          key: ${{ steps.packages.outputs.key }}
+          restore-keys: ${{ steps.packages.outputs.prefix }}
+      - name: Install Linux packages
+        run: bash scripts/ci-linux-packages.sh install ~/linux-packages
       - name: Start headless audio daemon and virtual devices (Linux)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin pipewire-pulse pulseaudio-utils libasound2-plugins
           mkdir -p /tmp/voxid-ci-runtime
           chmod 700 /tmp/voxid-ci-runtime
           echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
