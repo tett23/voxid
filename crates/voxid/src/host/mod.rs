@@ -894,6 +894,67 @@ mod tests {
     }
 
     #[test]
+    fn adr0192_file_warnings_list_each_current_failure_once() {
+        use crate::config::{InputDevice, OutputDevice};
+        use crate::edit::TrackDeck;
+        use crate::host::io_health::build_io_diagnostics_snapshot;
+
+        let dir = std::env::temp_dir().join(format!("vx192-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("out", "Out"));
+        let mut cfg = cfg.normalized();
+        for name in ["one", "two"] {
+            let missing = dir.join(format!("{name}.wav")).display().to_string();
+            cfg = crate::edit::add_track(&cfg, TrackDeck::Bgm, name, &missing)
+                .unwrap()
+                .0;
+        }
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
+        let mut edits = UnsavedEdits::new(cfg.clone());
+        let mut recent = VecDeque::from(["another warning".to_string()]);
+        let mut reload = |runtime: &mut AudioEngineRuntime, n: u32| {
+            // A new input rebuilds the graph, which loads the files again.
+            let id = format!("mic{n}");
+            cfg.inputs.push(InputDevice::new(&id, &id));
+            crate::fs::save_config(&path, &cfg).unwrap();
+            let now = Instant::now();
+            reload_from_disk(
+                &path,
+                runtime,
+                None,
+                &mut edits,
+                now,
+                &mut recent,
+                &mut logger,
+            )
+            .unwrap();
+            build_io_diagnostics_snapshot(runtime, None, &recent).recent_warnings
+        };
+
+        let mut warnings = Vec::new();
+        for n in 1..=3 {
+            warnings = reload(&mut runtime, n);
+        }
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings[0], "another warning");
+        assert!(warnings[1].contains("one.wav") && warnings[2].contains("two.wav"));
+
+        let mut wav = crate::recording::write_wav_header_bytes(8 * 480).to_vec();
+        wav.extend([0; 8 * 480]);
+        fs::write(dir.join("one.wav"), wav).unwrap();
+        let warnings = reload(&mut runtime, 4);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("two.wav"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn adr0176_a5_compute_daemon_wait_timeout_caps_and_shrinks_for_reload_debounce() {
         let now = Instant::now();
         assert_eq!(
