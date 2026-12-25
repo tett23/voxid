@@ -26,9 +26,12 @@
 | `.githooks/pre-commit` | `adr-guard pre-commit` を実行する Git フック |
 | `.github/workflows/ci.yml` | 文書変更判定、ADR 検査、Rust の整形検査、lint、テスト、Wasm ビルド、および WASI テストを実行する CI ワークフロー。Rust のキャッシュは `main` への push でだけ保存し、`windows-test` と `wasm-web` は復元だけを行う（[root ADR 0256](adr/0256-pin-rust-and-warm-ci-caches.md)）。`test-gui`、`windows-test`、`wasi-test` は、テストの対象を matrix で二つの組に分けて並列に動かし、どちらかの組が失敗すると必須のチェックの `ci` も失敗する。doctest と、`wasi-test` の `voxid-cli` のビルドと起動の確認は、最初の組だけで動かす（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)）。`windows-gui-test` は、`system-tray` を有効にしたビルドの検査とテストを、matrix で並列に動かす（[root ADR 0174](adr/0174-tray-daemon-status-and-restart.md)）。`build-and-test` と `test-gui` は、Linux のパッケージを GitHub のキャッシュから復元して入れる。キャッシュは、`main` の `build-and-test` だけが保存する（[root ADR 0257](adr/0257-cache-linux-ci-packages.md)） |
 | `.github/workflows/rust-cache.yml` | `ci.yml` の `windows-test` と `wasm-web` が復元する Rust のキャッシュを、同じ名前のジョブで保存するワークフロー。`main` への push、毎日 02:00（JST）、`main` での手動の起動で動く（[root ADR 0236](adr/0236-save-windows-rust-cache-outside-ci-budget.md)）。毎日の実行だけは最新の stable でビルドし、版を更新する PR より前にキャッシュを作る。キーが一致するキャッシュがあるときは、ビルドも保存もしない（上限 20 分、必須のチェックには含めない、[root ADR 0256](adr/0256-pin-rust-and-warm-ci-caches.md)） |
+| `.github/workflows/release-and-nightly.yml` | `v*` タグ、リリース、毎日 03:00（JST）、手動の起動で、macOS arm64、Windows x64、Linux x64、Linux arm64 のリリースビルドとテストを動かすワークフロー。`build` はリリースビルド、パッケージ、トレイのプレビューを、`test` はワークスペースの全パッケージのテストを受け持ち、互いを待たない。`test` の環境と条件は `ci.yml` とそろえ、違いは、macOS と Windows の全パッケージを動かすことと、`--no-fail-fast` ですべての失敗を一度に示すことだけにする（[root ADR 0258](adr/0258-align-nightly-tests-with-ci-and-report-failures.md)） |
+| `.github/workflows/ci-failure.yml` | `main` の `Release and Nightly` と `Rust Cache` が、定期か手動の実行で失敗したとき、失敗したジョブごとに、ラベル `ci-failure` の issue をこのリポジトリに書くワークフロー。固定したコミットの dotfiles の `bin/report-ci-failure` を使う。issue は、直した人が閉じる（[root ADR 0258](adr/0258-align-nightly-tests-with-ci-and-report-failures.md)） |
 | `rust-toolchain.toml` | 手元、CI、夜間ビルドで使う Rust の版と、`rustfmt` と `clippy` を固定する（[root ADR 0256](adr/0256-pin-rust-and-warm-ci-caches.md)） |
 | `.github/dependabot.yml` | `rust-toolchain.toml` の版を更新する PR を、Dependabot に毎週月曜に作らせる設定（[root ADR 0256](adr/0256-pin-rust-and-warm-ci-caches.md)） |
 | `scripts/ci-docs-only.sh` | 文書のみの変更を判定するスクリプト |
+| `scripts/ci-headless-audio.sh` | CI の Linux のジョブで、テストの前に PipeWire を起動し、仮想の出力と入力を作るスクリプト。`ci.yml` の `build-and-test` と `test-gui`、夜間の `test` が使う（[root ADR 0258](adr/0258-align-nightly-tests-with-ci-and-report-failures.md)） |
 | `scripts/ci-linux-packages.sh` | CI の Linux のジョブが使うパッケージを入れるスクリプト。`key` は、アーキテクチャ、ランナーのイメージの種類と版、スクリプトの内容からキャッシュの鍵を作る。`install <ディレクトリ>` は、ディレクトリの `.deb` をネットワークを使わずに入れ、足りないときは配布元から入れ直して `.deb` を残す（[root ADR 0257](adr/0257-cache-linux-ci-packages.md)） |
 | `scripts/ci-rust-toolchain.sh` | CI の Rust を、`rust-toolchain.toml` の版だけにするスクリプト。入っているツールチェーンをすべて消してから入れ、渡された target を足し、キャッシュのキーに入る環境変数を設定する。`--latest` のときは最新の stable を入れる。GitHub Actions の外では何もせずに失敗する（[root ADR 0256](adr/0256-pin-rust-and-warm-ci-caches.md)） |
 | `scripts/ci-test-shard.sh` | 指定したパッケージの lib、bin、test の対象を、漏れも重なりもなく組に分け、指定した組の対象を `cargo test` の引数の形で出力するスクリプト。対象を決められないときは、何も出力せずに失敗する（[root ADR 0245](adr/0245-shard-slow-ci-test-jobs.md)） |
@@ -233,13 +236,23 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス文字列（`$TMPDIR` や `/tmp` 配下であること）による SHM 隔離判定を行わず、常に `MacOsShmAudioBackend::open_default()` でシステム既定の POSIX `/voxid-shm-v1` を開く（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 ファイルベースの隔離 SHM は、`cfg!(test)`、テスト専用コンストラクタ（`GuiEngineBridge::startup_for_test` / `VoxidApp::new_with_config_and_runtime_dir_for_test`）、または環境変数 `VOXID_TEST_SHM_FILE` が明示指定された場合のみ使用する。
 `VOXID_TEST_SHM_FILE` にパスが指定された場合はそのパスを `MacOsShmAudioBackend::open_file` で開き、`1` または `true` が指定された場合およびテストビルド時は `runtime_dir/voxid-shm-v1` を開く（未設定または空文字は `open_default()`）。
-動作中の Voxid の仮想デバイスを消さないために、既定の `/voxid-shm-v1` を初期化するテストは、環境変数 `VOXID_TEST_DEFAULT_SHM` が `1` のときだけ動き、ほかのときは理由を標準エラー出力に出して終える。CI は、`ci.yml` と `release-and-nightly.yml` の `build-and-test` でこの変数を設定する。
+動作中の Voxid の仮想デバイスを消さないために、既定の `/voxid-shm-v1` を初期化するテストは、環境変数 `VOXID_TEST_DEFAULT_SHM` が `1` のときだけ動き、ほかのときは理由を標準エラー出力に出して終える。CI は、`ci.yml` の `build-and-test` と `release-and-nightly.yml` の `test` でこの変数を設定する。
 また、`GuiEngineBridge` は `MacOsShmAudioBackend::shared_arena()` で得た `Arc<ShmArena>` を保持し、起動・バッファサイズ切替・モニタ切替再起動・設定リロードのすべての経路で `PlatformAudioIoDriver::set_virtual_shm_arena` に引き渡す（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 
 また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読込と `xrun_count` 加算回避、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 `GuiEngineBridge::startup` および `voxid-cli` の `prepare_daemon_io_driver` は `io_driver` 起動前に `PipeWireBackend::virtual_ring_arena()` と `virtual_backend_device_ids()` を接続し、設定再読込・バッファサイズ変更・構造変更・モニタ障害復旧再起動の全経路で再接続する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
+
+環境と時間に依存するテストは、次の規則で書く（[root ADR 0258](adr/0258-align-nightly-tests-with-ci-and-report-failures.md)）。
+
+- 待つときは、起きるはずのことを条件にする。時間の上限は、止まったことを見つけるためだけに置く。
+- 上限に達したら、待っていた条件と `last_error` などの状態を示して落とす。
+- 経過時間の上限を確かめるのは、時間そのものが ADR の条件であるときだけにする。
+- テストを有効にする条件（`cfg`）は、使う API の条件に合わせ、それより狭めない。
+
+GUI のテストがデーモンを起動する `TestDaemon::start` は、Unix で、`engine.sock` のパスが macOS の上限の 103 バイトを超えるときに panic する。
+一時ディレクトリは、どの OS でも macOS の長さの 49 バイトとして数えるので、macOS で長すぎるパスは Linux の CI でも失敗する。
 
 ## 設定ファイル
 
@@ -1000,7 +1013,7 @@ Windows の `SettingsTab::Driver` によるドライバ単体削除（`Elevation
 
 `Voxid.driver` の版は、本体の版と別に `crates/voxid-hal-driver/Cargo.toml` の `version` で管理し、ドライバーの振る舞いを変えたときに上げる（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)）。
 `crates/voxid-hal-driver/build.rs` は、ビルドした場所とシンボル名のハッシュをドライバーに残さないために、install name を `@rpath/Voxid` に固定し、ローカルシンボルを除いてリンクする。
-`release-and-nightly.yml` の macOS のジョブは、`otool -D` と `nm` でこの二つを確かめる。
+`release-and-nightly.yml` の macOS の `build` は、`otool -D` と `nm` でこの二つを確かめる。
 `voxid-shm` の版は `0.1.0` に固定し、リリースでは上げない。`voxid-shm` の変更でドライバーの振る舞いが変わったときは、ドライバーの版を上げる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md)）。
 
 アドホック署名のドライバーのバイト列は、次のどれかが変わったときに限って変わりうる（[root ADR 0249](adr/0249-split-shared-memory-crate-from-core.md) `I3`）。
