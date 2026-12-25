@@ -383,6 +383,7 @@ mod tests {
                 self.now,
                 &mut self.logger,
                 &mut VecDeque::new(),
+                &[],
                 &mut PreviewHost::new(),
             )
         }

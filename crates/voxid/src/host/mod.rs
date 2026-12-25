@@ -13,6 +13,7 @@
 //! files (launchd plist, systemd unit) stay in [`crate::daemon`].
 
 mod config_watch;
+mod device_watch;
 mod dispatch;
 mod io_health;
 mod logger;
@@ -39,8 +40,9 @@ use config_watch::{
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
-    IoRestartOutcome, drain_io_driver_warnings, maybe_clear_recent_io_warnings_after_restart,
-    prepare_daemon_io_driver, spawn_io_restart,
+    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings,
+    maybe_clear_recent_io_warnings_after_restart, prepare_daemon_io_driver,
+    should_clear_recent_io_warnings, spawn_io_restart,
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
@@ -387,6 +389,8 @@ pub fn run_headless_daemon_with(
     let mut io_driver_opt = Some(io_driver);
     let mut io_restart_rx: Option<std::sync::mpsc::Receiver<IoRestartOutcome>> = None;
     let mut pending_recovery: Option<(crate::diagnostics::IoRecoveryTrigger, Instant)> = None;
+    let mut device_recovery = DeviceRecovery::default();
+    let mut faults_before_restart = Vec::new();
     let mut io_stall_monitor = crate::io::IoStallMonitor::new(
         crate::io::coreaudio_restart_generation(),
         initial_stats.callbacks_processed,
@@ -479,6 +483,10 @@ pub fn run_headless_daemon_with(
                                     "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
                                     trigger.kind_str()
                                 ),
+                                crate::diagnostics::IoRecoveryTrigger::DeviceLost
+                                | crate::diagnostics::IoRecoveryTrigger::DeviceReturned => {
+                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
+                                }
                             },
                             started_at.elapsed().as_millis() as u64,
                         ),
@@ -511,17 +519,39 @@ pub fn run_headless_daemon_with(
         }
 
         if io_restart_rx.is_none()
-            && let Some(driver) = io_driver_opt.as_ref()
+            && let Some(driver) = io_driver_opt.as_mut()
         {
+            let turn = device_recovery.turn(driver, Instant::now(), &mut logger);
             let stats = driver.stats();
-            if let Some(trigger) = io_stall_monitor.evaluate_with_reason(
-                stats.clock_mode,
-                stats.callbacks_processed,
-                crate::io::coreaudio_restart_generation(),
-                Instant::now(),
-                false,
-            ) && let Some(driver) = io_driver_opt.take()
+            if turn.reopened
+                && should_clear_recent_io_warnings(
+                    !runtime.file_source_faults().is_empty(),
+                    Some(stats),
+                    runtime.config(),
+                )
             {
+                recent_io_warnings.clear();
+            }
+            // The callbacks pause while AUHAL leaves a lost device. In timer mode the monitor
+            // looks only for a coreaudiod restart, which must not wait (root ADR 0259).
+            let monitored_mode = if device_recovery.waits_to_close() {
+                crate::telemetry::IoClockMode::TimerFallback
+            } else {
+                stats.clock_mode
+            };
+            let trigger = io_stall_monitor
+                .evaluate_with_reason(
+                    monitored_mode,
+                    stats.callbacks_processed,
+                    crate::io::coreaudio_restart_generation(),
+                    Instant::now(),
+                    false,
+                )
+                .or(turn.restart);
+            if let Some(trigger) = trigger
+                && let Some(driver) = io_driver_opt.take()
+            {
+                faults_before_restart = driver.faulted_devices().to_vec();
                 pending_recovery = Some((trigger, Instant::now()));
                 io_restart_rx = Some(spawn_io_restart(driver, runtime.config().clone()));
             }
@@ -577,6 +607,7 @@ pub fn run_headless_daemon_with(
                 Instant::now(),
                 &mut logger,
                 &mut recent_io_warnings,
+                &faults_before_restart,
                 &mut preview,
             )
         });
@@ -601,6 +632,7 @@ pub fn run_headless_daemon_with(
                     Instant::now(),
                     &mut logger,
                     &mut recent_io_warnings,
+                    &faults_before_restart,
                     &mut preview,
                 )
             });

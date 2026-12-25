@@ -3,8 +3,8 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::backend::SAMPLE_RATE_HZ;
@@ -12,7 +12,7 @@ use crate::backend::ring::OwnedSharedRing;
 use crate::capture::{CaptureProducer, MAX_CAPTURE_FRAMES};
 use crate::config::AppAudioSelector;
 use crate::engine::{AudioGraph, EngineError};
-use crate::io::DirectCallbackProcessor;
+use crate::io::{DirectCallbackProcessor, LossDetection, UsableDevices};
 pub use crate::io::{OsOutputMuteBackend, OsOutputMuteGuard};
 use crate::mixer::StereoFrame;
 use crate::telemetry::DeviceLatencyMetrics;
@@ -37,6 +37,7 @@ const K_AUDIO_HARDWARE_PROPERTY_TRANSLATE_PID_TO_PROCESS_OBJECT: u32 = u32::from
 const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = u32::from_be_bytes(*b"prs#");
 const K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID: u32 = u32::from_be_bytes(*b"pbid");
 const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
+const K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE: u32 = u32::from_be_bytes(*b"livn");
 const K_AUDIO_DEVICE_PROPERTY_MUTE: u32 = u32::from_be_bytes(*b"mute");
 const K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE: u32 = u32::from_be_bytes(*b"nsrt");
 const K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE: u32 = u32::from_be_bytes(*b"fsiz");
@@ -122,6 +123,14 @@ struct AURenderCallbackStruct {
     input_proc_ref_con: *mut c_void,
 }
 
+type AudioUnitPropertyListenerProc = unsafe extern "C" fn(
+    in_ref_con: *mut c_void,
+    in_unit: AudioUnit,
+    in_id: u32,
+    in_scope: u32,
+    in_element: u32,
+);
+
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
     fn AudioObjectIsPropertySettable(
@@ -177,6 +186,17 @@ unsafe extern "C" {
         in_client_data: *mut c_void,
         out_io_proc_id: *mut AudioDeviceIOProcID,
     ) -> OSStatus;
+    fn AudioObjectRemovePropertyListener(
+        object_id: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        listener: unsafe extern "C" fn(
+            AudioObjectID,
+            u32,
+            *const AudioObjectPropertyAddress,
+            *mut c_void,
+        ) -> OSStatus,
+        client_data: *mut c_void,
+    ) -> OSStatus;
     fn AudioDeviceDestroyIOProcID(
         in_device: AudioObjectID,
         in_io_proc_id: AudioDeviceIOProcID,
@@ -216,6 +236,26 @@ unsafe extern "C" {
         in_element: u32,
         in_data: *const c_void,
         in_data_size: u32,
+    ) -> OSStatus;
+    fn AudioUnitGetProperty(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_scope: u32,
+        in_element: u32,
+        out_data: *mut c_void,
+        io_data_size: *mut u32,
+    ) -> OSStatus;
+    fn AudioUnitAddPropertyListener(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_proc: AudioUnitPropertyListenerProc,
+        in_proc_user_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioUnitRemovePropertyListenerWithUserData(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_proc: AudioUnitPropertyListenerProc,
+        in_proc_user_data: *mut c_void,
     ) -> OSStatus;
     fn AudioUnitInitialize(in_unit: AudioUnit) -> OSStatus;
     fn AudioUnitUninitialize(in_unit: AudioUnit) -> OSStatus;
@@ -1024,6 +1064,61 @@ fn resolve_exact_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<Au
     resolve_audio_object_id(None, is_input)
 }
 
+/// UIDs of the devices usable now and the OS default devices (root ADR 0259).
+#[must_use]
+#[cfg_attr(not(feature = "ipc"), allow(dead_code))]
+pub(crate) fn usable_device_snapshot() -> UsableDevices {
+    let query = CoreAudioDeviceState;
+    UsableDevices {
+        uids: all_device_ids()
+            .into_iter()
+            .filter(|&id| query.is_alive(id) == Some(true))
+            .filter_map(device_uid)
+            .collect(),
+        default_input: default_device_uid(true),
+        default_output: default_device_uid(false),
+    }
+}
+
+#[cfg_attr(not(feature = "ipc"), allow(dead_code))]
+fn all_device_ids() -> Vec<AudioObjectID> {
+    let addr = AudioObjectPropertyAddress {
+        selector: K_AUDIO_HARDWARE_PROPERTY_DEVICES,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut size: u32 = 0;
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    let mut ids = vec![0_u32; (size as usize) / size_of::<AudioObjectID>()];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &addr,
+            0,
+            ptr::null(),
+            &mut size,
+            ids.as_mut_ptr().cast::<c_void>(),
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    // The list may have become shorter between the two calls.
+    ids.truncate((size as usize) / size_of::<AudioObjectID>());
+    ids
+}
+
 fn resolve_audio_object_id(uid: Option<&str>, is_input: bool) -> Option<AudioObjectID> {
     if let Some(target_uid) = uid {
         let addr = AudioObjectPropertyAddress {
@@ -1131,11 +1226,361 @@ fn stereo_f32_asbd(sample_rate_hz: u32) -> AudioStreamBasicDescription {
     }
 }
 
+/// Loss mark of one AUHAL stream. Once set it stays set until the stream is closed, and a
+/// reopened stream gets a new mark (root ADR 0259).
+#[derive(Debug)]
+pub(crate) struct DeviceGate {
+    /// Device set as `CurrentDevice` when the stream was opened.
+    opened_device: AudioObjectID,
+    /// 0 while the device is in use, otherwise the [`LossDetection`] that noticed the loss first.
+    lost: AtomicU8,
+}
+
+impl DeviceGate {
+    const fn new(opened_device: AudioObjectID) -> Self {
+        Self {
+            opened_device,
+            lost: AtomicU8::new(0),
+        }
+    }
+
+    fn mark_lost(&self, detected_by: LossDetection) {
+        let _ = self.lost.compare_exchange(
+            0,
+            detected_by.as_u8(),
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Read by the real-time callbacks: one atomic load.
+    #[inline]
+    fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire) != 0
+    }
+
+    pub(crate) fn loss(&self) -> Option<LossDetection> {
+        LossDetection::from_u8(self.lost.load(Ordering::Acquire))
+    }
+}
+
+/// Device state that decides whether a stream lost its device; replaced in tests.
+trait DeviceStateQuery {
+    /// `None` when the device cannot be asked.
+    fn is_alive(&self, device: AudioObjectID) -> Option<bool>;
+    fn current_device(&self, unit: AudioUnit) -> Option<AudioObjectID>;
+}
+
+struct CoreAudioDeviceState;
+
+impl DeviceStateQuery for CoreAudioDeviceState {
+    fn is_alive(&self, device: AudioObjectID) -> Option<bool> {
+        get_u32_property(
+            device,
+            K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE,
+            K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        )
+        .map(|alive| alive != 0)
+    }
+
+    fn current_device(&self, unit: AudioUnit) -> Option<AudioObjectID> {
+        let mut device: AudioObjectID = 0;
+        let mut size = size_of::<AudioObjectID>() as u32;
+        let status = unsafe {
+            AudioUnitGetProperty(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                K_AUDIO_UNIT_SCOPE_GLOBAL,
+                0,
+                (&raw mut device).cast::<c_void>(),
+                &mut size,
+            )
+        };
+        (status == 0).then_some(device)
+    }
+}
+
+struct WatchedStream {
+    id: usize,
+    device: AudioObjectID,
+    /// Address of the audio unit, 0 until it is attached.
+    unit: usize,
+    gate: Arc<DeviceGate>,
+}
+
+/// Open streams that the CoreAudio listeners look up by device or audio unit. The listeners get
+/// no pointer into a stream, so one that runs while the stream closes touches no freed memory
+/// (root ADR 0259). Never call CoreAudio while holding this lock.
+static WATCHED_STREAMS: Mutex<Vec<WatchedStream>> = Mutex::new(Vec::new());
+static NEXT_WATCH_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn with_watched_streams<R>(f: impl FnOnce(&mut Vec<WatchedStream>) -> R) -> R {
+    f(&mut WATCHED_STREAMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner))
+}
+
+fn watched_gates(matches: impl Fn(&WatchedStream) -> bool) -> Vec<Arc<DeviceGate>> {
+    with_watched_streams(|streams| {
+        streams
+            .iter()
+            .filter(|s| matches(s))
+            .map(|s| Arc::clone(&s.gate))
+            .collect()
+    })
+}
+
+/// Judges by the state at the time of the call, not by the notification, so that a late
+/// notification for a closed stream does not mark a reopened one.
+fn handle_device_alive_changed(query: &impl DeviceStateQuery, device: AudioObjectID) {
+    let gates = watched_gates(|s| s.device == device);
+    if !gates.is_empty() && query.is_alive(device) != Some(true) {
+        for gate in gates {
+            gate.mark_lost(LossDetection::DeviceNotAlive);
+        }
+    }
+}
+
+fn handle_current_device_changed(query: &impl DeviceStateQuery, unit: AudioUnit) {
+    for gate in watched_gates(|s| s.unit == unit as usize) {
+        check_current_device(query, unit, &gate, LossDetection::CurrentDeviceChanged);
+    }
+}
+
+fn check_current_device(
+    query: &impl DeviceStateQuery,
+    unit: AudioUnit,
+    gate: &DeviceGate,
+    detected_by: LossDetection,
+) {
+    if query.current_device(unit) != Some(gate.opened_device) {
+        gate.mark_lost(detected_by);
+    }
+}
+
+unsafe extern "C" fn device_alive_listener_proc(
+    in_object_id: AudioObjectID,
+    _in_number_addresses: u32,
+    _in_addresses: *const AudioObjectPropertyAddress,
+    _in_client_data: *mut c_void,
+) -> OSStatus {
+    handle_device_alive_changed(&CoreAudioDeviceState, in_object_id);
+    0
+}
+
+unsafe extern "C" fn current_device_listener_proc(
+    _in_ref_con: *mut c_void,
+    in_unit: AudioUnit,
+    _in_id: u32,
+    _in_scope: u32,
+    _in_element: u32,
+) {
+    handle_current_device_changed(&CoreAudioDeviceState, in_unit);
+}
+
+const DEVICE_IS_ALIVE_ADDRESS: AudioObjectPropertyAddress = AudioObjectPropertyAddress {
+    selector: K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE,
+    scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+    element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+};
+
+/// Notices that one AUHAL stream lost the device it was opened on (root ADR 0259).
+///
+/// Call [`Self::detach`] after stopping the audio unit and before disposing of it.
+pub(crate) struct StreamWatch {
+    id: usize,
+    unit: AudioUnit,
+    gate: Arc<DeviceGate>,
+    opened_uid: Option<String>,
+    listens_to_device: bool,
+}
+
+impl StreamWatch {
+    fn register(device: AudioObjectID, opened_uid: Option<String>) -> Self {
+        let id = NEXT_WATCH_ID.fetch_add(1, Ordering::Relaxed);
+        let gate = Arc::new(DeviceGate::new(device));
+        with_watched_streams(|streams| {
+            streams.push(WatchedStream {
+                id,
+                device,
+                unit: 0,
+                gate: Arc::clone(&gate),
+            });
+        });
+        Self {
+            id,
+            unit: ptr::null_mut(),
+            gate,
+            opened_uid,
+            listens_to_device: false,
+        }
+    }
+
+    /// Starts listening for the loss of `device`. Call it before creating the audio unit:
+    /// AUHAL adds its own listener when it takes the device, and moves to another device in it.
+    /// CoreAudio calls the listeners in the order they were added.
+    fn begin(device: AudioObjectID) -> Result<Self, EngineError> {
+        let mut watch = Self::register(device, device_uid(device));
+        let status = unsafe {
+            AudioObjectAddPropertyListener(
+                device,
+                &DEVICE_IS_ALIVE_ADDRESS,
+                device_alive_listener_proc,
+                watch.client_data(),
+            )
+        };
+        if status != 0 {
+            return Err(EngineError::Ipc(format!(
+                "CoreAudio device listener registration failed: OSStatus {status}"
+            )));
+        }
+        watch.listens_to_device = true;
+        Ok(watch)
+    }
+
+    /// Number that tells the listeners of two streams on one device apart; never dereferenced.
+    const fn client_data(&self) -> *mut c_void {
+        ptr::without_provenance_mut(self.id)
+    }
+
+    /// Lets the listener of the audio unit find this stream.
+    fn publish_unit(&self, unit: AudioUnit) {
+        with_watched_streams(|streams| {
+            if let Some(stream) = streams.iter_mut().find(|s| s.id == self.id) {
+                stream.unit = unit as usize;
+            }
+        });
+    }
+
+    /// Starts listening to `unit`, which already has the device set and is not started yet.
+    fn attach_unit(&mut self, unit: AudioUnit) -> Result<(), EngineError> {
+        let status = unsafe {
+            AudioUnitAddPropertyListener(
+                unit,
+                K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                current_device_listener_proc,
+                self.client_data(),
+            )
+        };
+        if status != 0 {
+            return Err(EngineError::Ipc(format!(
+                "CoreAudio AUHAL device listener registration failed: OSStatus {status}"
+            )));
+        }
+        self.unit = unit;
+        self.publish_unit(unit);
+        self.confirm_device(&CoreAudioDeviceState)
+    }
+
+    /// Fails when the device went away before both listeners were in place.
+    fn confirm_device(&self, query: &impl DeviceStateQuery) -> Result<(), EngineError> {
+        let device = self.gate.opened_device;
+        if query.is_alive(device) != Some(true) {
+            self.gate.mark_lost(LossDetection::DeviceNotAlive);
+        }
+        check_current_device(
+            query,
+            self.unit,
+            &self.gate,
+            LossDetection::CurrentDeviceChanged,
+        );
+        if self.gate.is_lost() {
+            return Err(EngineError::Ipc(format!(
+                "macOS audio device {} not found any more while opening it",
+                self.opened_uid.as_deref().unwrap_or("default")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Removes the listeners; later calls do nothing.
+    fn detach(&mut self) {
+        if !self.unit.is_null() {
+            unsafe {
+                AudioUnitRemovePropertyListenerWithUserData(
+                    self.unit,
+                    K_AUDIO_OUTPUT_UNIT_PROPERTY_CURRENT_DEVICE,
+                    current_device_listener_proc,
+                    self.client_data(),
+                );
+            }
+            self.unit = ptr::null_mut();
+        }
+        if self.listens_to_device {
+            unsafe {
+                AudioObjectRemovePropertyListener(
+                    self.gate.opened_device,
+                    &DEVICE_IS_ALIVE_ADDRESS,
+                    device_alive_listener_proc,
+                    self.client_data(),
+                );
+            }
+            self.listens_to_device = false;
+        }
+        with_watched_streams(|streams| streams.retain(|s| s.id != self.id));
+    }
+
+    /// How the loss of the device was noticed, if it was lost.
+    pub(crate) fn loss(&self) -> Option<LossDetection> {
+        self.gate.loss()
+    }
+
+    /// Compares the current device with the opened one, for when no notification arrives.
+    /// A lost stream is not asked: the call would wait until AUHAL has moved to another device.
+    #[cfg_attr(not(feature = "ipc"), allow(dead_code))]
+    pub(crate) fn check_device(&self) {
+        if self.gate.is_lost() {
+            return;
+        }
+        check_current_device(
+            &CoreAudioDeviceState,
+            self.unit,
+            &self.gate,
+            LossDetection::PeriodicCheck,
+        );
+    }
+
+    /// UID of the device the stream was opened on.
+    pub(crate) fn opened_uid(&self) -> Option<&str> {
+        self.opened_uid.as_deref()
+    }
+}
+
+impl Drop for StreamWatch {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+/// Stops and disposes of the audio unit of a closing stream.
+fn close_audio_unit(unit: AudioUnit, watch: &mut StreamWatch) {
+    if unit.is_null() {
+        return;
+    }
+    unsafe {
+        AudioOutputUnitStop(unit);
+        watch.detach();
+        AudioUnitUninitialize(unit);
+        AudioComponentInstanceDispose(unit);
+    }
+}
+
 struct InputCallbackState {
     unit: AudioUnit,
     producer: CaptureProducer,
+    gate: Arc<DeviceGate>,
     stop: Arc<AtomicBool>,
     scratch: [StereoFrame; MAX_CAPTURE_FRAMES],
+}
+
+impl InputCallbackState {
+    /// Passes the captured frames on unless the device was lost: AUHAL may already be capturing
+    /// from a device the user did not choose (root ADR 0259).
+    fn deliver_captured(&self, frames: usize) {
+        if !self.gate.is_lost() {
+            let _ = self.producer.push_stereo_frames(&self.scratch[..frames]);
+        }
+    }
 }
 
 unsafe extern "C" fn input_callback(
@@ -1174,7 +1619,7 @@ unsafe extern "C" fn input_callback(
         )
     };
     if status == 0 {
-        let _ = state.producer.push_stereo_frames(&state.scratch[..frames]);
+        state.deliver_captured(frames);
     }
     status
 }
@@ -1182,6 +1627,7 @@ unsafe extern "C" fn input_callback(
 /// Active CoreAudio AUHAL input capture stream feeding a preallocated SPSC capture ring.
 pub struct MacOsInputStream {
     unit: AudioUnit,
+    watch: StreamWatch,
     state: Box<InputCallbackState>,
     device_latency_frames: u32,
     latency_metrics: DeviceLatencyMetrics,
@@ -1213,6 +1659,7 @@ impl MacOsInputStream {
         let dev_rate = device_sample_rate(dev_id);
         producer.set_source_sample_rate_hz(dev_rate);
 
+        let mut watch = StreamWatch::begin(dev_id)?;
         let unit = new_hal_unit()?;
         let enable_one: u32 = 1;
         let disable_zero: u32 = 0;
@@ -1261,6 +1708,7 @@ impl MacOsInputStream {
         let mut state = Box::new(InputCallbackState {
             unit,
             producer,
+            gate: Arc::clone(&watch.gate),
             stop: Arc::new(AtomicBool::new(false)),
             scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
         });
@@ -1278,11 +1726,15 @@ impl MacOsInputStream {
                 (&raw const cb).cast::<c_void>(),
                 size_of::<AURenderCallbackStruct>() as u32,
             );
+            if let Err(err) = watch.attach_unit(unit) {
+                watch.detach();
+                AudioComponentInstanceDispose(unit);
+                return Err(err);
+            }
             let s_init = AudioUnitInitialize(unit);
             let s_start = AudioOutputUnitStart(unit);
             if s_cb != 0 || s_init != 0 || s_start != 0 {
-                AudioUnitUninitialize(unit);
-                AudioComponentInstanceDispose(unit);
+                close_audio_unit(unit, &mut watch);
                 return Err(EngineError::Ipc(format!(
                     "CoreAudio AUHAL input start failed ({s_cb}, {s_init}, {s_start})"
                 )));
@@ -1291,22 +1743,23 @@ impl MacOsInputStream {
 
         Ok(Self {
             unit,
+            watch,
             state,
             device_latency_frames,
             latency_metrics,
             requested_buffer_frames,
         })
     }
+
+    pub(crate) const fn watch(&self) -> &StreamWatch {
+        &self.watch
+    }
 }
 
 impl Drop for MacOsInputStream {
     fn drop(&mut self) {
         self.state.stop.store(true, Ordering::Release);
-        unsafe {
-            AudioOutputUnitStop(self.unit);
-            AudioUnitUninitialize(self.unit);
-            AudioComponentInstanceDispose(self.unit);
-        }
+        close_audio_unit(self.unit, &mut self.watch);
     }
 }
 
@@ -1456,6 +1909,7 @@ impl PrimedOutputRingReader {
 
 struct OutputCallbackState {
     reader: PrimedOutputRingReader,
+    gate: Arc<DeviceGate>,
     stop: Arc<AtomicBool>,
 }
 
@@ -1512,12 +1966,16 @@ unsafe extern "C" fn output_render_callback(
         return 0;
     }
     state.reader.read_interleaved(dst);
+    if state.gate.is_lost() {
+        dst.fill(0.0);
+    }
     0
 }
 
 /// Active CoreAudio AUHAL monitor output stream reading 48 kHz stereo from a ring buffer.
 pub struct MacOsOutputStream {
     unit: AudioUnit,
+    watch: StreamWatch,
     state: Box<OutputCallbackState>,
 }
 
@@ -1539,6 +1997,7 @@ impl MacOsOutputStream {
         if let Some(frames) = requested_buffer_frames {
             let _ = configure_device_buffer_and_query_metrics(dev_id, frames, false);
         }
+        let mut watch = StreamWatch::begin(dev_id)?;
         let unit = new_hal_unit()?;
         let enable_one: u32 = 1;
         let disable_zero: u32 = 0;
@@ -1586,6 +2045,7 @@ impl MacOsOutputStream {
 
         let mut state = Box::new(OutputCallbackState {
             reader: PrimedOutputRingReader::new(ring),
+            gate: Arc::clone(&watch.gate),
             stop: Arc::new(AtomicBool::new(false)),
         });
         let cb = AURenderCallbackStruct {
@@ -1601,34 +2061,39 @@ impl MacOsOutputStream {
                 (&raw const cb).cast::<c_void>(),
                 size_of::<AURenderCallbackStruct>() as u32,
             );
+            if let Err(err) = watch.attach_unit(unit) {
+                watch.detach();
+                AudioComponentInstanceDispose(unit);
+                return Err(err);
+            }
             let s_init = AudioUnitInitialize(unit);
             let s_start = AudioOutputUnitStart(unit);
             if s_cb != 0 || s_init != 0 || s_start != 0 {
-                AudioUnitUninitialize(unit);
-                AudioComponentInstanceDispose(unit);
+                close_audio_unit(unit, &mut watch);
                 return Err(EngineError::Ipc(format!(
                     "CoreAudio AUHAL output start failed ({s_cb}, {s_init}, {s_start})"
                 )));
             }
         }
 
-        Ok(Self { unit, state })
+        Ok(Self { unit, watch, state })
+    }
+
+    pub(crate) const fn watch(&self) -> &StreamWatch {
+        &self.watch
     }
 }
 
 impl Drop for MacOsOutputStream {
     fn drop(&mut self) {
         self.state.stop.store(true, Ordering::Release);
-        unsafe {
-            AudioOutputUnitStop(self.unit);
-            AudioUnitUninitialize(self.unit);
-            AudioComponentInstanceDispose(self.unit);
-        }
+        close_audio_unit(self.unit, &mut self.watch);
     }
 }
 
 struct DirectOutputCallbackState {
     processor: DirectCallbackProcessor,
+    gate: Arc<DeviceGate>,
     stop: Arc<AtomicBool>,
     fade_out_requested: Arc<AtomicBool>,
     fade_out_done: Arc<AtomicBool>,
@@ -1673,6 +2138,10 @@ unsafe extern "C" fn direct_output_render_callback(
     if state.processor.is_fade_out_settled() {
         state.fade_out_done.store(true, Ordering::Release);
     }
+    // The graph above keeps the virtual outputs, the recording and the meters running.
+    if state.gate.is_lost() {
+        dst.fill(0.0);
+    }
     0
 }
 
@@ -1702,6 +2171,7 @@ unsafe fn set_hal_device_and_render_callback(
         *mut AudioBufferList,
     ) -> OSStatus,
     ref_con: *mut c_void,
+    watch: &mut StreamWatch,
 ) -> Result<(), EngineError> {
     unsafe {
         let s_dev = AudioUnitSetProperty(
@@ -1738,6 +2208,7 @@ unsafe fn set_hal_device_and_render_callback(
                 "CoreAudio AUHAL callback configuration failed ({s_dev}, {s_fmt}, {s_cb})"
             )));
         }
+        watch.attach_unit(unit)?;
         let s_init = AudioUnitInitialize(unit);
         let s_start = AudioOutputUnitStart(unit);
         if s_init != 0 || s_start != 0 {
@@ -1754,6 +2225,7 @@ unsafe fn set_hal_device_and_render_callback(
 /// from the hardware render callback without an intermediate sleep thread (ADR 0022).
 pub struct MacOsDirectOutputDriver {
     unit: AudioUnit,
+    watch: StreamWatch,
     state: Option<Box<DirectOutputCallbackState>>,
     latency_metrics: DeviceLatencyMetrics,
 }
@@ -1789,6 +2261,10 @@ impl MacOsDirectOutputDriver {
         };
         let latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
+        let mut watch = match StreamWatch::begin(dev_id) {
+            Ok(w) => w,
+            Err(err) => return Err((processor, err)),
+        };
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
@@ -1809,23 +2285,36 @@ impl MacOsDirectOutputDriver {
 
         let mut state = Box::new(DirectOutputCallbackState {
             processor,
+            gate: Arc::clone(&watch.gate),
             stop: Arc::new(AtomicBool::new(false)),
             fade_out_requested: Arc::new(AtomicBool::new(false)),
             fade_out_done: Arc::new(AtomicBool::new(false)),
         });
         let ref_con = (&raw mut *state).cast::<c_void>();
         if let Err(err) = unsafe {
-            set_hal_device_and_render_callback(unit, dev_id, direct_output_render_callback, ref_con)
+            set_hal_device_and_render_callback(
+                unit,
+                dev_id,
+                direct_output_render_callback,
+                ref_con,
+                &mut watch,
+            )
         } {
+            watch.detach();
             unsafe { AudioComponentInstanceDispose(unit) };
             return Err((state.processor, err));
         }
 
         Ok(Self {
             unit,
+            watch,
             state: Some(state),
             latency_metrics,
         })
+    }
+
+    pub(crate) const fn watch(&self) -> &StreamWatch {
+        &self.watch
     }
 
     /// Returns the measured hardware buffer size and device latency metrics (ADR 0023).
@@ -1841,11 +2330,7 @@ impl MacOsDirectOutputDriver {
         };
         wait_for_fade_out_completion(&state.fade_out_requested, &state.fade_out_done);
         state.stop.store(true, Ordering::Release);
-        unsafe {
-            AudioOutputUnitStop(self.unit);
-            AudioUnitUninitialize(self.unit);
-            AudioComponentInstanceDispose(self.unit);
-        }
+        close_audio_unit(self.unit, &mut self.watch);
         Ok(Some(state.processor.into_graph()))
     }
 }
@@ -1859,6 +2344,7 @@ impl Drop for MacOsDirectOutputDriver {
 struct FullDuplexCallbackState {
     unit: AudioUnit,
     processor: DirectCallbackProcessor,
+    gate: Arc<DeviceGate>,
     stop: Arc<AtomicBool>,
     fade_out_requested: Arc<AtomicBool>,
     fade_out_done: Arc<AtomicBool>,
@@ -1893,28 +2379,35 @@ unsafe extern "C" fn full_duplex_render_callback(
         return 0;
     }
 
-    let mut in_abl = AudioBufferList {
-        number_buffers: 1,
-        buffers: [AudioBuffer {
-            number_channels: 2,
-            data_byte_size: (frames * size_of::<StereoFrame>()) as u32,
-            data: state.input_scratch.as_mut_ptr().cast::<c_void>(),
-        }],
-    };
-    let status = unsafe {
-        AudioUnitRender(
-            state.unit,
-            io_action_flags,
-            in_time_stamp,
-            1,
-            frames as u32,
-            &mut in_abl,
-        )
-    };
-    if status != 0 {
-        state.render_error_count.fetch_add(1, Ordering::Relaxed);
-        state.last_render_status.store(status, Ordering::Relaxed);
+    if state.gate.is_lost() {
         state.input_scratch[..frames].fill([0.0, 0.0]);
+    } else {
+        let mut in_abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 2,
+                data_byte_size: (frames * size_of::<StereoFrame>()) as u32,
+                data: state.input_scratch.as_mut_ptr().cast::<c_void>(),
+            }],
+        };
+        let status = unsafe {
+            AudioUnitRender(
+                state.unit,
+                io_action_flags,
+                in_time_stamp,
+                1,
+                frames as u32,
+                &mut in_abl,
+            )
+        };
+        if status != 0 {
+            state.render_error_count.fetch_add(1, Ordering::Relaxed);
+            state.last_render_status.store(status, Ordering::Relaxed);
+        }
+        // Frames captured while the device went away may come from another device.
+        if status != 0 || state.gate.is_lost() {
+            state.input_scratch[..frames].fill([0.0, 0.0]);
+        }
     }
     if state.fade_out_requested.load(Ordering::Acquire) {
         state.processor.begin_fade_out();
@@ -1925,6 +2418,10 @@ unsafe extern "C" fn full_duplex_render_callback(
     if state.processor.is_fade_out_settled() {
         state.fade_out_done.store(true, Ordering::Release);
     }
+    // The graph above keeps the virtual outputs, the recording and the meters running.
+    if state.gate.is_lost() {
+        dst.fill(0.0);
+    }
     0
 }
 
@@ -1932,6 +2429,7 @@ unsafe extern "C" fn full_duplex_render_callback(
 /// and output bus 0 on the same `AudioUnit` (ADR 0022).
 pub struct MacOsFullDuplexStream {
     unit: AudioUnit,
+    watch: StreamWatch,
     state: Option<Box<FullDuplexCallbackState>>,
     latency_metrics: DeviceLatencyMetrics,
     render_error_count: Arc<AtomicU64>,
@@ -2036,10 +2534,14 @@ unsafe fn execute_full_duplex_auhal_setup(
         *mut AudioBufferList,
     ) -> OSStatus,
     ref_con: *mut c_void,
+    watch: &mut StreamWatch,
 ) -> Result<(), EngineError> {
     let steps = build_full_duplex_auhal_setup_steps(dev_id, dev_rate_hz);
     let mut initialized = false;
     for step in steps {
+        if step == FullDuplexAuhalSetupStep::Initialize {
+            watch.attach_unit(unit)?;
+        }
         let status = unsafe {
             match step {
                 FullDuplexAuhalSetupStep::EnableIo {
@@ -2148,6 +2650,10 @@ impl MacOsFullDuplexStream {
                 )),
             ));
         }
+        let mut watch = match StreamWatch::begin(dev_id) {
+            Ok(w) => w,
+            Err(err) => return Err((processor, err)),
+        };
         let unit = match new_hal_unit() {
             Ok(u) => u,
             Err(err) => return Err((processor, err)),
@@ -2158,6 +2664,7 @@ impl MacOsFullDuplexStream {
         let mut state = Box::new(FullDuplexCallbackState {
             unit,
             processor,
+            gate: Arc::clone(&watch.gate),
             stop: Arc::new(AtomicBool::new(false)),
             fade_out_requested: Arc::new(AtomicBool::new(false)),
             fade_out_done: Arc::new(AtomicBool::new(false)),
@@ -2173,19 +2680,26 @@ impl MacOsFullDuplexStream {
                 dev_rate_hz,
                 full_duplex_render_callback,
                 ref_con,
+                &mut watch,
             )
         } {
+            watch.detach();
             unsafe { AudioComponentInstanceDispose(unit) };
             return Err((state.processor, err));
         }
 
         Ok(Self {
             unit,
+            watch,
             state: Some(state),
             latency_metrics,
             render_error_count,
             last_render_status,
         })
+    }
+
+    pub(crate) const fn watch(&self) -> &StreamWatch {
+        &self.watch
     }
 
     /// Returns the number of `AudioUnitRender` errors observed on the full-duplex input bus.
@@ -2213,11 +2727,7 @@ impl MacOsFullDuplexStream {
         };
         wait_for_fade_out_completion(&state.fade_out_requested, &state.fade_out_done);
         state.stop.store(true, Ordering::Release);
-        unsafe {
-            AudioOutputUnitStop(self.unit);
-            AudioUnitUninitialize(self.unit);
-            AudioComponentInstanceDispose(self.unit);
-        }
+        close_audio_unit(self.unit, &mut self.watch);
         Ok(Some(state.processor.into_graph()))
     }
 }
@@ -2898,6 +3408,14 @@ impl MacOsCaptureStream {
         }
     }
 
+    /// Watch of the opened device; a process tap does not follow a device (root ADR 0259).
+    pub(crate) const fn watch(&self) -> Option<&StreamWatch> {
+        match self {
+            Self::AuHal(s) => Some(s.watch()),
+            Self::ProcessTap(_) => None,
+        }
+    }
+
     /// Returns the requested capture buffer size in frames, if specified (ADR 0188).
     #[must_use]
     pub const fn requested_buffer_frames(&self) -> Option<u32> {
@@ -2953,6 +3471,77 @@ pub fn mac_os_process_tap_stream_metrics_for_test(
         stream.actual_buffer_frames(),
         stream.device_latency_frames(),
     )
+}
+
+/// Streams without an audio unit, for tests of the driver.
+#[cfg(test)]
+impl StreamWatch {
+    pub(crate) fn lose(&self) {
+        self.gate.mark_lost(LossDetection::DeviceNotAlive);
+    }
+}
+
+#[cfg(test)]
+impl MacOsInputStream {
+    pub(crate) fn without_unit(uid: &str, producer: CaptureProducer) -> Self {
+        let watch = StreamWatch::register(0, Some(uid.to_string()));
+        Self {
+            unit: ptr::null_mut(),
+            state: Box::new(InputCallbackState {
+                unit: ptr::null_mut(),
+                producer,
+                gate: Arc::clone(&watch.gate),
+                stop: Arc::new(AtomicBool::new(false)),
+                scratch: [[0.0, 0.0]; MAX_CAPTURE_FRAMES],
+            }),
+            watch,
+            device_latency_frames: 0,
+            latency_metrics: DeviceLatencyMetrics::default(),
+            requested_buffer_frames: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl MacOsOutputStream {
+    pub(crate) fn without_unit(uid: &str, ring: Arc<OwnedSharedRing>) -> Self {
+        let watch = StreamWatch::register(0, Some(uid.to_string()));
+        Self {
+            unit: ptr::null_mut(),
+            state: Box::new(OutputCallbackState {
+                reader: PrimedOutputRingReader::new(ring),
+                gate: Arc::clone(&watch.gate),
+                stop: Arc::new(AtomicBool::new(false)),
+            }),
+            watch,
+        }
+    }
+}
+
+#[cfg(test)]
+impl MacOsDirectOutputDriver {
+    pub(crate) fn without_unit(uid: &str, processor: DirectCallbackProcessor) -> Self {
+        let watch = StreamWatch::register(0, Some(uid.to_string()));
+        Self {
+            unit: ptr::null_mut(),
+            state: Some(Box::new(DirectOutputCallbackState {
+                processor,
+                gate: Arc::clone(&watch.gate),
+                stop: Arc::new(AtomicBool::new(false)),
+                fade_out_requested: Arc::new(AtomicBool::new(false)),
+                fade_out_done: Arc::new(AtomicBool::new(false)),
+            })),
+            watch,
+            latency_metrics: DeviceLatencyMetrics::default(),
+        }
+    }
+
+    pub(crate) fn run_callback(&mut self) {
+        let state = self.state.as_mut().expect("running stream");
+        state
+            .processor
+            .process_callback(None, &mut [[0.0, 0.0]; 128]);
+    }
 }
 
 #[cfg(test)]
@@ -3161,6 +3750,7 @@ mod tests {
         let ring = Arc::new(OwnedSharedRing::new(256));
         let mut state = Box::new(OutputCallbackState {
             reader: PrimedOutputRingReader::new(ring),
+            gate: Arc::new(DeviceGate::new(0)),
             stop: Arc::new(AtomicBool::new(false)),
         });
         let ref_con = (&mut *state as *mut OutputCallbackState).cast::<c_void>();
@@ -3268,6 +3858,406 @@ mod tests {
 
         // None of the invalid callbacks may touch the backing buffer.
         assert!(backing.iter().all(|&s| (s - 0.75).abs() < f32::EPSILON));
+    }
+
+    /// Runs `render` on a 128-frame stereo buffer filled with a marker value.
+    fn render_128_frames(
+        render: unsafe extern "C" fn(
+            *mut c_void,
+            *mut u32,
+            *const c_void,
+            u32,
+            u32,
+            *mut AudioBufferList,
+        ) -> OSStatus,
+        ref_con: *mut c_void,
+        samples: &mut [f32; 256],
+    ) {
+        samples.fill(0.75);
+        let mut abl = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: 2,
+                data_byte_size: size_of::<[f32; 256]>() as u32,
+                data: samples.as_mut_ptr().cast::<c_void>(),
+            }],
+        };
+        let status = unsafe { render(ref_con, ptr::null_mut(), ptr::null(), 0, 128, &raw mut abl) };
+        assert_eq!(status, 0);
+    }
+
+    /// Shared memory that feeds a constant tone from a virtual input to the master output and to
+    /// a virtual output.
+    struct ToneArena {
+        arena: Arc<crate::backend::ShmArena>,
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for ToneArena {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    impl ToneArena {
+        fn open(name: &str) -> (Self, DirectCallbackProcessor) {
+            use crate::backend::{
+                AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
+                ShmArena, VirtualDeviceSpec,
+            };
+            use crate::config::{
+                InputDevice, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind, SendTap,
+                VoxidConfig,
+            };
+            use crate::engine::{AudioEngineRuntime, RuntimeMode};
+            use crate::telemetry::IoClockMode;
+
+            let path = std::env::temp_dir().join(format!("vx259-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let mut backend = MacOsShmAudioBackend::open_file(&path).unwrap();
+            for (id, name, direction) in [
+                (0, "Tone", DeviceDirection::Input),
+                (1, "Stream", DeviceDirection::Output),
+            ] {
+                backend
+                    .add_device(VirtualDeviceSpec {
+                        id: DeviceId(id),
+                        name: name.to_string(),
+                        direction,
+                        format: AudioFormat::stereo_48khz(128),
+                        enabled: true,
+                    })
+                    .unwrap();
+            }
+
+            let mut cfg = VoxidConfig::default();
+            let mut tone = InputDevice::new("tone", "Tone");
+            tone.source_kind = InputSourceKind::Virtual;
+            cfg.inputs.push(tone);
+            for (id, kind) in [
+                ("speakers", OutputTargetKind::PhysicalDevice),
+                ("stream", OutputTargetKind::Virtual),
+            ] {
+                let mut out = OutputDevice::new(id, id);
+                out.target_kind = kind;
+                cfg.outputs.push(out);
+                cfg.sends.push(MixerSend {
+                    input_id: "tone".to_string(),
+                    output_id: id.to_string(),
+                    level_db: 0.0,
+                    tap: SendTap::PostFader,
+                    enabled: true,
+                });
+            }
+            let graph =
+                AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+                    .unwrap()
+                    .into_graph();
+            let arena = Arc::new(ShmArena::open_existing_file(&path).unwrap());
+            let mut processor = DirectCallbackProcessor::from_config(
+                graph,
+                &cfg,
+                128,
+                IoClockMode::OutputCallbackDirect,
+            );
+            processor.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+            (Self { arena, path }, processor)
+        }
+
+        fn write_tone(&self) {
+            assert_eq!(self.arena.slot(0).unwrap().write_frames(&[0.5; 256]), 128);
+        }
+
+        /// Whether the virtual output got sound since the last call.
+        fn stream_has_sound(&self) -> bool {
+            let mut samples = [0.0_f32; 256];
+            let slot = self
+                .arena
+                .slot(crate::backend::SHM_ARENA_INPUT_SLOTS)
+                .unwrap();
+            let _ = slot.read_frames_or_silence(&mut samples);
+            samples.iter().any(|&s| s.abs() > 1e-4)
+        }
+    }
+
+    fn direct_output_state(processor: DirectCallbackProcessor) -> Box<DirectOutputCallbackState> {
+        Box::new(DirectOutputCallbackState {
+            processor,
+            gate: Arc::new(DeviceGate::new(7)),
+            stop: Arc::new(AtomicBool::new(false)),
+            fade_out_requested: Arc::new(AtomicBool::new(false)),
+            fade_out_done: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    #[test]
+    fn adr0259_i3_i5_lost_output_is_silent_while_the_graph_runs() {
+        let (shm, processor) = ToneArena::open("i3-i5");
+        let mut state = direct_output_state(processor);
+        let ref_con = (&raw mut *state).cast::<c_void>();
+        let mut samples = [0.0_f32; 256];
+
+        let mut speakers_had_sound = false;
+        for _ in 0..8 {
+            shm.write_tone();
+            render_128_frames(direct_output_render_callback, ref_con, &mut samples);
+            speakers_had_sound = samples.iter().any(|&s| s.abs() > 1e-4);
+            let _ = shm.stream_has_sound();
+        }
+        assert!(speakers_had_sound, "the tone plays before the loss");
+
+        state.gate.mark_lost(LossDetection::DeviceNotAlive);
+        for _ in 0..8 {
+            let callbacks = state.processor.callbacks_processed();
+            shm.write_tone();
+            render_128_frames(direct_output_render_callback, ref_con, &mut samples);
+            assert_eq!(samples, [0.0; 256], "no sound may reach another device");
+            assert_eq!(state.processor.callbacks_processed(), callbacks + 1);
+            assert!(shm.stream_has_sound(), "the virtual output keeps running");
+        }
+    }
+
+    fn input_state() -> (Box<InputCallbackState>, crate::capture::CaptureBridgePool) {
+        let slot = crate::capture::CaptureSlotConfig::new("mic", SAMPLE_RATE_HZ, 1024);
+        let pool = crate::capture::CaptureBridgePool::new(&[slot], 128);
+        let state = Box::new(InputCallbackState {
+            unit: ptr::null_mut(),
+            producer: pool.producer(0).unwrap(),
+            gate: Arc::new(DeviceGate::new(7)),
+            stop: Arc::new(AtomicBool::new(false)),
+            scratch: [[0.5, 0.5]; MAX_CAPTURE_FRAMES],
+        });
+        (state, pool)
+    }
+
+    fn full_duplex_state(processor: DirectCallbackProcessor) -> Box<FullDuplexCallbackState> {
+        Box::new(FullDuplexCallbackState {
+            unit: ptr::null_mut(),
+            processor,
+            gate: Arc::new(DeviceGate::new(7)),
+            stop: Arc::new(AtomicBool::new(false)),
+            fade_out_requested: Arc::new(AtomicBool::new(false)),
+            fade_out_done: Arc::new(AtomicBool::new(false)),
+            render_error_count: Arc::new(AtomicU64::new(0)),
+            last_render_status: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            input_scratch: [[0.5, 0.5]; MAX_CAPTURE_FRAMES],
+        })
+    }
+
+    fn extra_output_state(ring: &Arc<OwnedSharedRing>) -> Box<OutputCallbackState> {
+        Box::new(OutputCallbackState {
+            reader: PrimedOutputRingReader::new(Arc::clone(ring)),
+            gate: Arc::new(DeviceGate::new(7)),
+            stop: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    #[test]
+    fn adr0259_i3_i4_extra_output_input_and_full_duplex_are_gated() {
+        let mut samples = [0.0_f32; 256];
+
+        let ring = Arc::new(OwnedSharedRing::new(65_536));
+        let mut extra = extra_output_state(&ring);
+        let ref_con = (&raw mut *extra).cast::<c_void>();
+        let mut extra_had_sound = false;
+        for _ in 0..80 {
+            ring.as_view().write_frames(&[0.5; 256]);
+            render_128_frames(output_render_callback, ref_con, &mut samples);
+            extra_had_sound |= samples.iter().any(|&s| s.abs() > 1e-4);
+        }
+        assert!(extra_had_sound, "the extra output plays before the loss");
+        extra.gate.mark_lost(LossDetection::CurrentDeviceChanged);
+        ring.as_view().write_frames(&[0.5; 256]);
+        render_128_frames(output_render_callback, ref_con, &mut samples);
+        assert_eq!(samples, [0.0; 256]);
+
+        let (input, pool) = input_state();
+        input.deliver_captured(128);
+        let before = pool.slot_available_frames(0).unwrap();
+        assert!(before > 0, "frames arrive before the loss");
+        input.gate.mark_lost(LossDetection::DeviceNotAlive);
+        input.deliver_captured(128);
+        assert_eq!(pool.slot_available_frames(0), Some(before));
+
+        let (shm, processor) = ToneArena::open("i3-duplex");
+        let mut duplex = full_duplex_state(processor);
+        let ref_con = (&raw mut *duplex).cast::<c_void>();
+        duplex.gate.mark_lost(LossDetection::DeviceNotAlive);
+        for _ in 0..8 {
+            shm.write_tone();
+            render_128_frames(full_duplex_render_callback, ref_con, &mut samples);
+            assert_eq!(samples, [0.0; 256]);
+        }
+        assert_eq!(duplex.input_scratch[..128], [[0.0, 0.0]; 128]);
+        assert_eq!(duplex.processor.callbacks_processed(), 8);
+        assert!(shm.stream_has_sound(), "the virtual output keeps running");
+        assert_eq!(
+            duplex.render_error_count.load(Ordering::Relaxed),
+            0,
+            "a lost device is not asked for input"
+        );
+    }
+
+    #[test]
+    fn adr0259_i6_a2_gated_callbacks_do_not_allocate() {
+        use crate::profiler::alloc::{
+            reset_thread_counters, set_thread_counting, thread_alloc_count, thread_dealloc_count,
+        };
+
+        let mut samples = [0.0_f32; 256];
+        let (shm, processor) = ToneArena::open("i6-direct");
+        let mut direct = direct_output_state(processor);
+        let (_duplex_shm, processor) = ToneArena::open("i6-duplex");
+        let mut duplex = full_duplex_state(processor);
+        let ring = Arc::new(OwnedSharedRing::new(65_536));
+        let mut extra = extra_output_state(&ring);
+        let (input, _pool) = input_state();
+        let gates = [&direct.gate, &duplex.gate, &extra.gate, &input.gate].map(Arc::clone);
+        let direct_ref = (&raw mut *direct).cast::<c_void>();
+        let duplex_ref = (&raw mut *duplex).cast::<c_void>();
+        let extra_ref = (&raw mut *extra).cast::<c_void>();
+        let mut run_callbacks = || {
+            shm.write_tone();
+            ring.as_view().write_frames(&[0.5; 256]);
+            render_128_frames(direct_output_render_callback, direct_ref, &mut samples);
+            render_128_frames(full_duplex_render_callback, duplex_ref, &mut samples);
+            render_128_frames(output_render_callback, extra_ref, &mut samples);
+            input.deliver_captured(128);
+        };
+        run_callbacks();
+
+        for lost in [false, true] {
+            if lost {
+                for gate in &gates {
+                    gate.mark_lost(LossDetection::DeviceNotAlive);
+                }
+            }
+            reset_thread_counters();
+            set_thread_counting(true);
+            for _ in 0..32 {
+                run_callbacks();
+            }
+            set_thread_counting(false);
+            assert_eq!(
+                (thread_alloc_count(), thread_dealloc_count()),
+                (0, 0),
+                "lost={lost}"
+            );
+        }
+        // The counter itself works.
+        reset_thread_counters();
+        set_thread_counting(true);
+        drop(std::hint::black_box(Box::new(1_u8)));
+        set_thread_counting(false);
+        assert_eq!(thread_alloc_count(), 1);
+    }
+
+    /// Device state chosen by the test.
+    struct FakeDeviceState {
+        alive: Option<bool>,
+        current: Option<AudioObjectID>,
+    }
+
+    impl DeviceStateQuery for FakeDeviceState {
+        fn is_alive(&self, _device: AudioObjectID) -> Option<bool> {
+            self.alive
+        }
+
+        fn current_device(&self, _unit: AudioUnit) -> Option<AudioObjectID> {
+            self.current
+        }
+    }
+
+    /// A watched stream on a made-up device and audio unit. The watch itself does not know the
+    /// unit, so it never gives it to CoreAudio.
+    fn with_fake_stream(device: AudioObjectID, unit: usize, test: impl FnOnce(&StreamWatch)) {
+        let watch = StreamWatch::register(device, Some(format!("uid-{device}")));
+        watch.publish_unit(ptr::without_provenance_mut(unit));
+        test(&watch);
+    }
+
+    #[test]
+    fn adr0259_i1_each_notification_and_the_check_mark_the_loss() {
+        const DEVICE: AudioObjectID = 0xFFFF_0001;
+        const UNIT: usize = 0x2590_0010;
+        let unit: AudioUnit = ptr::without_provenance_mut(UNIT);
+        let state = |alive, current| FakeDeviceState { alive, current };
+        let healthy = state(Some(true), Some(DEVICE));
+
+        with_fake_stream(DEVICE, UNIT, |watch| {
+            handle_device_alive_changed(&healthy, DEVICE);
+            handle_current_device_changed(&healthy, unit);
+            check_current_device(&healthy, unit, &watch.gate, LossDetection::PeriodicCheck);
+            assert_eq!(watch.loss(), None);
+            assert!(watch.confirm_device(&healthy).is_ok());
+            // Notifications of other streams do not matter.
+            handle_device_alive_changed(&state(Some(false), None), DEVICE + 1);
+            assert_eq!(watch.loss(), None);
+        });
+        for alive in [Some(false), None] {
+            with_fake_stream(DEVICE, UNIT, |watch| {
+                handle_device_alive_changed(&state(alive, Some(DEVICE)), DEVICE);
+                assert_eq!(watch.loss(), Some(LossDetection::DeviceNotAlive));
+            });
+        }
+        for current in [Some(DEVICE + 1), None] {
+            with_fake_stream(DEVICE, UNIT, |watch| {
+                handle_current_device_changed(&state(Some(true), current), unit);
+                assert_eq!(watch.loss(), Some(LossDetection::CurrentDeviceChanged));
+            });
+            // No notification arrives at all.
+            with_fake_stream(DEVICE, UNIT, |watch| {
+                check_current_device(
+                    &state(Some(true), current),
+                    unit,
+                    &watch.gate,
+                    LossDetection::PeriodicCheck,
+                );
+                assert_eq!(watch.loss(), Some(LossDetection::PeriodicCheck));
+            });
+        }
+        // The device goes away while the stream opens.
+        for query in [
+            state(Some(false), Some(DEVICE)),
+            state(Some(true), Some(DEVICE + 1)),
+        ] {
+            with_fake_stream(DEVICE, UNIT, |watch| {
+                let err = watch.confirm_device(&query).unwrap_err().to_string();
+                assert_eq!(
+                    crate::engine::classify_fault_reason(&err, false),
+                    crate::engine::FaultReasonKind::DeviceNotFound,
+                    "{err}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn adr0259_i2_gate_stays_lost_and_is_not_inherited() {
+        const DEVICE: AudioObjectID = 0xFFFF_0002;
+        const REOPENED: AudioObjectID = 0xFFFF_0003;
+        const UNIT: usize = 0x2590_0020;
+        let unit: AudioUnit = ptr::without_provenance_mut(UNIT);
+        let state = |alive, current| FakeDeviceState {
+            alive: Some(alive),
+            current: Some(current),
+        };
+
+        with_fake_stream(DEVICE, UNIT, |watch| {
+            handle_device_alive_changed(&state(false, DEVICE), DEVICE);
+            // The device seems to be back, and the first detection stays recorded.
+            handle_device_alive_changed(&state(true, DEVICE), DEVICE);
+            handle_current_device_changed(&state(true, DEVICE + 9), unit);
+            assert_eq!(watch.loss(), Some(LossDetection::DeviceNotAlive));
+        });
+        // The device returns with a new number; the old notifications arrive afterwards, even
+        // when the audio unit got the same address.
+        with_fake_stream(REOPENED, UNIT, |watch| {
+            handle_device_alive_changed(&state(false, DEVICE), DEVICE);
+            handle_current_device_changed(&state(true, REOPENED), unit);
+            assert_eq!(watch.loss(), None);
+        });
+        assert!(watched_gates(|s| s.unit == UNIT).is_empty());
     }
 
     #[test]

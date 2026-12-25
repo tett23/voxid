@@ -203,7 +203,7 @@ pub fn describe_faulted_device(
     };
     let explanation = match entry.reason_kind {
         FaultReasonKind::DeviceNotFound => format!(
-            "\"{safe_name}\" could not be found. It may be unplugged or turned off. Reconnect it, choose another device, or turn it off if you do not need it right now."
+            "\"{safe_name}\" could not be found. It may be unplugged or turned off. Voxid uses it again automatically when it comes back. You can also choose another device, or turn it off if you do not need it right now."
         ),
         FaultReasonKind::PermissionDenied => match entry.source_kind {
             FaultedSourceKind::Input => {
@@ -1168,4 +1168,28 @@ fn build_redacted_summary(
         }
     }
     redact(&lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0259_i11_missing_device_card_says_it_comes_back() {
+        let entry = FaultedDeviceEntry {
+            device_id: "out-1".to_string(),
+            display_name: "FOSTEX USB AUDIO HP-A4".to_string(),
+            source_kind: FaultedSourceKind::MasterOutput,
+            direction: Some(FaultedDeviceDirection::Output),
+            driver_device: Some("AppleUSBAudioEngine:FOSTEX".to_string()),
+            reason_kind: FaultReasonKind::DeviceNotFound,
+            raw_error: "audio device went away while in use".to_string(),
+        };
+        assert_eq!(
+            describe_faulted_device(&entry, &[]).explanation,
+            "\"FOSTEX USB AUDIO HP-A4\" could not be found. It may be unplugged or turned off. \
+             Voxid uses it again automatically when it comes back. You can also choose another \
+             device, or turn it off if you do not need it right now."
+        );
+    }
 }
