@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+    TouchPhase, VisualTestContext, point, px, size,
+};
 use voxid::config::{
     CaptureBlockPolicy, InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
@@ -362,4 +365,89 @@ fn late_device_settings_are_kept_and_the_timeout_disappears(cx: &mut TestAppCont
             assert_eq!(audio.buffer_frames, 1024);
         }
     });
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("`{id}` is not shown"))
+}
+
+fn is_inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.top() >= outer.top() - px(0.5) && inner.bottom() <= outer.bottom() + px(0.5)
+}
+
+fn scroll(cx: &mut VisualTestContext, over: Bounds<Pixels>, y: f32) {
+    cx.simulate_event(ScrollEvent {
+        position: over.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn long_errors_scroll_between_the_header_and_the_buttons(cx: &mut TestAppContext) {
+    const CARD: &str = "degraded-diagnosis-modal";
+    const BUTTONS: [&str; 5] = [
+        "degraded-action-0",
+        "degraded-advanced-action-0",
+        "degraded-advanced-action-1",
+        "degraded-advanced-action-2",
+        "degraded-advanced-action-3",
+    ];
+    let dir = TempDir::new(&config());
+    let daemon = FakeDaemon::start(&dir, config());
+    *daemon.shared.warnings.lock().unwrap() = (0..32)
+        .map(|n| format!("extra output stream open failed for output `out-{n}`: no device"))
+        .collect();
+    let (app, cx) = open_app(cx, &dir);
+    for (width, height) in [(960.0, 1360.0), (960.0, 640.0), (320.0, 640.0)] {
+        for scale in [1.0, 2.0] {
+            let at = format!("{width}x{height} at {scale}");
+            cx.simulate_resize(size(px(width), px(height)));
+            app.update(cx, |app, cx| {
+                app.set_ui_text_scale(scale);
+                app.open_degraded_diagnosis_modal();
+                app.degraded_diagnosis_modal.details_expanded = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            app.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+
+            let card = bounds(cx, CARD);
+            let limit = f32::min(640.0, height - 16.0);
+            assert!(card.size.height <= px(limit + 0.5), "{at}: {card:?}");
+            assert!(
+                is_inside(bounds(cx, "degraded-diagnosis-close"), card),
+                "{at}"
+            );
+
+            // Only the smallest window with the largest text has no room for all of the buttons.
+            let shown: Vec<bool> = BUTTONS.map(|id| is_inside(bounds(cx, id), card)).into();
+            let has_room = (width, scale) != (320.0, 2.0);
+            if has_room {
+                assert_eq!(shown, [true; 5], "{at}");
+            }
+            let texts = bounds(cx, "degraded-diagnosis-scroll");
+            let before = bounds(cx, "audio-status-details").top();
+            let button = bounds(cx, BUTTONS[0]);
+            scroll(cx, texts, -200.0);
+            assert!(bounds(cx, "audio-status-details").top() < before, "{at}");
+            if has_room {
+                assert_eq!(bounds(cx, BUTTONS[0]), button, "{at}");
+            }
+
+            scroll(cx, card, -10_000.0);
+            let last = bounds(cx, BUTTONS[4]);
+            assert!(is_inside(last, card), "{at}: {last:?} in {card:?}");
+            app.update(cx, |app, cx| {
+                app.close_degraded_diagnosis_modal();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
 }
