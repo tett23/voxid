@@ -1,6 +1,6 @@
 # ADR 0162: 常駐デーモンライフサイクルとヘッドレス永続化
 
-Status: superseded {"changes":[{"part":"実装すること / 4. GUI のシームレスなアタッチ、自動起動、およびデタッチ（手順 3）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"},{"part":"実装すること / 2. OS ユーザーレベルサービス登録と `voxid daemon` CLI（サービスの起動の引数に `--wait-for-lock`）","by":["docs/adr/0242-service-daemon-waits-for-engine-lock.md"],"kind":"supplement"},{"part":"実装すること / 2. OS ユーザーレベルサービス登録と `voxid daemon` CLI（`voxid daemon stop` の順序）","by":["docs/adr/0242-service-daemon-waits-for-engine-lock.md"],"kind":"replace"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 4. GUI のシームレスなアタッチ、自動起動、およびデタッチ（手順 3）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"},{"part":"実装すること / 2. OS ユーザーレベルサービス登録と `voxid daemon` CLI（サービスの起動の引数に `--wait-for-lock`）","by":["docs/adr/0242-service-daemon-waits-for-engine-lock.md"],"kind":"supplement"},{"part":"実装すること / 2. OS ユーザーレベルサービス登録と `voxid daemon` CLI（`voxid daemon stop` の順序）","by":["docs/adr/0242-service-daemon-waits-for-engine-lock.md"],"kind":"replace"},{"part":"サービスの登録と停止、GUI の起動の手順","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、プレーヤーのサービスと起動も扱う。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

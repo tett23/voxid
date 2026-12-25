@@ -1,6 +1,6 @@
 # ADR 0167: 複数の構成プロファイル管理と宣言的切替
 
-Status: superseded {"changes":[{"part":"実装すること / 3.（構成プロファイルの保存、名前の変更、削除の手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0161-obs-websocket-scene-preset-switching.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3.（構成プロファイルの保存、名前の変更、削除の手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"},{"part":"実装すること / 2. 構成プロファイルとマシンローカル設定の境界","by":["docs/adr/0254-show-monitor-device-by-name.md"],"kind":"supplement","note":"マシンごとの設定の一覧に last_monitor_device を足す。"},{"part":"構成プロファイルの中身の表と、アセットの一覧の置き場所","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、デッキの設定とアセットの一覧を player.toml に移す。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0161-obs-websocket-scene-preset-switching.md"]}
 
 ## 文脈
 

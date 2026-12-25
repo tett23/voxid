@@ -1,6 +1,6 @@
 # ADR 0041: 下部 BGM デッキ・SE キュー再生および Stream Deck 等の外部制御連携
 
-Status: superseded-pending [{"part":"LocalBridgeServer の Bearer トークン認証・Host/Origin 検証・ヘッダ/接続上限","by":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md"],"kind":"supplement"}]
+Status: superseded-pending {"changes":[{"part":"LocalBridgeServer の Bearer トークン認証・Host/Origin 検証・ヘッダ/接続上限","by":["docs/adr/0157-harden-driver-install-local-bridge-and-coreaudio-bounds.md"],"kind":"supplement"},{"part":"デーモンが BGM と SE の再生位置、フェード、待ち行列、設定を持つことと、再生の要求と HTTP の口を受けること","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 でプレーヤーへ移す。ミュートなどミキサーの HTTP の口はデーモンに残す。"}]}
 
 ## 文脈
 

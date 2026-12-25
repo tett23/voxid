@@ -1,6 +1,6 @@
 # ADR 0124: coreaudiod 再起動時の音声入出力および波形描画の非ブロッキング自動回復
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装しないこと（TimerFallback からの自動の復帰を作らない項目）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"replace","note":"消えた機器が戻ったら、自動で開き直す。"},{"part":"実装すること / 2.（500 ms の停止で復旧を始める条件）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"supplement","note":"喪失を閉じるのを待つ間は、復旧を始めない。"}]}
 
 ## 文脈
 

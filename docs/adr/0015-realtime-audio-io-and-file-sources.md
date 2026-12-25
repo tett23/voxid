@@ -1,6 +1,6 @@
 # ADR 0015: リアルタイム音声入出力ランタイムとファイル音源入力（ループおよびワンショット）
 
-Status: superseded-pending [{"part":"実装すること / 2.（LoopAudio と OneShotAudio の入力の種別）、3. と 4. のファイルスロットと TriggerOneShot / SetLoopPlaying、CLI の devices add --kind loop_audio / one_shot_audio と devices trigger / stop / play、I4〜I6、A2","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"}]
+Status: superseded-pending {"changes":[{"part":"実装すること / 2.（LoopAudio と OneShotAudio の入力の種別）、3. と 4. のファイルスロットと TriggerOneShot / SetLoopPlaying、CLI の devices add --kind loop_audio / one_shot_audio と devices trigger / stop / play、I4〜I6、A2","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"},{"part":"デーモンが音声ファイルを展開すること","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、デッキの曲の展開をプレーヤーのプロセスへ移す。"}]}
 
 ## 文脈
 

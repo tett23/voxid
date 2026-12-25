@@ -1,6 +1,6 @@
 # ADR 0243: デーモンへの定期の問い合わせを UI スレッドから外す
 
-Status: accepted {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 1. 問い合わせのスレッド","by":["docs/adr/0254-show-monitor-device-by-name.md"],"kind":"supplement","note":"送る要求に、機器の一覧の取得を足す。"},{"part":"実装しないこと（「応答しないデーモンの強制終了」の項目だけ）","by":["docs/adr/0255-force-restart-unresponsive-daemon.md"],"kind":"replace","note":"普通の再起動が失敗し、利用者が確認したときに限り、強制終了する。"},{"part":"実装すること / 3. 応答が無いときの表示と操作","by":["docs/adr/0260-wait-for-starting-daemon.md"],"kind":"supplement","note":"起動中のデーモンは、起動中と示す。"},{"part":"不変条件 / I2","by":["docs/adr/0263-send-audio-file-changes-off-ui-thread.md"],"kind":"supplement","note":"デッキの変更の返事待ちの間は、3 秒ではなく 60 秒とする。"},{"part":"実装しないこと（操作の送信を UI スレッドから外さない項目）","by":["docs/adr/0263-send-audio-file-changes-off-ui-thread.md"],"kind":"replace","note":"デッキの変更に限って外す。"}],"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
