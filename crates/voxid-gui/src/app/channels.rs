@@ -1,6 +1,7 @@
 //! `channels` submodule of `VoxidApp` (root ADR 0178).
 
 use super::*;
+use voxid::config::MonitorDeviceMemo;
 
 impl VoxidApp {
     pub(super) fn add_picked_output(
@@ -56,17 +57,26 @@ impl VoxidApp {
         self.close_picker();
     }
 
-    pub(super) fn select_monitor_device(&mut self, _label: String, device: Option<String>) {
+    /// Chooses the monitor output and saves the name of a device with it, to show while the device
+    /// is not connected (root ADR 0254).
+    pub(super) fn select_monitor_device(
+        &mut self,
+        device: Option<String>,
+        memo: Option<MonitorDeviceMemo>,
+    ) {
         let now_ms = self.now_ms();
         let mut switch_started = false;
         if let Some(bridge) = &mut self.bridge {
-            if let Err(err) = bridge.set_monitor_device(device) {
+            if let Err(err) = bridge.set_monitor_device_with_memo(device, memo) {
                 self.last_error = Some(err.to_string());
                 return;
             }
             switch_started = bridge.is_monitor_device_switch_in_progress();
         } else {
             self.desired_config.monitor_device = device;
+            if memo.is_some() {
+                self.desired_config.last_monitor_device = memo;
+            }
         }
         if switch_started && self.monitor_device_switch_op_id.is_none() {
             let op_id = self
@@ -1014,20 +1024,6 @@ impl VoxidApp {
         }
     }
 
-    /// Projects `self.desired_config.monitor_device` into `self.selected_monitor_device_idx`.
-    pub(crate) fn project_selected_monitor_device_idx(&mut self) {
-        let target_label = match self.desired_config.monitor_device.as_deref() {
-            None => "None",
-            Some(dev) => dev,
-        };
-        if let Some(idx) = self.monitor_devices.iter().position(|d| d == target_label) {
-            self.selected_monitor_device_idx = idx;
-        } else {
-            self.monitor_devices.push(target_label.to_string());
-            self.selected_monitor_device_idx = self.monitor_devices.len() - 1;
-        }
-    }
-
     /// Projects `self.desired_config` into `self.state` and UI selection fields (ADR 0158).
     pub(crate) fn project_desired_config_into_state(&mut self) {
         self.project_desired_config();
@@ -1043,7 +1039,6 @@ impl VoxidApp {
             &mut self.state,
             &mut self.output_monitor_enabled,
         );
-        self.project_selected_monitor_device_idx();
         let bgm_enabled = self.is_bgm_deck_enabled();
         let foley_enabled = self.is_foley_deck_enabled();
         self.deck.follow_config(

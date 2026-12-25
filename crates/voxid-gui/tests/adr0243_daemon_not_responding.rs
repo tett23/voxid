@@ -13,14 +13,17 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use voxid::catalog::{CatalogDeviceEntry, CatalogSnapshot};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::engine::{
-    AudioEngineRuntime, BgmPlaybackPhase, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot,
-    RuntimeLock, RuntimeMode, engine_endpoint, negotiate_hello_response,
+    AudioEngineRuntime, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
+    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot, RuntimeLock,
+    RuntimeMode, engine_endpoint, negotiate_hello_response,
 };
 use voxid::ui_state::{AudioEngineStatus, ChannelId};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::DaemonRestartController;
+use voxid_gui::monitor_output::{MonitorOutputLabel, monitor_output_label};
 use voxid_gui::quit_guard::{QuitRequestOutcome, QuitRequestSource, QuitTargetMode};
 use voxid_gui::tray::{TrayAction, TrayBackend, TrayDispatchOutcome, TrayMenuSnapshot};
 
@@ -80,6 +83,11 @@ struct Shared {
     recording_ms: AtomicU64,
     playing: Mutex<Option<String>>,
     received: Mutex<HashMap<&'static str, usize>>,
+    /// Physical outputs of `CatalogList`, as UID and name.
+    outputs: Mutex<Vec<(&'static str, &'static str)>>,
+    /// Leaves `CatalogList`, and with it every later question, without an answer.
+    holds_catalog: AtomicBool,
+    master_fault: AtomicBool,
 }
 
 fn kind(req: &IpcRequest) -> &'static str {
@@ -91,6 +99,7 @@ fn kind(req: &IpcRequest) -> &'static str {
         IpcRequest::IoDiagnostics => "io",
         IpcRequest::PollTelemetry { .. } => "telemetry",
         IpcRequest::GetConfig => "config",
+        IpcRequest::CatalogList => "catalog",
         IpcRequest::Shutdown => "shutdown",
         IpcRequest::CommitConfig { .. } => "commit",
         _ => "operation",
@@ -178,6 +187,31 @@ impl Shared {
                 })
             }
             IpcRequest::GetConfig => IpcResponse::Config(cfg.clone()),
+            IpcRequest::CatalogList => {
+                while self.holds_catalog.load(Ordering::Relaxed)
+                    && !self.stop.load(Ordering::Relaxed)
+                {
+                    sleep(Duration::from_millis(1));
+                }
+                IpcResponse::Catalog(self.catalog())
+            }
+            IpcRequest::IoDiagnostics if self.master_fault.load(Ordering::Relaxed) => {
+                IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
+                    faulted_devices: vec![FaultedDeviceEntry {
+                        device_id: "master-output".to_string(),
+                        display_name: "Headphones".to_string(),
+                        source_kind: FaultedSourceKind::MasterOutput,
+                        direction: None,
+                        driver_device: None,
+                        reason_kind: FaultReasonKind::DeviceNotFound,
+                        raw_error: String::new(),
+                    }],
+                    ..IoDiagnosticsSnapshot::default()
+                })
+            }
+            IpcRequest::IoDiagnostics => {
+                IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot::default())
+            }
             IpcRequest::PlaybackStatus => {
                 let playing = self.playing.lock().unwrap().clone();
                 IpcResponse::Playback(PlaybackSnapshot {
@@ -196,6 +230,25 @@ impl Shared {
                 IpcResponse::Ok
             }
             _ => IpcResponse::Ok,
+        }
+    }
+}
+
+impl Shared {
+    fn catalog(&self) -> CatalogSnapshot {
+        let outputs = self.outputs.lock().unwrap();
+        CatalogSnapshot {
+            physical_outputs: outputs
+                .iter()
+                .map(|(uid, name)| CatalogDeviceEntry {
+                    uid: (*uid).to_string(),
+                    name: (*name).to_string(),
+                    channels: 2,
+                    sample_rate_hz: 48_000,
+                    is_default: false,
+                })
+                .collect(),
+            ..CatalogSnapshot::default()
         }
     }
 }
@@ -738,4 +791,122 @@ fn adr0243_a2_poll_count_is_unchanged(cx: &mut TestAppContext) {
         let most = started.elapsed().as_millis() / 250 + 1;
         assert!(count("status") as u128 <= most, "{received:?}");
     });
+}
+
+fn monitor_label(app: &VoxidApp) -> MonitorOutputLabel {
+    monitor_output_label(&app.desired_config, &app.catalog_snapshot)
+}
+
+/// Lets the window lose the focus and get it back.
+fn refocus(cx: &mut VisualTestContext) {
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+}
+
+fn config_with_monitor(uid: &str) -> VoxidConfig {
+    VoxidConfig {
+        monitor_device: Some(uid.to_string()),
+        ..config(0.0)
+    }
+}
+
+#[gpui::test]
+fn adr0254_i5_refresh_does_not_block_the_tick(cx: &mut TestAppContext) {
+    let cfg = config_with_monitor("dac");
+    let dir = TempDir::new(&cfg);
+    let daemon = FakeDaemon::start(&dir.0, cfg);
+    *daemon.shared.outputs.lock().unwrap() = vec![("spk", "Speakers")];
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        settle_config_watch(app);
+        settle_at(app, 10_000);
+        assert!(monitor_label(app).not_connected);
+    });
+
+    daemon.take_received();
+    *daemon.shared.outputs.lock().unwrap() = vec![("spk", "Speakers"), ("dac", "FOSTEX HP-A4")];
+    daemon.shared.holds_catalog.store(true, Ordering::Relaxed);
+    refocus(cx);
+    app.update(cx, |app, _| {
+        let started = Instant::now();
+        tick_at(app, 10_000);
+        let first = started.elapsed();
+        // A wait for the answer would end only with the transport timeout of 10 s.
+        assert!(
+            first < Duration::from_secs(5),
+            "the first tick takes {first:?}"
+        );
+        let median = median_time(|n| {
+            tick_at(app, 10_001 + n);
+        });
+        assert!(median <= TICK_BUDGET, "a tick takes {median:?}");
+        assert!(monitor_label(app).not_connected);
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while daemon.received("catalog") == 0 {
+        assert!(Instant::now() < deadline, "the catalog is never asked for");
+        sleep(Duration::from_millis(1));
+    }
+
+    daemon.shared.holds_catalog.store(false, Ordering::Relaxed);
+    app.update(cx, |app, _| {
+        tick_until(app, 10_100, "the device is found", |app| {
+            !monitor_label(app).not_connected
+        });
+        assert_eq!(monitor_label(app).text, "FOSTEX HP-A4");
+    });
+}
+
+#[gpui::test]
+fn adr0254_catalog_is_asked_again_when_the_master_output_fails_and_recovers(
+    cx: &mut TestAppContext,
+) {
+    let cfg = config_with_monitor("dac");
+    let dir = TempDir::new(&cfg);
+    let daemon = FakeDaemon::start(&dir.0, cfg);
+    let both = vec![("spk", "Speakers"), ("dac", "FOSTEX HP-A4")];
+    daemon.shared.outputs.lock().unwrap().clone_from(&both);
+    let (app, cx) = open_app(cx, &dir);
+    // The first frame may ask because the window is active.
+    app.update(cx, |app, _| settle_at(app, 10_000));
+
+    app.update(cx, |app, _| {
+        *daemon.shared.outputs.lock().unwrap() = vec![("spk", "Speakers")];
+        daemon.shared.master_fault.store(true, Ordering::Relaxed);
+        tick_until(app, 20_000, "the fault is noticed", |app| {
+            monitor_label(app).not_connected
+        });
+        settle_at(app, 20_000);
+
+        daemon.take_received();
+        settle_at(app, 30_000);
+        assert_eq!(daemon.received("catalog"), 0, "the fault did not change");
+
+        *daemon.shared.outputs.lock().unwrap() = both;
+        daemon.shared.master_fault.store(false, Ordering::Relaxed);
+        tick_until(app, 40_000, "the recovery is noticed", |app| {
+            !monitor_label(app).not_connected
+        });
+    });
+}
+
+#[gpui::test]
+fn adr0254_catalog_is_not_asked_again_without_a_monitor_uid(cx: &mut TestAppContext) {
+    let cfg = config_with_monitor("System Default");
+    let dir = TempDir::new(&cfg);
+    let daemon = FakeDaemon::start(&dir.0, cfg);
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| settle_at(app, 10_000));
+
+    daemon.take_received();
+    refocus(cx);
+    daemon.shared.master_fault.store(true, Ordering::Relaxed);
+    app.update(cx, |app, _| {
+        settle_at(app, 20_000);
+        settle_at(app, 30_000);
+    });
+    assert!(daemon.received("io") > 0);
+    assert_eq!(daemon.received("catalog"), 0);
 }

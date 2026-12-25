@@ -26,6 +26,7 @@ pub(super) enum PollKind {
     SeQueues,
     Playback,
     IoDiagnostics,
+    Catalog,
     Telemetry,
     Preview,
     ReattachReload,
@@ -35,9 +36,10 @@ pub(super) enum PollKind {
 
 impl PollKind {
     /// Whether an operation of the GUI makes an earlier answer wrong. Telemetry continues from a
-    /// sequence number, and [`DaemonPoll::forget`] drops the answers about a replaced preview.
+    /// sequence number, [`DaemonPoll::forget`] drops the answers about a replaced preview, and no
+    /// operation connects a device.
     const fn depends_on_operations(self) -> bool {
-        !matches!(self, Self::Telemetry | Self::Preview)
+        !matches!(self, Self::Telemetry | Self::Preview | Self::Catalog)
     }
 }
 
@@ -122,6 +124,9 @@ pub(super) struct DaemonPoll {
     past_reconnects: u64,
     reconnects: u64,
     telemetry_shm_name: Option<String>,
+    /// The connected devices may have changed since they were listed (root ADR 0254).
+    catalog_outdated: bool,
+    master_output_faulted: bool,
     pub(super) reattach_needed: bool,
     reattached: bool,
     /// Configuration of the GUI when it asked for that of the daemon to attach again, or for a
@@ -224,6 +229,12 @@ impl DaemonPoll {
         }
     }
 
+    /// A master output that fails or recovers may have been disconnected or connected.
+    pub(super) fn note_master_output_fault(&mut self, faulted: bool) {
+        self.catalog_outdated |= self.master_output_faulted != faulted;
+        self.master_output_faulted = faulted;
+    }
+
     fn end_worker(&mut self) {
         self.worker = None;
         self.waiting.clear();
@@ -269,6 +280,19 @@ impl GuiEngineBridge {
         self.attached_request_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.poll.ask(&self.endpoint, kind, request);
+    }
+
+    /// Has the devices listed again by the next [`Self::poll_catalog`].
+    pub(crate) const fn mark_catalog_outdated(&mut self) {
+        self.poll.catalog_outdated = true;
+    }
+
+    /// Whether to list the devices now. Stays due while the daemon cannot be asked or still owes
+    /// an earlier list.
+    pub(super) fn take_catalog_outdated(&mut self) -> bool {
+        self.may_ask_daemon()
+            && !self.poll.is_waiting_for(PollKind::Catalog)
+            && std::mem::take(&mut self.poll.catalog_outdated)
     }
 
     /// Takes the answer of `kind`, and asks again when `due`.

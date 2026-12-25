@@ -5,6 +5,7 @@ pub mod degraded;
 pub mod features;
 #[cfg(not(target_family = "wasm"))]
 pub mod gui_restart;
+pub mod monitor_output;
 pub mod platform;
 pub mod quit_guard;
 pub mod state_actions;

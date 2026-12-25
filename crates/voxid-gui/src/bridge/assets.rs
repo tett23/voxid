@@ -99,10 +99,27 @@ impl GuiEngineBridge {
             && let Ok(IpcResponse::Catalog(snap)) =
                 self.send_attached_request(&IpcRequest::CatalogList)
         {
+            // An answer that is still on its way is older.
+            self.poll.forget(PollKind::Catalog);
             self.last_catalog = Some(snap.clone());
             return Ok(snap);
         }
         self.refresh_local_catalog()
+    }
+
+    /// Returns the devices of the attached daemon when they have been listed again, without
+    /// waiting for them (root ADR 0254).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_catalog(&mut self) -> Option<CatalogSnapshot> {
+        let due = self.take_catalog_outdated()
+            && crate::monitor_output::chosen_monitor_uid(&self.config).is_some();
+        match self.exchange(PollKind::Catalog, due, || IpcRequest::CatalogList)? {
+            Ok(IpcResponse::Catalog(snap)) if !self.catalog_overridden => {
+                self.last_catalog = Some(snap.clone());
+                Some(snap)
+            }
+            _ => None,
+        }
     }
 
     /// Returns the catalog that came with the attachment, or lists the sources in this process.

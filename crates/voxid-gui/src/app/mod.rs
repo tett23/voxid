@@ -329,8 +329,6 @@ pub const UI_TICK_INTERVAL_MS: u64 = 33;
 pub struct VoxidApp {
     pub state: VoxidShellState,
     pub trial_banner: BrowserTrialBannerState,
-    pub monitor_devices: Vec<String>,
-    pub selected_monitor_device_idx: usize,
     pub output_monitor_enabled: HashMap<ChannelId, bool>,
     next_channel_id: u32,
     next_group_id: u32,
@@ -1222,19 +1220,6 @@ impl VoxidApp {
                 DriverSetup::new(bridge.driver_status(), bridge.refresh_preflight())
             });
 
-        let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
-        for dev in &catalog_snapshot.physical_outputs {
-            if !monitor_devices.contains(&dev.uid) {
-                monitor_devices.push(dev.uid.clone());
-            }
-        }
-        if let Some(b) = &bridge
-            && let Some(mon) = &b.config().monitor_device
-            && !monitor_devices.contains(mon)
-        {
-            monitor_devices.insert(0, mon.clone());
-        }
-
         let next_channel_id = bridge
             .as_ref()
             .map_or(1, |b| b.config().inputs.len() as u32 + 1);
@@ -1295,8 +1280,6 @@ impl VoxidApp {
         let mut app = Self {
             state,
             trial_banner,
-            monitor_devices,
-            selected_monitor_device_idx: 0,
             output_monitor_enabled,
             next_channel_id,
             next_group_id,
@@ -1380,7 +1363,6 @@ impl VoxidApp {
             app.bridge_link.record_attach_error(app.last_error.clone());
         }
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
-        app.project_selected_monitor_device_idx();
         let _ = app.refresh_se_queue_statuses();
         // Before the first frame, so a deck that already plays never shows as stopped (root ADR 0238).
         let _ = app.read_playback_state();
@@ -1619,20 +1601,6 @@ impl VoxidApp {
         {
             self.catalog_snapshot = snap;
         }
-        let mut monitor_devices = vec!["System Default".to_string(), "None".to_string()];
-        for dev in &self.catalog_snapshot.physical_outputs {
-            if !monitor_devices.contains(&dev.uid) {
-                monitor_devices.push(dev.uid.clone());
-            }
-        }
-        if let Some(b) = &self.bridge
-            && let Some(mon) = &b.config().monitor_device
-            && !monitor_devices.contains(mon)
-        {
-            monitor_devices.insert(0, mon.clone());
-        }
-        self.monitor_devices = monitor_devices;
-        self.project_selected_monitor_device_idx();
 
         self.refresh_preflight();
         let sync_data = self.bridge.as_ref().map(|b| {
@@ -1781,6 +1749,11 @@ impl VoxidApp {
         dirty |= self.poll_se_queue_statuses(now_ms);
         dirty |= self.poll_playback_state(now_ms);
         dirty |= self.poll_attached_io_diagnostics(now_ms);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(snap) = self.bridge.as_mut().and_then(GuiEngineBridge::poll_catalog) {
+            dirty |= self.catalog_snapshot != snap;
+            self.catalog_snapshot = snap;
+        }
         if let Some(pct) = self.cpu_sampler.sample(now_ms) {
             let prev_tenths = cpu_pct_tenths(self.state.cpu_usage_pct);
             let next_tenths = cpu_pct_tenths(Some(pct));

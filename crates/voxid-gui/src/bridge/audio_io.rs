@@ -3,6 +3,7 @@
 #[cfg(not(target_family = "wasm"))]
 use super::daemon_poll::PollKind;
 use super::*;
+use voxid::config::MonitorDeviceMemo;
 
 /// Unified control, persistence, and metering bridge for `voxid-gui`.
 /// Outcome of an asynchronous hardware buffer size switch on a background worker thread (ADR 0087).
@@ -588,6 +589,16 @@ impl GuiEngineBridge {
     }
 
     pub fn set_monitor_device(&mut self, device: Option<String>) -> Result<(), EngineError> {
+        self.set_monitor_device_with_memo(device, None)
+    }
+
+    /// Same as [`Self::set_monitor_device`], and saves `memo` with it when there is one
+    /// (root ADR 0254).
+    pub(crate) fn set_monitor_device_with_memo(
+        &mut self,
+        device: Option<String>,
+        memo: Option<MonitorDeviceMemo>,
+    ) -> Result<(), EngineError> {
         // The daemon restarts its I/O driver only on a committed config change, so the
         // attached GUI commits the new monitor device; the full commit reads the driver
         // warnings back (ADR 0111, root ADR 0226).
@@ -595,10 +606,14 @@ impl GuiEngineBridge {
         if self.runtime.is_none() && self.mode == RuntimeMode::AttachedClient {
             let mut next = self.config.clone();
             next.monitor_device = device;
+            next.last_monitor_device = memo.or(next.last_monitor_device);
             self.commit(next)?;
             return Ok(());
         }
         self.config.monitor_device = device.clone();
+        if memo.is_some() {
+            self.config.last_monitor_device = memo;
+        }
         self.mark_dirty();
         let res = self.dispatch_command(EngineCommand::SetMonitorDevice(device));
         #[cfg(not(target_family = "wasm"))]
@@ -881,6 +896,11 @@ impl GuiEngineBridge {
                 crate::degraded::push_recent_io_warning(&mut self.recent_io_warnings, w.clone());
             }
             self.io_diagnostics_unavailable_over_ipc = false;
+            self.poll.note_master_output_fault(
+                snap.faulted_devices
+                    .iter()
+                    .any(|dev| dev.source_kind == voxid::engine::FaultedSourceKind::MasterOutput),
+            );
             self.last_attached_io_diagnostics = Some(snap);
         } else {
             self.last_attached_io_diagnostics = None;

@@ -376,6 +376,24 @@ where
     }
 }
 
+/// Id and name under which a master output that could not be opened is reported.
+#[cfg(any(target_os = "macos", test))]
+fn master_output_identity(config: &VoxidConfig, plan: &IoClockPlan) -> (String, String) {
+    if let Some(out) = plan
+        .master_output_bus
+        .and_then(|idx| config.outputs.get(idx))
+    {
+        return (out.id.clone(), out.name.clone());
+    }
+    let name = plan
+        .master_output_uid
+        .as_deref()
+        .map_or("Master Output", |uid| {
+            config.saved_monitor_name(uid).unwrap_or(uid)
+        });
+    ("master-output".to_string(), name.to_string())
+}
+
 /// Computes the next [`IoClockPlan`] using `select_clock_plan_with_resolver` and
 /// applying the full-duplex sample-rate fallback predicate.
 #[must_use]
@@ -2619,20 +2637,8 @@ impl PlatformAudioIoDriver {
                             Ok(s) => s,
                             Err((proc_back, err)) => {
                                 let raw_err = err.to_string();
-                                let (device_id, display_name) = plan
-                                    .master_output_bus
-                                    .and_then(|idx| config.outputs.get(idx))
-                                    .map_or_else(
-                                        || {
-                                            (
-                                                "master-output".to_string(),
-                                                plan.master_output_uid
-                                                    .clone()
-                                                    .unwrap_or_else(|| "Master Output".to_string()),
-                                            )
-                                        },
-                                        |out| (out.id.clone(), out.name.clone()),
-                                    );
+                                let (device_id, display_name) =
+                                    master_output_identity(config, &plan);
                                 self.record_faulted_device(crate::engine::FaultedDeviceEntry {
                                     device_id,
                                     display_name,
@@ -2668,20 +2674,8 @@ impl PlatformAudioIoDriver {
                                 Ok(s) => s,
                                 Err((proc_back, err)) => {
                                     let raw_err = err.to_string();
-                                    let (device_id, display_name) = plan
-                                        .master_output_bus
-                                        .and_then(|idx| config.outputs.get(idx))
-                                        .map_or_else(
-                                            || {
-                                                (
-                                                    "master-output".to_string(),
-                                                    plan.master_output_uid.clone().unwrap_or_else(
-                                                        || "Master Output".to_string(),
-                                                    ),
-                                                )
-                                            },
-                                            |out| (out.id.clone(), out.name.clone()),
-                                        );
+                                    let (device_id, display_name) =
+                                        master_output_identity(config, &plan);
                                     self.record_faulted_device(crate::engine::FaultedDeviceEntry {
                                         device_id,
                                         display_name,
@@ -4030,5 +4024,41 @@ mod tests {
         driver.clear_faulted_device("in-1", FaultedSourceKind::Input);
         driver.clear_faulted_device("in-2", FaultedSourceKind::Input);
         assert_eq!(driver.stats().faulted_slots, 0);
+    }
+
+    #[test]
+    fn adr0254_master_output_is_reported_by_its_saved_name() {
+        let named = |config: &VoxidConfig| {
+            let plan = select_clock_plan_with_resolver(config, |_| None);
+            master_output_identity(config, &plan)
+        };
+        let master = |name: &str| ("master-output".to_string(), name.to_string());
+        let mut config = VoxidConfig {
+            monitor_device: Some("dac".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(named(&config), master("dac"));
+
+        let memo = |uid: &str| {
+            Some(crate::config::MonitorDeviceMemo {
+                uid: uid.to_string(),
+                name: "FOSTEX HP-A4".to_string(),
+            })
+        };
+        config.last_monitor_device = memo("dac");
+        assert_eq!(named(&config), master("FOSTEX HP-A4"));
+        config.last_monitor_device = memo("other");
+        assert_eq!(named(&config), master("dac"));
+
+        config.monitor_device = None;
+        assert_eq!(named(&config), master("Master Output"));
+        let mut out = OutputDevice::new("out-1", "Speakers");
+        out.target_kind = OutputTargetKind::PhysicalDevice;
+        out.driver_device = Some("other".to_string());
+        config.outputs.push(out);
+        assert_eq!(
+            named(&config),
+            ("out-1".to_string(), "Speakers".to_string())
+        );
     }
 }
