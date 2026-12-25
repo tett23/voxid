@@ -34,11 +34,13 @@ fn detached(allow_missing_config: bool) -> DaemonRestartStep {
 
 #[test]
 fn adr0244_i2_missing_config_starts_detached_without_the_service() {
-    use DaemonRestartStep::{RunCommand, SendIpcShutdown, WaitForExit, WaitForHello};
+    use DaemonRestartStep::{
+        RunCommand, SendIpcShutdown, WaitForExit, WaitForHello, WaitForStartup,
+    };
 
     for kind in KINDS {
         for installed in [false, true] {
-            let mut expected = vec![SendIpcShutdown, WaitForExit];
+            let mut expected = vec![WaitForStartup, SendIpcShutdown, WaitForExit];
             // `schtasks /End` stops the task and does not start it.
             if installed && kind == DaemonServiceKind::WindowsUserTask {
                 expected.push(RunCommand {

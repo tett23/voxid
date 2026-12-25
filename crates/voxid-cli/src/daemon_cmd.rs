@@ -417,6 +417,75 @@ fn shut_engine_down(kind: DaemonServiceKind) -> bool {
     accepted
 }
 
+/// How long a daemon that is not starting may take to answer a `Hello`.
+#[cfg(not(target_arch = "wasm32"))]
+const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Waits while the daemon of `runtime_dir` is starting, and returns whether it has finished.
+/// Returns `false` at once if none is starting (root ADR 0260).
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_startup(runtime_dir: &Path) -> bool {
+    use voxid::engine::DaemonPhase;
+
+    if voxid::engine::settled_daemon_phase(runtime_dir) != DaemonPhase::Starting {
+        return false;
+    }
+    if let Some(pid) = voxid::engine::starting_daemon_pid(runtime_dir) {
+        eprintln!("voxid: the daemon (PID {pid}) is still starting; waiting for it");
+    }
+    while voxid::engine::starting_daemon_pid(runtime_dir).is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    voxid::engine::daemon_phase(runtime_dir) == DaemonPhase::Ready
+}
+
+/// Waits until a daemon of `runtime_dir` answers a `Hello` with the protocol of this version.
+/// The time in which a daemon is starting does not count towards `timeout` (root ADR 0260).
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_hello(runtime_dir: &Path, timeout: std::time::Duration) -> Result<(), (String, u8)> {
+    use voxid::engine::{IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse};
+
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+    let endpoint = voxid::engine::engine_endpoint(runtime_dir);
+    let hello = IpcRequest::Hello {
+        protocol_version: IPC_PROTOCOL_VERSION,
+    };
+    let mismatch = |detail: String| Err((format!("protocol_mismatch: {detail}"), EXIT_PROTOCOL));
+    let mut deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if voxid::engine::starting_daemon_pid(runtime_dir).is_some() {
+            deadline = std::time::Instant::now() + timeout;
+            std::thread::sleep(POLL_INTERVAL);
+            continue;
+        }
+        match voxid::engine::send_ipc_request(&endpoint, &hello) {
+            Ok(IpcResponse::Hello {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                ..
+            }) => return Ok(()),
+            Ok(IpcResponse::Hello {
+                protocol_version, ..
+            }) => {
+                return mismatch(format!(
+                    "expected {IPC_PROTOCOL_VERSION}, got {protocol_version}"
+                ));
+            }
+            Ok(IpcResponse::Error { code, message }) if code == "protocol_mismatch" => {
+                return mismatch(message);
+            }
+            _ => std::thread::sleep(POLL_INTERVAL),
+        }
+    }
+    Err((
+        format!(
+            "daemon did not respond to IPC Hello within {}s",
+            timeout.as_secs()
+        ),
+        EXIT_IOERR,
+    ))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn execute_restart_plan(
     mode: ServiceCommandMode<'_>,
@@ -427,13 +496,21 @@ fn execute_restart_plan(
     bootstrap_log_dir: Option<&Path>,
 ) -> ExitCode {
     const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-    const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
     let rt = runtime_dir
         .map(std::path::PathBuf::from)
         .unwrap_or_else(voxid::engine::default_runtime_dir);
     let endpoint = voxid::engine::engine_endpoint(&rt);
+    // launchd starts a job at most every 10 s (`ThrottleInterval` in launchd.plist(5)).
+    let hello_timeout = if kind == DaemonServiceKind::MacOsLaunchAgent
+        && steps
+            .iter()
+            .any(|step| matches!(step, DaemonRestartStep::RunCommand { .. }))
+    {
+        std::time::Duration::from_secs(15)
+    } else {
+        HELLO_WAIT_TIMEOUT
+    };
 
     for step in steps {
         let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
@@ -453,6 +530,12 @@ fn execute_restart_plan(
             return ExitCode::from(EXIT_IOERR);
         }
         match step {
+            DaemonRestartStep::WaitForStartup => {
+                if wait_for_startup(&rt) && wait_for_hello(&rt, HELLO_WAIT_TIMEOUT).is_ok() {
+                    println!("already started; not restarted");
+                    return ExitCode::SUCCESS;
+                }
+            }
             DaemonRestartStep::SendIpcShutdown => {
                 let _ = voxid::engine::send_ipc_request(
                     &endpoint,
@@ -465,6 +548,7 @@ fn execute_restart_plan(
                 wait_for_lock_release(&rt, EXIT_WAIT_TIMEOUT);
                 #[cfg(unix)]
                 {
+                    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
                     let sock = voxid::engine::socket_file_path(&rt);
                     let lock_path = voxid::engine::lock_file_path(&rt);
                     let old_pid = std::fs::read_to_string(&lock_path)
@@ -538,43 +622,9 @@ fn execute_restart_plan(
                 }
             }
             DaemonRestartStep::WaitForHello => {
-                let deadline = std::time::Instant::now() + HELLO_WAIT_TIMEOUT;
-                let mut ready = false;
-                while std::time::Instant::now() < deadline {
-                    match voxid::engine::send_ipc_request(
-                        &endpoint,
-                        &voxid::engine::IpcRequest::Hello {
-                            protocol_version: voxid::engine::IPC_PROTOCOL_VERSION,
-                        },
-                    ) {
-                        Ok(voxid::engine::IpcResponse::Hello {
-                            protocol_version, ..
-                        }) => {
-                            if protocol_version != voxid::engine::IPC_PROTOCOL_VERSION {
-                                eprintln!(
-                                    "error: protocol_mismatch: expected {}, got {protocol_version}",
-                                    voxid::engine::IPC_PROTOCOL_VERSION
-                                );
-                                return ExitCode::from(EXIT_PROTOCOL);
-                            }
-                            ready = true;
-                            break;
-                        }
-                        Ok(voxid::engine::IpcResponse::Error { code, message })
-                            if code == "protocol_mismatch" =>
-                        {
-                            eprintln!("error: protocol_mismatch: {message}");
-                            return ExitCode::from(EXIT_PROTOCOL);
-                        }
-                        _ => std::thread::sleep(POLL_INTERVAL),
-                    }
-                }
-                if !ready {
-                    eprintln!(
-                        "error: daemon did not respond to IPC Hello within {}s",
-                        HELLO_WAIT_TIMEOUT.as_secs()
-                    );
-                    return ExitCode::from(EXIT_IOERR);
+                if let Err((message, code)) = wait_for_hello(&rt, hello_timeout) {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(code);
                 }
             }
         }

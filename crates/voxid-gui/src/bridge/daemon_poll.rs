@@ -20,6 +20,12 @@ const NOT_RESPONDING_AFTER_MS: u64 = 3_000;
 
 const NOT_RESPONDING_MESSAGE: &str = "the audio daemon is not responding, so nothing was changed; use Restart Daemon if it does not recover";
 
+const STARTING_MESSAGE: &str =
+    "the audio daemon is still starting, so nothing was changed; try again when it is ready";
+
+/// How often the GUI looks whether a silent daemon is starting (root ADR 0260).
+const STARTING_CHECK_INTERVAL_MS: u64 = 1_000;
+
 /// What a question is for. Each kind waits for at most one current answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PollKind {
@@ -122,6 +128,10 @@ pub(super) struct DaemonPoll {
     /// State to return to when the daemon answers again.
     before_silence: Option<DaemonLifecycleState>,
     silence_changed: bool,
+    /// When `starting_pid` was read, for the current silence.
+    starting_checked_at_ms: Option<u64>,
+    /// PID of the silent daemon while it is starting (root ADR 0260).
+    starting_pid: Option<u32>,
     /// Reconnections of the threads that have ended.
     past_reconnects: u64,
     reconnects: u64,
@@ -217,6 +227,25 @@ impl DaemonPoll {
             .is_some_and(|since| self.now_ms.saturating_sub(since) >= NOT_RESPONDING_AFTER_MS)
     }
 
+    /// PID of the silent daemon if it is starting. Looks at the files at most once a second.
+    fn look_for_starting_daemon(&mut self, runtime_dir: &Path) -> Option<u32> {
+        let is_due = self.starting_checked_at_ms.is_none_or(|at| {
+            self.now_ms.saturating_sub(at) >= STARTING_CHECK_INTERVAL_MS || self.now_ms < at
+        });
+        if is_due {
+            self.starting_checked_at_ms = Some(self.now_ms);
+            let known = std::mem::replace(
+                &mut self.starting_pid,
+                voxid::engine::starting_daemon_pid(runtime_dir),
+            );
+            if known.is_some() && self.starting_pid.is_none() {
+                // It has just finished, so it gets the usual time to answer.
+                self.note_answer_elsewhere();
+            }
+        }
+        self.starting_pid
+    }
+
     fn is_overdue(&self) -> bool {
         self.is_unanswered()
             && self
@@ -289,6 +318,8 @@ impl DaemonPoll {
         self.answered.clear();
         self.unanswered_since_ms = None;
         self.patient_until_ms = None;
+        self.starting_checked_at_ms = None;
+        self.starting_pid = None;
         self.silence_changed |= self.before_silence.take().is_some();
         self.reattach_needed = false;
         *self.answer_lost.get_mut() |= std::mem::take(&mut self.reattach_after_timeout);
@@ -322,7 +353,7 @@ impl DaemonPoll {
 
 /// Whether `message` reports an operation refused by a daemon that does not respond.
 pub(crate) fn is_not_responding_message(message: &str) -> bool {
-    message.contains(NOT_RESPONDING_MESSAGE)
+    message.contains(NOT_RESPONDING_MESSAGE) || message.contains(STARTING_MESSAGE)
 }
 
 impl GuiEngineBridge {
@@ -367,6 +398,7 @@ impl GuiEngineBridge {
         while let Some(outcome) = self.poll.receive() {
             match outcome {
                 Ok(()) => {
+                    self.poll.starting_pid = None;
                     if let Some(state) = self.poll.before_silence.take() {
                         self.daemon_lifecycle_state = state;
                         self.poll.silence_changed = true;
@@ -387,18 +419,42 @@ impl GuiEngineBridge {
         if !self.is_deck_commit_pending() {
             self.finish_reattach();
         }
-        if self.poll.is_overdue() && !self.is_daemon_silent() {
-            let pid = match self.daemon_lifecycle_state {
-                DaemonLifecycleState::Running { pid } => pid,
-                _ => read_daemon_lock_pid(&self.runtime_dir),
-            };
-            let before = std::mem::replace(
-                &mut self.daemon_lifecycle_state,
-                DaemonLifecycleState::NotResponding { pid },
-            );
-            self.poll.before_silence = Some(before);
-            self.poll.silence_changed = true;
+        self.show_silence();
+    }
+
+    /// Shows a daemon that has not answered for too long, and whether it is still starting.
+    fn show_silence(&mut self) {
+        if !self.poll.is_unanswered() {
+            return;
         }
+        let starting = self.poll.look_for_starting_daemon(&self.runtime_dir);
+        // Decoding audio files does not explain the silence of a daemon that is starting.
+        let is_shown = match (&self.daemon_lifecycle_state, starting) {
+            (DaemonLifecycleState::Starting { .. }, Some(_))
+            | (DaemonLifecycleState::NotResponding { .. }, None) => true,
+            (_, Some(_)) => false,
+            (_, None) => !self.poll.is_overdue(),
+        };
+        if is_shown {
+            return;
+        }
+        let silent = if starting.is_some() {
+            DaemonLifecycleState::Starting { pid: starting }
+        } else {
+            DaemonLifecycleState::NotResponding {
+                pid: match self.daemon_lifecycle_state {
+                    DaemonLifecycleState::Running { pid }
+                    | DaemonLifecycleState::Starting { pid } => pid,
+                    _ => read_daemon_lock_pid(&self.runtime_dir),
+                },
+            }
+        };
+        let was_silent = self.is_daemon_silent();
+        let before = std::mem::replace(&mut self.daemon_lifecycle_state, silent);
+        if !was_silent {
+            self.poll.before_silence = Some(before);
+        }
+        self.poll.silence_changed = true;
     }
 
     /// Same as [`Self::receive_daemon_answers`], at the time of the last call of it.
@@ -409,17 +465,19 @@ impl GuiEngineBridge {
     pub(crate) const fn is_daemon_silent(&self) -> bool {
         matches!(
             self.daemon_lifecycle_state,
-            DaemonLifecycleState::NotResponding { .. }
+            DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
         )
     }
 
     /// Fails while the daemon does not respond. An operation that changes something before it
     /// sends its request calls this first.
     pub(crate) fn ensure_daemon_responds(&self) -> Result<(), EngineError> {
-        if self.is_daemon_silent() {
-            return Err(EngineError::Ipc(NOT_RESPONDING_MESSAGE.to_string()));
-        }
-        Ok(())
+        let reason = match self.daemon_lifecycle_state {
+            DaemonLifecycleState::NotResponding { .. } => NOT_RESPONDING_MESSAGE,
+            DaemonLifecycleState::Starting { .. } => STARTING_MESSAGE,
+            _ => return Ok(()),
+        };
+        Err(EngineError::Ipc(reason.to_string()))
     }
 
     /// Returns `true` once after the daemon stopped or started to respond.

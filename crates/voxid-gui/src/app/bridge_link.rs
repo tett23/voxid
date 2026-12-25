@@ -282,6 +282,7 @@ impl BridgeLink {
         let (tx, rx) = std::sync::mpsc::channel();
         self.bridge_reinit_rx = Some(rx);
         std::thread::spawn(move || {
+            let lock_dir = runtime_dir.clone();
             let res = if in_process_test_daemon {
                 GuiEngineBridge::prepare_for_test(config_path, runtime_dir)
             } else {
@@ -292,7 +293,14 @@ impl BridgeLink {
                     spawner,
                 )
             };
-            let _ = tx.send(res.map_err(|e| e.to_string()));
+            let _ = tx.send(res.map_err(|err| match err {
+                EngineError::AlreadyRunning
+                    if voxid::engine::starting_daemon_pid(&lock_dir).is_some() =>
+                {
+                    crate::degraded::DAEMON_STARTING_EXPLANATION.to_string()
+                }
+                err => err.to_string(),
+            }));
         });
     }
 
@@ -337,7 +345,9 @@ impl BridgeLink {
     ) -> Option<DaemonChange> {
         if matches!(
             lifecycle,
-            DaemonLifecycleState::Restarting | DaemonLifecycleState::NotResponding { .. }
+            DaemonLifecycleState::Restarting
+                | DaemonLifecycleState::NotResponding { .. }
+                | DaemonLifecycleState::Starting { .. }
         ) {
             return None;
         }
@@ -494,6 +504,7 @@ mod tests {
             message: "refused".to_string(),
         };
         let silent = DaemonLifecycleState::NotResponding { pid: Some(1) };
+        let starting = DaemonLifecycleState::Starting { pid: Some(1) };
         let mut link = link();
         for (lifecycle, reconnects, expected) in [
             (&running, 0, None),
@@ -501,6 +512,7 @@ mod tests {
             (&running, 1, Some(DaemonChange::Reconnected)),
             (&running, 1, None),
             (&silent, 2, None),
+            (&starting, 2, None),
             (&lost, 1, Some(DaemonChange::Lost)),
             (&error, 1, None),
             (&DaemonLifecycleState::Restarting, 1, None),

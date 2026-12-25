@@ -26,6 +26,9 @@ pub enum DiagnosisSeverity {
     StoppedOrDisconnected,
 }
 
+/// Why a daemon that is still starting does not answer, and what to do (root ADR 0260).
+pub(crate) const DAEMON_STARTING_EXPLANATION: &str = "The audio service is still starting and does not answer yet. This can take a minute on a busy computer, or longer if the system is asking for a permission. Wait for it to finish.";
+
 /// Structured cause of a degraded or stopped audio state (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DegradedReason {
@@ -39,6 +42,7 @@ pub enum DegradedReason {
     DaemonDisconnected,
     /// root ADR 0243
     DaemonNotResponding,
+    DaemonStarting,
     ProtocolMismatch {
         details: String,
     },
@@ -436,6 +440,7 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
                     DaemonLifecycleState::Restarting
                         | DaemonLifecycleState::Error { .. }
                         | DaemonLifecycleState::NotResponding { .. }
+                        | DaemonLifecycleState::Starting { .. }
                 )));
     let not_responding = matches!(
         input.daemon_lifecycle,
@@ -446,6 +451,16 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
             reason: DegradedReason::DaemonNotResponding,
             title: "Audio service is not responding".to_string(),
             explanation: "The audio service is running but does not answer, so changes are not possible now. If it does not recover, press Restart Daemon. Restarting stops the audio and any recording.".to_string(),
+        });
+    }
+    if matches!(
+        input.daemon_lifecycle,
+        DaemonLifecycleState::Starting { .. }
+    ) {
+        reasons.push(DegradedReasonEntry {
+            reason: DegradedReason::DaemonStarting,
+            title: "Audio service is starting".to_string(),
+            explanation: DAEMON_STARTING_EXPLANATION.to_string(),
         });
     }
     if attached_disconnected {
@@ -1004,7 +1019,7 @@ fn build_main_actions(
         "Reconnect Audio Service".to_string()
     } else if matches!(
         input.daemon_lifecycle,
-        DaemonLifecycleState::NotResponding { .. }
+        DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
     ) {
         "Restart Daemon".to_string()
     } else {

@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use crate::clip_lock::ClipLocks;
 use crate::clip_lock::{ClipLockReport, ClipUnlockedReason};
 use crate::config::VoxidConfig;
-use crate::engine::{AudioEngineRuntime, RuntimeLock, RuntimeMode, default_runtime_dir};
+use crate::engine::{
+    AudioEngineRuntime, EngineStateFile, RuntimeLock, RuntimeMode, default_runtime_dir,
+};
 use crate::file_source::SymphoniaAudioDecoder;
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
@@ -198,7 +200,12 @@ pub fn run_headless_daemon_with(
     } else {
         None
     };
-    let config = load_daemon_config(path, allow_missing_config)?;
+    // Written as soon as the lock is held, and deleted before it is released (root ADR 0260).
+    let waited_state = waited_lock
+        .as_ref()
+        .map(|_| EngineStateFile::starting(&runtime_dir));
+    let (start_stamps, config) =
+        FileStamps::around_load(path, || load_daemon_config(path, allow_missing_config))?;
 
     let mut logger = DaemonLogger::open(&config, log_dir.as_deref());
     #[cfg(unix)]
@@ -219,6 +226,7 @@ pub fn run_headless_daemon_with(
         Some(lock) => lock,
         None => RuntimeLock::acquire(&runtime_dir)?,
     };
+    let state_file = waited_state.unwrap_or_else(|| EngineStateFile::starting(&runtime_dir));
     let server = crate::engine::IpcServer::bind(crate::engine::engine_endpoint(&runtime_dir))?;
 
     let telemetry_spec = telemetry_shm_spec
@@ -431,11 +439,12 @@ pub fn run_headless_daemon_with(
         let _ = out.flush();
     }
 
-    let mut config_watch = ConfigWatch::new(FileStamps::read(path, runtime.config()));
+    let mut config_watch = ConfigWatch::new(start_stamps);
     let mut unsaved_edits = UnsavedEdits::new(runtime.config().clone());
     let mut preview = PreviewHost::new();
     let mut logged_clip_locks = ClipLockReport::default();
 
+    state_file.mark_ready();
     while !stop_flag.load(Ordering::SeqCst) {
         if let Some(rx) = &io_restart_rx {
             match rx.try_recv() {

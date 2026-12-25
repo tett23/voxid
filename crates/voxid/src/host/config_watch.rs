@@ -39,6 +39,22 @@ pub(super) struct FileStamps {
 }
 
 impl FileStamps {
+    /// Runs `load` and returns its configuration with stamps that make every later save a change,
+    /// also one while the daemon is still starting (root ADR 0260 I5).
+    pub(super) fn around_load<E>(
+        path: &Path,
+        load: impl FnOnce() -> Result<VoxidConfig, E>,
+    ) -> Result<(Self, VoxidConfig), E> {
+        let config_stamp = file_mtime(path);
+        let config = load()?;
+        // Only the loaded configuration names the snapshot file.
+        let stamps = Self {
+            config: config_stamp,
+            ..Self::read(path, &config)
+        };
+        Ok((stamps, config))
+    }
+
     pub(super) fn read(path: &Path, config: &VoxidConfig) -> Self {
         Self {
             config: file_mtime(path),
@@ -528,6 +544,35 @@ mod tests {
         host.turn_after(50);
         host.turn_after(50);
         assert_eq!(host.gain(), -6.0);
+    }
+
+    /// Starts a daemon during whose start `config.toml` is saved with `saved_gain_db`.
+    fn gain_after_start(label: &str, saved_gain_db: Option<f32>) -> (f32, bool) {
+        let mut host = Host::new(label);
+        host.save(&host.with_gain(0.0));
+        let path = host.path.clone();
+        let (stamps, loaded) = FileStamps::around_load(&path, || {
+            let loaded = host.file();
+            if let Some(gain_db) = saved_gain_db {
+                host.save(&host.with_gain(gain_db));
+            }
+            Ok::<_, EngineError>(loaded)
+        })
+        .unwrap();
+        commit_config_on_runtime(&mut host.runtime, loaded.clone(), None).unwrap();
+        host.edits = UnsavedEdits::new(loaded);
+        host.watch = ConfigWatch::new(stamps);
+        host.turn_after(0);
+        let is_reload_planned = host.watch.reload_at().is_some();
+        host.turn_after(50);
+        assert_eq!(host.watch.reload_at(), None);
+        (host.gain(), is_reload_planned)
+    }
+
+    #[test]
+    fn adr0260_i5_config_saved_during_the_start_is_read_once() {
+        assert_eq!(gain_after_start("start-same", None), (0.0, false));
+        assert_eq!(gain_after_start("start-saved", Some(-9.0)), (-9.0, true));
     }
 
     #[test]
