@@ -1,6 +1,6 @@
 # ADR 0258: 夜間のテストの条件を通常 CI とそろえ、失敗を issue で知らせる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0121-ci-verify-windows-linux-audio-devices.md"]}
 
 ## 文脈
 

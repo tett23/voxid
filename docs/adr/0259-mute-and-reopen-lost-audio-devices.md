@@ -1,6 +1,6 @@
 # ADR 0259: 使っている音声機器が消えたら、別の機器へ流さずに止め、戻ったら開き直す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0124-coreaudiod-restart-io-recovery.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0210: ファイルソースの増分ロードキャッシュおよび SE パッド追加の非ブロック化
 
-Status: superseded {"changes":[{"part":"I1〜I3 のうち LoopAudio と OneShotAudio の入力をキャッシュの対象とする部分、I5 の start_add_oneshot_input_as_se_button","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"},{"part":"実装すること / 3. と I5 のうち、関数の名前、表示の文、展開した曲を GUI の中で渡す部分、同期の関数を残す部分","by":["docs/adr/0251-prepare-dropped-audio-off-ui-thread.md"],"kind":"replace"}]}
+Status: superseded {"changes":[{"part":"I1〜I3 のうち LoopAudio と OneShotAudio の入力をキャッシュの対象とする部分、I5 の start_add_oneshot_input_as_se_button","by":["docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md"],"kind":"replace"},{"part":"実装すること / 3. と I5 のうち、関数の名前、表示の文、展開した曲を GUI の中で渡す部分、同期の関数を残す部分","by":["docs/adr/0251-prepare-dropped-audio-off-ui-thread.md"],"kind":"replace"},{"part":"デーモンが展開とキャッシュを持つこと","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、キャッシュの鍵と読めないときの扱いを保って、プレーヤーへ移す。"}]}
 
 ## 文脈
 

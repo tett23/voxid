@@ -1,6 +1,6 @@
 # ADR 0251: デッキへの曲の追加で、ファイルの確かめを UI スレッドから外す
 
-Status: accepted-pending {"depends":["docs/adr/0209-asset-drag-drop-to-bgm-and-se-decks.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 4. のうち、確定の送信と保存を UI スレッドで待つ決定","by":["docs/adr/0263-send-audio-file-changes-off-ui-thread.md"],"kind":"replace","note":"デッキの変更は、返事を UI スレッドの外で待つ。I1 から I8 は変えない。"},{"part":"受けいれ条件 / A2","by":["docs/adr/0263-send-audio-file-changes-off-ui-thread.md"],"kind":"replace","note":"計測の対象だった UI スレッドの待ちが無くなる。"}],"depends":["docs/adr/0209-asset-drag-drop-to-bgm-and-se-decks.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md"]}
 
 ## 文脈
 

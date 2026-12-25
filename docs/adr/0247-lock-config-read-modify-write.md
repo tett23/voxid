@@ -1,6 +1,6 @@
 # ADR 0247: `config.toml` の読み込みから書き込みまでを一つのロックで守る
 
-Status: accepted {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0038-voice-conversion-engine-and-profile-management.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"]}
+Status: superseded {"changes":[{"part":"設定ロックで守るファイル","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、移行のときの player.toml を足す。"}],"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0038-voice-conversion-engine-and-profile-management.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0261: 移した音声ファイルを探し、診断画面からまとめて直す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0247-lock-config-read-modify-write.md","docs/adr/0251-prepare-dropped-audio-off-ui-thread.md"]}
 
 ## 文脈
 

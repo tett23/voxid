@@ -1,6 +1,6 @@
 # ADR 0175: macOS の Cmd+Q 終了対応と録音中および送出中の確認ダイアログ
 
-Status: superseded-pending {"changes":[{"part":"DetachKeepDaemon 時の終了挙動（トレイ常駐維持）","by":["docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md"],"kind":"replace"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
+Status: superseded-pending {"changes":[{"part":"DetachKeepDaemon 時の終了挙動（トレイ常駐維持）","by":["docs/adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md"],"kind":"replace"},{"part":"実装すること / 2. 終了入口の統一とモード別の後始末","by":["docs/adr/0263-send-audio-file-changes-off-ui-thread.md"],"kind":"supplement","note":"溜めた録音の停止を待ってから終了する。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0164-system-tray-menubar-status-and-bypass.md"]}
 
 ## 文脈
 

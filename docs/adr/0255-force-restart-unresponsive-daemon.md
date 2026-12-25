@@ -1,6 +1,6 @@
 # ADR 0255: 応答しないデーモンを、確認のうえで強制終了して起動し直せるようにする
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0233-crash-safe-recording-wav-header.md","docs/adr/0242-service-daemon-waits-for-engine-lock.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0253-attach-automatically-when-late-daemon-answers.md","docs/adr/0260-wait-for-starting-daemon.md"]}
 
 ## 文脈
 

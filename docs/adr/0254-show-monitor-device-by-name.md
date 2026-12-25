@@ -1,6 +1,6 @@
 # ADR 0254: `Monitor Out:` に機器の名前を出し、未接続と分かるようにする
 
-Status: proposed {"depends":["docs/adr/0013-physical-device-app-and-system-audio-capture.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0170-portable-dsp-chain-toml-import-export.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0235-unify-control-height-and-group-port-row.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0247-lock-config-read-modify-write.md"]}
+Status: accepted-pending {"depends":["docs/adr/0013-physical-device-app-and-system-audio-capture.md","docs/adr/0167-multiple-configuration-profiles.md","docs/adr/0170-portable-dsp-chain-toml-import-export.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0235-unify-control-height-and-group-port-row.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0247-lock-config-read-modify-write.md"]}
 
 ## 文脈
 

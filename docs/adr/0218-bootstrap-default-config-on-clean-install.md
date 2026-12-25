@@ -1,6 +1,6 @@
 # ADR 0218: config.toml 非自動作成でのクリーン起動保証と LaunchAgent 無限ループ防止
 
-Status: superseded-pending {"changes":[{"part":"実装すること / 3. `voxid-gui` クリーン起動時の安全動作（`RuntimeMode::EmbeddedInGui` 初期化）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"},{"part":"実装すること / 1. `config.toml` の非自動作成と `voxid run` / `voxid daemon` の安全動作（`--allow-missing-config` の例外）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"supplement"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3. `voxid-gui` クリーン起動時の安全動作（`RuntimeMode::EmbeddedInGui` 初期化）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"replace"},{"part":"実装すること / 1. `config.toml` の非自動作成と `voxid run` / `voxid daemon` の安全動作（`--allow-missing-config` の例外）","by":["docs/adr/0226-gui-always-attaches-to-daemon.md"],"kind":"supplement"},{"part":"実装すること / 4. と I5 のうち、復旧のときに monitor_devices を作り直す決まり","by":["docs/adr/0254-show-monitor-device-by-name.md"],"kind":"replace","note":"monitor_device と機器の一覧から表示を決める。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0202-cross-platform-installer-and-uninstaller.md"]}
 
 ## 文脈
 

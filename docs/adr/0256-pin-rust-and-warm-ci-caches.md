@@ -1,6 +1,6 @@
 # ADR 0256: Rust の版を固定し、`wasm-web` のキャッシュを通常 CI の外で作る
 
-Status: proposed {"depends":["docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md","docs/adr/0245-shard-slow-ci-test-jobs.md"]}
+Status: accepted-pending {"depends":["docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md","docs/adr/0245-shard-slow-ci-test-jobs.md"]}
 
 ## 文脈
 

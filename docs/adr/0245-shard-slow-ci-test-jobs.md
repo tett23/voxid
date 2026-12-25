@@ -1,6 +1,6 @@
 # ADR 0245: 通常 CI の遅いテストのジョブを二つの組に分ける
 
-Status: accepted {"depends":["docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md"]}
+Status: superseded {"changes":[{"part":"不変条件 / I4","by":["docs/adr/0256-pin-rust-and-warm-ci-caches.md"],"kind":"replace"}],"depends":["docs/adr/0027-standard-ci-duration-budget.md","docs/adr/0236-save-windows-rust-cache-outside-ci-budget.md"]}
 
 ## 文脈
 

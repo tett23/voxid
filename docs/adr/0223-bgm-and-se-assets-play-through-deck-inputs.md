@@ -1,6 +1,6 @@
 # ADR 0223: BGM と SE のアセットを入力にせず、デッキに対応する入力から流す
 
-Status: accepted
+Status: superseded {"changes":[{"part":"デーモンがデッキの曲の展開と設定を持ち、再生の要求を受けること","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 でプレーヤーへ移す。"}]}
 
 ## 文脈
 

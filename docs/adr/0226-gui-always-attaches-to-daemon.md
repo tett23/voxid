@@ -1,6 +1,6 @@
 # ADR 0226: voxid-gui は常に常駐デーモンへ接続する（EmbeddedInGui の廃止）
 
-Status: superseded-pending {"changes":[{"part":"実装すること / 3. 起動に失敗したときに GUI が見せるもの","by":["docs/adr/0253-attach-automatically-when-late-daemon-answers.md"],"kind":"supplement","note":"失敗の後も自動の接続を試し、応答があればつなぐ。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0225-module-responsibilities-and-layering.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 3. 起動に失敗したときに GUI が見せるもの","by":["docs/adr/0253-attach-automatically-when-late-daemon-answers.md"],"kind":"supplement","note":"失敗の後も自動の接続を試し、応答があればつなぐ。"},{"part":"GUI がつなぐ相手","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、デーモンにプレーヤーが加わる。"}],"depends":["docs/adr/0162-resident-daemon-lifecycle-and-headless-persistence.md","docs/adr/0192-degraded-status-diagnosis-and-recovery-ui.md","docs/adr/0218-bootstrap-default-config-on-clean-install.md","docs/adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md","docs/adr/0225-module-responsibilities-and-layering.md"]}
 
 ## 文脈
 

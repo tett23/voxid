@@ -1,6 +1,6 @@
 # ADR 0170: ハードウェア非依存のポータブル DSP チェーン TOML インポートとエクスポート
 
-Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0167-multiple-configuration-profiles.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3.（禁止キー）と 4.（エクスポートで伏せる値）、I1","by":["docs/adr/0254-show-monitor-device-by-name.md"],"kind":"supplement","note":"禁じる鍵に last_monitor_device を、書き出しで伏せる値に組の UID と名前を足す。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0167-multiple-configuration-profiles.md"]}
 
 ## 文脈
 

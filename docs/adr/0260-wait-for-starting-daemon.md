@@ -1,6 +1,6 @@
 # ADR 0260: 起動中のデーモンを見分け、止めずに起動が終わるのを待つ
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0174-tray-daemon-status-and-restart.md","docs/adr/0242-service-daemon-waits-for-engine-lock.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0244-restart-daemon-without-config-file.md","docs/adr/0253-attach-automatically-when-late-daemon-answers.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0263: 音声ファイルを選ぶ間と、変更をデーモンへ送る間、GUI を固まらせない
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0175-macos-cmd-q-and-quit-confirmation.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0247-lock-config-read-modify-write.md","docs/adr/0251-prepare-dropped-audio-off-ui-thread.md"]}
 
 ## 文脈
 

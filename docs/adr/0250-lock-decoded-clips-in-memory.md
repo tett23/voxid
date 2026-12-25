@@ -1,6 +1,6 @@
 # ADR 0250: 展開済みの音声クリップを上限つきで物理メモリに固定する
 
-Status: accepted-pending {"depends":["docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: superseded-pending {"changes":[{"part":"デーモンが展開した曲のメモリを固定すること","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で、選びかたと上限を保って、プレーヤーへ移す。"}],"depends":["docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 
