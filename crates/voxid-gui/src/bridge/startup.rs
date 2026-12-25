@@ -115,6 +115,7 @@ impl TestDaemon {
                 std::env::var_os("VOXID_TEST_SHM_FILE")
                     .map_or_else(|| runtime_dir.join("voxid-shm-v1"), PathBuf::from),
             ),
+            process_taps: false,
             log_dir: Some(runtime_dir.join("logs")),
         };
         let config_path = config_path.to_path_buf();

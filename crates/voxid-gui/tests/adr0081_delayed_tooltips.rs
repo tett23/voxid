@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use gpui::AppContext;
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
@@ -43,6 +42,9 @@ fn adr0081_i1_i2_i3_a3_voxid_app_tick_ui_hover_integration(cx: &mut gpui::TestAp
 
     app.update(cx, |this, _cx| {
         this.detach_bridge_for_test();
+        // The clock moves only by hand, so that the periodic CPU sample requests no redraw.
+        let mut now_ms = 10_000;
+        this.set_now_ms_override_for_test(Some(now_ms));
         let _ = this.tick_waveform();
 
         // 1. Idle (unhovered) tick_ui() must continuously return false (zero redraws).
@@ -73,7 +75,8 @@ fn adr0081_i1_i2_i3_a3_voxid_app_tick_ui_hover_integration(cx: &mut gpui::TestAp
         assert_eq!(this.visible_tooltip(), None);
 
         // 4. After 450 ms elapses, tick_ui() transitions to Visible and returns true.
-        std::thread::sleep(Duration::from_millis(TOOLTIP_HOVER_DELAY_MS + 20));
+        now_ms += TOOLTIP_HOVER_DELAY_MS;
+        this.set_now_ms_override_for_test(Some(now_ms));
         assert!(
             this.tick_ui(),
             "tick_ui() must return true when 450 ms delay completes"
@@ -98,7 +101,8 @@ fn adr0081_i1_i2_i3_a3_voxid_app_tick_ui_hover_integration(cx: &mut gpui::TestAp
         assert!(!this.begin_tooltip_hover("ch-duck-0", duck, 140.0, 80.0));
         assert!(!this.end_tooltip_hover("ch-duck-0"));
         assert_eq!(this.tooltip_state.phase(), &TooltipPhase::Hidden);
-        std::thread::sleep(Duration::from_millis(TOOLTIP_HOVER_DELAY_MS + 20));
+        now_ms += TOOLTIP_HOVER_DELAY_MS;
+        this.set_now_ms_override_for_test(Some(now_ms));
         assert!(!this.tick_ui());
         assert_eq!(this.visible_tooltip(), None);
     });

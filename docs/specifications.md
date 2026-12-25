@@ -253,6 +253,7 @@ macOS における仮想デバイス共有メモリの既定生成・接続経�
 
 GUI のテストがデーモンを起動する `TestDaemon::start` は、Unix で、`engine.sock` のパスが macOS の上限の 103 バイトを超えるときに panic する。
 一時ディレクトリは、どの OS でも macOS の長さの 49 バイトとして数えるので、macOS で長すぎるパスは Linux の CI でも失敗する。
+このデーモンは、macOS のシステム音声とアプリケーションの入力を開かず、無音にする（`DaemonRunOptions::process_taps`）。許可に答える人がいない GitHub のランナーでは、開く処理が数分戻らず、デーモンが応答しないためである。
 
 ## 設定ファイル
 
