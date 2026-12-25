@@ -199,7 +199,9 @@ fn adr0121_i4_a1_a2_a4_ci_workflow_audio_verification_and_zero_skips() {
 
     // Linux headless audio setup in build-and-test.
     assert!(ci_yml.contains("build-and-test:"));
-    assert!(ci_yml.contains("pulseaudio"));
+    let packages = std::fs::read_to_string(root.join("scripts/ci-linux-packages.sh"))
+        .expect("ci-linux-packages.sh must exist");
+    assert!(packages.contains("pulseaudio"));
     assert!(ci_yml.contains("module-null-sink"));
     assert!(ci_yml.contains("module-virtual-source"));
     assert!(ci_yml.contains("cargo test --workspace"));
