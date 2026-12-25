@@ -1,6 +1,9 @@
 //! `views/top_bar` submodule of `VoxidApp` (root ADR 0178).
 
+use gpui::rems;
+
 use crate::app::*;
+use crate::cpu_usage::CompactAudioStatus;
 
 /// Pure layout plan for the top bar (ADR 0082, ADR 0096).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -246,6 +249,49 @@ pub(in crate::app) fn gain_db_from_bar_x(x_rel: f32, width: f32) -> f32 {
     if snapped == 0.0 { 0.0 } else { snapped }
 }
 
+/// Shows `number` right-aligned in the width of `widest`, so that a new value moves nothing.
+fn fixed_width_number(number: String, widest: &'static str) -> gpui::Div {
+    let digits_of_one_width = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
+    let width: SharedString = if number.len() > widest.len() {
+        number.clone().into()
+    } else {
+        widest.into()
+    };
+    div()
+        .relative()
+        .flex_none()
+        .font_features(digits_of_one_width)
+        .child(div().invisible().child(width))
+        .child(div().absolute().inset_0().text_right().child(number))
+}
+
+/// Same text as `format_compact_audio_status_label`, which may wrap between its fields.
+fn render_compact_audio_status(texts: CompactAudioStatus) -> gpui::Div {
+    let field = || div().flex().flex_none().gap(rems(0.25));
+    div()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .gap_x(rems(0.25))
+        .child(div().min_w_0().child(texts.lead))
+        .child(
+            field()
+                .child("|")
+                .child(fixed_width_number(texts.latency_ms, "888"))
+                .child("ms"),
+        )
+        .when_some(texts.cpu_pct, |row, pct| {
+            row.child(
+                field().child("| CPU:").child(
+                    div()
+                        .flex()
+                        .child(fixed_width_number(pct, "888.8"))
+                        .child("%"),
+                ),
+            )
+        })
+}
+
 impl VoxidApp {
     pub(in crate::app) fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
@@ -268,6 +314,8 @@ impl VoxidApp {
             status,
             self.state.cpu_usage_pct,
         );
+        let status_texts =
+            CompactAudioStatus::new(status_state_label, status, self.state.cpu_usage_pct);
         let status_details = crate::cpu_usage::format_audio_status_details(status);
         let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
             let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
@@ -722,7 +770,7 @@ impl VoxidApp {
                                     pill_palette.default.text_color,
                                 ))
                             })
-                            .child(div().min_w_0().child(status_label))
+                            .child(render_compact_audio_status(status_texts))
                             .when(!is_healthy_pill, |el| {
                                 el.child(
                                     div()
