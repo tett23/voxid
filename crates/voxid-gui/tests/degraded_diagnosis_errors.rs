@@ -33,6 +33,8 @@ use voxid_gui::state_actions::StateAction;
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Longer than a request waits for its answer, including the second attempt.
 const LONGER_THAN_A_REQUEST: Duration = Duration::from_millis(11_000);
+/// Longer than another request waits before the daemon counts as not responding.
+const SLOW_DECODE: Duration = Duration::from_millis(4_000);
 /// The two decks come first.
 const MIC: ChannelId = ChannelId(2);
 const OLD: [&str; 2] = ["/no/such/1.wav", "/no/such/2.wav"];
@@ -87,8 +89,8 @@ fn config() -> VoxidConfig {
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    /// Applies the next `CommitConfig`, but answers after the client has given up.
-    answer_late: AtomicBool,
+    /// Applies the next `CommitConfig`, but answers after this time.
+    answer_after: Mutex<Option<Duration>>,
     /// Refuses the next `CommitConfig`.
     refuse: AtomicBool,
     warnings: Mutex<Vec<String>>,
@@ -126,6 +128,10 @@ impl FakeDaemon {
         }
     }
 
+    fn answer_after(&self, delay: Duration) {
+        *self.shared.answer_after.lock().unwrap() = Some(delay);
+    }
+
     fn paths(&self, kind: FaultedSourceKind) -> Vec<String> {
         paths(&self.shared.config.lock().unwrap(), kind)
     }
@@ -149,9 +155,8 @@ impl Shared {
             IpcRequest::CommitConfig { config } => {
                 commit_config_on_runtime(runtime, *config, None).unwrap();
                 *self.config.lock().unwrap() = runtime.config().clone();
-                if self.answer_late.swap(false, Ordering::Relaxed) {
-                    sleep(LONGER_THAN_A_REQUEST);
-                }
+                let delay = self.answer_after.lock().unwrap().take();
+                sleep(delay.unwrap_or_default());
                 IpcResponse::Config(runtime.config().clone())
             }
             IpcRequest::IoDiagnostics => IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
@@ -223,17 +228,27 @@ impl AudioFilePicker for Picker {
         true
     }
 
-    fn pick_audio_file(&mut self, _prompt: &str) -> Option<String> {
+    fn pick_audio_file(&self, _prompt: &str) -> Option<String> {
         Some(self.0.clone())
     }
 }
 
-fn choose_file(app: &mut VoxidApp, source_kind: FaultedSourceKind, id: &str, path: &str) -> bool {
+/// Returns when the file is shown, which does not wait for the daemon (root ADR 0263).
+fn choose_file(
+    app: &mut VoxidApp,
+    now_ms: &mut u64,
+    source_kind: FaultedSourceKind,
+    id: &str,
+    path: &str,
+) {
     app.set_audio_file_picker_for_test(Box::new(Picker(path.to_string())));
-    app.trigger_degraded_action(DegradedAction::ChooseAudioFile {
-        source_id: id.to_string(),
-        source_kind,
-    })
+    assert!(
+        app.trigger_degraded_action(DegradedAction::ChooseAudioFile {
+            source_id: id.to_string(),
+            source_kind,
+        })
+    );
+    assert!(tick_until(app, now_ms, |app| !app.is_choosing_audio_file()));
 }
 
 #[gpui::test]
@@ -251,7 +266,7 @@ fn chosen_se_file_survives_a_late_answer_and_the_next_choice(cx: &mut TestAppCon
     choose_two_files(cx, FaultedSourceKind::SeButton);
 }
 
-/// The daemon carries out a request also when the GUI has stopped waiting for the answer.
+/// The daemon carries out the change long before it answers.
 fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
     for unsaved_edit in [false, true] {
         let dir = TempDir::new(&config());
@@ -271,18 +286,15 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
                 app.sync_desired_from_bridge();
             }
 
-            daemon.shared.answer_late.store(true, Ordering::Relaxed);
-            assert!(!choose_file(app, kind, "2", "/new/2.wav"));
-            let failure = app.last_error.clone().unwrap();
-            assert!(failure.contains("timed out waiting"), "{failure}");
-            assert!(!failure.contains("os error"), "{failure}");
-            assert!(app.degraded_diagnosis_modal.feedback.is_some());
+            daemon.answer_after(SLOW_DECODE);
+            choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
+            assert_eq!(app.last_error, None);
 
             let shown = [OLD[0], "/new/2.wav"];
             assert!(
                 tick_until(app, &mut now_ms, |app| {
-                    app.last_error.is_none()
-                        && app.degraded_diagnosis_modal.feedback.is_none()
+                    !app.is_loading_audio_files()
+                        && app.last_error.is_none()
                         && paths(app.bridge_for_test().unwrap().config(), kind) == shown
                 }),
                 "error {:?}, feedback {:?}",
@@ -291,7 +303,10 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
             );
             assert_eq!(daemon.paths(kind), shown);
 
-            choose_file(app, kind, "1", "/new/1.wav");
+            choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
+            assert!(tick_until(app, &mut now_ms, |app| {
+                !app.is_loading_audio_files()
+            }));
             let chosen = ["/new/1.wav", "/new/2.wav"];
             assert_eq!(daemon.paths(kind), chosen);
             app.bridge_mut_for_test()
@@ -311,7 +326,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
     }
 }
 
-/// The next edit is laid over the configuration of the daemon also before a tick reads it.
+/// The next choice does not wait for the late answer to the earlier one.
 #[gpui::test]
 fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContext) {
     let kind = FaultedSourceKind::BgmTrack;
@@ -323,9 +338,13 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         assert!(tick_until(app, &mut now_ms, |app| {
             app.audio_status_state_label() != "STOPPED"
         }));
-        daemon.shared.answer_late.store(true, Ordering::Relaxed);
-        assert!(!choose_file(app, kind, "2", "/new/2.wav"));
-        choose_file(app, kind, "1", "/new/1.wav");
+        daemon.answer_after(LONGER_THAN_A_REQUEST);
+        choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
+        assert!(app.is_loading_audio_files());
+        choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
+        assert!(tick_until(app, &mut now_ms, |app| {
+            !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+        }));
 
         let chosen = ["/new/1.wav", "/new/2.wav"];
         assert_eq!(daemon.paths(kind), chosen);
@@ -357,7 +376,7 @@ fn late_device_settings_are_kept_and_the_timeout_disappears(cx: &mut TestAppCont
             app.audio_status_state_label() != "STOPPED"
         }));
         for change in changes {
-            daemon.shared.answer_late.store(true, Ordering::Relaxed);
+            daemon.answer_after(LONGER_THAN_A_REQUEST);
             change(app);
             let failure = app.last_error.clone().unwrap();
             assert!(failure.contains("timed out waiting"), "{failure}");
@@ -417,7 +436,7 @@ fn unsaved_layout_survives_a_failure_after_a_timeout(cx: &mut TestAppContext) {
         assert!(tick_until(app, &mut now_ms, |app| {
             app.audio_status_state_label() != "STOPPED"
         }));
-        daemon.shared.answer_late.store(true, Ordering::Relaxed);
+        daemon.answer_after(LONGER_THAN_A_REQUEST);
         let bridge = app.bridge_mut_for_test().unwrap();
         assert!(bridge.set_buffer_frames(1024).is_err());
         hide_bottom_deck(app);

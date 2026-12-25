@@ -361,6 +361,10 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
+                    if self.is_bgm_stop_held() {
+                        self.last_error = None;
+                        return;
+                    }
                     self.deck.request_bgm_stop(mode);
                     self.sync_desired_from_bridge();
                     self.last_error = None;
@@ -368,6 +372,34 @@ impl VoxidApp {
                 Err(err) => self.last_error = Some(err.to_string()),
             }
         }
+    }
+
+    fn is_bgm_stop_held(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_bgm_stop_held)
+    }
+
+    /// Button that clears an SE queue. Disabled while the request waits for audio files to load
+    /// (root ADR 0263).
+    pub(super) fn se_clear_button(
+        &self,
+        id: impl Into<gpui::SharedString>,
+        queue_id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.is_se_clear_held(queue_id))
+        {
+            return small_toggle_disabled(id, "Clearing...");
+        }
+        let queue_id = queue_id.to_string();
+        small_toggle(id, "Clear", false).on_click(cx.listener(move |this, _, _, cx| {
+            this.clear_se_queue(&queue_id);
+            cx.notify();
+        }))
     }
 
     /// Switches the active BGM track on the bottom BGM deck (ADR 0041, ADR 0058).
@@ -563,7 +595,7 @@ impl VoxidApp {
         if self
             .bridge
             .as_ref()
-            .is_some_and(GuiEngineBridge::is_daemon_silent)
+            .is_some_and(|bridge| bridge.is_daemon_silent() || bridge.is_deck_commit_pending())
         {
             return false;
         }
@@ -633,6 +665,9 @@ impl VoxidApp {
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
+        if bridge.is_deck_commit_pending() {
+            return false;
+        }
         let answer = bridge.playback_status();
         let now_ms = self.now_ms();
         self.deck.note_playback_poll(now_ms);
@@ -747,6 +782,13 @@ impl VoxidApp {
     /// Returns live SE queue status entries (ADR 0041).
     #[must_use]
     pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_deck_commit_pending)
+        {
+            return self.deck.cached_se_queue_statuses().to_vec();
+        }
         self.bridge
             .as_ref()
             .and_then(|b| b.se_queue_status(None).ok())
@@ -971,16 +1013,21 @@ impl VoxidApp {
                 .items_center()
                 .gap_1()
                 .child(
-                    small_toggle("bgm-deck-play", play_label, is_playing)
-                        .debug_selector(|| "bgm-deck-play".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.deck.playback().is_bgm_playing() {
-                                this.bgm_stop();
-                            } else {
-                                this.bgm_play();
-                            }
-                            cx.notify();
-                        })),
+                    if self.is_bgm_stop_held() {
+                        small_toggle_disabled("bgm-deck-play", "Stopping...")
+                    } else {
+                        small_toggle("bgm-deck-play", play_label, is_playing).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if this.deck.playback().is_bgm_playing() {
+                                    this.bgm_stop();
+                                } else {
+                                    this.bgm_play();
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }
+                    .debug_selector(|| "bgm-deck-play".to_string()),
                 )
                 .child(
                     small_toggle(
@@ -1249,7 +1296,13 @@ impl VoxidApp {
                         }
                     }));
 
-                let play_btn = if foley_enabled {
+                let is_stop_held = self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|bridge| bridge.is_foley_stop_held(&id));
+                let play_btn = if is_stop_held {
+                    small_toggle_disabled(format!("foley-play-{id}"), "Stopping...")
+                } else if foley_enabled {
                     let play_id = id.clone();
                     small_toggle(
                         format!("foley-play-{id}"),
@@ -1500,17 +1553,12 @@ impl VoxidApp {
                     .flex_wrap()
                     .gap(px(6.0));
                 for q in queues {
-                    let qid_clr = q.queue_id.clone();
                     let qid_dbg = q.queue_id.clone();
                     let qid_pill_dbg = q.queue_id.clone();
                     let q_enabled = self.is_se_queue_enabled(&q.queue_id);
                     let clr_btn = if q_enabled {
-                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false)
+                        self.se_clear_button(format!("se-clr-{}", q.queue_id), &q.queue_id, cx)
                             .debug_selector(move || format!("se-clr-{qid_dbg}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.clear_se_queue(&qid_clr);
-                                cx.notify();
-                            }))
                     } else {
                         small_toggle_disabled(format!("se-clr-{}", q.queue_id), "Clear")
                             .debug_selector(move || format!("se-clr-{qid_dbg}"))

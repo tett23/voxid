@@ -42,6 +42,8 @@ pub enum RecordingToggleStyle {
     IdleOutlined,
     RecordingFilled,
     BrowserDemoDisabled,
+    /// The stop was pressed and waits for audio files to load (root ADR 0263).
+    StopHeld,
 }
 
 /// Pure presentation model for the top-bar recording toggle button (ADR 0047, ADR 0075, ADR 0179).
@@ -105,6 +107,19 @@ pub fn recording_toggle_presentation(
         hover_border_color: BORDER_DANGER_HOVER,
         active_bg_color: BG_REC_IDLE_ACTIVE,
         active_border_color: ACCENT_RED,
+    }
+}
+
+/// Shows on the recording button that its stop waits for audio files to load (root ADR 0263).
+fn recording_stopping_presentation(elapsed_ms: u64) -> RecordingTogglePresentation {
+    RecordingTogglePresentation {
+        icon: None,
+        label: format!(
+            "Stopping recording... ({})",
+            VoxidApp::format_recording_elapsed(elapsed_ms)
+        ),
+        style: RecordingToggleStyle::StopHeld,
+        ..recording_toggle_presentation(true, true, elapsed_ms)
     }
 }
 
@@ -518,11 +533,15 @@ impl VoxidApp {
                 );
         }
 
-        let rec_presentation = recording_toggle_presentation(
-            is_browser_demo,
-            status.recording_active,
-            status.recording_elapsed_ms,
-        );
+        let rec_presentation = if self.is_recording_stop_held() {
+            recording_stopping_presentation(status.recording_elapsed_ms)
+        } else {
+            recording_toggle_presentation(
+                is_browser_demo,
+                status.recording_active,
+                status.recording_elapsed_ms,
+            )
+        };
         let target_summary = recording_target_summary(&self.current_recording_target());
         let latest_path = (!is_browser_demo && !status.recording_active)
             .then(|| status.recording_output_path.clone())

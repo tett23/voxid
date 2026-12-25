@@ -103,7 +103,16 @@ impl VoxidApp {
             driver_operation_in_progress: self.is_driver_operation_in_progress(),
             os_settings_supported: self.is_os_settings_supported(),
         };
-        diagnose_degraded_status(&input)
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut diagnosis = diagnose_degraded_status(&input);
+        #[cfg(not(target_family = "wasm"))]
+        for card in &mut diagnosis.device_cards {
+            if self.is_deck_item_loading(card.entry.source_kind, &card.entry.device_id) {
+                // The reported fault is about the previous file (root ADR 0263).
+                card.show_loading();
+            }
+        }
+        diagnosis
     }
 
     /// Periodically refreshes cached `IoDiagnosticsSnapshot` in `AttachedClient` mode (ADR 0192).
@@ -348,51 +357,15 @@ impl VoxidApp {
                 source_id,
                 source_kind,
             } => {
-                if !self.audio_file_picker.is_supported() {
-                    self.degraded_diagnosis_modal.feedback =
-                        Some(DegradedRecoveryFeedback::Failed {
-                            message: "File selection dialog is not available on this platform. Update the audio file path from the channel settings.".to_string(),
-                        });
-                    return false;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.choose_audio_file(source_id, source_kind)
                 }
-                let Some(path) = self
-                    .audio_file_picker
-                    .pick_audio_file("Choose an audio file")
-                else {
-                    return false;
-                };
-                let state_action = match source_kind {
-                    FaultedSourceKind::BgmTrack => StateAction::SetTrackAudioFile {
-                        deck: TrackDeck::Bgm,
-                        id: source_id,
-                        path,
-                    },
-                    FaultedSourceKind::FoleyTrack => StateAction::SetTrackAudioFile {
-                        deck: TrackDeck::Foley,
-                        id: source_id,
-                        path,
-                    },
-                    FaultedSourceKind::SeButton => StateAction::SetSeButtonAudioFile {
-                        id: source_id,
-                        path,
-                    },
-                    _ => return false,
-                };
-                if !self.dispatch_action(state_action) {
-                    let msg = self
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| "Could not update audio file.".to_string());
-                    self.degraded_diagnosis_modal.feedback =
-                        Some(DegradedRecoveryFeedback::Failed { message: msg });
-                    return false;
+                #[cfg(target_family = "wasm")]
+                {
+                    let _ = (source_id, source_kind);
+                    false
                 }
-                let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
-                self.finalize_degraded_recovery_action(
-                    "Updated audio file.",
-                    "Updated audio file, but another issue remains",
-                );
-                true
             }
             DegradedAction::RetryAudioIo => {
                 if self.bridge.is_none() {
@@ -402,6 +375,14 @@ impl VoxidApp {
                     );
                 }
                 let bridge = self.bridge.as_mut().expect("checked above");
+                #[cfg(not(target_family = "wasm"))]
+                if let Err(err) = bridge.ensure_not_loading() {
+                    self.degraded_diagnosis_modal.feedback =
+                        Some(DegradedRecoveryFeedback::Failed {
+                            message: err.to_string(),
+                        });
+                    return false;
+                }
                 bridge.restart_io_driver_async();
                 if bridge.is_monitor_device_switch_in_progress() {
                     self.degraded_diagnosis_modal.active_action =
@@ -687,7 +668,13 @@ impl VoxidApp {
                             }
                             let btn_id = format!("degraded-card-{card_idx}-action-{act_idx}");
                             let action = spec.action.clone();
-                            let btn = if spec.enabled {
+                            let is_dialog_open =
+                                matches!(spec.action, DegradedAction::ChooseAudioFile { .. })
+                                    && self.is_choosing_audio_file();
+                            let btn = if is_dialog_open {
+                                pill_button_disabled(btn_id.clone(), "Choosing audio file...")
+                                    .debug_selector(move || btn_id.clone())
+                            } else if spec.enabled {
                                 pill_button(btn_id.clone(), spec.label.clone(), spec.is_primary)
                                     .debug_selector(move || btn_id.clone())
                                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -264,7 +264,7 @@ impl VoxidApp {
             if let Some(status) = bridge.last_attached_status() {
                 self.state.audio_status = status;
             }
-            self.sync_desired_from_bridge();
+            self.show_bridge_config();
             self.invalidate_playback_state();
             // Left by an operation that found no daemon; it would keep the state `DEGRADED`.
             let not_running = voxid::engine::EngineError::NotRunning.to_string();

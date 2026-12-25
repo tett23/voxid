@@ -408,7 +408,13 @@ impl GuiEngineBridge {
             {
                 return Ok(false);
             }
-            self.flush_pending_save()?;
+            if self.is_deck_commit_pending() {
+                self.save_and_drop_deck_commit()?;
+            } else {
+                self.flush_pending_save()?;
+            }
+            // The new daemon has other diagnostics.
+            self.loading_over = None;
             self.poll.stop();
             self.poll.reattach_base = self.config.clone();
             if let Some(ref client) = self.attached_ipc_client
@@ -528,7 +534,8 @@ impl GuiEngineBridge {
     }
 
     /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).
-    /// Refused while the daemon does not respond (root ADR 0243).
+    /// Refused while the daemon does not respond (root ADR 0243) or audio files are loading
+    /// (root ADR 0263).
     ///
     /// Integration tests use this instead of handling requests in the GUI process;
     /// a transport failure comes back as `IpcResponse::Error { code: "ipc_error" }`.
@@ -566,6 +573,7 @@ impl GuiEngineBridge {
         self.attached_request_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.ensure_daemon_responds()?;
+        self.ensure_not_loading()?;
         let result = if let Some(ref client) = self.attached_ipc_client {
             client
                 .lock()
@@ -750,7 +758,7 @@ impl GuiEngineBridge {
     /// if the daemon reports a newer revision (ADR 0162).
     #[cfg(not(target_family = "wasm"))]
     pub fn sync_remote_config_if_stale(&mut self) -> Result<bool, EngineError> {
-        if self.mode != RuntimeMode::AttachedClient {
+        if self.mode != RuntimeMode::AttachedClient || self.is_deck_commit_pending() {
             return Ok(false);
         }
         let status = match self.send_attached_request(&IpcRequest::Status) {

@@ -43,7 +43,7 @@ macOS の `.pkg` で更新すると、仮想音声ドライバーが変わった
 デスクトップ GUI では、トップバーのオーディオ状態ピル（`ACTIVE`、`DEGRADED`、`STOPPED`、または `NOT RESPONDING`）をクリックすると原因診断および復旧モーダルが開き、平易な原因説明、秘密情報をマスクした診断サマリーのコピー、および端末操作不要の復旧アクション（音声 I/O やデーモンの再起動、安全バッファ 512 フレームへの切替、ドライバや権限の管理、診断ログの参照）を実行できる。
 `BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、デーモンが再生しているものを表示する（`root ADR 0238`）。
 デーモンが古くて再生状態を答えないときは `UNKNOWN` と表示するので、トレイメニューからデーモンを再起動する。
-デーモンが 3 秒応答しないと、ピルは `NOT RESPONDING` になり、応答が戻るまで変更を受け付けない（`root ADR 0243`）。戻らないときは、トレイメニューの `Restart Daemon` で再起動する。
+デーモンが 3 秒応答しないと、ピルは `NOT RESPONDING` になり、応答が戻るまで変更を受け付けない（`root ADR 0243`）。選んだり、足したり、消したりした音声ファイルをデーモンが読みこむ間は、GUI は動き続け、60 秒までは `NOT RESPONDING` にしない。その間に行ったほかの変更と停止は、読みこみが終わると効く（`root ADR 0263`）。戻らないときは、トレイメニューの `Restart Daemon` で再起動する。
 OBS などのキャプチャと併用するときの CPU 負荷を下げるため、波形だけの更新では波形トラックだけを再描画し、`Settings -> Appearance` の `Waveform refresh rate` で波形の更新間隔を既定の `30 fps` から `15 fps` または `10 fps` に下げられる（`[ui_layout].waveform_refresh_rate` に保存する、`root ADR 0222`）。
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。

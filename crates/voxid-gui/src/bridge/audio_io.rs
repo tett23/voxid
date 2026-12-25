@@ -225,6 +225,11 @@ impl GuiEngineBridge {
         }
 
         #[cfg(not(target_family = "wasm"))]
+        if self.is_deck_commit_pending() {
+            self.commit_in_background(next.normalized())?;
+            return Ok(self.status());
+        }
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             self.over_unknown_daemon_config(next, |bridge, next| {
                 bridge.send_full_config_commit(next.normalized())
@@ -859,7 +864,7 @@ impl GuiEngineBridge {
     pub fn refresh_io_diagnostics(&mut self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            if !self.is_daemon_silent() {
+            if !self.is_daemon_silent() && !self.is_deck_commit_pending() {
                 let answer = self.send_attached_request(&IpcRequest::IoDiagnostics);
                 self.apply_io_diagnostics(answer);
             }
@@ -881,6 +886,14 @@ impl GuiEngineBridge {
 
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn apply_io_diagnostics(&mut self, answer: Result<IpcResponse, EngineError>) {
+        if self.is_deck_commit_pending() {
+            // What was known stays shown while the daemon decodes audio files (root ADR 0263).
+            if answer.is_err() {
+                return;
+            }
+        } else {
+            self.loading_over = None;
+        }
         if let Ok(IpcResponse::IoDiagnostics(snap)) = answer {
             self.recent_io_warnings.clear();
             for w in &snap.recent_warnings {
