@@ -131,6 +131,10 @@ pub enum IoRecoveryTrigger {
         stalled_ms: u64,
         callbacks_processed: u64,
     },
+    /// The device of the master output went away (root ADR 0259).
+    DeviceLost,
+    /// The device of the master output can be used again (root ADR 0259).
+    DeviceReturned,
 }
 
 impl IoRecoveryTrigger {
@@ -140,6 +144,8 @@ impl IoRecoveryTrigger {
         match self {
             Self::CoreAudioGenerationBump { .. } => "coreaudiod_generation_bump",
             Self::CallbackStall { .. } => "callback_stall",
+            Self::DeviceLost => "device_lost",
+            Self::DeviceReturned => "device_returned",
         }
     }
 }

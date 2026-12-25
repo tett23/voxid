@@ -3,15 +3,20 @@
 //! ADR 0192).
 
 use std::collections::VecDeque;
-#[cfg(target_os = "linux")]
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use crate::config::VoxidConfig;
+use crate::diagnostics::IoRecoveryTrigger;
 use crate::engine::{AudioEngineRuntime, IoDiagnosticsSnapshot};
-use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
+use crate::engine::{FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind};
+use crate::io::{AudioIoDriver, DeviceKey, OpenDevice, PlatformAudioIoDriver, UsableDevices};
 use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
+use super::device_watch::{DeviceAction, DeviceChange, DeviceWatch, ReopenedDevice};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
@@ -24,6 +29,7 @@ pub(super) fn prepare_daemon_io_driver(
     >,
 ) -> PlatformAudioIoDriver {
     let mut driver = PlatformAudioIoDriver::new(block_frames);
+    driver.remember_default_devices();
     if let Some(arena) = virtual_shm_arena {
         driver.set_shared_shm_arena(arena.clone());
     }
@@ -72,6 +78,7 @@ pub(super) fn spawn_io_restart(
                     warnings.push(format!("audio timer fallback failed ({fb_err})"));
                     restored_graph = Some(unrecovered);
                 }
+                driver.record_master_output_missing(&config);
                 warnings.extend(driver.take_warnings());
             }
         }
@@ -82,6 +89,213 @@ pub(super) fn spawn_io_restart(
         });
     });
     rx
+}
+
+/// Interval of the check for a changed current device, and of the look for returned devices.
+const DEVICE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Looks at the audio devices on its own thread while some are missing, because CoreAudio may
+/// answer slowly and the daemon loop also answers IPC (root ADR 0259).
+struct DeviceProbe {
+    stop: Arc<AtomicBool>,
+    observations: Receiver<(Instant, UsableDevices)>,
+}
+
+impl DeviceProbe {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, observations) = std::sync::mpsc::channel();
+        let stop_probe = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop_probe.load(Ordering::Acquire) {
+                let at = Instant::now();
+                #[cfg(target_os = "macos")]
+                let devices = crate::io_macos::usable_device_snapshot();
+                #[cfg(not(target_os = "macos"))]
+                let devices = UsableDevices::default();
+                if tx.send((at, devices)).is_err() {
+                    return;
+                }
+                std::thread::sleep(DEVICE_CHECK_INTERVAL);
+            }
+        });
+        Self { stop, observations }
+    }
+}
+
+impl Drop for DeviceProbe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// What a turn of [`DeviceRecovery`] found out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct DeviceRecoveryTurn {
+    /// Restart all I/O for this reason.
+    pub(super) restart: Option<IoRecoveryTrigger>,
+    /// A device was opened again, so older warnings may be over.
+    pub(super) reopened: bool,
+}
+
+/// Applies the decisions of [`DeviceWatch`] to the I/O driver (root ADR 0259).
+#[derive(Default)]
+pub(super) struct DeviceRecovery {
+    watch: DeviceWatch,
+    probe: Option<DeviceProbe>,
+    seen_stream_epoch: Option<u64>,
+    checked_at: Option<Instant>,
+}
+
+impl DeviceRecovery {
+    /// Whether the silence of a lost stream explains a callback pause.
+    pub(super) const fn waits_to_close(&self) -> bool {
+        self.watch.waits_to_close()
+    }
+
+    /// One turn of the daemon loop while it holds the driver.
+    pub(super) fn turn(
+        &mut self,
+        driver: &mut PlatformAudioIoDriver,
+        now: Instant,
+        logger: &mut DaemonLogger,
+    ) -> DeviceRecoveryTurn {
+        let mut turn = DeviceRecoveryTurn::default();
+        let streams_changed = self.seen_stream_epoch != Some(driver.stream_epoch());
+        if streams_changed {
+            self.seen_stream_epoch = Some(driver.stream_epoch());
+            for change in self
+                .watch
+                .rebuild(now, driver.absent_devices(), &driver.open_devices())
+            {
+                match change {
+                    DeviceChange::Missing(device) => {
+                        log_not_opened(logger, &device.key, device.uid.as_deref(), &device.reason);
+                    }
+                    DeviceChange::Reopened(device) => {
+                        log_reopened(logger, &device);
+                        turn.reopened = true;
+                    }
+                }
+            }
+        }
+
+        if streams_changed
+            || self
+                .checked_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= DEVICE_CHECK_INTERVAL)
+        {
+            self.checked_at = Some(now);
+            driver.check_devices();
+        }
+        for device in driver.take_new_losses() {
+            logger.warn(
+                "io_device",
+                &format!(
+                    "lost {} detected_by={}",
+                    device_fields(&device.key, device.uid.as_deref()),
+                    device.detected_by
+                ),
+            );
+            self.watch.lost(now, device.key, device.uid);
+        }
+
+        self.take_observations();
+        match self.watch.next_action(now) {
+            Some(DeviceAction::RestartAfterLoss) => {
+                turn.restart = Some(IoRecoveryTrigger::DeviceLost);
+            }
+            Some(DeviceAction::RestartAfterReturn) => {
+                turn.restart = Some(IoRecoveryTrigger::DeviceReturned);
+            }
+            Some(DeviceAction::Close(keys)) => {
+                for key in &keys {
+                    driver.close_lost_stream(key);
+                }
+            }
+            Some(DeviceAction::Reopen(keys)) => {
+                for key in &keys {
+                    turn.reopened |= self.reopen(driver, key, logger);
+                }
+            }
+            None => {}
+        }
+        turn
+    }
+
+    fn take_observations(&mut self) {
+        if !self.watch.has_missing_devices() {
+            self.probe = None;
+            return;
+        }
+        let probe = self.probe.get_or_insert_with(DeviceProbe::start);
+        for (at, devices) in probe.observations.try_iter() {
+            self.watch.observe(at, &devices);
+        }
+    }
+
+    fn reopen(
+        &mut self,
+        driver: &mut PlatformAudioIoDriver,
+        key: &DeviceKey,
+        logger: &mut DaemonLogger,
+    ) -> bool {
+        match driver.reopen_stream(key) {
+            Ok(()) => {
+                let open = driver
+                    .open_devices()
+                    .into_iter()
+                    .find(|device| device.key == *key)
+                    .unwrap_or_else(|| OpenDevice {
+                        key: key.clone(),
+                        uid: None,
+                    });
+                if let Some(device) = self.watch.reopened(Instant::now(), &open) {
+                    log_reopened(logger, &device);
+                }
+                true
+            }
+            Err(err) => {
+                let reason = err.to_string();
+                if self.watch.reopen_failed(Instant::now(), key, &reason) {
+                    log_not_opened(logger, key, None, &reason);
+                }
+                if crate::engine::classify_fault_reason(&reason, false)
+                    == FaultReasonKind::PermissionDenied
+                {
+                    self.watch.give_up(key);
+                }
+                false
+            }
+        }
+    }
+}
+
+fn device_fields(key: &DeviceKey, uid: Option<&str>) -> String {
+    format!(
+        "kind={:?} id={} device={}",
+        key.kind,
+        key.id,
+        uid.unwrap_or("default")
+    )
+}
+
+fn log_not_opened(logger: &mut DaemonLogger, key: &DeviceKey, uid: Option<&str>, reason: &str) {
+    logger.warn(
+        "io_device",
+        &format!("not_opened {} reason={reason}", device_fields(key, uid)),
+    );
+}
+
+fn log_reopened(logger: &mut DaemonLogger, device: &ReopenedDevice) {
+    logger.info(
+        "io_device",
+        &format!(
+            "reopened {} missing_ms={}",
+            device_fields(&device.key, device.uid.as_deref()),
+            device.missing_for.as_millis()
+        ),
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -194,16 +408,22 @@ pub(super) fn maybe_clear_recent_io_warnings_after_commit(
 pub(super) fn build_io_diagnostics_snapshot(
     runtime: &AudioEngineRuntime,
     io_driver: Option<&PlatformAudioIoDriver>,
+    faults_before_restart: &[FaultedDeviceEntry],
     recent_warnings: &VecDeque<String>,
 ) -> IoDiagnosticsSnapshot {
     let (clock_mode, faulted_slots, capture_stream_metrics, mut faulted_devices) = io_driver
         .map_or_else(
             || {
+                // The driver is restarting on another thread; its faults are not over yet.
+                let faulted_slots = faults_before_restart
+                    .iter()
+                    .filter(|e| e.source_kind == FaultedSourceKind::Input)
+                    .count() as u32;
                 (
                     crate::telemetry::IoClockMode::default(),
-                    0,
+                    faulted_slots,
                     Vec::new(),
-                    Vec::new(),
+                    faults_before_restart.to_vec(),
                 )
             },
             |driver| {
@@ -366,6 +586,38 @@ mod tests {
         // `None` leaves status untouched.
         let none_merged = merge_io_driver_stats(base.clone(), None);
         assert_eq!(none_merged, base);
+    }
+
+    #[test]
+    fn adr0259_i11_missing_devices_are_reported_while_restarting() {
+        use crate::engine::{FaultedDeviceDirection, RuntimeMode};
+
+        let runtime =
+            AudioEngineRuntime::new_in_process(VoxidConfig::default(), RuntimeMode::HeadlessDaemon)
+                .unwrap();
+        let fault = |id: &str, source_kind| FaultedDeviceEntry {
+            device_id: id.to_string(),
+            display_name: id.to_string(),
+            source_kind,
+            direction: Some(FaultedDeviceDirection::Output),
+            driver_device: Some(format!("uid-{id}")),
+            reason_kind: FaultReasonKind::DeviceNotFound,
+            raw_error: String::new(),
+        };
+        let faults = [
+            fault("speakers", FaultedSourceKind::MasterOutput),
+            fault("mic", FaultedSourceKind::Input),
+        ];
+
+        let restarting = build_io_diagnostics_snapshot(&runtime, None, &faults, &VecDeque::new());
+        assert_eq!(restarting.faulted_devices, faults);
+        assert_eq!(restarting.faulted_slots, 1);
+
+        // Once the driver is back, only its own faults count.
+        let driver = PlatformAudioIoDriver::new(128);
+        let restarted =
+            build_io_diagnostics_snapshot(&runtime, Some(&driver), &faults, &VecDeque::new());
+        assert_eq!(restarted.faulted_devices, []);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

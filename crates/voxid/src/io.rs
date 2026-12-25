@@ -18,6 +18,18 @@ use crate::engine::{AudioGraph, EngineError};
 use crate::mixer::StereoFrame;
 pub use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
 
+#[cfg(not(target_arch = "wasm32"))]
+// Used by the engine host, and beyond that only on macOS.
+#[cfg_attr(not(all(feature = "ipc", target_os = "macos")), allow(dead_code))]
+mod lost_devices;
+
+#[cfg(target_os = "macos")]
+pub(crate) use lost_devices::LossDetection;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub(crate) use lost_devices::{AbsentDevice, OpenDevice};
+#[cfg(any(target_os = "macos", all(feature = "ipc", not(target_arch = "wasm32"))))]
+pub(crate) use lost_devices::{DeviceKey, UsableDevices};
+
 /// CoreAudio `kAudioDevicePropertyMute` (`'mute'`) のスコープ解決と読み書きを抽象化するトレイト。
 pub trait OsOutputMuteBackend {
     fn default_output_uid(&self) -> Option<String>;
@@ -1625,6 +1637,8 @@ pub struct PlatformAudioIoDriver {
     #[cfg(target_os = "macos")]
     output_configs: Vec<crate::config::OutputDevice>,
     last_output_enabled_call: Option<(usize, bool)>,
+    default_devices: lost_devices::DefaultDevices,
+    stream_epoch: u64,
     #[cfg(target_os = "macos")]
     extra_output_rings: Vec<Option<Arc<OwnedSharedRing>>>,
     #[cfg(target_os = "macos")]
@@ -1680,6 +1694,8 @@ impl PlatformAudioIoDriver {
             #[cfg(target_os = "macos")]
             output_configs: Vec::new(),
             last_output_enabled_call: None,
+            default_devices: lost_devices::DefaultDevices::default(),
+            stream_epoch: 0,
             #[cfg(target_os = "macos")]
             extra_output_rings: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -1916,6 +1932,11 @@ impl PlatformAudioIoDriver {
         inp.enabled = enabled;
         #[cfg(any(unix, target_os = "windows"))]
         let inp = inp.clone();
+        self.stream_epoch += 1;
+        #[cfg(target_os = "macos")]
+        if was_enabled != enabled {
+            self.forget_device(crate::engine::FaultedSourceKind::Input, &inp.id);
+        }
         if let Some(ref mut cfg) = self.active_config
             && let Some(cfg_inp) = cfg.inputs.get_mut(input_idx)
         {
@@ -1932,7 +1953,7 @@ impl PlatformAudioIoDriver {
             .zip(self.active_clock_plan.as_ref())
             .is_some_and(|(next_cfg, old_plan)| {
                 let next_plan = compute_updated_clock_plan(
-                    next_cfg,
+                    &self.with_remembered_devices(next_cfg),
                     crate::io_macos::default_device_uid,
                     |uid| {
                         crate::io_macos::full_duplex_device_sample_rate_hz(uid).is_some_and(
@@ -2004,124 +2025,199 @@ impl PlatformAudioIoDriver {
                 .get(input_idx)
                 .copied()
                 .unwrap_or(false);
-            let producer_opt = self.input_producers.get(input_idx).and_then(Clone::clone);
-            let reset_handle_opt = self
-                .slot_reset_handles
-                .get(input_idx)
-                .and_then(Clone::clone);
-            let capture_frames =
-                capture_block_frames_for_policy(self.block_frames, self.capture_block_policy)
-                    as u32;
-
-            let slots = match &mut self.backend {
-                IoDriverBackend::Idle => return Ok(()),
-                IoDriverBackend::TimerThread { keep_inputs, .. }
-                | IoDriverBackend::MacOsDirect { keep_inputs, .. }
-                | IoDriverBackend::MacOsFullDuplex { keep_inputs, .. } => keep_inputs,
-            };
-            if input_idx >= slots.len() {
+            let process_taps_enabled = self.process_taps_enabled;
+            let Some(slots) = self.input_streams_mut() else {
                 return Ok(());
-            }
-
-            let mut opened_report: Option<CaptureStreamLatencyReport> = None;
-            let mut clear_input_fault = false;
+            };
+            let Some(slot) = slots.get_mut(input_idx) else {
+                return Ok(());
+            };
             if !enabled {
-                let _ = slots[input_idx].take();
+                drop(slot.take());
                 self.capture_stream_metrics.retain(|r| r.input_id != inp.id);
-                clear_input_fault = true;
+                self.clear_faulted_device(&inp.id, crate::engine::FaultedSourceKind::Input);
             } else if matches!(
                 inp.source_kind,
                 InputSourceKind::PhysicalDevice
                     | InputSourceKind::SystemAudio
                     | InputSourceKind::Application
             ) && !is_direct
-                && slots[input_idx].is_none()
-                && let Some(producer) = producer_opt
+                && slot.is_none()
+                && let Err(err) = self.open_input_slot(input_idx, |inp, producer, frames| {
+                    open_macos_capture_stream(inp, producer, frames, process_taps_enabled)
+                })
             {
-                if let Some(handle) = reset_handle_opt {
-                    handle.fetch_add(1, Ordering::Release);
+                if let Some(flag) = self
+                    .slot_enabled_handles
+                    .get(input_idx)
+                    .and_then(Option::as_ref)
+                {
+                    flag.store(false, Ordering::Release);
                 }
-                producer.reset_for_reconnect(true);
-                match open_macos_capture_stream(
-                    &inp,
-                    producer.clone(),
-                    capture_frames,
-                    self.process_taps_enabled,
-                ) {
-                    Ok(stream) => {
-                        if let Some(ref s) = stream {
-                            opened_report = Some(CaptureStreamLatencyReport {
-                                input_id: inp.id.clone(),
-                                source_kind: inp.source_kind,
-                                requested_buffer_frames: capture_frames,
-                                latency_metrics: s.latency_metrics(),
-                            });
-                        }
-                        slots[input_idx] = stream;
-                        clear_input_fault = true;
-                    }
-                    Err(err) => {
-                        producer.mark_faulted();
-                        let raw_err = err.to_string();
-                        self.record_faulted_device(crate::engine::FaultedDeviceEntry {
-                            device_id: inp.id.clone(),
-                            display_name: inp.name.clone(),
-                            source_kind: crate::engine::FaultedSourceKind::Input,
-                            direction: Some(crate::engine::FaultedDeviceDirection::Input),
-                            driver_device: inp.driver_device.clone(),
-                            reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
-                            raw_error: raw_err,
-                        });
-                        if let Some(flag) = self
-                            .slot_enabled_handles
-                            .get(input_idx)
-                            .and_then(Option::as_ref)
-                        {
-                            flag.store(false, Ordering::Release);
-                        }
-                        if let Some(cfg_inp) = self.input_configs.get_mut(input_idx) {
-                            cfg_inp.enabled = false;
-                        }
-                        if let Some(ref mut cfg) = self.active_config
-                            && let Some(cfg_inp) = cfg.inputs.get_mut(input_idx)
-                        {
-                            cfg_inp.enabled = false;
-                        }
-                        let dev_label = inp
-                            .driver_device
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(inp.name.as_str());
-                        self.warnings.push(format!(
-                            "capture stream open failed for input `{}` ({dev_label}): {err}",
-                            inp.id
-                        ));
-                        return Err(err);
-                    }
-                }
+                self.set_driver_input_enabled(input_idx, false);
+                let dev_label = inp
+                    .driver_device
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(inp.name.as_str());
+                self.warnings.push(format!(
+                    "capture stream open failed for input `{}` ({dev_label}): {err}",
+                    inp.id
+                ));
+                return Err(err);
             }
-
-            let extra_in_latency = slots
-                .iter()
-                .flatten()
-                .map(crate::io_macos::MacOsCaptureStream::device_latency_frames)
-                .max()
-                .unwrap_or(0);
-            if !matches!(self.backend, IoDriverBackend::MacOsFullDuplex { .. }) {
-                self.latency_metrics.input_device_latency_frames = extra_in_latency;
-            }
-            if clear_input_fault {
-                self.clear_faulted_device(&inp.id, crate::engine::FaultedSourceKind::Input);
-            }
-            if let Some(report) = opened_report {
-                self.record_capture_stream_metrics(report);
-            }
+            self.refresh_input_latency();
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = was_enabled;
             Ok(())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    const fn input_streams_mut(
+        &mut self,
+    ) -> Option<&mut Vec<Option<crate::io_macos::MacOsCaptureStream>>> {
+        match &mut self.backend {
+            IoDriverBackend::Idle => None,
+            IoDriverBackend::TimerThread { keep_inputs, .. }
+            | IoDriverBackend::MacOsDirect { keep_inputs, .. }
+            | IoDriverBackend::MacOsFullDuplex { keep_inputs, .. } => Some(keep_inputs),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    const fn extra_outputs_mut(
+        &mut self,
+    ) -> Option<&mut Vec<Option<crate::io_macos::MacOsOutputStream>>> {
+        match &mut self.backend {
+            IoDriverBackend::MacOsDirect {
+                keep_extra_outputs, ..
+            }
+            | IoDriverBackend::MacOsFullDuplex {
+                keep_extra_outputs, ..
+            } => Some(keep_extra_outputs),
+            IoDriverBackend::Idle | IoDriverBackend::TimerThread { .. } => None,
+        }
+    }
+
+    /// Changes `enabled` in the copies the driver keeps; the user's configuration stays.
+    #[cfg(target_os = "macos")]
+    fn set_driver_input_enabled(&mut self, input_idx: usize, enabled: bool) {
+        if let Some(inp) = self.input_configs.get_mut(input_idx) {
+            inp.enabled = enabled;
+        }
+        if let Some(inp) = self
+            .active_config
+            .as_mut()
+            .and_then(|cfg| cfg.inputs.get_mut(input_idx))
+        {
+            inp.enabled = enabled;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_driver_output_enabled(&mut self, bus_idx: usize, enabled: bool) {
+        if let Some(out) = self.output_configs.get_mut(bus_idx) {
+            out.enabled = enabled;
+        }
+        if let Some(out) = self
+            .active_config
+            .as_mut()
+            .and_then(|cfg| cfg.outputs.get_mut(bus_idx))
+        {
+            out.enabled = enabled;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn refresh_input_latency(&mut self) {
+        let is_full_duplex = matches!(self.backend, IoDriverBackend::MacOsFullDuplex { .. });
+        if let Some(slots) = self.input_streams_mut()
+            && !is_full_duplex
+        {
+            self.latency_metrics.input_device_latency_frames = slots
+                .iter()
+                .flatten()
+                .map(crate::io_macos::MacOsCaptureStream::device_latency_frames)
+                .max()
+                .unwrap_or(0);
+        }
+    }
+
+    /// Opens the capture stream of an empty input slot while the driver runs. A failure leaves
+    /// the slot silent and in `faulted_devices`.
+    #[cfg(target_os = "macos")]
+    fn open_input_slot(
+        &mut self,
+        input_idx: usize,
+        open: impl FnOnce(
+            &crate::config::InputDevice,
+            CaptureProducer,
+            u32,
+        ) -> Result<Option<crate::io_macos::MacOsCaptureStream>, EngineError>,
+    ) -> Result<(), EngineError> {
+        let (Some(inp), Some(producer)) = (
+            self.input_configs.get(input_idx).cloned(),
+            self.input_producers.get(input_idx).and_then(Clone::clone),
+        ) else {
+            return Ok(());
+        };
+        let capture_frames =
+            capture_block_frames_for_policy(self.block_frames, self.capture_block_policy) as u32;
+        if let Some(handle) = self
+            .slot_reset_handles
+            .get(input_idx)
+            .and_then(Option::as_ref)
+        {
+            handle.fetch_add(1, Ordering::Release);
+        }
+        producer.reset_for_reconnect(true);
+        match open(&self.input_to_open(&inp), producer.clone(), capture_frames) {
+            Ok(stream) => {
+                if let Some(ref s) = stream {
+                    self.record_capture_stream_metrics(CaptureStreamLatencyReport {
+                        input_id: inp.id.clone(),
+                        source_kind: inp.source_kind,
+                        requested_buffer_frames: capture_frames,
+                        latency_metrics: s.latency_metrics(),
+                    });
+                    self.remember_input_device(&inp, s);
+                }
+                if let Some(slot) = self
+                    .input_streams_mut()
+                    .and_then(|slots| slots.get_mut(input_idx))
+                {
+                    *slot = stream;
+                }
+                if let Some(flag) = self
+                    .slot_enabled_handles
+                    .get(input_idx)
+                    .and_then(Option::as_ref)
+                {
+                    flag.store(true, Ordering::Release);
+                }
+                self.set_driver_input_enabled(input_idx, true);
+                self.clear_faulted_device(&inp.id, crate::engine::FaultedSourceKind::Input);
+                self.refresh_input_latency();
+                Ok(())
+            }
+            Err(err) => {
+                producer.mark_faulted();
+                let raw_err = err.to_string();
+                self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                    device_id: inp.id.clone(),
+                    display_name: inp.name.clone(),
+                    source_kind: crate::engine::FaultedSourceKind::Input,
+                    direction: Some(crate::engine::FaultedDeviceDirection::Input),
+                    driver_device: inp.driver_device.clone(),
+                    reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
+                    raw_error: raw_err,
+                });
+                Err(err)
+            }
         }
     }
 
@@ -2136,124 +2232,65 @@ impl PlatformAudioIoDriver {
         self.last_output_enabled_call = Some((bus_idx, enabled));
         #[cfg(target_os = "macos")]
         {
-            let Some(out_cfg) = self.output_configs.get(bus_idx) else {
+            self.stream_epoch += 1;
+            let Some(out) = self.output_configs.get(bus_idx).cloned() else {
+                // Without a master output the driver keeps no extra outputs, but one that was
+                // missing before is still reported.
+                let id = self
+                    .active_config
+                    .as_ref()
+                    .and_then(|cfg| cfg.outputs.get(bus_idx))
+                    .map(|out| out.id.clone());
+                if let Some(id) = id
+                    && !enabled
+                {
+                    self.forget_device(crate::engine::FaultedSourceKind::OutputBus, &id);
+                    self.clear_faulted_device(&id, crate::engine::FaultedSourceKind::OutputBus);
+                }
                 return Ok(());
             };
-            let out = out_cfg.clone();
-            let ring_opt = self.extra_output_rings.get(bus_idx).and_then(Clone::clone);
-            let flag_opt = self.extra_output_enabled.get(bus_idx).cloned();
-            let n = self.block_frames as u32;
+            if out.enabled != enabled {
+                self.forget_device(crate::engine::FaultedSourceKind::OutputBus, &out.id);
+            }
 
             if !enabled {
-                if let Some(flag) = flag_opt {
-                    flag.store(false, Ordering::Release);
-                }
-                match &mut self.backend {
-                    IoDriverBackend::MacOsDirect {
-                        keep_extra_outputs, ..
-                    }
-                    | IoDriverBackend::MacOsFullDuplex {
-                        keep_extra_outputs, ..
-                    } => {
-                        if bus_idx < keep_extra_outputs.len() {
-                            let _ = keep_extra_outputs[bus_idx].take();
-                        }
-                    }
-                    IoDriverBackend::Idle | IoDriverBackend::TimerThread { .. } => {}
-                }
-                self.output_configs[bus_idx].enabled = false;
-                if let Some(ref mut cfg) = self.active_config
-                    && let Some(cfg_out) = cfg.outputs.get_mut(bus_idx)
-                {
-                    cfg_out.enabled = false;
-                }
+                self.close_extra_output(bus_idx);
+                self.set_driver_output_enabled(bus_idx, false);
                 self.clear_faulted_device(&out.id, crate::engine::FaultedSourceKind::OutputBus);
                 return Ok(());
             }
 
-            let outputs = match &mut self.backend {
-                IoDriverBackend::MacOsDirect {
-                    keep_extra_outputs, ..
-                }
-                | IoDriverBackend::MacOsFullDuplex {
-                    keep_extra_outputs, ..
-                } => keep_extra_outputs,
-                IoDriverBackend::Idle | IoDriverBackend::TimerThread { .. } => {
-                    self.output_configs[bus_idx].enabled = true;
-                    if let Some(ref mut cfg) = self.active_config
-                        && let Some(cfg_out) = cfg.outputs.get_mut(bus_idx)
-                    {
-                        cfg_out.enabled = true;
-                    }
-                    return Ok(());
-                }
-            };
-            if bus_idx >= outputs.len() {
+            let Some(outputs) = self.extra_outputs_mut() else {
+                self.set_driver_output_enabled(bus_idx, true);
                 return Ok(());
-            }
-            if outputs[bus_idx].is_none()
-                && let Some(ring) = ring_opt
-            {
-                if let Some(ref flag) = flag_opt {
-                    flag.store(false, Ordering::Release);
-                }
-                ring.reset(true);
-                let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
-                match crate::io_macos::MacOsOutputStream::open(uid_opt, ring, Some(n)) {
-                    Ok(stream) => {
-                        outputs[bus_idx] = Some(stream);
-                        self.output_configs[bus_idx].enabled = true;
-                        if let Some(ref mut cfg) = self.active_config
-                            && let Some(cfg_out) = cfg.outputs.get_mut(bus_idx)
-                        {
-                            cfg_out.enabled = true;
-                        }
-                        if let Some(flag) = flag_opt {
-                            flag.store(true, Ordering::Release);
-                        }
-                        self.clear_faulted_device(
-                            &out.id,
-                            crate::engine::FaultedSourceKind::OutputBus,
-                        );
-                    }
-                    Err(err) => {
-                        if let Some(flag) = flag_opt {
-                            flag.store(false, Ordering::Release);
-                        }
-                        self.output_configs[bus_idx].enabled = false;
-                        if let Some(ref mut cfg) = self.active_config
-                            && let Some(cfg_out) = cfg.outputs.get_mut(bus_idx)
-                        {
-                            cfg_out.enabled = false;
-                        }
-                        let raw_err = err.to_string();
-                        self.record_faulted_device(crate::engine::FaultedDeviceEntry {
-                            device_id: out.id.clone(),
-                            display_name: out.name.clone(),
-                            source_kind: crate::engine::FaultedSourceKind::OutputBus,
-                            direction: Some(crate::engine::FaultedDeviceDirection::Output),
-                            driver_device: out.driver_device.clone(),
-                            reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
-                            raw_error: raw_err,
-                        });
-                        let dev_label = uid_opt.unwrap_or(out.name.as_str());
-                        self.warnings.push(format!(
-                            "extra output stream open failed for output `{}` ({dev_label}): {err}",
-                            out.id
-                        ));
-                        return Err(err);
-                    }
+            };
+            let Some(slot) = outputs.get(bus_idx) else {
+                return Ok(());
+            };
+            let is_open = slot.is_some();
+            let has_ring = self
+                .extra_output_rings
+                .get(bus_idx)
+                .is_some_and(Option::is_some);
+            if !is_open && has_ring {
+                if let Err(err) =
+                    self.open_extra_output(bus_idx, crate::io_macos::MacOsOutputStream::open)
+                {
+                    self.set_driver_output_enabled(bus_idx, false);
+                    let dev_label = out
+                        .driver_device
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(out.name.as_str());
+                    self.warnings.push(format!(
+                        "extra output stream open failed for output `{}` ({dev_label}): {err}",
+                        out.id
+                    ));
+                    return Err(err);
                 }
             } else {
-                self.output_configs[bus_idx].enabled = true;
-                if let Some(ref mut cfg) = self.active_config
-                    && let Some(cfg_out) = cfg.outputs.get_mut(bus_idx)
-                {
-                    cfg_out.enabled = true;
-                }
-                if outputs[bus_idx].is_some()
-                    && let Some(flag) = flag_opt
-                {
+                self.set_driver_output_enabled(bus_idx, true);
+                if is_open && let Some(flag) = self.extra_output_enabled.get(bus_idx) {
                     flag.store(true, Ordering::Release);
                 }
             }
@@ -2263,6 +2300,85 @@ impl PlatformAudioIoDriver {
         {
             let _ = (bus_idx, enabled);
             Ok(())
+        }
+    }
+
+    /// Stops writing to the ring of an extra output and closes its stream.
+    #[cfg(target_os = "macos")]
+    fn close_extra_output(&mut self, bus_idx: usize) {
+        if let Some(flag) = self.extra_output_enabled.get(bus_idx) {
+            flag.store(false, Ordering::Release);
+        }
+        if let Some(slot) = self
+            .extra_outputs_mut()
+            .and_then(|outputs| outputs.get_mut(bus_idx))
+        {
+            drop(slot.take());
+        }
+    }
+
+    /// Opens the stream of a closed extra output while the driver runs. A failure leaves it in
+    /// `faulted_devices`.
+    #[cfg(target_os = "macos")]
+    fn open_extra_output(
+        &mut self,
+        bus_idx: usize,
+        open: impl FnOnce(
+            Option<&str>,
+            Arc<OwnedSharedRing>,
+            Option<u32>,
+        ) -> Result<crate::io_macos::MacOsOutputStream, EngineError>,
+    ) -> Result<(), EngineError> {
+        use crate::engine::FaultedSourceKind::OutputBus;
+
+        let (Some(out), Some(ring)) = (
+            self.output_configs.get(bus_idx).cloned(),
+            self.extra_output_rings.get(bus_idx).and_then(Clone::clone),
+        ) else {
+            return Ok(());
+        };
+        let flag = self.extra_output_enabled.get(bus_idx).cloned();
+        if let Some(ref flag) = flag {
+            flag.store(false, Ordering::Release);
+        }
+        ring.reset(true);
+        let uid = self
+            .remembered_uid(OutputBus, &out.id)
+            .or_else(|| out.driver_device.clone())
+            .filter(|s| !s.is_empty());
+        match open(uid.as_deref(), ring, Some(self.block_frames as u32)) {
+            Ok(stream) => {
+                self.remember_device(
+                    DeviceKey::new(OutputBus, &out.id),
+                    out.driver_device.as_deref(),
+                    stream.watch().opened_uid(),
+                );
+                if let Some(slot) = self
+                    .extra_outputs_mut()
+                    .and_then(|outputs| outputs.get_mut(bus_idx))
+                {
+                    *slot = Some(stream);
+                }
+                self.set_driver_output_enabled(bus_idx, true);
+                if let Some(flag) = flag {
+                    flag.store(true, Ordering::Release);
+                }
+                self.clear_faulted_device(&out.id, OutputBus);
+                Ok(())
+            }
+            Err(err) => {
+                let raw_err = err.to_string();
+                self.record_faulted_device(crate::engine::FaultedDeviceEntry {
+                    device_id: out.id.clone(),
+                    display_name: out.name.clone(),
+                    source_kind: OutputBus,
+                    direction: Some(crate::engine::FaultedDeviceDirection::Output),
+                    driver_device: out.driver_device.clone(),
+                    reason_kind: crate::engine::classify_fault_reason(&raw_err, false),
+                    raw_error: raw_err,
+                });
+                Err(err)
+            }
         }
     }
 
@@ -2418,11 +2534,19 @@ impl PlatformAudioIoDriver {
             return Err((graph, err));
         }
 
+        self.stream_epoch += 1;
         #[cfg(target_os = "macos")]
-        let plan = compute_updated_clock_plan(config, crate::io_macos::default_device_uid, |uid| {
-            crate::io_macos::full_duplex_device_sample_rate_hz(uid)
-                .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
-        });
+        let plan = {
+            self.forget_changed_devices(config);
+            compute_updated_clock_plan(
+                &self.with_remembered_devices(config),
+                crate::io_macos::default_device_uid,
+                |uid| {
+                    crate::io_macos::full_duplex_device_sample_rate_hz(uid)
+                        .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+                },
+            )
+        };
         #[cfg(not(target_os = "macos"))]
         let plan = compute_updated_clock_plan(config, |_| None, |_| false);
 
@@ -2454,32 +2578,7 @@ impl PlatformAudioIoDriver {
                     }
                     let truncated = processor.take_virtual_shm_truncated();
                     record_virtual_shm_truncation(&mut self.warnings, truncated);
-                    self.input_configs = config.inputs.clone();
-                    self.active_config = Some(config.clone());
-                    self.active_clock_plan = Some(plan.clone());
-                    self.slot_reset_handles = (0..config.inputs.len())
-                        .map(|idx| processor.slot_reset_handle(idx))
-                        .collect();
-                    self.slot_enabled_handles = (0..config.inputs.len())
-                        .map(|idx| processor.slot_enabled_handle(idx))
-                        .collect();
-                    self.virtual_input_enabled = processor.virtual_input_enabled_handles();
-                    self.direct_input_slots = plan.direct_input_slots;
-                    self.input_producers = (0..config.inputs.len())
-                        .map(|idx| processor.input_producer(idx))
-                        .collect();
-                    self.output_configs =
-                        config.outputs.iter().take(MAX_IO_SLOTS).cloned().collect();
-                    self.extra_output_rings = (0..self.output_configs.len())
-                        .map(|idx| processor.extra_output_ring(idx))
-                        .collect();
-                    self.extra_output_enabled = (0..self.output_configs.len())
-                        .map(|idx| {
-                            processor
-                                .extra_output_enabled_flag(idx)
-                                .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
-                        })
-                        .collect();
+                    self.adopt_processor(&processor, config, &plan);
 
                     let mut keep_inputs: Vec<Option<crate::io_macos::MacOsCaptureStream>> =
                         Vec::with_capacity(config.inputs.len());
@@ -2500,7 +2599,7 @@ impl PlatformAudioIoDriver {
                                 capture_block_frames_for_policy(n, self.capture_block_policy)
                                     as u32;
                             match open_macos_capture_stream(
-                                inp,
+                                &self.input_to_open(inp),
                                 producer,
                                 capture_frames,
                                 self.process_taps_enabled,
@@ -2515,6 +2614,7 @@ impl PlatformAudioIoDriver {
                                                 latency_metrics: s.latency_metrics(),
                                             },
                                         );
+                                        self.remember_input_device(inp, s);
                                     }
                                     keep_inputs.push(stream);
                                 }
@@ -2564,12 +2664,20 @@ impl PlatformAudioIoDriver {
                         }
                         if let Some(ring) = processor.extra_output_ring(idx) {
                             let uid_opt = out.driver_device.as_deref().filter(|s| !s.is_empty());
+                            let key = DeviceKey::new(
+                                crate::engine::FaultedSourceKind::OutputBus,
+                                &out.id,
+                            );
+                            let remembered = self.remembered_uid(key.kind, &key.id);
                             match crate::io_macos::MacOsOutputStream::open(
-                                uid_opt,
+                                remembered.as_deref().or(uid_opt),
                                 ring,
                                 Some(n as u32),
                             ) {
-                                Ok(stream) => keep_extra_outputs.push(Some(stream)),
+                                Ok(stream) => {
+                                    self.remember_device(key, uid_opt, stream.watch().opened_uid());
+                                    keep_extra_outputs.push(Some(stream));
+                                }
                                 Err(err) => {
                                     if let Some(flag) = self.extra_output_enabled.get(idx) {
                                         flag.store(false, Ordering::Release);
@@ -2618,32 +2726,11 @@ impl PlatformAudioIoDriver {
                         ) {
                             Ok(s) => s,
                             Err((proc_back, err)) => {
-                                let raw_err = err.to_string();
-                                let (device_id, display_name) = plan
-                                    .master_output_bus
-                                    .and_then(|idx| config.outputs.get(idx))
-                                    .map_or_else(
-                                        || {
-                                            (
-                                                "master-output".to_string(),
-                                                plan.master_output_uid
-                                                    .clone()
-                                                    .unwrap_or_else(|| "Master Output".to_string()),
-                                            )
-                                        },
-                                        |out| (out.id.clone(), out.name.clone()),
-                                    );
-                                self.record_faulted_device(crate::engine::FaultedDeviceEntry {
-                                    device_id,
-                                    display_name,
-                                    source_kind: crate::engine::FaultedSourceKind::MasterOutput,
-                                    direction: Some(crate::engine::FaultedDeviceDirection::Output),
-                                    driver_device: plan.master_output_uid.clone(),
-                                    reason_kind: crate::engine::classify_fault_reason(
-                                        &raw_err, false,
-                                    ),
-                                    raw_error: raw_err,
-                                });
+                                self.record_master_output_fault(
+                                    config,
+                                    plan.master_output_uid.clone(),
+                                    err.to_string(),
+                                );
                                 self.active_config = None;
                                 self.active_clock_plan = None;
                                 return Err((proc_back.into_graph(), err));
@@ -2667,34 +2754,11 @@ impl PlatformAudioIoDriver {
                             ) {
                                 Ok(s) => s,
                                 Err((proc_back, err)) => {
-                                    let raw_err = err.to_string();
-                                    let (device_id, display_name) = plan
-                                        .master_output_bus
-                                        .and_then(|idx| config.outputs.get(idx))
-                                        .map_or_else(
-                                            || {
-                                                (
-                                                    "master-output".to_string(),
-                                                    plan.master_output_uid.clone().unwrap_or_else(
-                                                        || "Master Output".to_string(),
-                                                    ),
-                                                )
-                                            },
-                                            |out| (out.id.clone(), out.name.clone()),
-                                        );
-                                    self.record_faulted_device(crate::engine::FaultedDeviceEntry {
-                                        device_id,
-                                        display_name,
-                                        source_kind: crate::engine::FaultedSourceKind::MasterOutput,
-                                        direction: Some(
-                                            crate::engine::FaultedDeviceDirection::Output,
-                                        ),
-                                        driver_device: plan.master_output_uid.clone(),
-                                        reason_kind: crate::engine::classify_fault_reason(
-                                            &raw_err, false,
-                                        ),
-                                        raw_error: raw_err,
-                                    });
+                                    self.record_master_output_fault(
+                                        config,
+                                        plan.master_output_uid.clone(),
+                                        err.to_string(),
+                                    );
                                     self.active_config = None;
                                     self.active_clock_plan = None;
                                     return Err((proc_back.into_graph(), err));
@@ -2711,6 +2775,7 @@ impl PlatformAudioIoDriver {
                             keep_extra_outputs,
                         };
                     }
+                    self.remember_master_device(config);
                     Ok(())
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -2719,6 +2784,41 @@ impl PlatformAudioIoDriver {
                 }
             }
         }
+    }
+
+    /// Keeps the handles that change `processor` while its callback runs.
+    #[cfg(target_os = "macos")]
+    fn adopt_processor(
+        &mut self,
+        processor: &DirectCallbackProcessor,
+        config: &VoxidConfig,
+        plan: &IoClockPlan,
+    ) {
+        self.input_configs = config.inputs.clone();
+        self.active_config = Some(config.clone());
+        self.active_clock_plan = Some(plan.clone());
+        self.slot_reset_handles = (0..config.inputs.len())
+            .map(|idx| processor.slot_reset_handle(idx))
+            .collect();
+        self.slot_enabled_handles = (0..config.inputs.len())
+            .map(|idx| processor.slot_enabled_handle(idx))
+            .collect();
+        self.virtual_input_enabled = processor.virtual_input_enabled_handles();
+        self.direct_input_slots = plan.direct_input_slots;
+        self.input_producers = (0..config.inputs.len())
+            .map(|idx| processor.input_producer(idx))
+            .collect();
+        self.output_configs = config.outputs.iter().take(MAX_IO_SLOTS).cloned().collect();
+        self.extra_output_rings = (0..self.output_configs.len())
+            .map(|idx| processor.extra_output_ring(idx))
+            .collect();
+        self.extra_output_enabled = (0..self.output_configs.len())
+            .map(|idx| {
+                processor
+                    .extra_output_enabled_flag(idx)
+                    .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+            })
+            .collect();
     }
 
     /// Starts `TimerFallback` only so `AudioGraph` metering and internal processing
@@ -2735,8 +2835,11 @@ impl PlatformAudioIoDriver {
         if let Err(err) = validate_io_device_counts(config) {
             return Err((graph, err));
         }
+        self.stream_epoch += 1;
         self.clock_mode = IoClockMode::TimerFallback;
         self.faulted_devices.clear();
+        #[cfg(target_os = "macos")]
+        self.forget_changed_devices(config);
         self.start_timer_fallback_inner(graph, config)
     }
 
@@ -2849,7 +2952,7 @@ impl PlatformAudioIoDriver {
                 let capture_frames =
                     capture_block_frames_for_policy(n, self.capture_block_policy) as u32;
                 match open_macos_capture_stream(
-                    inp,
+                    &self.input_to_open(inp),
                     producer,
                     capture_frames,
                     self.process_taps_enabled,
@@ -2862,6 +2965,7 @@ impl PlatformAudioIoDriver {
                                 requested_buffer_frames: capture_frames,
                                 latency_metrics: s.latency_metrics(),
                             });
+                            self.remember_input_device(inp, s);
                         }
                         input_streams.push(stream);
                     }
@@ -3034,6 +3138,7 @@ impl AudioIoDriver for PlatformAudioIoDriver {
         if !matches!(self.backend, IoDriverBackend::Idle) {
             return Err(EngineError::AlreadyRunning);
         }
+        self.stream_epoch += 1;
         self.clock_mode = IoClockMode::TimerFallback;
         self.faulted_devices.clear();
         self.latency_metrics = DeviceLatencyMetrics {
@@ -3378,6 +3483,261 @@ mod tests {
         drop(backend);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// A driver with two microphones, a master output and an extra output, all open on made-up
+    /// devices.
+    #[cfg(target_os = "macos")]
+    fn driver_with_open_devices(cfg: &VoxidConfig) -> PlatformAudioIoDriver {
+        use crate::io_macos::{
+            MacOsCaptureStream, MacOsDirectOutputDriver, MacOsInputStream, MacOsOutputStream,
+        };
+
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .unwrap()
+            .into_graph();
+        let mut driver = PlatformAudioIoDriver::new(128);
+        let plan = select_clock_plan_with_resolver(cfg, |_| None);
+        let processor = DirectCallbackProcessor::from_plan_with_counters(
+            graph,
+            cfg,
+            128,
+            plan.mode,
+            &plan,
+            Arc::clone(&driver.callbacks_processed),
+            Arc::clone(&driver.capture_counters),
+        );
+        driver.adopt_processor(&processor, cfg, &plan);
+        let keep_inputs = (0..cfg.inputs.len())
+            .map(|idx| {
+                let producer = processor.input_producer(idx).unwrap();
+                let stream = MacOsInputStream::without_unit(&format!("opened-in-{idx}"), producer);
+                Some(MacOsCaptureStream::AuHal(stream))
+            })
+            .collect();
+        let keep_extra_outputs = (0..cfg.outputs.len())
+            .map(|idx| {
+                processor
+                    .extra_output_ring(idx)
+                    .map(|ring| MacOsOutputStream::without_unit(&format!("opened-out-{idx}"), ring))
+            })
+            .collect();
+        driver.backend = IoDriverBackend::MacOsDirect {
+            stream: MacOsDirectOutputDriver::without_unit("opened-master", processor),
+            keep_inputs,
+            keep_extra_outputs,
+        };
+        driver
+    }
+
+    #[cfg(target_os = "macos")]
+    fn physical_devices_config() -> VoxidConfig {
+        let mut cfg = VoxidConfig::default();
+        for id in ["mic", "guitar"] {
+            let mut inp = InputDevice::new(id, id);
+            inp.source_kind = InputSourceKind::PhysicalDevice;
+            inp.driver_device = Some(format!("uid-{id}"));
+            cfg.inputs.push(inp);
+        }
+        for id in ["speakers", "headphones"] {
+            let mut out = OutputDevice::new(id, id);
+            out.target_kind = OutputTargetKind::PhysicalDevice;
+            out.driver_device = Some(format!("uid-{id}"));
+            cfg.outputs.push(out);
+        }
+        cfg
+    }
+
+    #[cfg(target_os = "macos")]
+    impl PlatformAudioIoDriver {
+        fn run_master_callback(&mut self) {
+            let IoDriverBackend::MacOsDirect { stream, .. } = &mut self.backend else {
+                panic!("the master output must keep running");
+            };
+            stream.run_callback();
+        }
+
+        fn lose(&self, id: &str) {
+            let IoDriverBackend::MacOsDirect {
+                keep_inputs,
+                keep_extra_outputs,
+                ..
+            } = &self.backend
+            else {
+                panic!("no streams");
+            };
+            let input = self.input_configs.iter().position(|inp| inp.id == id);
+            let watch = match input {
+                Some(idx) => keep_inputs[idx].as_ref().and_then(|s| s.watch()),
+                None => self
+                    .output_configs
+                    .iter()
+                    .position(|out| out.id == id)
+                    .and_then(|idx| keep_extra_outputs[idx].as_ref())
+                    .map(crate::io_macos::MacOsOutputStream::watch),
+            };
+            watch.expect("open stream").lose();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i8_i11_i12_lost_input_is_closed_alone() {
+        use crate::engine::{FaultReasonKind, FaultedSourceKind};
+        use crate::io_macos::{MacOsCaptureStream, MacOsInputStream, MacOsOutputStream};
+
+        let cfg = physical_devices_config();
+        let mut driver = driver_with_open_devices(&cfg);
+        assert!(driver.take_new_losses().is_empty());
+        assert_eq!(driver.open_devices().len(), 4);
+
+        for (kind, id) in [
+            (FaultedSourceKind::Input, "mic"),
+            (FaultedSourceKind::OutputBus, "headphones"),
+        ] {
+            let key = DeviceKey::new(kind, id);
+            driver.lose(id);
+            let lost = driver.take_new_losses();
+            assert_eq!(lost.len(), 1);
+            assert_eq!(lost[0].key, key);
+            assert!(driver.take_new_losses().is_empty(), "reported once");
+
+            // The card appears while the stream is still open.
+            let absent = driver.absent_devices();
+            assert_eq!(absent.len(), 1);
+            assert!(absent[0].still_open);
+            assert_eq!(absent[0].uid, Some(format!("uid-{id}")));
+            assert_eq!(driver.faulted_devices().len(), 1);
+            let entry = &driver.faulted_devices()[0];
+            assert_eq!(entry.reason_kind, FaultReasonKind::DeviceNotFound);
+            assert_eq!((entry.device_id.as_str(), entry.source_kind), (id, kind));
+
+            driver.close_lost_stream(&key);
+            assert_eq!(driver.open_devices().len(), 3);
+            assert!(!driver.absent_devices()[0].still_open);
+            let callbacks = driver.stats().callbacks_processed;
+            driver.run_master_callback();
+            assert_eq!(driver.stats().callbacks_processed, callbacks + 1);
+
+            // The made-up device is not there; the card stays, once.
+            assert!(driver.reopen_stream(&key).is_err());
+            assert_eq!(driver.faulted_devices().len(), 1);
+            assert_eq!(driver.open_devices().len(), 3);
+            assert_eq!(driver.active_config, Some(cfg.clone()));
+            assert_eq!(driver.input_configs, cfg.inputs);
+            assert_eq!(driver.output_configs, cfg.outputs);
+
+            if kind == FaultedSourceKind::Input {
+                assert!(!driver.is_input_stream_open(0));
+                assert!(driver.is_input_stream_open(1));
+                driver
+                    .open_input_slot(0, |inp, producer, _| {
+                        assert_eq!(inp.driver_device.as_deref(), Some("uid-mic"));
+                        Ok(Some(MacOsCaptureStream::AuHal(
+                            MacOsInputStream::without_unit("uid-mic", producer),
+                        )))
+                    })
+                    .unwrap();
+                assert!(driver.is_input_stream_open(0));
+            } else {
+                assert!(!driver.extra_output_enabled[1].load(Ordering::Acquire));
+                driver
+                    .open_extra_output(1, |uid, ring, _| {
+                        assert_eq!(uid, Some("uid-headphones"));
+                        Ok(MacOsOutputStream::without_unit("uid-headphones", ring))
+                    })
+                    .unwrap();
+                assert!(driver.extra_output_enabled[1].load(Ordering::Acquire));
+            }
+            assert_eq!(driver.faulted_devices(), []);
+            assert_eq!(driver.open_devices().len(), 4);
+            assert_eq!(driver.active_config, Some(cfg.clone()));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i4_lost_input_stops_counting_xruns_before_it_is_closed() {
+        let mut driver = driver_with_open_devices(&physical_devices_config());
+        let mic = driver.input_producers[0].clone().unwrap();
+        for _ in 0..64 {
+            mic.push_stereo_frames(&[[0.5, 0.5]; 128]);
+            driver.run_master_callback();
+        }
+        // The device is gone and nothing fills the ring any more.
+        let starve = |driver: &mut PlatformAudioIoDriver| {
+            let before = driver.stats().capture_xruns;
+            for _ in 0..256 {
+                driver.run_master_callback();
+            }
+            driver.stats().capture_xruns - before
+        };
+        assert!(starve(&mut driver) > 0, "an empty ring counts xruns");
+
+        driver.lose("mic");
+        assert_eq!(driver.take_new_losses().len(), 1);
+        assert!(driver.is_input_stream_open(0));
+        assert_eq!(starve(&mut driver), 0);
+        assert_eq!(mic.push_stereo_frames(&[[0.5, 0.5]; 128]), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i7_system_default_is_opened_on_the_device_it_had() {
+        use crate::engine::FaultedSourceKind;
+
+        let mut cfg = physical_devices_config();
+        cfg.inputs[0].driver_device = Some("System Default".to_string());
+        cfg.monitor_device = Some("System Default".to_string());
+        let mic = DeviceKey::new(FaultedSourceKind::Input, "mic");
+        let master = DeviceKey::new(FaultedSourceKind::MasterOutput, "master-output");
+        let remember = |driver: &mut PlatformAudioIoDriver| {
+            driver.remember_device(mic.clone(), Some("System Default"), Some("opened-mic"));
+            driver.remember_master_device(&cfg);
+        };
+
+        // Only the daemon opts in; elsewhere a restart follows the OS default as before.
+        let mut driver = driver_with_open_devices(&cfg);
+        remember(&mut driver);
+        assert_eq!(driver.with_remembered_devices(&cfg), cfg);
+
+        driver.remember_default_devices();
+        remember(&mut driver);
+        let opened = driver.with_remembered_devices(&cfg);
+        assert_eq!(opened.monitor_device.as_deref(), Some("opened-master"));
+        assert_eq!(
+            opened.inputs[0].driver_device.as_deref(),
+            Some("opened-mic")
+        );
+        assert_eq!(opened.inputs[1], cfg.inputs[1]);
+
+        // An unrelated change keeps the devices, also for the missing list.
+        let mut renamed = cfg.clone();
+        renamed.inputs[1].name = "Guitar 2".to_string();
+        driver.forget_changed_devices(&renamed);
+        assert_eq!(driver.with_remembered_devices(&cfg), opened);
+        driver.record_master_output_missing(&cfg);
+        driver.lose("mic");
+        let _ = driver.take_new_losses();
+        let absent = driver.absent_devices();
+        let waited = |key: &DeviceKey| {
+            let device = absent.iter().find(|a| a.key == *key).unwrap();
+            device.uid.clone()
+        };
+        assert_eq!(waited(&master).as_deref(), Some("opened-master"));
+        assert_eq!(waited(&mic).as_deref(), Some("opened-mic"));
+
+        // Changing the setting of a device asks the OS again for that device only.
+        let mut muted = cfg.clone();
+        muted.inputs[0].enabled = false;
+        driver.forget_changed_devices(&muted);
+        let opened = driver.with_remembered_devices(&cfg);
+        assert_eq!(opened.inputs[0], cfg.inputs[0]);
+        assert_eq!(opened.monitor_device.as_deref(), Some("opened-master"));
+        let mut other_monitor = cfg.clone();
+        other_monitor.monitor_device = Some("uid-other".to_string());
+        driver.forget_changed_devices(&other_monitor);
+        assert_eq!(driver.with_remembered_devices(&cfg), cfg);
     }
 
     #[test]
@@ -3869,7 +4229,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[global_allocator]
     static TEST_ALLOC: crate::profiler::alloc::CountingAllocator =
         crate::profiler::alloc::CountingAllocator;
