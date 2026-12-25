@@ -1774,9 +1774,15 @@ impl VoxidApp {
                     }
                     dirty = true;
                 }
-                // A new second marks the root dirty below.
-                Some(IpcRecordingUpdate::Elapsed(ms)) => {
-                    self.state.audio_status.recording_elapsed_ms = ms;
+                Some(IpcRecordingUpdate::Unchanged(status)) => {
+                    // A new second of the recording marks the root dirty below.
+                    let shown = voxid::ui_state::AudioEngineStatus {
+                        recording_elapsed_ms: status.recording_elapsed_ms,
+                        config_revision: status.config_revision,
+                        ..self.state.audio_status.clone()
+                    };
+                    dirty |= shown != status;
+                    self.state.audio_status = status;
                 }
                 None if bridge.is_runtime_recording_active() => {
                     self.state.audio_status = bridge.status();

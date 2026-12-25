@@ -526,6 +526,8 @@ impl GuiEngineBridge {
         self.runtime.as_ref().map(AudioEngineRuntime::config)
     }
 
+    /// State of the engine. That of an attached daemon is the last one that arrived, because the UI
+    /// thread must not wait for an answer (root ADR 0243).
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         if let Some(rt) = &self.runtime {
@@ -552,34 +554,15 @@ impl GuiEngineBridge {
             return status;
         }
         #[cfg(not(target_family = "wasm"))]
-        if (self.is_daemon_silent() || self.is_deck_commit_pending())
+        if self.mode == RuntimeMode::AttachedClient
             && let Some(status) = self.last_attached_status()
         {
-            return status;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient
-            && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
-        {
-            if let Ok(mut guard) = self.last_attached_status.lock() {
-                *guard = Some(status.clone());
-            }
-            return status;
+            return AudioEngineStatus {
+                howling_mode: self.config.howling_guard.mode,
+                ..status
+            };
         }
         self.stopped_status()
-    }
-
-    /// Same as [`Self::status`], but the last known state of an attached daemon instead of a new
-    /// answer (root ADR 0253 section 4).
-    #[must_use]
-    pub(crate) fn known_status(&self) -> AudioEngineStatus {
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return self
-                .last_attached_status()
-                .unwrap_or_else(|| self.stopped_status());
-        }
-        self.status()
     }
 
     /// State shown for an engine that does not report its own.
