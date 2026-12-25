@@ -308,6 +308,8 @@ pub(super) fn only_track_lists_differ(committed: &VoxidConfig, desired: &VoxidCo
         rest.bgm_deck.transition_mode = desired.bgm_deck.transition_mode;
         rest.foley_loops.clone_from(&desired.foley_loops);
         rest.ui_layout.clone_from(&desired.ui_layout);
+        rest.last_monitor_device
+            .clone_from(&desired.last_monitor_device);
         rest == *desired
     }
 }

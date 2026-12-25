@@ -20,6 +20,13 @@ pub use crate::graph::{
 /// The only supported value of `schema_version`.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Name of the output device last chosen as the monitor, for when it is not connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorDeviceMemo {
+    pub uid: String,
+    pub name: String,
+}
+
 /// Root of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoxidConfig {
@@ -33,6 +40,10 @@ pub struct VoxidConfig {
     pub active_config_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_device: Option<String>,
+    /// Read through [`Self::saved_monitor_name`], since other programs change `monitor_device`
+    /// alone (root ADR 0254).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor_device: Option<MonitorDeviceMemo>,
     #[serde(default)]
     pub inputs: Vec<InputDevice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2604,8 +2615,8 @@ pub fn is_valid_profile_id(id: &str) -> bool {
 /// Reusable audio configuration persisted at `config-profiles/<id>.toml` (ADR 0167).
 ///
 /// Machine-local settings (`window_bounds`, `ui_layout`, `local_bridge`,
-/// `obs_websocket`, `recording`, `assets`, `monitor_device`, and
-/// `active_config_profile`) always stay in root `config.toml`.
+/// `obs_websocket`, `recording`, `assets`, `monitor_device`,
+/// `last_monitor_device`, and `active_config_profile`) always stay in root `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigProfile {
     pub schema_version: u32,
@@ -3484,6 +3495,7 @@ impl Default for VoxidConfig {
             active_profile: None,
             active_config_profile: None,
             monitor_device: None,
+            last_monitor_device: None,
             inputs: Vec::new(),
             input_order: Vec::new(),
             outputs: Vec::new(),
@@ -3510,6 +3522,15 @@ impl Default for VoxidConfig {
 }
 
 impl VoxidConfig {
+    /// Saved name of the output device `uid`, if it is the one last chosen as the monitor.
+    #[must_use]
+    pub fn saved_monitor_name(&self, uid: &str) -> Option<&str> {
+        self.last_monitor_device
+            .as_ref()
+            .filter(|memo| memo.uid == uid)
+            .map(|memo| memo.name.as_str())
+    }
+
     /// Configuration used while there is no `config.toml`. Only `ui_layout.show_bottom_deck`
     /// differs from `default()`, so that a first run starts with the deck closed (root ADR 0232).
     #[must_use]

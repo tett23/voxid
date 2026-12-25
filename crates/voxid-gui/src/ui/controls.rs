@@ -615,6 +615,29 @@ pub fn button_with_icon(
         .child(label)
 }
 
+/// Builds a button that shows `content` and is read out as `label`.
+pub fn button_with_content(
+    id: impl Into<SharedString>,
+    content: impl IntoElement,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let palette = control_visual_palette(variant.to_control_visual_kind());
+    let el = button_shell(
+        id.clone(),
+        palette.default.border_color.unwrap_or(BORDER_SUBTLE),
+        palette.default.bg_color,
+        palette.default.text_color,
+        1.0,
+    );
+    apply_focus_ring(apply_button_feedback(el, palette), true, true)
+        .role(gpui::Role::Button)
+        .accessibility_id(id)
+        .aria_label(label.into())
+        .child(content)
+}
+
 /// Builds a zoom-scaled small toggle button styled by ADR 0179 `SmallToggle`.
 pub fn toggle_button(
     id: impl Into<SharedString>,

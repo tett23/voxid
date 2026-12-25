@@ -1,6 +1,9 @@
 //! `views/sidebar` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use crate::monitor_output::{MonitorOutputLabel, monitor_output_label};
+use crate::ui::tokens::FONT_SIZE_MD_PX;
+use crate::ui::{ButtonVariant, button_with_content};
 
 /// Minimum height reserved for the left sidebar scrollable list above the inspector (ADR 0084).
 pub const SIDEBAR_LIST_MIN_HEIGHT_PX: f32 = 120.0;
@@ -518,11 +521,7 @@ impl VoxidApp {
                 .collect();
             let groups = self.state.groups.clone();
             let channels = self.state.channels.clone();
-            let monitor_name = self
-                .monitor_devices
-                .get(self.selected_monitor_device_idx)
-                .cloned()
-                .unwrap_or_else(|| "None".to_string());
+            let monitor_label = monitor_output_label(&self.desired_config, &self.catalog_snapshot);
 
             self.channel_row_bounds.borrow_mut().clear();
             let mut list = div().flex().flex_col().gap_1().p_2();
@@ -592,22 +591,45 @@ impl VoxidApp {
                     .child(self.trial_banner.native_only_label())
                     .into_any_element()
             } else {
-                pill_button(
-                    "monitor-dev",
-                    monitor_name,
-                    self.ui.picker_kind() == Some(PickerKind::MonitorDevice),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_picker(PickerKind::MonitorDevice);
-                    if this.ui.picker().is_some() {
-                        window.focus(&this.picker_focus, cx);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
+                let MonitorOutputLabel {
+                    text,
+                    not_connected,
+                } = monitor_label.clone();
+                let read_out = if not_connected {
+                    format!("{text}, not connected")
+                } else {
+                    text.clone()
+                };
+                let name = with_truncated_tooltip(
+                    div()
+                        .id("monitor-dev-name")
+                        .debug_selector(|| "monitor-dev-name".to_string())
+                        .min_w_0()
+                        .child(div().truncate().child(text.clone())),
+                    "monitor-dev-name",
+                    text,
+                    FONT_SIZE_MD_PX,
+                    Rc::clone(&self.tooltip_text_bounds_map),
+                    cx,
+                );
+                let variant = if self.ui.picker_kind() == Some(PickerKind::MonitorDevice) {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                };
+                button_with_content("monitor-dev", name, read_out, variant)
+                    .max_w_full()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_picker(PickerKind::MonitorDevice);
+                        if this.ui.picker().is_some() {
+                            window.focus(&this.picker_focus, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
             };
 
             list = list.child(
@@ -652,15 +674,36 @@ impl VoxidApp {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
+                            .debug_selector(|| "monitor-out-label".to_string())
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child("Monitor Out:"),
                     )
-                    .child(monitor_control),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_end()
+                            .child(monitor_control),
+                    ),
             );
+            if monitor_label.not_connected && !native_only_disabled {
+                list = list.child(
+                    div().flex().justify_end().child(
+                        div()
+                            .debug_selector(|| "monitor-dev-not-connected".to_string())
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Not connected"),
+                    ),
+                );
+            }
 
             list = list.children(self.render_sidebar_channel_section(
                 IoDirection::Output,
