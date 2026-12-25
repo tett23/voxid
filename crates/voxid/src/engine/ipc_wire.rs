@@ -125,9 +125,29 @@ pub enum FrameIoError {
     InvalidFrame(EngineError),
 }
 
+/// Text of the [`EngineError::Ipc`] for a peer that did not answer within the timeout. The peer
+/// may still carry out the request.
+const IPC_TIMEOUT_MESSAGE: &str =
+    "timed out waiting for the audio service to answer; it may be busy";
+
+/// Whether `message` reports that the peer did not answer within the timeout.
+#[must_use]
+pub fn is_ipc_timeout_message(message: &str) -> bool {
+    message.contains(IPC_TIMEOUT_MESSAGE)
+}
+
 impl From<FrameIoError> for EngineError {
     fn from(err: FrameIoError) -> Self {
         match err {
+            // A socket with a timeout reports `WouldBlock` on Unix and `TimedOut` on Windows.
+            FrameIoError::Io(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Self::Ipc(IPC_TIMEOUT_MESSAGE.to_string())
+            }
             FrameIoError::CleanEof => Self::Ipc("unexpected EOF reading IPC frame".to_string()),
             FrameIoError::Io(e) => Self::Ipc(format!("IPC frame I/O error: {e}")),
             FrameIoError::InvalidFrame(e) => e,

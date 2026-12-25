@@ -797,6 +797,8 @@ impl GuiEngineBridge {
     /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
     pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        let desired = self.over_unknown_daemon_config(desired)?;
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
         let norm = desired.normalized();
         if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
@@ -911,6 +913,8 @@ impl GuiEngineBridge {
         // The file is written before the request is sent.
         #[cfg(not(target_family = "wasm"))]
         self.ensure_daemon_responds()?;
+        #[cfg(not(target_family = "wasm"))]
+        let next = self.over_unknown_daemon_config(next)?;
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &next)?;
         let norm = next.normalized();
         let stream_preserving_swap = !matches!(

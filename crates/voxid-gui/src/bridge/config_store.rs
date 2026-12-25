@@ -500,10 +500,7 @@ impl GuiEngineBridge {
         if let Err(err) = next.validate() {
             return ConfigReloadOutcome::Rejected(format!("invalid config.toml: {err}"));
         }
-        let base = self
-            .last_written_toml
-            .as_deref()
-            .and_then(parse_valid_config);
+        let base = self.last_written_config();
         let outcome = self.take_in_external_config(base.as_ref(), &next);
         if !matches!(outcome, ConfigReloadOutcome::Rejected(_)) {
             self.last_written_toml = Some(raw_text.to_string());
@@ -512,6 +509,13 @@ impl GuiEngineBridge {
             }
         }
         outcome
+    }
+
+    /// Configuration in the text that the GUI wrote to or read from `config.toml` last.
+    pub(super) fn last_written_config(&self) -> Option<VoxidConfig> {
+        self.last_written_toml
+            .as_deref()
+            .and_then(parse_valid_config)
     }
 
     /// Takes in the valid configuration `theirs` of another program, with the unsaved edits made
@@ -629,6 +633,11 @@ impl GuiEngineBridge {
     pub fn flush_debounced_save(&mut self) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
+            // Saving sends the daemon the configuration of the GUI, which may lack an edit that the
+            // daemon has carried out.
+            if self.poll.is_daemon_config_unknown() && self.daemon_lifecycle_state.is_connected() {
+                return Ok(());
+            }
             if self.pending_save
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE

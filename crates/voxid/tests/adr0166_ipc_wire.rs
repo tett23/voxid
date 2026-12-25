@@ -454,3 +454,18 @@ fn adr0166_i1_a1_single_gain_live_commit_roundtrip_bytes_under_budget() {
     assert!(req_frame.len() + ack_frame.len() == 61);
     assert!(req_frame.len() + ack_frame.len() <= 128);
 }
+
+#[test]
+fn timeout_is_named_instead_of_the_os_error() {
+    use std::io::{Error, ErrorKind};
+    use voxid::engine::EngineError;
+    use voxid::engine::ipc_wire::FrameIoError;
+
+    for kind in [ErrorKind::WouldBlock, ErrorKind::TimedOut] {
+        let message = EngineError::from(FrameIoError::Io(Error::from(kind))).to_string();
+        assert_eq!(
+            message,
+            "IPC error: timed out waiting for the audio service to answer; it may be busy"
+        );
+    }
+}

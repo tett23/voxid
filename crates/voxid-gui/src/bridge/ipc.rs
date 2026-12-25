@@ -566,16 +566,19 @@ impl GuiEngineBridge {
         self.attached_request_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.ensure_daemon_responds()?;
-        let answer = if let Some(ref client) = self.attached_ipc_client {
+        let result = if let Some(ref client) = self.attached_ipc_client {
             client
                 .lock()
                 .map_err(|_| EngineError::Ipc("attached IPC client lock poisoned".to_string()))?
                 .send(req)
         } else {
             send_ipc_request(&self.endpoint, req)
-        }?;
-        self.poll.record_operation(req, &answer);
-        Ok(answer)
+        };
+        match &result {
+            Ok(answer) => self.poll.record_operation(req, answer),
+            Err(err) => self.poll.record_failure(err),
+        }
+        result
     }
 
     #[cfg(all(test, not(target_family = "wasm")))]

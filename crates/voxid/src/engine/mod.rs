@@ -110,7 +110,7 @@ pub use ipc::{
 pub use ipc_wire::{
     AckPayload, HelloRespPayload, IPC_FRAME_HEADER_BYTES, IPC_FRAME_MAGIC, IPC_FRAME_VERSION,
     IpcFrameKind, LiveCommitPayload, MAX_DRIVER_TOGGLES, MAX_IPC_PAYLOAD_BYTES, MAX_LIVE_COMMANDS,
-    RevisionMismatchPayload, is_live_commit_encodable,
+    RevisionMismatchPayload, is_ipc_timeout_message, is_live_commit_encodable,
 };
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use local_bridge::LocalBridgeServer;
