@@ -1466,7 +1466,11 @@ fn adr0240_file_check_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             this.last_error = None;
             while !this.poll_deck_add() {
-                assert!(std::time::Instant::now() < deadline, "timed out");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the file check did not end; last_error: {:?}",
+                    this.last_error
+                );
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             assert_eq!(
@@ -1476,6 +1480,11 @@ fn adr0240_file_check_that_disappears_lets_the_next_addition_run(cx: &mut gpui::
         };
         this.start_add_asset(&entry("first.wav"), super::DeckAddTarget::Bgm);
         this.start_add_asset(&entry("second.wav"), super::DeckAddTarget::Bgm);
+        assert!(
+            this.is_deck_add_in_progress(),
+            "the additions did not start; last_error: {:?}",
+            this.last_error
+        );
         wait(this);
         assert!(this.is_deck_add_in_progress());
         assert_eq!(this.state.loading_tracker.active_count(), ops + 1);

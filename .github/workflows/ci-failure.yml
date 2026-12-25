@@ -1,0 +1,38 @@
+name: CI Failure
+
+# Writes one ci-failure issue of this repository for each failed job of the scheduled workflows
+# (docs/adr/0258-align-nightly-tests-with-ci-and-report-failures.md, dotfiles ADR 0166).
+# Only the pinned dotfiles script runs here: voxid is not checked out, built, or tested.
+# Whoever fixes a failure closes its issue.
+on:
+  workflow_run:
+    workflows: [Release and Nightly, Rust Cache]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    if: >-
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'schedule' ||
+      github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: tett23/dotfiles
+          ref: c6d63e303c9f0ea59139954b1069ca6d04603fd6
+          persist-credentials: false
+      - name: Report the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: sh bin/report-ci-failure --run "$RUN_ID" scheduled

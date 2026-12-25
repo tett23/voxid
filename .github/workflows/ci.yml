@@ -113,23 +113,7 @@ jobs:
           path: ~/linux-packages
           key: ${{ steps.packages.outputs.key }}
       - name: Start headless audio daemon and virtual devices (Linux)
-        run: |
-          mkdir -p /tmp/voxid-ci-runtime
-          chmod 700 /tmp/voxid-ci-runtime
-          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
-          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
-          nohup pipewire >/tmp/pipewire.log 2>&1 &
-          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
-          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
-          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
-          pw-cli info 0
-          pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
-          pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
-          pactl set-default-sink voxid_ci_sink || true
-          pactl set-default-source voxid_ci_source || true
-          pactl info
-          pactl list short sinks
-          pactl list short sources
+        run: bash scripts/ci-headless-audio.sh
       - run: cargo test --workspace --exclude voxid-gui
       - name: Test native-pipewire feature on live headless PipeWire daemon
         run: |
@@ -182,20 +166,7 @@ jobs:
       - name: Install Linux packages
         run: bash scripts/ci-linux-packages.sh install ~/linux-packages
       - name: Start headless audio daemon and virtual devices (Linux)
-        run: |
-          mkdir -p /tmp/voxid-ci-runtime
-          chmod 700 /tmp/voxid-ci-runtime
-          echo "XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime" >> "$GITHUB_ENV"
-          export XDG_RUNTIME_DIR=/tmp/voxid-ci-runtime
-          nohup pipewire >/tmp/pipewire.log 2>&1 &
-          for i in $(seq 1 20); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.25; done
-          nohup pipewire-pulse >/tmp/pipewire-pulse.log 2>&1 &
-          for i in $(seq 1 20); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
-          pw-cli info 0
-          pactl load-module module-null-sink sink_name=voxid_ci_sink sink_properties=device.description=VoxidCISink
-          pactl load-module module-virtual-source source_name=voxid_ci_source master=voxid_ci_sink.monitor source_properties=device.description=VoxidCISource
-          pactl set-default-sink voxid_ci_sink || true
-          pactl set-default-source voxid_ci_source || true
+        run: bash scripts/ci-headless-audio.sh
       - name: Run this shard of the voxid-gui tests
         shell: bash
         run: |

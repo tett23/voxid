@@ -202,8 +202,10 @@ fn adr0121_i4_a1_a2_a4_ci_workflow_audio_verification_and_zero_skips() {
     let packages = std::fs::read_to_string(root.join("scripts/ci-linux-packages.sh"))
         .expect("ci-linux-packages.sh must exist");
     assert!(packages.contains("pulseaudio"));
-    assert!(ci_yml.contains("module-null-sink"));
-    assert!(ci_yml.contains("module-virtual-source"));
+    let audio = std::fs::read_to_string(root.join("scripts/ci-headless-audio.sh"))
+        .expect("ci-headless-audio.sh must exist");
+    assert!(audio.contains("module-null-sink"));
+    assert!(audio.contains("module-virtual-source"));
     assert!(ci_yml.contains("cargo test --workspace"));
 
     // Windows CI job.
