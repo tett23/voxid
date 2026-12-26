@@ -803,6 +803,34 @@ fn log_clip_locks(report: &ClipLockReport, logged: &mut ClipLockReport, logger: 
     *logged = report.clone();
 }
 
+/// The legacy daemon does not create a stream mapping until a local peer asks for one.
+fn open_stream_region(
+    runtime_dir: &Path,
+    logger: &mut DaemonLogger,
+) -> Option<crate::stream_shm::StreamRegion> {
+    match crate::stream_shm::StreamRegion::create_for_daemon(runtime_dir) {
+        Ok(region) => {
+            if region.locked_bytes() < region.byte_len() {
+                logger.warn(
+                    "stream_shm",
+                    &format!(
+                        "locked {} bytes of stream shared memory; remaining pages are unlocked",
+                        region.locked_bytes(),
+                    ),
+                );
+            }
+            Some(region)
+        }
+        Err(error) => {
+            logger.warn(
+                "stream_shm",
+                &format!("could not create stream shared memory: {error}"),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,33 +1025,5 @@ mod tests {
             compute_daemon_wait_timeout(Some(now - Duration::from_millis(5)), now),
             Duration::ZERO
         );
-    }
-}
-
-/// The legacy daemon does not create a stream mapping until a local peer asks for one.
-fn open_stream_region(
-    runtime_dir: &Path,
-    logger: &mut DaemonLogger,
-) -> Option<crate::stream_shm::StreamRegion> {
-    match crate::stream_shm::StreamRegion::create_for_daemon(runtime_dir) {
-        Ok(region) => {
-            if region.locked_bytes() < region.byte_len() {
-                logger.warn(
-                    "stream_shm",
-                    &format!(
-                        "locked {} bytes of stream shared memory; remaining pages are unlocked",
-                        region.locked_bytes(),
-                    ),
-                );
-            }
-            Some(region)
-        }
-        Err(error) => {
-            logger.warn(
-                "stream_shm",
-                &format!("could not create stream shared memory: {error}"),
-            );
-            None
-        }
     }
 }

@@ -445,8 +445,10 @@ mod tests {
         let word = encode_switch(1, 2).unwrap();
         stream.header.switch.store(word, Ordering::Release);
         stream.header.idle.store(false, Ordering::Release);
-        let mut state = ReadState::default();
-        state.phase = FadePhase::Steady;
+        let mut state = ReadState {
+            phase: FadePhase::Steady,
+            ..ReadState::default()
+        };
         let mut out = [[0.0; 2]; 4];
         let result = stream.read_block(&mut out, &mut state);
         assert_eq!(result.frames_read, 4);
@@ -491,9 +493,11 @@ mod tests {
 
     #[test]
     fn adr0262_underrun_fades_out_and_recovers_in_240_frames() {
-        let mut state = ReadState::default();
-        state.phase = FadePhase::Steady;
-        state.last_output = [1.0, 1.0];
+        let mut state = ReadState {
+            phase: FadePhase::Steady,
+            last_output: [1.0, 1.0],
+            ..ReadState::default()
+        };
         let first_missing = state.missing_frame();
         assert!(first_missing[0] < 1.0 && first_missing[0] > 0.0);
         for _ in 1..FADE_FRAMES {
@@ -524,8 +528,10 @@ mod tests {
             stream.publish_switch(&plan, 128).unwrap(),
             PublishOutcome::Published
         );
-        let mut state = ReadState::default();
-        state.phase = FadePhase::Steady;
+        let mut state = ReadState {
+            phase: FadePhase::Steady,
+            ..ReadState::default()
+        };
         let mut out = [[0.0; 2]; 4];
         assert_eq!(stream.read_block(&mut out, &mut state).frames_read, 4);
         assert_eq!(out, [[1.0; 2], [1.0; 2], [1.0; 2], [2.0; 2]]);
