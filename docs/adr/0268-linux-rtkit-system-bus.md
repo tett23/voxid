@@ -1,6 +1,6 @@
 # ADR 0268: Linux のタイマースレッドに RTKit で実時間優先度を付ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
