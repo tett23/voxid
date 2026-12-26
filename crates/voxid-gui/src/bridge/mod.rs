@@ -119,7 +119,7 @@ pub(in crate::bridge) use self::ipc::{
     DaemonRestartCompletion, read_daemon_lock_pid, voxid_cli_candidates,
 };
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use self::ipc::{lock_holder_pid, run_restart_controller};
+pub(crate) use self::ipc::{find_daemon, run_restart_controller};
 pub use self::mixer::{
     config_pan_to_ui_pan, next_unique_input_id_in, next_unique_output_id_in,
     next_unique_virtual_io_pair_names_in, ui_pan_to_config_pan,

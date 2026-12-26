@@ -780,7 +780,7 @@ CI の `test-gui` は二つの組に分かれ（[root ADR 0245](adr/0245-shard-s
 ##### 止まらないデーモンの強制終了
 
 `voxid daemon restart` は、`Shutdown` を送る前にロックの持ち主を覚え（`voxid::engine::LockHolder`）、送った後に終わるのを 3 秒待つ（[root ADR 0255](adr/0255-force-restart-unresponsive-daemon.md)）。
-待った後も同じプロセスがロックを握っていれば、`--force` の有無で次のように分かれる。持ち主が替わっていれば、待機中のデーモンが引き継いだとみて、止まらないデーモンとはみなさない。
+待った後も同じプロセスがロックを握っていれば、`--force` の有無で次のように分かれる。持ち主が替わっていれば、待機中のデーモンが引き継いだとみて、止まらないデーモンとはみなさない。前の持ち主が不明で、今の持ち主が分かるときも、替わったとみなす。
 
 `--force` が無いときは、終了コード 75（`EXIT_TEMPFAIL`）と、`--force` を案内する文で終わる。デタッチして起動するときと Windows では、起動せずにすぐ終わる。macOS と Linux のサービスでは、サービスのコマンドを呼び、`Hello` の待ちが失敗した後に確かめる。
 
@@ -789,7 +789,7 @@ CI の `test-gui` は二つの組に分かれ（[root ADR 0245](adr/0245-shard-s
 1. `Shutdown` に `Ok` が返ったときは、録音を閉じる時間を与えるために、終わるのを 3 秒ではなく 10 秒待つ。
 2. 止まらないデーモンを、下の確かめの後に `SIGKILL`（Windows では `TerminateProcess`）で終わらせる。
 3. そのプロセスが終わり、ロックを放すのを最長 3 秒待つ。終わらなければ、起動せずに終了コード 75 で失敗する。
-4. macOS のサービスに起動を頼む計画では、新しい持ち主が現れるのを最長 3 秒待つ。現れれば `launchctl` を呼ばない。`kickstart -k` が、引き継いだデーモンを止めるためである。
+4. macOS のサービスに起動を頼む計画では、`engine.state` で前と違うと分かる新しい持ち主が現れるのを最長 3 秒待つ。現れれば `launchctl` を呼ばない。`kickstart -k` が、引き継いだデーモンを止めるためである。
 
 終わらせる前の確かめ（`voxid::engine::end_daemon` と純粋関数 `check_force_stop`）は、次をすべて求める。一つでも満たさないか、調べられなければ、誰も終わらせず、新しいデーモンも起動せずに、理由を示して `EXIT_IOERR` で失敗する。
 
@@ -799,10 +799,20 @@ CI の `test-gui` は二つの組に分かれ（[root ADR 0245](adr/0245-shard-s
 
 Linux では `pidfd`、Windows ではプロセスのハンドルを確かめの前に開き、それを使って終わらせるので、PID が使いまわされても別のプロセスには届かない。
 
+隠しオプション `--expect-daemon <PID>:<開始時刻>` は、終わらせてよい相手を指定する（`voxid::daemon::ExpectedDaemon`。相手が分からなかったときは `unknown`）。`--force` と一緒にだけ使える。
+今の持ち主が相手と違えば、`Shutdown` も強制終了も送らず、`EXIT_IOERR` で失敗する。誰もロックを握っていなければ、`Shutdown` を送らずに起動へ進む。
+
 GUI は、利用者が頼んだ再起動が終了コード 75 で失敗したときだけ、確認（`OverlayState::ForceRestartConfirmation`、題は `Force Restart Daemon?`、ボタンは `Cancel` と `Force Restart`）を出す。まだ一度もつながっていない GUI では、利用者が押した再接続が `AlreadyRunning` で失敗し、デーモンが起動中でもないときに出す。自動の接続では出さない。
 本文は、最後に受け取った `Status` が録音中か、録音中でないか、`Status` を一度も受け取っていないかの三つで変わり、録音中だったときは、録音が終わることと、終わりの最大で約 5 秒が欠けうることを示す。
-`Force Restart` を押すと、CLI の引数に `--force` を足して裏のスレッドで動かす。つながっていない GUI は、その後につなぎ直す。強制の再起動が失敗したときは、もう一度は尋ねず、理由を `last_error` に出す。
-デーモンが応答したか終わったときは、確認を閉じる。ほかの確認が開いているときは、それを置き換えず、失敗の文を出す。
+`Force Restart` を押すと、CLI の引数に `--force` と、確認に出したデーモンの `--expect-daemon` を足して裏のスレッドで動かす。つながっていない GUI は、その後につなぎ直す。強制の再起動が失敗したときは、もう一度は尋ねず、理由を `last_error` に出す。
+確認が開いている間にデーモンの様子が変わったときは、次のとおりに進む。接続を断られただけでは閉じない。
+
+- デーモンが終わってロックが空いたときは、確認を閉じ、頼まれた再起動を `--force` なしで続ける。つながっていない GUI は、再接続を続ける。
+- 別のデーモンがロックを握ったときは、確認を閉じる。つながっていない GUI は、そのデーモンへつなぐ。
+- デーモンが応答したときは、確認を閉じる。溜まっていた `Shutdown` で後から終わることがあるので、その後の 30 秒の間にロックが空けば、再起動を続ける。
+
+ロックは 1 秒ごとに見る。利用者が `Cancel` を押した後は続けない。Foley の編集画面を確認で置き換えるときは、試聴を止める要求を裏のスレッドで送り、答えを待たない。
+ほかの確認が開いているときは、それを置き換えず、失敗の文を出す。
 
 再起動開始前には `flush_pending_save()` で保留中の `config.toml` 保存をフラッシュして旧 `PersistentIpcClient` を閉じ、`os_output_mute_guard` を維持したまま、`Restarting` 中の二重実行を抑止する。
 再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は GUI 内のエンジンへフォールバックせず `DaemonLifecycleState::Error` へ遷移する。起動の時点で接続に失敗したときは、`protocol_mismatch` なら `BridgeLink` の `disconnected_daemon_lifecycle` を `Error { message }` として診断の理由に `ProtocolMismatch` を出し、自動起動の失敗や待ちの時間切れ（`NotRunning`）とロックだけが握られている場合（`AlreadyRunning`）は `Disconnected` として理由を `DaemonDisconnected` とする（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。その後の自動の接続は、デーモンが応答したのにつながらなかったとき（`protocol_mismatch`、`config.toml` の誤り、誤った形の応答）だけ、この状態と `last_error` を新しい理由に替える。応答の無い試みでは替えず、トレイは `Restarting` にならず、`Restart Daemon` は押せるままである。つながると、`last_error` からは接続の失敗の文と `NotRunning` の文だけを消す。手動の再接続では `last_error` をすべて消す。どちらの接続でも、UI スレッドはデーモンの応答を待たず、設定をデーモンのものに置き換え、`undo_stack` と `redo_stack` を空にし、未接続の間に設定が変わっていれば `last_error` に "Changes made before the audio service connected were not kept." と出す（[root ADR 0253](adr/0253-attach-automatically-when-late-daemon-answers.md)）。接続中の GUI は、他の IPC クライアントによる録音の開始と停止を、デーモンの `Status` を最短 250 ms（`RECORDING_STATE_POLL_INTERVAL`）ごとに問い合わせて知る。デーモンが起動時や I/O の切り替えで出したドライバーの警告は `IoDiagnostics.recent_warnings` に入り、GUI はそのうち未表示のものをエラーバナーへ出す（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。

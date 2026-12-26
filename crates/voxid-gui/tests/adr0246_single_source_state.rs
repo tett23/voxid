@@ -154,7 +154,10 @@ fn overlay_of(kind: OverlayKind, preview: &ChainImportPreviewState) -> OverlaySt
         }
         OverlayKind::ForceRestartConfirmation => {
             OverlayState::ForceRestartConfirmation(ForceRestartConfirmationState {
-                pid: None,
+                daemon: voxid_gui::tray::RemainingDaemon {
+                    pid: None,
+                    identity: None,
+                },
                 recording: LastSeenRecording::Inactive,
             })
         }

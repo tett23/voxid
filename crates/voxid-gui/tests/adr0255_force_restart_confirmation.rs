@@ -12,12 +12,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity, TestAppContext};
 use voxid::config::VoxidConfig;
+use voxid::daemon::ExpectedDaemon;
 use voxid::engine::{
-    AudioEngineRuntime, EngineError, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    engine_endpoint, negotiate_hello_response,
+    AudioEngineRuntime, EngineError, EngineStateFile, IpcRequest, IpcResponse, IpcServer,
+    LockHolder, PreviewPhase, PreviewSnapshot, RuntimeLock, RuntimeMode, engine_endpoint,
+    negotiate_hello_response,
 };
+use voxid::file_source::DecodedAudioClip;
 use voxid::ui_state::AudioEngineStatus;
-use voxid_gui::app::{OverlayKind, VoxidApp};
+use voxid_gui::app::{OverlayKind, OverlayState, VoxidApp, WaveformEditorSession};
 use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError};
 use voxid_gui::degraded::DegradedAction;
 use voxid_gui::tray::{TrayAction, TrayBackend, TrayDispatchOutcome, TrayMenuSnapshot};
@@ -51,6 +54,8 @@ impl Drop for TempDir {
 struct Shared {
     stop: AtomicBool,
     silent: AtomicBool,
+    /// The daemon keeps the lock, but takes no connection.
+    refuses: AtomicBool,
     recording_ms: AtomicU64,
 }
 
@@ -69,6 +74,14 @@ impl Shared {
                     ..base.clone()
                 })
             }
+            IpcRequest::PreviewPlay { .. } => IpcResponse::Preview(PreviewSnapshot {
+                preview_id: 1,
+                phase: PreviewPhase::Playing,
+                cursor_frames: 0,
+                total_frames: 48_000 * 600,
+                monitor_audible: true,
+                error: None,
+            }),
             IpcRequest::GetConfig => IpcResponse::Config(VoxidConfig::default().normalized()),
             _ => IpcResponse::Ok,
         }
@@ -92,10 +105,19 @@ impl FakeDaemon {
         shared.silent.store(silent, Ordering::Relaxed);
         let thread = std::thread::spawn({
             let shared = Arc::clone(&shared);
+            let dir = dir.0.clone();
             move || {
                 let _lock = lock;
+                let state = EngineStateFile::starting(&dir);
+                state.mark_ready();
+                let mut server = Some(server);
                 while !shared.stop.load(Ordering::Relaxed) {
-                    if !shared.silent.load(Ordering::Relaxed) {
+                    if shared.refuses.load(Ordering::Relaxed) {
+                        server = None;
+                    }
+                    if !shared.silent.load(Ordering::Relaxed)
+                        && let Some(server) = &server
+                    {
                         let _ = server.poll(|req| shared.answer(&req, &base));
                     }
                     sleep(Duration::from_millis(1));
@@ -145,9 +167,14 @@ impl FakeRestart {
 }
 
 impl DaemonRestartController for FakeRestart {
-    fn restart_and_wait(&self, _: &Path, _: &Path, force: bool) -> Answer {
-        self.forces.lock().unwrap().push(force);
-        (self.answer)(force)
+    fn restart_and_wait(&self, _: &Path, dir: &Path, force: Option<ExpectedDaemon>) -> Answer {
+        if let Some(expected) = force {
+            // The one that the prompt has shown, and not just any daemon.
+            let identity = LockHolder::find(dir).unwrap().identity;
+            assert_eq!(expected, ExpectedDaemon(Some(identity.unwrap())));
+        }
+        self.forces.lock().unwrap().push(force.is_some());
+        (self.answer)(force.is_some())
     }
 }
 
@@ -319,8 +346,12 @@ fn adr0255_prompt_shows_the_hidden_window_and_closes_with_the_daemon(cx: &mut Te
         });
     drop(daemon);
     app.update(cx, |app, _| {
-        tick_until(app, "the prompt closes", |app| !is_asked(app));
-        assert_eq!(restart.forces(), [false]);
+        // It exited after the CLI gave up, so the restart that the user asked for goes on.
+        tick_until(app, "the restart goes on", |_| restart.forces().len() == 2);
+        assert!(!is_asked(app));
+        tick_until(app, "the restart ends", |app| !is_restarting(app));
+        assert_eq!(restart.forces(), [false, false]);
+        assert!(app.last_error.is_some());
     });
 }
 
@@ -353,6 +384,10 @@ fn adr0255_i5_diagnosis_offers_to_force(cx: &mut TestAppContext) {
             !is_asked(app)
         });
         assert_eq!(restart.forces(), [false]);
+        // It takes the `Shutdown` that waited for it.
+        drop(daemon);
+        tick_until(app, "the restart goes on", |_| restart.forces().len() == 2);
+        assert_eq!(restart.forces(), [false, false]);
     });
 }
 
@@ -393,5 +428,61 @@ fn adr0255_i5_never_connected(cx: &mut TestAppContext) {
         assert_eq!(restart.forces(), [true]);
         assert_eq!(app.last_error, None);
         assert!(!is_asked(app));
+    });
+}
+
+#[gpui::test]
+fn adr0255_refused_connection_alone_does_not_close_the_prompt(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let daemon = FakeDaemon::start(&dir, false);
+    let app = open_app(cx, &dir);
+    let restart = FakeRestart::new(|_| still_running());
+    app.update(cx, |app, _| {
+        use_restart(app, &restart);
+        daemon.set_silent(true);
+        app.dispatch_tray_action(TrayAction::RestartDaemon);
+        tick_until(app, "prompt", is_asked);
+        daemon.shared.refuses.store(true, Ordering::Relaxed);
+        tick_for(app, Duration::from_secs(4));
+        assert!(is_asked(app), "the daemon still holds the lock");
+
+        assert!(app.cancel_force_restart());
+        drop(daemon);
+        tick_for(app, Duration::from_secs(2));
+        assert_eq!(restart.forces(), [false], "the user has given it up");
+    });
+}
+
+#[gpui::test]
+fn adr0255_prompt_does_not_wait_for_the_preview_to_stop(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let daemon = FakeDaemon::start(&dir, false);
+    let app = open_app(cx, &dir);
+    let restart = FakeRestart::new(|_| still_running());
+    app.update(cx, |app, _| {
+        use_restart(app, &restart);
+        let clip = DecodedAudioClip {
+            frames: vec![[0.1, 0.1]; 480].into(),
+            sample_rate_hz: 48_000,
+        };
+        app.ui
+            .open_overlay(OverlayState::FoleyEditor(Box::new(
+                WaveformEditorSession::from_clip(dir.0.join("a.wav"), "a".to_string(), clip),
+            )))
+            .unwrap();
+        let bridge = app.bridge_mut_for_test().unwrap();
+        bridge.start_asset_preview(&dir.0.join("a.wav")).unwrap();
+        assert!(bridge.is_foley_preview_playing());
+        daemon.set_silent(true);
+        app.dispatch_tray_action(TrayAction::RestartDaemon);
+        let mut longest = Duration::ZERO;
+        while !is_asked(app) {
+            let began = Instant::now();
+            let _ = app.tick_ui_outcome();
+            longest = longest.max(began.elapsed());
+            sleep(Duration::from_millis(1));
+        }
+        assert!(longest < Duration::from_secs(2), "a tick takes {longest:?}");
+        assert!(!app.bridge_for_test().unwrap().is_foley_preview_playing());
     });
 }

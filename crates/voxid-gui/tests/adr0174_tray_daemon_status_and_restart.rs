@@ -65,7 +65,12 @@ impl MockRestartController {
 }
 
 impl DaemonRestartController for MockRestartController {
-    fn restart_and_wait(&self, _: &Path, _: &Path, _: bool) -> Result<(), DaemonRestartError> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);

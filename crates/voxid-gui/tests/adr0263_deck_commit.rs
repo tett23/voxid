@@ -1204,7 +1204,12 @@ fn adr0263_i10_stop_is_dropped_when_the_daemon_ends(cx: &mut TestAppContext) {
 struct HeldRestart(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldRestart {
-    fn restart_and_wait(&self, _: &Path, _: &Path, _: bool) -> Result<(), DaemonRestartError> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         while !self.0.load(Ordering::Relaxed) {
             sleep(Duration::from_millis(5));
         }
@@ -1263,7 +1268,12 @@ fn adr0263_i2_restart_during_the_wait_keeps_the_changes(cx: &mut TestAppContext)
 struct FailedRestart;
 
 impl DaemonRestartController for FailedRestart {
-    fn restart_and_wait(&self, _: &Path, _: &Path, _: bool) -> Result<(), DaemonRestartError> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         Err("refused by the test".to_string().into())
     }
 }

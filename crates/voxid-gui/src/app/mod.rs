@@ -343,6 +343,7 @@ pub struct VoxidApp {
     /// (root ADR 0255).
     must_show_window: bool,
     last_lock_check_ms: Option<u64>,
+    unfinished_restart: Option<tray_controller::UnfinishedRestart>,
     pub last_error: Option<String>,
     layout: LayoutState,
     node_editor: NodeEditorState,
@@ -1323,6 +1324,7 @@ impl VoxidApp {
             bridge_link,
             must_show_window: false,
             last_lock_check_ms: None,
+            unfinished_restart: None,
             last_error,
             layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
             node_editor: NodeEditorState::new(),

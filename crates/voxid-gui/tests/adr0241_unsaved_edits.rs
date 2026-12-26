@@ -137,7 +137,7 @@ impl DaemonRestartController for RestartUntil {
         &self,
         _: &Path,
         runtime_dir: &Path,
-        _: bool,
+        _: Option<voxid::daemon::ExpectedDaemon>,
     ) -> Result<(), DaemonRestartError> {
         let config = self.0.lock().unwrap().recv().unwrap()?;
         let commit = IpcRequest::CommitConfig {

@@ -20,10 +20,11 @@ use voxid::engine::{EngineError, HelloFailure};
 use crate::bridge::{
     CliDaemonRestartController, CliServiceStopper, DAEMON_AUTOSTART_TIMEOUT,
     DaemonRestartController, DaemonSpawnerFn, GuiEngineBridge, PreparedBridgeReinit,
-    ServiceStopper, lock_holder_pid, run_restart_controller,
+    ServiceStopper, find_daemon, run_restart_controller,
 };
 use crate::bridge::{DaemonLogOpener, OsDaemonLogOpener};
-use crate::tray::DaemonLifecycleState;
+use crate::tray::{DaemonLifecycleState, RemainingDaemon};
+use voxid::daemon::ExpectedDaemon;
 
 /// Wait before each automatic attempt to attach (root ADR 0253 section 6).
 #[cfg(not(target_family = "wasm"))]
@@ -106,9 +107,9 @@ pub(crate) struct BridgeReinitCompletion {
 #[derive(Debug)]
 pub(crate) struct ReinitFailure {
     pub message: String,
-    /// The PID, if known, of a daemon that runs, does not answer, and is not starting. `None`
-    /// also after a forced restart (root ADR 0255).
-    pub remaining_pid: Option<Option<u32>>,
+    /// A daemon that runs, does not answer, and is not starting. `None` also after a forced
+    /// restart (root ADR 0255).
+    pub remaining: Option<RemainingDaemon>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -116,7 +117,7 @@ impl From<String> for ReinitFailure {
     fn from(message: String) -> Self {
         Self {
             message,
-            remaining_pid: None,
+            remaining: None,
         }
     }
 }
@@ -300,7 +301,7 @@ impl BridgeLink {
     /// automatic attempts, because this one may also start the daemon (root ADR 0253 section 2).
     /// With `force`, the daemon that does not answer is replaced first (root ADR 0255).
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn start_reinit(&mut self, op_id: OperationId, force: bool) {
+    pub(crate) fn start_reinit(&mut self, op_id: OperationId, force: Option<ExpectedDaemon>) {
         self.stop_auto_attach();
         self.bridge_reinit_op_id = Some(op_id);
         let config_path = self.bridge_config_path.clone();
@@ -312,9 +313,9 @@ impl BridgeLink {
         self.bridge_reinit_rx = Some(rx);
         std::thread::spawn(move || {
             let lock_dir = runtime_dir.clone();
-            if force
+            if force.is_some()
                 && let Err(err) =
-                    run_restart_controller(&*controller, &config_path, &runtime_dir, true)
+                    run_restart_controller(&*controller, &config_path, &runtime_dir, force)
             {
                 let _ = tx.send(Err(err.into_message().into()));
                 return;
@@ -340,8 +341,9 @@ impl BridgeLink {
                     }
                     err => ReinitFailure {
                         message: err.to_string(),
-                        remaining_pid: (err == EngineError::AlreadyRunning && !force)
-                            .then(|| lock_holder_pid(&lock_dir)),
+                        remaining: (err == EngineError::AlreadyRunning && force.is_none())
+                            .then(|| find_daemon(&lock_dir))
+                            .flatten(),
                     },
                 }
             }));
@@ -433,15 +435,15 @@ impl BridgeLink {
                 .is_ok()
     }
 
-    /// Whether a daemon holds the lock. Takes a free lock for a moment.
-    pub(crate) fn is_daemon_running(&self) -> bool {
+    /// The daemon that holds the lock. Takes a free lock for a moment.
+    pub(crate) fn running_daemon(&self) -> Option<RemainingDaemon> {
         #[cfg(not(target_family = "wasm"))]
         {
-            voxid::engine::is_runtime_lock_held(&self.bridge_runtime_dir)
+            find_daemon(&self.bridge_runtime_dir)
         }
         #[cfg(target_family = "wasm")]
         {
-            false
+            None
         }
     }
 

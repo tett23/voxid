@@ -35,13 +35,15 @@ impl LockHolder {
         })
     }
 
-    /// Whether this process still holds the lock. A holder of which too little is known counts as
-    /// the same one.
+    /// Whether this process still holds the lock. When nothing tells the two apart, they count as
+    /// the same one, but a holder that is known now is not one that was unknown.
     #[must_use]
     pub fn still_holds(&self, runtime_dir: &Path) -> bool {
         Self::find(runtime_dir).is_some_and(|now| {
-            let is_same_pid = self.pid.zip(now.pid).is_none_or(|(a, b)| a == b);
-            let is_same_process = self.identity.zip(now.identity).is_none_or(|(a, b)| a == b);
+            let is_same_pid = now.pid.is_none_or(|pid| self.pid == Some(pid));
+            let is_same_process = now
+                .identity
+                .is_none_or(|now| self.identity.is_none_or(|old| old == now));
             is_same_pid && is_same_process
         })
     }
@@ -105,7 +107,8 @@ mod tests {
         let identity = holder.identity.unwrap();
         assert_eq!(identity.pid, std::process::id());
         assert!(holder.still_holds(&dir) && !holder.has_ended(&dir));
-        assert!(without_state.still_holds(&dir));
+        // Windows cannot read the PID in the lock file.
+        assert_eq!(without_state.still_holds(&dir), cfg!(not(windows)));
 
         let later = LockHolder {
             identity: Some(ProcessIdentity {
@@ -115,6 +118,13 @@ mod tests {
             ..holder
         };
         assert!(!later.still_holds(&dir) && later.has_ended(&dir));
+
+        // Nothing was known of the first holder, so that it is this one cannot be told.
+        let unknown = LockHolder {
+            pid: None,
+            identity: None,
+        };
+        assert!(!unknown.still_holds(&dir));
 
         drop(state);
         drop(lock);

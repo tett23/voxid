@@ -2,6 +2,7 @@
 //! for the cross-platform OS menu bar / system tray (ADR 0164).
 
 use crate::ui::tokens::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
+use voxid::daemon::ProcessIdentity;
 use voxid::engine::RuntimeMode;
 use voxid::ui_state::AudioEngineStatus;
 
@@ -302,10 +303,18 @@ pub enum LastSeenRecording {
     Unknown,
 }
 
+/// A daemon that did not exit, or does not answer (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemainingDaemon {
+    pub pid: Option<u32>,
+    /// `None` when `engine.state` does not describe it.
+    pub identity: Option<ProcessIdentity>,
+}
+
 /// Prompt to end a daemon that did not exit when it was asked to (root ADR 0255).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForceRestartConfirmationState {
-    pub pid: Option<u32>,
+    pub daemon: RemainingDaemon,
     pub recording: LastSeenRecording,
 }
 
@@ -316,7 +325,7 @@ impl ForceRestartConfirmationState {
 
     #[must_use]
     pub fn message(&self) -> String {
-        let daemon = self.pid.map_or_else(
+        let daemon = self.daemon.pid.map_or_else(
             || "The daemon".to_string(),
             |pid| format!("The daemon (PID {pid})"),
         );

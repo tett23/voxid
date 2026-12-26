@@ -519,7 +519,12 @@ fn adr0243_quit_asks_about_the_recording_seen_last(cx: &mut TestAppContext) {
 struct HeldRestart(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldRestart {
-    fn restart_and_wait(&self, _: &Path, _: &Path, _: bool) -> Result<(), DaemonRestartError> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         while !self.0.load(Ordering::Relaxed) {
             sleep(Duration::from_millis(5));
         }

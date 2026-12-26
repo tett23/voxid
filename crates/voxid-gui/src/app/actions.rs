@@ -199,7 +199,7 @@ impl VoxidApp {
                 }
                 true
             }
-            BridgeEffect::StartDaemonRestart => self.start_daemon_restart_now(false),
+            BridgeEffect::StartDaemonRestart => self.start_daemon_restart_now(None),
             BridgeEffect::ReloadConfigFromDisk => self.poll_config_watch(),
             BridgeEffect::ResetHowlingGuard => {
                 let prev_tripped = self.state.audio_status.howling_tripped;

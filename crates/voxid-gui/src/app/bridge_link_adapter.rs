@@ -56,13 +56,13 @@ impl VoxidApp {
 
     /// Starts bridge reinitialization using the single shared path for both the diagnosis
     /// modal (`RetryAudioIo`) and tray/modal `RestartDaemon` when `self.bridge` is `None`
-    /// (root ADR 0218, root ADR 0220). `force` first ends a daemon that does not exit when asked,
+    /// (root ADR 0218, root ADR 0220). `force` is a daemon to end first if it does not exit when asked,
     /// after the user confirmed it (root ADR 0255).
     pub(crate) fn start_bridge_reinit(
         &mut self,
         active_action: Option<DegradedAction>,
         in_progress_message: Option<&str>,
-        force: bool,
+        force: Option<voxid::daemon::ExpectedDaemon>,
     ) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -137,7 +137,7 @@ impl VoxidApp {
                 Ok(prepared) => self.attach_prepared_bridge(prepared, None),
                 Err(ReinitFailure {
                     message: detail,
-                    remaining_pid,
+                    remaining,
                 }) => {
                     let should_update_modal = self.should_show_attach_result();
                     self.degraded_diagnosis_modal.active_action = None;
@@ -149,8 +149,8 @@ impl VoxidApp {
                                 message: format!("Audio engine bridge is unavailable: {detail}"),
                             });
                     }
-                    if let Some(pid) = remaining_pid {
-                        let _ = self.ask_to_force_restart(pid);
+                    if let Some(daemon) = remaining {
+                        let _ = self.ask_to_force_restart(daemon);
                     }
                 }
             }

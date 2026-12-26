@@ -288,3 +288,34 @@ fn adr0255_i3_force_ends_nobody_that_it_cannot_confirm() {
         assert!(!is_runtime_lock_held(&root.runtime_dir()), "{change}");
     }
 }
+
+/// The GUI passes the process that its prompt has shown.
+#[test]
+fn adr0255_i3_another_daemon_than_the_confirmed_one_is_left_alone() {
+    let root = TestRoot::new();
+    let mut daemon = root.start_daemon();
+    let holder = LockHolder::find(&root.runtime_dir()).unwrap();
+    let identity = holder.identity.unwrap();
+    for other in [
+        format!("{}:{}", identity.pid, identity.started + 1),
+        format!("{}:{}", identity.pid + 1, identity.started),
+        "unknown".to_string(),
+    ] {
+        let out = root.restart(&["--force", "--expect-daemon", &other]);
+        let stderr = text(&out.stderr);
+        assert_eq!(code(&out), Some(EXIT_IOERR), "{other}: {stderr}");
+        assert!(stderr.contains("another daemon"), "{other}: {stderr}");
+        assert!(daemon.is_running(), "{other}");
+        assert!(root.daemon_answers(), "{other}: it was not told to exit");
+    }
+
+    daemon.hang();
+    let out = root.restart(&[
+        "--force",
+        "--expect-daemon",
+        &format!("{}:{}", identity.pid, identity.started),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!daemon.is_running());
+    assert!(root.daemon_answers());
+}

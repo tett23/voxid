@@ -621,6 +621,39 @@ pub struct ProcessIdentity {
     pub started: u64,
 }
 
+/// The daemon that the user agreed to end, as it was when the prompt was shown (root ADR 0255).
+/// `None` is one of which `engine.state` told nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedDaemon(pub Option<ProcessIdentity>);
+
+impl std::fmt::Display for ExpectedDaemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(ProcessIdentity { pid, started }) => write!(f, "{pid}:{started}"),
+            None => f.write_str("unknown"),
+        }
+    }
+}
+
+impl std::str::FromStr for ExpectedDaemon {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "unknown" {
+            return Ok(Self(None));
+        }
+        let identity = text.split_once(':').and_then(|(pid, started)| {
+            Some(ProcessIdentity {
+                pid: pid.parse().ok()?,
+                started: started.parse().ok()?,
+            })
+        });
+        identity
+            .map(|identity| Self(Some(identity)))
+            .ok_or_else(|| "expected `<PID>:<START TIME>` or `unknown`".to_string())
+    }
+}
+
 /// What the OS tells about a process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessFacts {

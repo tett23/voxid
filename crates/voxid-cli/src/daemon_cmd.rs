@@ -8,7 +8,7 @@ use clap::{Subcommand, ValueEnum};
 
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::daemon::{
-    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep,
+    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep, ExpectedDaemon,
     check_daemon_privilege, check_legacy_linux_service_warning, daemon_service_path,
     format_daemon_status_text, plan_daemon_restart, plan_daemon_stop,
     render_service_definition_with_log_dir, with_force_stop,
@@ -64,6 +64,9 @@ pub enum DaemonCommand {
             help = "End the running daemon if it does not exit when asked; a running recording can lose up to about 5 seconds at its end"
         )]
         force: bool,
+        /// The GUI passes the daemon that its prompt has shown, as `<PID>:<START TIME>`.
+        #[arg(long, hide = true, requires = "force", value_name = "DAEMON")]
+        expect_daemon: Option<ExpectedDaemon>,
     },
     #[command(about = "Show service installation, process, and IPC protocol status")]
     Status {
@@ -337,6 +340,7 @@ pub fn run_daemon_command(
         DaemonCommand::Restart {
             allow_missing_config,
             force,
+            expect_daemon,
         } => {
             // Checked before anything stops, so a restart that cannot start a daemon again keeps
             // the running one (root ADR 0244).
@@ -369,6 +373,7 @@ pub fn run_daemon_command(
                 mode,
                 &steps,
                 kind,
+                expect_daemon,
                 runtime_dir.as_deref(),
                 env_log_dir.as_deref(),
                 bootstrap_log_dir.as_deref(),
@@ -539,6 +544,7 @@ fn execute_restart_plan(
     mode: ServiceCommandMode<'_>,
     steps: &[DaemonRestartStep],
     kind: DaemonServiceKind,
+    expected: Option<ExpectedDaemon>,
     runtime_dir: Option<&Path>,
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
@@ -601,6 +607,19 @@ fn execute_restart_plan(
             }
             DaemonRestartStep::SendIpcShutdown => {
                 old_daemon.holder = LockHolder::find(&rt);
+                if let Some(expected) = expected {
+                    let Some(now) = old_daemon.holder else {
+                        // It has exited. One that starts just now must not get the `Shutdown`.
+                        continue;
+                    };
+                    if now.identity != expected.0 {
+                        eprintln!(
+                            "error: another daemon{} runs than the one to end; it was left alone",
+                            pid_suffix(&now)
+                        );
+                        return ExitCode::from(EXIT_IOERR);
+                    }
+                }
                 old_daemon.accepted_shutdown = matches!(
                     voxid::engine::send_ipc_request(
                         &endpoint,
@@ -633,7 +652,7 @@ fn execute_restart_plan(
                 // `kickstart -k` would stop the daemon of the service that has just taken over.
                 if kind == DaemonServiceKind::MacOsLaunchAgent
                     && old_daemon.was_ended
-                    && wait_until(EXIT_WAIT_TIMEOUT, || LockHolder::find(&rt).is_some())
+                    && wait_until(EXIT_WAIT_TIMEOUT, || old_daemon.has_successor(&rt))
                 {
                     continue;
                 }
@@ -722,6 +741,13 @@ impl OldDaemon {
     /// The daemon, if it still holds the lock.
     fn remaining(&self, runtime_dir: &Path) -> Option<LockHolder> {
         self.holder.filter(|old| old.still_holds(runtime_dir))
+    }
+
+    /// Whether another daemon, known by its `engine.state`, holds the lock.
+    fn has_successor(&self, runtime_dir: &Path) -> bool {
+        let old = self.holder.and_then(|old| old.identity);
+        LockHolder::find(runtime_dir)
+            .is_some_and(|now| now.identity.is_some() && now.identity != old)
     }
 
     fn wait_for_end(&self, runtime_dir: &Path, timeout: std::time::Duration) -> bool {
@@ -1484,6 +1510,7 @@ mod tests {
             DaemonCommand::Restart {
                 allow_missing_config: true,
                 force: false,
+                expect_daemon: None,
             },
             Privilege::Root,
         );
@@ -1502,6 +1529,7 @@ mod tests {
             DaemonCommand::Restart {
                 allow_missing_config: true,
                 force: false,
+                expect_daemon: None,
             },
             Privilege::Root,
         );
@@ -1687,8 +1715,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn adr0255_i7_launchctl_is_not_called_for_a_daemon_that_took_over() {
-        for takes_over in [true, false] {
-            let mut daemon = HungDaemon::start(if takes_over { "over" } else { "alone" });
+        // Who holds a lock without `engine.state` is not known.
+        for new in ["service", "unknown", "nobody"] {
+            let takes_over = new == "service";
+            let mut daemon = HungDaemon::start(new);
             let log = daemon.dir.join("service-commands.log");
             let steps = [
                 DaemonRestartStep::SendIpcShutdown,
@@ -1706,6 +1736,7 @@ mod tests {
                         ServiceCommandMode::Record(&log),
                         &steps,
                         DaemonServiceKind::MacOsLaunchAgent,
+                        None,
                         Some(&dir),
                         None,
                         None,
@@ -1713,9 +1744,15 @@ mod tests {
                 });
                 daemon.child.wait().unwrap();
                 // The daemon of the service tries the lock every second.
-                let new = takes_over.then(|| {
+                let new = (new != "nobody").then(|| {
                     std::thread::sleep(std::time::Duration::from_secs(2));
-                    voxid::engine::RuntimeLock::acquire(&dir).unwrap()
+                    let lock = voxid::engine::RuntimeLock::acquire(&dir).unwrap();
+                    let state = takes_over.then(|| {
+                        let state = voxid::engine::EngineStateFile::starting(&dir);
+                        state.mark_ready();
+                        state
+                    });
+                    (lock, state)
                 });
                 assert_eq!(restart.join().unwrap(), ExitCode::SUCCESS);
                 assert_eq!(log.exists(), !takes_over);
