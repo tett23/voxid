@@ -10,7 +10,7 @@ use voxid::engine::RuntimeMode;
 use voxid::io::OsOutputMuteBackend;
 use voxid::ui_state::AudioEngineStatus;
 use voxid_gui::app::VoxidApp;
-use voxid_gui::bridge::{DaemonRestartController, DaemonRestartOutcome};
+use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError, DaemonRestartOutcome};
 use voxid_gui::tray::{
     DaemonLifecycleState, TRAY_LABEL_RESTART_DAEMON, TRAY_LABEL_RESTARTING_DAEMON,
     TRAY_MENU_ID_RESTART_DAEMON, TrayAction, TrayDispatchOutcome, TrayIconState, TrayStatusInputs,
@@ -65,7 +65,12 @@ impl MockRestartController {
 }
 
 impl DaemonRestartController for MockRestartController {
-    fn restart_and_wait(&self, _config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -73,7 +78,7 @@ impl DaemonRestartController for MockRestartController {
         if let Some(hook) = &self.on_restart {
             hook();
         }
-        self.result.lock().unwrap().clone()
+        self.result.lock().unwrap().clone().map_err(Into::into)
     }
 }
 

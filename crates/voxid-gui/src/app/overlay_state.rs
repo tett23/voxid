@@ -155,6 +155,7 @@ impl VoxidApp {
                 ..
             } if !self.ui.is_settings_shown() => self.clear_settings_asset_text_field(),
             OverlayState::ConfigProfileManage => self.profile_form.close(),
+            OverlayState::ForceRestartConfirmation(_) => self.unfinished_restart = None,
             OverlayState::ChainExport => self.chain_export.error = None,
             OverlayState::ChainImport => self.chain_import.error = None,
             OverlayState::FoleyEditor(_) => {
@@ -282,6 +283,9 @@ impl VoxidApp {
         {
             return EscapeOutcome::ClosedConfirmation;
         }
+        if self.cancel_force_restart() {
+            return EscapeOutcome::ClosedConfirmation;
+        }
         if self.cancel_gui_restart() {
             return EscapeOutcome::ClosedConfirmation;
         }
@@ -355,6 +359,7 @@ impl VoxidApp {
             }
             OverlayKind::None
             | OverlayKind::RestartConfirmation
+            | OverlayKind::ForceRestartConfirmation
             | OverlayKind::QuitConfirmation
             | OverlayKind::GuiRestartConfirmation => EscapeOutcome::None,
         }

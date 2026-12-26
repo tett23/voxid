@@ -251,6 +251,26 @@ impl GuiEngineBridge {
         Ok(())
     }
 
+    /// Same as [`Self::stop_foley_preview`] for a daemon that does not answer: a thread sends the
+    /// request. The daemon ignores it when another preview has begun.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn stop_foley_preview_without_waiting(&mut self) {
+        self.preview.events = PreviewEvents::default();
+        self.poll.forget(PollKind::Preview);
+        if let Some(active) = self.preview.active.take()
+            && let Stage::InDaemon { snapshot, .. } = &active.stage
+        {
+            let stop = IpcRequest::PreviewStop {
+                preview_id: snapshot.preview_id,
+            };
+            let endpoint = self.endpoint.clone();
+            // Without a thread the daemon plays the preview to its end.
+            let _ = std::thread::Builder::new()
+                .name("voxid-preview-stop".to_string())
+                .spawn(move || voxid::engine::send_ipc_request(&endpoint, &stop));
+        }
+    }
+
     /// Returns the preview playhead in frames.
     #[must_use]
     pub fn foley_preview_cursor_frames(&self) -> u64 {

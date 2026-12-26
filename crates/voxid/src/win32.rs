@@ -35,6 +35,8 @@ pub(crate) const TOKEN_QUERY: u32 = 0x0008;
 pub(crate) const TOKEN_USER_INFO_CLASS: u32 = 1;
 pub(crate) const SDDL_REVISION_1: u32 = 1;
 pub(crate) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+#[cfg(feature = "ipc")]
+pub(crate) const PROCESS_TERMINATE: u32 = 0x0001;
 pub(crate) const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 pub(crate) const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 pub(crate) const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
@@ -85,6 +87,14 @@ impl Overlapped {
             h_event: event,
         }
     }
+}
+
+/// Win32 `FILETIME`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
 }
 
 /// Win32 `BY_HANDLE_FILE_INFORMATION`; each `FILETIME` is two `u32`.
@@ -149,6 +159,21 @@ unsafe extern "system" {
         lpFileInformation: *mut ByHandleFileInformation,
     ) -> i32;
     pub(crate) fn GetCurrentProcess() -> HANDLE;
+    fn GetProcessTimes(
+        hProcess: HANDLE,
+        lpCreationTime: *mut FileTime,
+        lpExitTime: *mut FileTime,
+        lpKernelTime: *mut FileTime,
+        lpUserTime: *mut FileTime,
+    ) -> i32;
+    fn GetExitCodeProcess(hProcess: HANDLE, lpExitCode: *mut u32) -> i32;
+    fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) -> i32;
+    fn QueryFullProcessImageNameW(
+        hProcess: HANDLE,
+        dwFlags: u32,
+        lpExeName: *mut u16,
+        lpdwSize: *mut u32,
+    ) -> i32;
     pub(crate) fn LocalFree(hMem: *mut c_void) -> *mut c_void;
     pub(crate) fn OpenProcess(
         dwDesiredAccess: u32,
@@ -334,15 +359,66 @@ pub(crate) fn current_process_user_sid() -> io::Result<String> {
     process_user_sid(unsafe { GetCurrentProcess() })
 }
 
-/// Returns the string SID of the user owning process `pid`.
-pub(crate) fn pid_user_sid(pid: u32) -> io::Result<String> {
+/// Opens process `pid` for queries, and for `access` too.
+pub(crate) fn open_process(pid: u32, access: u32) -> io::Result<HandleGuard> {
     // SAFETY: `OpenProcess` has no pointer arguments; the handle is closed by the guard.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, 0, pid) };
     if process.is_null() {
         return Err(io::Error::last_os_error());
     }
-    let guard = HandleGuard(process);
-    process_user_sid(guard.0)
+    Ok(HandleGuard(process))
+}
+
+/// When `process` was created, in units of 100 ns.
+#[cfg(feature = "ipc")]
+pub(crate) fn creation_time(process: &HandleGuard) -> io::Result<u64> {
+    let mut times = [FileTime::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: The handle is live, and each pointer refers to a live `FILETIME`.
+    if unsafe { GetProcessTimes(process.0, created, exited, kernel, user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(times[0].high) << 32 | u64::from(times[0].low))
+}
+
+/// Whether `process` has ended. An open handle keeps its PID in use until then and longer.
+#[cfg(feature = "ipc")]
+pub(crate) fn has_exited(process: &HandleGuard) -> io::Result<bool> {
+    const STILL_ACTIVE: u32 = 259;
+    let mut code = 0;
+    // SAFETY: The handle is live, and `code` is a live local.
+    if unsafe { GetExitCodeProcess(process.0, &raw mut code) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(code != STILL_ACTIVE)
+}
+
+/// Path of the executable of `process`.
+#[cfg(feature = "ipc")]
+pub(crate) fn image_path(process: &HandleGuard) -> io::Result<String> {
+    // The longest path that Windows allows.
+    let mut path = vec![0_u16; 32_768];
+    let mut len = path.len() as u32;
+    // SAFETY: The handle is live, and `path` is writable for `len` characters.
+    if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &raw mut len) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(String::from_utf16_lossy(&path[..len as usize]))
+}
+
+/// Ends `process`, which was opened with [`PROCESS_TERMINATE`].
+#[cfg(feature = "ipc")]
+pub(crate) fn terminate(process: &HandleGuard) -> io::Result<()> {
+    // SAFETY: The handle is live.
+    if unsafe { TerminateProcess(process.0, 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Returns the string SID of the user owning process `pid`.
+pub(crate) fn pid_user_sid(pid: u32) -> io::Result<String> {
+    process_user_sid(open_process(pid, 0)?.0)
 }
 
 /// Converts an SDDL string into a self-relative security descriptor.

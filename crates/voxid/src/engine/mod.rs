@@ -140,6 +140,11 @@ pub use ipc_wire::{
 };
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub use local_bridge::LocalBridgeServer;
+#[cfg(all(any(unix, windows), feature = "ipc"))]
+pub use lock::{
+    DaemonPhase, EnginePhase, EngineState, EngineStateFile, LockHolder, STARTUP_GRACE,
+    daemon_phase, end_daemon, engine_state_path, settled_daemon_phase, starting_daemon_pid,
+};
 #[cfg(all(any(unix, windows), feature = "fs"))]
 pub use lock::{
     RuntimeLock, default_runtime_dir, ensure_private_dir, is_runtime_lock_held, lock_file_path,

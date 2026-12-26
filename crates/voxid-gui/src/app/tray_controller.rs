@@ -5,6 +5,18 @@ use super::*;
 /// Interval between lightweight `IpcRequest::Status` probes while the GUI window is hidden (ADR 0185).
 pub const TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS: u64 = 1_000;
 
+/// How long after a daemon has answered again its end still counts as a part of the restart that
+/// the user asked for. A provisional value, not measured.
+const LATE_EXIT_MS: u64 = 30_000;
+
+/// A restart that waits for a daemon that did not exit (root ADR 0255).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct UnfinishedRestart {
+    daemon: crate::tray::RemainingDaemon,
+    /// `None` while the prompt is open.
+    until_ms: Option<u64>,
+}
+
 /// Hides the GUI window for tray-resident mode, switching macOS to `ActivationPolicy::Accessory` (ADR 0185).
 pub fn apply_tray_resident_hide(cx: &mut gpui::App) {
     #[cfg(target_os = "macos")]
@@ -107,7 +119,12 @@ impl VoxidApp {
             self.sync_desired_from_bridge();
             self.invalidate_playback_state();
         }
-        if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
+        if let crate::bridge::DaemonRestartOutcome::StillRunning { daemon, .. } = &outcome
+            && self.ask_to_force_restart(*daemon)
+        {
+            self.degraded_diagnosis_modal.active_action = None;
+            self.degraded_diagnosis_modal.feedback = None;
+        } else if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
             || self.ui.is_degraded_diagnosis_open()
         {
             match &outcome {
@@ -118,6 +135,7 @@ impl VoxidApp {
                     );
                 }
                 crate::bridge::DaemonRestartOutcome::ProtocolMismatch { message, .. }
+                | crate::bridge::DaemonRestartOutcome::StillRunning { message, .. }
                 | crate::bridge::DaemonRestartOutcome::Failed { message } => {
                     self.degraded_diagnosis_modal.active_action = None;
                     self.degraded_diagnosis_modal.feedback =
@@ -126,14 +144,141 @@ impl VoxidApp {
                         });
                 }
             }
-        } else if let crate::bridge::DaemonRestartOutcome::Failed { message } = &outcome {
+        } else if let crate::bridge::DaemonRestartOutcome::Failed { message }
+        | crate::bridge::DaemonRestartOutcome::StillRunning { message, .. } = &outcome
+        {
             // The next `Status` poll replaces the lifecycle state that carries the message.
             self.last_error = Some(message.clone());
         }
         true
     }
 
-    pub(super) fn start_daemon_restart_now(&mut self) -> bool {
+    /// Asks whether to end the daemon that did not exit, and returns whether the prompt is open.
+    /// Another confirmation of the user is not replaced (root ADR 0255 section 4).
+    pub(super) fn ask_to_force_restart(&mut self, daemon: crate::tray::RemainingDaemon) -> bool {
+        if self.resident.is_quit_committed()
+            || self.active_overlay_kind().is_high_priority_confirmation()
+        {
+            return false;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let last_status = self
+            .bridge
+            .as_ref()
+            .and_then(GuiEngineBridge::last_attached_status);
+        #[cfg(target_family = "wasm")]
+        let last_status: Option<voxid::ui_state::AudioEngineStatus> = None;
+        let recording = match last_status {
+            Some(status) if status.recording_active => crate::tray::LastSeenRecording::Active {
+                elapsed_ms: status.recording_elapsed_ms,
+            },
+            Some(_) => crate::tray::LastSeenRecording::Inactive,
+            None => crate::tray::LastSeenRecording::Unknown,
+        };
+        // The prompt replaces the editor, and the daemon does not answer.
+        #[cfg(not(target_family = "wasm"))]
+        if self.ui.foley_editor().is_some()
+            && let Some(bridge) = &mut self.bridge
+        {
+            bridge.stop_foley_preview_without_waiting();
+        }
+        self.open_confirmation_overlay(OverlayState::ForceRestartConfirmation(
+            crate::tray::ForceRestartConfirmationState { daemon, recording },
+        ));
+        self.unfinished_restart = Some(UnfinishedRestart {
+            daemon,
+            until_ms: None,
+        });
+        self.last_lock_check_ms = None;
+        self.must_show_window = !self.resident.is_visible();
+        self.restore_window_from_hidden();
+        true
+    }
+
+    /// Goes on with the restart behind the prompt of [`Self::ask_to_force_restart`] once the daemon
+    /// has ended after all. Closes the prompt then, and also when the daemon answers or another one
+    /// has taken its place. Returns `true` when it did something.
+    pub(super) fn poll_force_restart_confirmation(&mut self) -> bool {
+        use crate::tray::DaemonLifecycleState;
+
+        let Some(unfinished) = self.unfinished_restart else {
+            return false;
+        };
+        let now_ms = self.now_ms();
+        if self.resident.is_quit_committed()
+            || unfinished.until_ms.is_some_and(|until| now_ms >= until)
+        {
+            self.unfinished_restart = None;
+            return false;
+        }
+        // Without a bridge only the lock tells.
+        match self
+            .bridge
+            .as_ref()
+            .map(GuiEngineBridge::daemon_lifecycle_state)
+        {
+            None | Some(DaemonLifecycleState::Stopped | DaemonLifecycleState::Disconnected) => {}
+            Some(DaemonLifecycleState::Restarting) => {
+                self.unfinished_restart = None;
+                return self.cancel_force_restart();
+            }
+            Some(DaemonLifecycleState::Running { .. }) => {
+                if !self.cancel_force_restart() {
+                    return false;
+                }
+                // It can still find the `Shutdown` that waited for it.
+                self.unfinished_restart = Some(UnfinishedRestart {
+                    until_ms: Some(now_ms + LATE_EXIT_MS),
+                    ..unfinished
+                });
+                return true;
+            }
+            Some(_) => return false,
+        }
+        if self
+            .last_lock_check_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) < TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS)
+        {
+            return false;
+        }
+        self.last_lock_check_ms = Some(now_ms);
+        let holder = self.bridge_link.running_daemon();
+        if holder.is_some_and(|now| {
+            let old = unfinished.daemon;
+            now.identity.is_none()
+                || now.identity == old.identity
+                || (old.identity.is_none() && now.pid == old.pid)
+        }) {
+            return false;
+        }
+        self.unfinished_restart = None;
+        let is_closed = self.cancel_force_restart();
+        // A new holder has already taken over. Restart only when the old daemon left no holder.
+        let is_started = holder.is_none() && self.start_daemon_restart_now(None);
+        is_closed || is_started
+    }
+
+    /// `Force Restart` of the prompt: ends the daemon and starts another one (root ADR 0255).
+    pub fn confirm_force_restart(&mut self) -> bool {
+        let Some(asked) = self.ui.force_restart_confirmation() else {
+            return false;
+        };
+        let expected = voxid::daemon::ExpectedDaemon(asked.daemon.identity);
+        self.cancel_force_restart() && self.start_daemon_restart_now(Some(expected))
+    }
+
+    /// Dismisses the prompt without ending the daemon. Returns `true` when it was open.
+    pub fn cancel_force_restart(&mut self) -> bool {
+        self.close_overlay_of(OverlayKind::ForceRestartConfirmation)
+            .is_some()
+    }
+
+    /// `force` is the daemon that the user agreed to end (root ADR 0255).
+    pub(super) fn start_daemon_restart_now(
+        &mut self,
+        force: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> bool {
+        self.unfinished_restart = None;
         #[cfg(not(target_family = "wasm"))]
         self.cancel_quit_after_stop();
         let Some(bridge) = &mut self.bridge else {
@@ -142,9 +287,9 @@ impl VoxidApp {
             {
                 return false;
             }
-            return self.start_bridge_reinit(None, None);
+            return self.start_bridge_reinit(None, None, force);
         };
-        match bridge.begin_daemon_restart() {
+        match bridge.begin_daemon_restart_with(force) {
             Ok(started) => started,
             Err(err) => {
                 bridge.set_daemon_lifecycle_state_for_test(
@@ -160,7 +305,7 @@ impl VoxidApp {
     /// Confirms restarting the resident daemon while recording is active (ADR 0174).
     pub fn confirm_restart_daemon(&mut self) -> bool {
         self.close_overlay_of(OverlayKind::RestartConfirmation);
-        self.start_daemon_restart_now()
+        self.start_daemon_restart_now(None)
     }
 
     /// Dismisses the restart-while-recording confirmation prompt without restarting (ADR 0174).
@@ -443,7 +588,7 @@ impl VoxidApp {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation;
         }
-        if self.ui.quit_confirmation().is_some() || self.ui.restart_confirmation().is_some() {
+        if self.active_overlay_kind().is_high_priority_confirmation() {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowWindowFromTray;
         }
@@ -518,6 +663,7 @@ impl VoxidApp {
         for kind in [
             OverlayKind::QuitConfirmation,
             OverlayKind::RestartConfirmation,
+            OverlayKind::ForceRestartConfirmation,
             OverlayKind::GuiRestartConfirmation,
         ] {
             self.close_overlay_of(kind);
@@ -546,6 +692,10 @@ impl VoxidApp {
                 self.state.audio_status = status;
             }
             let _ = self.follow_daemon();
+        }
+        let _ = self.poll_force_restart_confirmation();
+        if std::mem::take(&mut self.must_show_window) {
+            outcomes.push(crate::tray::TrayDispatchOutcome::ShowWindowFromTray);
         }
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes

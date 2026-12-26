@@ -2,6 +2,7 @@
 //! for the cross-platform OS menu bar / system tray (ADR 0164).
 
 use crate::ui::tokens::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
+use voxid::daemon::ProcessIdentity;
 use voxid::engine::RuntimeMode;
 use voxid::ui_state::AudioEngineStatus;
 
@@ -50,6 +51,10 @@ pub enum DaemonLifecycleState {
     Error {
         message: String,
     },
+    /// Holds the lock but does not answer yet (root ADR 0260).
+    Starting {
+        pid: Option<u32>,
+    },
     /// Connected, but without an answer for 3 seconds (root ADR 0243).
     NotResponding {
         pid: Option<u32>,
@@ -61,7 +66,10 @@ impl DaemonLifecycleState {
     pub const fn is_connected(&self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::Embedded | Self::NotResponding { .. }
+            Self::Running { .. }
+                | Self::Embedded
+                | Self::NotResponding { .. }
+                | Self::Starting { .. }
         )
     }
 
@@ -82,6 +90,7 @@ pub fn format_daemon_status_row(state: &DaemonLifecycleState) -> String {
         DaemonLifecycleState::Embedded => "Daemon: Embedded".to_string(),
         DaemonLifecycleState::Disconnected => "Daemon: Disconnected".to_string(),
         DaemonLifecycleState::NotResponding { .. } => "Daemon: Not responding".to_string(),
+        DaemonLifecycleState::Starting { .. } => "Daemon: Starting...".to_string(),
         DaemonLifecycleState::Error { message } => {
             let single_line = sanitize_single_line(message);
             if single_line.is_empty() {
@@ -151,7 +160,7 @@ impl TrayIconState {
         if !inputs.daemon_connected
             || matches!(
                 inputs.daemon_lifecycle,
-                DaemonLifecycleState::NotResponding { .. }
+                DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
             )
         {
             return Self::Disconnected;
@@ -281,6 +290,62 @@ pub enum TrayDispatchOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestartConfirmationState {
     pub recording_elapsed_ms: u64,
+}
+
+/// Recording of a daemon that does not answer any more, as far as the GUI knows (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastSeenRecording {
+    Active {
+        elapsed_ms: u64,
+    },
+    Inactive,
+    /// The GUI has never received a `Status`.
+    Unknown,
+}
+
+/// A daemon that did not exit, or does not answer (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemainingDaemon {
+    pub pid: Option<u32>,
+    /// `None` when `engine.state` does not describe it.
+    pub identity: Option<ProcessIdentity>,
+}
+
+/// Prompt to end a daemon that did not exit when it was asked to (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceRestartConfirmationState {
+    pub daemon: RemainingDaemon,
+    pub recording: LastSeenRecording,
+}
+
+impl ForceRestartConfirmationState {
+    pub const TITLE: &'static str = "Force Restart Daemon?";
+    pub const CANCEL_LABEL: &'static str = "Cancel";
+    pub const PROCEED_LABEL: &'static str = "Force Restart";
+
+    #[must_use]
+    pub fn message(&self) -> String {
+        let daemon = self.daemon.pid.map_or_else(
+            || "The daemon".to_string(),
+            |pid| format!("The daemon (PID {pid})"),
+        );
+        match self.recording {
+            LastSeenRecording::Active { elapsed_ms } => {
+                let seconds = elapsed_ms / 1000;
+                format!(
+                    "{daemon} did not stop. It was recording ({:02}:{:02}) when it last answered. Force Restart ends the daemon and the recording now. The file is kept, but up to about 5 seconds at its end can be missing. voxid record repair can recover part of them.",
+                    seconds / 60,
+                    seconds % 60
+                )
+            }
+            LastSeenRecording::Inactive => format!(
+                "{daemon} did not stop. Force Restart ends it now, and audio stops until the new daemon starts. If a recording started after the last answer, up to about 5 seconds at its end can be missing."
+            ),
+            LastSeenRecording::Unknown => format!(
+                "{daemon} is running but does not answer. Force Restart ends it now. If it is recording, up to about 5 seconds at the end of the file can be missing."
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

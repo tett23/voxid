@@ -171,7 +171,7 @@ impl VoxidApp {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ConfirmRestartWhileRecording;
         }
-        if self.start_daemon_restart_now() {
+        if self.start_daemon_restart_now(None) {
             crate::tray::TrayDispatchOutcome::RestartDaemonStarted
         } else {
             crate::tray::TrayDispatchOutcome::None
@@ -372,6 +372,7 @@ impl VoxidApp {
                     return self.start_bridge_reinit(
                         Some(DegradedAction::RetryAudioIo),
                         Some("Reconnecting audio engine..."),
+                        None,
                     );
                 }
                 let bridge = self.bridge.as_mut().expect("checked above");
