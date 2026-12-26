@@ -100,6 +100,10 @@ impl ConfigWatch {
         due
     }
 
+    pub(super) const fn cancel_reload(&mut self) {
+        self.reload_at = None;
+    }
+
     pub(super) const fn reload_at(&self) -> Option<Instant> {
         self.reload_at
     }

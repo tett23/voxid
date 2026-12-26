@@ -421,28 +421,55 @@ fn shut_engine_down(kind: DaemonServiceKind) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 const HELLO_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Waits while the daemon of `runtime_dir` is starting, and returns whether it has finished.
-/// Returns `false` at once if none is starting (root ADR 0260).
 #[cfg(not(target_arch = "wasm32"))]
-fn wait_for_startup(runtime_dir: &Path) -> bool {
+const ENDLESS_START: &str =
+    "the daemon keeps starting anew without becoming ready; see `voxid daemon logs`";
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupWait {
+    Ready,
+    /// None is starting, and none has become ready.
+    Ended,
+    /// Daemons go on starting, one after another.
+    NeverEnds,
+}
+
+/// Waits while the daemon of `runtime_dir` is starting, and returns whether it has finished.
+/// Waits no longer than `limit`, also when one daemon after another starts (root ADR 0260).
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_startup(runtime_dir: &Path, limit: std::time::Duration) -> StartupWait {
     use voxid::engine::DaemonPhase;
 
     if voxid::engine::settled_daemon_phase(runtime_dir) != DaemonPhase::Starting {
-        return false;
+        return StartupWait::Ended;
     }
     if let Some(pid) = voxid::engine::starting_daemon_pid(runtime_dir) {
         eprintln!("voxid: the daemon (PID {pid}) is still starting; waiting for it");
     }
+    let deadline = std::time::Instant::now() + limit;
     while voxid::engine::starting_daemon_pid(runtime_dir).is_some() {
+        if std::time::Instant::now() >= deadline {
+            return StartupWait::NeverEnds;
+        }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    voxid::engine::daemon_phase(runtime_dir) == DaemonPhase::Ready
+    if voxid::engine::daemon_phase(runtime_dir) == DaemonPhase::Ready {
+        StartupWait::Ready
+    } else {
+        StartupWait::Ended
+    }
 }
 
 /// Waits until a daemon of `runtime_dir` answers a `Hello` with the protocol of this version.
-/// The time in which a daemon is starting does not count towards `timeout` (root ADR 0260).
+/// The time in which a daemon is starting does not count towards `timeout`, but adds no more than
+/// `start_limit` (root ADR 0260).
 #[cfg(not(target_arch = "wasm32"))]
-fn wait_for_hello(runtime_dir: &Path, timeout: std::time::Duration) -> Result<(), (String, u8)> {
+fn wait_for_hello(
+    runtime_dir: &Path,
+    timeout: std::time::Duration,
+    start_limit: std::time::Duration,
+) -> Result<(), (String, u8)> {
     use voxid::engine::{IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse};
 
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -452,9 +479,13 @@ fn wait_for_hello(runtime_dir: &Path, timeout: std::time::Duration) -> Result<()
         protocol_version: IPC_PROTOCOL_VERSION,
     };
     let mismatch = |detail: String| Err((format!("protocol_mismatch: {detail}"), EXIT_PROTOCOL));
+    let last_deadline = std::time::Instant::now() + timeout + start_limit;
     let mut deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
         if voxid::engine::starting_daemon_pid(runtime_dir).is_some() {
+            if std::time::Instant::now() >= last_deadline {
+                return Err((ENDLESS_START.to_string(), EXIT_IOERR));
+            }
             deadline = std::time::Instant::now() + timeout;
             std::thread::sleep(POLL_INTERVAL);
             continue;
@@ -531,9 +562,17 @@ fn execute_restart_plan(
         }
         match step {
             DaemonRestartStep::WaitForStartup => {
-                if wait_for_startup(&rt) && wait_for_hello(&rt, HELLO_WAIT_TIMEOUT).is_ok() {
+                let waited = wait_for_startup(&rt, voxid::engine::STARTUP_GRACE);
+                if waited == StartupWait::Ready
+                    && wait_for_hello(&rt, HELLO_WAIT_TIMEOUT, voxid::engine::STARTUP_GRACE).is_ok()
+                {
                     println!("already started; not restarted");
                     return ExitCode::SUCCESS;
+                }
+                // The steps below must not reach a daemon that is starting.
+                if waited == StartupWait::NeverEnds {
+                    eprintln!("error: {ENDLESS_START}");
+                    return ExitCode::from(EXIT_IOERR);
                 }
             }
             DaemonRestartStep::SendIpcShutdown => {
@@ -622,7 +661,9 @@ fn execute_restart_plan(
                 }
             }
             DaemonRestartStep::WaitForHello => {
-                if let Err((message, code)) = wait_for_hello(&rt, hello_timeout) {
+                if let Err((message, code)) =
+                    wait_for_hello(&rt, hello_timeout, voxid::engine::STARTUP_GRACE)
+                {
                     eprintln!("error: {message}");
                     return ExitCode::from(code);
                 }
@@ -1490,5 +1531,62 @@ mod tests {
         assert!(text2.contains("err-line"), "text2={text2}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod endless_start_tests {
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    use voxid::engine::{EngineStateFile, RuntimeLock};
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    /// Runs `wait` for a runtime directory whose daemons always start anew.
+    fn wait_for_endless_start<T: Send + 'static>(
+        name: &str,
+        wait: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> Option<T> {
+        let dir = std::env::temp_dir().join(format!("vx260u-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _lock = RuntimeLock::acquire(&dir).unwrap();
+        let mut state = EngineStateFile::starting(&dir);
+        let (done, result): (_, Receiver<T>) = channel();
+        std::thread::spawn({
+            let dir = dir.clone();
+            move || done.send(wait(&dir))
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut ended = None;
+        while ended.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            // The next start replaces the file before the old one is gone.
+            std::mem::forget(std::mem::replace(
+                &mut state,
+                EngineStateFile::starting(&dir),
+            ));
+            ended = result.try_recv().ok();
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+        ended
+    }
+
+    #[test]
+    fn adr0260_wait_for_an_endless_start_ends() {
+        let waited = wait_for_endless_start("startup", |dir| wait_for_startup(dir, LIMIT));
+        assert_eq!(waited, Some(StartupWait::NeverEnds));
+    }
+
+    #[test]
+    fn adr0260_wait_for_the_answer_of_an_endless_start_ends() {
+        let waited = wait_for_endless_start("hello", |dir| wait_for_hello(dir, LIMIT, LIMIT));
+        let (message, code) = waited.expect("the wait never ends").unwrap_err();
+        assert!(message.contains("keeps starting anew"), "{message}");
+        assert_eq!(code, EXIT_IOERR);
     }
 }

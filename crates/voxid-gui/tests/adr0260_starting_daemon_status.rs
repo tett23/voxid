@@ -10,7 +10,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
+use voxid::config::{AudioTrackConfig, InputDevice, OutputDevice, VoxidConfig};
 use voxid::engine::{
     AudioEngineRuntime, EngineStateFile, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
     RuntimeMode, STARTUP_GRACE, engine_endpoint, engine_state_path, negotiate_hello_response,
@@ -267,6 +267,33 @@ fn adr0260_i4_other_silent_daemons_are_not_responding(cx: &mut TestAppContext) {
             daemon.set_silent(false);
         });
     }
+}
+
+/// The patience for a daemon that decodes audio files is not for one that is starting.
+#[gpui::test]
+fn adr0260_i4_starting_daemon_is_shown_while_audio_files_load(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let daemon = FakeDaemon::start(&dir.0);
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        silence(app, &daemon);
+        let bridge = app.bridge_mut_for_test().unwrap();
+        let mut next = bridge.config().clone();
+        next.bgm_deck.tracks.push(AudioTrackConfig {
+            id: "a".to_string(),
+            name: "A".to_string(),
+            path: "a.wav".to_string(),
+        });
+        bridge.commit(next).unwrap();
+        assert!(bridge.is_deck_commit_pending());
+        assert_eq!(tick_at(app, 22_999), "ACTIVE");
+        assert_eq!(tick_at(app, 24_000), "ACTIVE");
+        let state = EngineStateFile::starting(&dir.0);
+        // The files are read once a second.
+        assert_eq!(tick_at(app, 25_000), "STARTING");
+        drop(state);
+        daemon.set_silent(false);
+    });
 }
 
 /// A GUI that is not attached gives the start of the daemon as the reason when it cannot connect.

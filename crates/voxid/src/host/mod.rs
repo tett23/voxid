@@ -120,6 +120,9 @@ impl DaemonRunOptions {
     }
 }
 
+/// Reloads of a file that changes again during each, before the daemon counts as ready anyway.
+const MAX_RELOADS_BEFORE_READY: usize = 5;
+
 /// Runs the headless audio engine daemon with [`DaemonRunOptions::from_env`].
 pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResult<()> {
     run_headless_daemon_with(path, DaemonRunOptions::from_env(), hooks)
@@ -444,6 +447,32 @@ pub fn run_headless_daemon_with(
     let mut preview = PreviewHost::new();
     let mut logged_clip_locks = ClipLockReport::default();
 
+    // A front end takes over what the first `GetConfig` returns, so a save during the start must be
+    // in there (root ADR 0260 I5).
+    let mut adopted_during_start = false;
+    for _ in 0..MAX_RELOADS_BEFORE_READY {
+        adopted_during_start |= observe_config_files(
+            path,
+            &mut config_watch,
+            &mut runtime,
+            &mut unsaved_edits,
+            &mut logger,
+            Instant::now(),
+        );
+        if !reload_changed_file(
+            path,
+            &mut config_watch,
+            &mut runtime,
+            io_driver_opt.as_mut(),
+            &mut unsaved_edits,
+            &mut recent_io_warnings,
+            &mut logger,
+        ) {
+            break;
+        }
+        adopted_during_start = true;
+    }
+
     state_file.mark_ready();
     while !stop_flag.load(Ordering::SeqCst) {
         if let Some(rx) = &io_restart_rx {
@@ -565,7 +594,7 @@ pub fn run_headless_daemon_with(
         };
         // The front end saves an edit before it sends the next one, so looking at the files
         // before each request keeps that save from undoing the next edit later.
-        let mut config_adopted = false;
+        let mut config_adopted = std::mem::take(&mut adopted_during_start);
         let _ = server.poll(|req| {
             config_adopted |= observe_config_files(
                 path,
@@ -575,6 +604,17 @@ pub fn run_headless_daemon_with(
                 &mut logger,
                 Instant::now(),
             );
+            if matches!(req, crate::engine::IpcRequest::GetConfig) {
+                config_adopted |= reload_changed_file(
+                    path,
+                    &mut config_watch,
+                    &mut runtime,
+                    io_driver_opt.as_mut(),
+                    &mut unsaved_edits,
+                    &mut recent_io_warnings,
+                    &mut logger,
+                );
+            }
             handle_ipc_request(
                 path,
                 &mut runtime,
@@ -599,6 +639,17 @@ pub fn run_headless_daemon_with(
                     &mut logger,
                     Instant::now(),
                 );
+                if matches!(req, crate::engine::IpcRequest::GetConfig) {
+                    config_adopted |= reload_changed_file(
+                        path,
+                        &mut config_watch,
+                        &mut runtime,
+                        io_driver_opt.as_mut(),
+                        &mut unsaved_edits,
+                        &mut recent_io_warnings,
+                        &mut logger,
+                    );
+                }
                 handle_ipc_request(
                     path,
                     &mut runtime,
@@ -730,6 +781,35 @@ fn compute_daemon_wait_timeout(pending_reload_at: Option<Instant>, now: Instant)
             .min(crate::engine::DEFAULT_DAEMON_WAIT_TIMEOUT),
         None => crate::engine::DEFAULT_DAEMON_WAIT_TIMEOUT,
     }
+}
+
+/// Reloads a changed `config.toml` at once instead of after the debounce, and returns whether it
+/// did. A file that is invalid, because it may still be written, waits for the debounce.
+fn reload_changed_file(
+    path: &Path,
+    watch: &mut ConfigWatch,
+    runtime: &mut AudioEngineRuntime,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    edits: &mut UnsavedEdits,
+    recent_io_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) -> bool {
+    let now = Instant::now();
+    let reloaded = watch.reload_at().is_some()
+        && reload_from_disk(
+            path,
+            runtime,
+            io_driver,
+            edits,
+            now,
+            recent_io_warnings,
+            logger,
+        )
+        .is_ok();
+    if reloaded {
+        watch.cancel_reload();
+    }
+    reloaded
 }
 
 /// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241).

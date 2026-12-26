@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 
 use voxid::config::{AudioTrackConfig, InputDevice, InputSourceKind, VoxidConfig};
 use voxid::engine::{
-    DaemonPhase, EngineStateFile, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, RuntimeLock,
-    daemon_phase, engine_endpoint, engine_state_path, is_runtime_lock_held, lock_file_path,
-    send_ipc_request, starting_daemon_pid,
+    DaemonPhase, EngineStateFile, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse,
+    PersistentIpcClient, RuntimeLock, daemon_phase, engine_endpoint, engine_state_path,
+    is_runtime_lock_held, lock_file_path, send_ipc_request, starting_daemon_pid,
 };
 
 use common::{isolated_voxid, service_command_log};
@@ -281,4 +281,42 @@ fn adr0260_i2_leftover_state_does_not_describe_the_next_holder() {
     assert_eq!(starting_daemon_pid(&dir), None);
     let _state = EngineStateFile::starting(&dir);
     assert_eq!(starting_daemon_pid(&dir), Some(std::process::id()));
+}
+
+/// Saves the configuration with another gain, as the GUI does before it asks the daemon.
+fn save_gain(root: &TestRoot, gain_db: f32) {
+    let path = root.0.join("config.toml");
+    let mut cfg = voxid::fs::load_config(&path).unwrap().unwrap();
+    cfg.inputs[0].gain_db = gain_db;
+    voxid::fs::save_config(&path, &cfg).unwrap();
+}
+
+fn gain_of_daemon(root: &TestRoot) -> f32 {
+    let endpoint = engine_endpoint(&root.runtime_dir());
+    let mut client =
+        PersistentIpcClient::new(endpoint).with_timeouts(PATIENCE, Duration::from_secs(5));
+    match client.send(&IpcRequest::GetConfig) {
+        Ok(IpcResponse::Config(cfg)) => cfg.inputs[0].gain_db,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The GUI takes over what `GetConfig` returns, so an older configuration would undo the save.
+#[test]
+fn adr0260_i5_first_answer_has_the_config_saved_during_the_start() {
+    let root = TestRoot::new(true);
+    let _daemon = root.start_daemon();
+    save_gain(&root, -7.0);
+    std::thread::scope(|scope| {
+        // Waits in the socket until the daemon is ready.
+        let gain = scope.spawn(|| gain_of_daemon(&root));
+        std::thread::sleep(Duration::from_millis(300));
+        root.let_start();
+        assert_eq!(gain.join().unwrap(), -7.0);
+    });
+    // The same right after the start, when the file changes between two questions.
+    for gain_db in [-8.0, -9.0, -10.0] {
+        save_gain(&root, gain_db);
+        assert_eq!(gain_of_daemon(&root), gain_db);
+    }
 }
