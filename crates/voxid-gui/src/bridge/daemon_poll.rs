@@ -556,29 +556,59 @@ impl GuiEngineBridge {
             return send(self, desired);
         }
         let (remote, revision) = self.fetch_daemon_config()?;
-        let base = self
-            .pending_save
-            .then(|| self.last_written_config())
-            .flatten()
-            .unwrap_or_else(|| self.config.clone());
+        let base = self.base_of_unsaved_edits();
         let merged = merge_unsaved(&base, &desired.normalized(), &remote)
             .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
         self.announce_dropped_edits(&merged.dropped_keys);
-        let kept = merge_unsaved(&base, &self.config, &remote)
-            .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
-            .config;
-        let is_kept_saved = self.last_written_config().as_ref() == Some(&kept);
-        self.config = remote;
-        self.config_revision = revision;
-        let result = send(self, merged.config);
-        if result.is_err() {
-            // The unsaved edits are only here, and those that the daemon regained in no file.
-            self.config = kept;
-            if !is_kept_saved {
-                self.mark_dirty();
-            }
+        let written = self.last_written_config();
+        let result = self.over_daemon_config(remote, revision, &base, |bridge| {
+            send(bridge, merged.config)
+        });
+        // What the daemon regained is in no file yet.
+        if result.is_err() && written.as_ref() != Some(&self.config) {
+            self.mark_dirty();
         }
         result
+    }
+
+    /// Calls `send` with `remote`, the configuration of the daemon, as that of the GUI. When it
+    /// fails, the edits since `base` are laid over `remote`, because they may be only here.
+    fn over_daemon_config<T>(
+        &mut self,
+        remote: VoxidConfig,
+        revision: u64,
+        base: &VoxidConfig,
+        send: impl FnOnce(&mut Self) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let kept = merge_unsaved(base, &self.config, &remote)
+            .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
+            .config;
+        self.config = remote;
+        self.config_revision = revision;
+        let result = send(self);
+        if result.is_err() {
+            self.config = kept;
+        }
+        result
+    }
+
+    /// Sends `desired` once more after another client changed the configuration of the daemon.
+    pub(super) fn resync_and_retry_commit(
+        &mut self,
+        desired: VoxidConfig,
+    ) -> Result<(), EngineError> {
+        let (remote, revision) = self.fetch_daemon_config()?;
+        let base = self.base_of_unsaved_edits();
+        self.over_daemon_config(remote, revision, &base, |bridge| {
+            bridge.retry_commit(desired)
+        })
+    }
+
+    fn base_of_unsaved_edits(&self) -> VoxidConfig {
+        self.pending_save
+            .then(|| self.last_written_config())
+            .flatten()
+            .unwrap_or_else(|| self.config.clone())
     }
 
     /// Lays the edits made since `reattach_base` over the configuration of the daemon.

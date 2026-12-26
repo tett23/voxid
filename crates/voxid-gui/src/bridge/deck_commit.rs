@@ -433,11 +433,11 @@ impl GuiEngineBridge {
     /// Holds `stop` when the daemon cannot take it now. Returns `false` when it must be sent as
     /// usual.
     pub(super) fn hold_stop(&mut self, stop: HeldStop) -> Result<bool, EngineError> {
-        let Some(deck) = &self.deck_commit else {
-            return Ok(false);
-        };
-        if deck.holds(|held| held.has_same_target(&stop)) {
+        if self.holds_stop(|held| held.has_same_target(&stop)) {
             return Ok(true);
+        }
+        if self.deck_commit.is_none() {
+            return Ok(false);
         }
         self.ensure_daemon_attached()?;
         if let Some(deck) = &mut self.deck_commit {
@@ -446,9 +446,12 @@ impl GuiEngineBridge {
         Ok(true)
     }
 
+    /// Also looks at the stops set aside during a restart, which may fail and leave the daemon.
     fn holds_stop(&self, wanted: impl Fn(&HeldStop) -> bool) -> bool {
+        let set_aside = self.set_aside.as_ref().map(|(deck, _)| deck);
         self.deck_commit
             .as_ref()
+            .or(set_aside)
             .is_some_and(|deck| deck.holds(wanted))
     }
 
@@ -471,7 +474,8 @@ impl GuiEngineBridge {
     /// Forgets the held stops if the daemon that played and recorded is gone. The connection alone
     /// does not tell, because it can also be refused by a daemon that still runs.
     pub(super) fn drop_stops_of_ended_daemon(&mut self) {
-        let Some(deck) = &mut self.deck_commit else {
+        let set_aside = self.set_aside.as_mut().map(|(deck, _)| deck);
+        let Some(deck) = self.deck_commit.as_mut().or(set_aside) else {
             return;
         };
         if !deck.has_stops() {

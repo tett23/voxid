@@ -42,7 +42,7 @@ pub(super) struct AudioLoading {
     quit_after_stop: Option<(QuitRequestSource, QuitTargetMode)>,
     /// Outcome of that quit, for the caller that can close the window.
     quit_outcome: Option<QuitRequestOutcome>,
-    /// Since when the daemon cannot be reached.
+    /// Since when the daemon cannot be reached, or restarts.
     unreachable_since_ms: Option<u64>,
 }
 
@@ -324,7 +324,9 @@ impl VoxidApp {
         let is_unreachable = self.bridge.as_ref().is_some_and(|bridge| {
             matches!(
                 bridge.daemon_lifecycle_state(),
-                DaemonLifecycleState::Disconnected | DaemonLifecycleState::Error { .. }
+                DaemonLifecycleState::Disconnected
+                    | DaemonLifecycleState::Restarting
+                    | DaemonLifecycleState::Error { .. }
             )
         });
         let since = self.audio_loading.unreachable_since_ms;

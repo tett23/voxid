@@ -5,6 +5,7 @@
 
 mod deck_support;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,8 +22,8 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, FaultedSourceKind, IoDiagnosticsSnapshot, IpcRequest, IpcResponse,
-    IpcServer, RuntimeLock, RuntimeMode, commit_config_on_runtime, engine_endpoint,
-    negotiate_hello_response,
+    IpcServer, RevisionMismatchPayload, RuntimeLock, RuntimeMode, commit_config_on_runtime,
+    engine_endpoint, negotiate_hello_response,
 };
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::{AudioFilePicker, VoxidApp};
@@ -93,6 +94,8 @@ struct Shared {
     answer_after: Mutex<Option<Duration>>,
     /// Refuses the next `CommitConfig`.
     refuse: AtomicBool,
+    /// Answers to the next `LiveCommit`s, which are not applied.
+    live_answers: Mutex<VecDeque<IpcResponse>>,
     warnings: Mutex<Vec<String>>,
     config: Mutex<VoxidConfig>,
 }
@@ -151,6 +154,10 @@ impl Shared {
             IpcRequest::GetConfig => IpcResponse::Config(runtime.config().clone()),
             IpcRequest::CommitConfig { .. } if self.refuse.swap(false, Ordering::Relaxed) => {
                 refusal()
+            }
+            IpcRequest::LiveCommit(_) => {
+                let answer = self.live_answers.lock().unwrap().pop_front();
+                answer.unwrap_or(IpcResponse::Ok)
             }
             IpcRequest::CommitConfig { config } => {
                 commit_config_on_runtime(runtime, *config, None).unwrap();
@@ -448,6 +455,41 @@ fn unsaved_layout_survives_a_failure_after_a_timeout(cx: &mut TestAppContext) {
         // The change that the daemon carried out late is there too.
         let bridge = app.bridge_for_test().unwrap();
         assert_eq!(bridge.config().audio.buffer_frames, 1024);
+    });
+}
+
+/// Another client was faster, so the operation reads the configuration of the daemon and is sent
+/// again, which fails.
+#[gpui::test]
+fn unsaved_layout_survives_a_failure_after_a_conflict(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config());
+    let daemon = FakeDaemon::start(&dir, config());
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        let mut now_ms = 10_000;
+        assert!(tick_until(app, &mut now_ms, |app| {
+            app.audio_status_state_label() != "STOPPED"
+        }));
+        hide_bottom_deck(app);
+        daemon.shared.live_answers.lock().unwrap().extend([
+            IpcResponse::RevisionMismatch(RevisionMismatchPayload {
+                current_revision: 2,
+            }),
+            refusal(),
+        ]);
+        let bridge = app.bridge_mut_for_test().unwrap();
+        let mut next = bridge.config().clone();
+        let mic = next.inputs.iter_mut().find(|input| input.id == "mic");
+        mic.unwrap().gain_db = -6.0;
+        let err = bridge.commit(next).unwrap_err().to_string();
+        assert!(err.contains("refused by the test"), "{err}");
+        let gain_db = |app: &VoxidApp| {
+            let cfg = app.bridge_for_test().unwrap().config();
+            cfg.inputs.iter().find(|i| i.id == "mic").unwrap().gain_db
+        };
+        assert_eq!(gain_db(app), 0.0);
+        assert_deck_stays_hidden(app, &mut now_ms, &dir);
+        assert_eq!(gain_db(app), 0.0);
     });
 }
 

@@ -709,12 +709,7 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn resync_and_retry_commit(
-        &mut self,
-        desired: VoxidConfig,
-    ) -> Result<(), EngineError> {
-        (self.config, self.config_revision) = self.fetch_daemon_config()?;
-
+    pub(super) fn retry_commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         let retry_plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
         let norm = desired.normalized();
         match &retry_plan {

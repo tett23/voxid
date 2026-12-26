@@ -1406,3 +1406,104 @@ fn adr0263_i10_quit_that_keeps_the_recording_sends_no_stop(cx: &mut TestAppConte
         assert!(driver.daemon.shared.recording.lock().unwrap().is_some());
     });
 }
+
+/// Fails once it is released.
+struct HeldFailure(Arc<AtomicBool>);
+
+impl DaemonRestartController for HeldFailure {
+    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+        HeldRestart(Arc::clone(&self.0)).restart_and_wait(config_path, runtime_dir)?;
+        Err("refused by the test".to_string())
+    }
+}
+
+/// Holds the stop of the recording, and begins a restart that fails when the result is set.
+fn restart_with_held_stop(driver: &mut Driver) -> Arc<AtomicBool> {
+    driver.daemon.hold();
+    driver.set_file(BGM, "1", new("1"));
+    driver.wait_for_held_commit();
+    driver.app.toggle_recording();
+    let release = Arc::new(AtomicBool::new(false));
+    let bridge = driver.app.bridge_mut_for_test().unwrap();
+    bridge.set_daemon_restart_controller_for_test(HeldFailure(Arc::clone(&release)));
+    assert!(bridge.begin_daemon_restart().unwrap());
+    release
+}
+
+/// The restart may fail and leave the recording daemon, so a quit waits for its result, but the
+/// user can choose when it takes long.
+#[gpui::test]
+fn adr0263_i10_quit_during_a_long_restart_is_offered(cx: &mut TestAppContext) {
+    with_app(cx, |driver, _| {
+        let release = restart_with_held_stop(driver);
+        driver.tick();
+        let began_at = driver.now_ms;
+        assert_eq!(
+            driver.app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::Ignored
+        );
+        driver.tick_at(began_at + 2_900);
+        assert_eq!(driver.app.take_quit_outcome(), None);
+        driver.tick_at(began_at + 3_100);
+        assert_eq!(
+            driver.app.take_quit_outcome(),
+            Some(QuitRequestOutcome::ShowConfirmation(
+                QuitTargetMode::DetachKeepDaemon
+            ))
+        );
+        assert_eq!(
+            driver
+                .app
+                .resolve_quit_confirmation(QuitConfirmationChoice::QuitKeepDaemonRunning),
+            QuitRequestOutcome::ProceedQuit(QuitTargetMode::DetachKeepDaemon)
+        );
+        release.store(true, Ordering::Relaxed);
+        driver.daemon.release();
+    });
+}
+
+/// The restart fails, and the daemon that goes on still gets the stop before the quit.
+#[gpui::test]
+fn adr0263_i10_quit_waits_for_the_stop_after_a_failed_restart(cx: &mut TestAppContext) {
+    with_app(cx, |driver, _| {
+        let release = restart_with_held_stop(driver);
+        assert_eq!(
+            driver.app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::Ignored
+        );
+        driver.daemon.release();
+        release.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + PATIENCE;
+        let outcome = loop {
+            // The clock of the GUI stands still, so nothing takes too long.
+            driver.tick_at(driver.now_ms);
+            let _ = driver.app.poll_daemon_restart();
+            if let Some(outcome) = driver.app.take_quit_outcome() {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "the quit never ends");
+            sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            outcome,
+            QuitRequestOutcome::ProceedQuit(QuitTargetMode::DetachKeepDaemon)
+        );
+        assert_eq!(*driver.daemon.shared.recording.lock().unwrap(), None);
+    });
+}
+
+#[gpui::test]
+fn adr0263_i10_exit_during_a_restart_sends_the_held_stop(cx: &mut TestAppContext) {
+    with_app(cx, |driver, _| {
+        let release = restart_with_held_stop(driver);
+        let took = timed(|| finalize_app_exit(driver.app));
+        assert!(took < Duration::from_secs(4), "the exit takes {took:?}");
+        driver.daemon.release();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while driver.daemon.shared.recording.lock().unwrap().is_some() {
+            assert!(Instant::now() < deadline, "the recording never stops");
+            sleep(Duration::from_millis(5));
+        }
+        release.store(true, Ordering::Relaxed);
+    });
+}

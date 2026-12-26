@@ -800,7 +800,7 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 
 変更をすべて送り終えると、一度だけ `config.toml` に保存し、`IoDiagnostics` を尋ねる。
 録音の停止は、録音が止まるか、デーモンが終わるまで、送り直して失わない。
-その間に GUI を終了しようとすると、止まったことを確かめてから終わる。`NOT RESPONDING` のときと、デーモンにつながらないまま 3 秒たったときは、録音を止めずに終わるかを終了の確認で選ぶ。
+その間に GUI を終了しようとすると、止まったことを確かめてから終わる。`NOT RESPONDING` のときと、デーモンにつながらないか再起動しているまま 3 秒たったときは、録音を止めずに終わるかを終了の確認で選ぶ。
 Dock やログアウトから GUI が直接終わるときは、録音の停止をデーモンに送り、返事を最長 1 秒待って終わる。デーモンは、読み込みを終えてから録音を止める。
 `Restart Daemon` と GUI だけの終了は、デーモンに尋ねずに画面の設定を保存してから進む。再起動に失敗すると、溜めた停止と変更を戻し、動き続けているデーモンに送る。
 
@@ -880,7 +880,7 @@ GUI のトップバーは `Config: <name>`（未設定時は `Config: (inline)`�
 `engine.sock` のホット経路には固定長バイナリフレーミング、永続 IPC 接続（`PersistentIpcClient` および非ブロッキング複数クライアント対応の `IpcServer`）、および差分のみのライブコミットを導入している（[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）。
 `GuiEngineBridge::commit` は `EngineReconciler::diff` がバイナリ符号化対象の `ReconcilePlan::LiveCommands` を返したとき（31 バリアントの `EngineCommand` とドライバトグル。`GraphNodeParamKey` はリバーブ追加後の全 33 キーに対応）、`VoxidConfig` 全体を送らず `LiveCommitReq` のみを送信し、デーモンは `expected_revision` 一致時に `apply_live_commit_on_runtime` で差分を適用して `config_revision` を 1 加算し、`AckResp` のみを返す（空の `LiveCommitReq` は状態変更も加算も行わず同じ `config_revision` を返す）。
 単一の `SetInputGainDb` 往復は要求 41 バイトと応答 20 バイトの計 61 バイト（`<= 128` バイト予算）で完了し、`Structural` 変更、`SetDuckingRule` を含む差分、および `enabled == false` の出力バスの `mute` 変更は `CommitConfigFullReq` へフォールバックする。
-`RevisionMismatchResp` を受信した場合は `GetConfig` と `Status` で最新状態と `config_revision` を再同期した上で差分計算を 1 回だけやり直し、接続が EOF、`BrokenPipe`、`ConnectionReset`、またはタイムアウトで切断された場合は新規接続と `Hello` を再実行して最大 1 回だけ再送する。
+`RevisionMismatchResp` を受信した場合は `GetConfig` と `Status` で最新状態と `config_revision` を再同期した上で差分計算を 1 回だけやり直す。やり直しが失敗したときは、未保存の編集を、受け取った設定の上に残す。接続が EOF、`BrokenPipe`、`ConnectionReset`、またはタイムアウトで切断された場合は新規接続と `Hello` を再実行して最大 1 回だけ再送する。
 なお、フレーム長は `MAX_IPC_PAYLOAD_BYTES`（16 MiB）、コマンド数は `MAX_LIVE_COMMANDS`（4096）、ドライバトグル数は `MAX_DRIVER_TOGGLES`（1024）、EQ バンド数は `MAX_EQ_BANDS`（8）をバッファ確保前に検査して超過や途中 EOF を拒否する。
 
 `run_headless_daemon` 制御ループは末尾の固定 `sleep(10 ms)` に代えて、どの OS でも `IpcServer::wait_for_readiness(wait_timeout, None)` で待機する。Unix は `libc::poll` でリスナー fd と接続中クライアント fd（上限 `MAX_IPC_CONNECTIONS = 16`、任意の `wakeup_fd` を含めて最大 18 fd をスタック配列で監視）を待ち、Windows は名前付きパイプの受付と読み取りのスレッドが送る通知をチャネルの `recv_timeout` で待つ（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)、[ADR 0176](adr/0176-daemon-event-driven-ipc-wait.md)）。
