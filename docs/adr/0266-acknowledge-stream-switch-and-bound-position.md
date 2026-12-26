@@ -1,6 +1,6 @@
 # ADR 0266: 流れの面の読了を確認し、切り替え位置を制限する
 
-Status: proposed {"depends":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"]}
+Status: accepted-pending {"depends":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"]}
 
 ## 文脈
 
