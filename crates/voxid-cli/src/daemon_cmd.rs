@@ -5,10 +5,11 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Subcommand, ValueEnum};
+use voxid::daemon::ExpectedDaemon;
 
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::daemon::{
-    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep, ExpectedDaemon,
+    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep,
     check_daemon_privilege, check_legacy_linux_service_warning, daemon_service_path,
     format_daemon_status_text, plan_daemon_restart, plan_daemon_stop,
     render_service_definition_with_log_dir, with_force_stop,
