@@ -6,10 +6,11 @@
 //! shown. The thread sends the questions one after another, over a connection of its own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use voxid::config_merge::merge_unsaved;
+use voxid::engine::is_ipc_timeout_message;
 
 use super::*;
 use crate::tray::DaemonLifecycleState;
@@ -115,6 +116,9 @@ pub(super) struct DaemonPoll {
     generation: AtomicU64,
     now_ms: u64,
     unanswered_since_ms: Option<u64>,
+    /// Until then the daemon may be decoding audio files, and its silence is not shown
+    /// (root ADR 0263).
+    patient_until_ms: Option<u64>,
     /// State to return to when the daemon answers again.
     before_silence: Option<DaemonLifecycleState>,
     silence_changed: bool,
@@ -124,6 +128,11 @@ pub(super) struct DaemonPoll {
     telemetry_shm_name: Option<String>,
     pub(super) reattach_needed: bool,
     reattached: bool,
+    /// An operation ended in a timeout after the last question to attach again, so what the daemon
+    /// runs is not known.
+    answer_lost: AtomicBool,
+    /// The current attempt to attach again follows such a timeout.
+    reattach_after_timeout: bool,
     /// Configuration of the GUI when it asked for that of the daemon to attach again, or for a
     /// restart of the daemon.
     pub(super) reattach_base: VoxidConfig,
@@ -188,7 +197,7 @@ impl DaemonPoll {
             self.telemetry_shm_name = answer.telemetry_shm_name;
         }
         // A timeout of the transport is no answer, so the daemon stays silent.
-        let still_silent = matches!(outcome, Err(EngineError::Ipc(_))) && self.is_overdue();
+        let still_silent = matches!(outcome, Err(EngineError::Ipc(_))) && self.is_unanswered();
         if !still_silent {
             self.unanswered_since_ms = (!self.waiting.is_empty()).then_some(self.now_ms);
         }
@@ -203,9 +212,52 @@ impl DaemonPoll {
         Some(outcome)
     }
 
-    fn is_overdue(&self) -> bool {
+    fn is_unanswered(&self) -> bool {
         self.unanswered_since_ms
             .is_some_and(|since| self.now_ms.saturating_sub(since) >= NOT_RESPONDING_AFTER_MS)
+    }
+
+    fn is_overdue(&self) -> bool {
+        self.is_unanswered()
+            && self
+                .patient_until_ms
+                .is_none_or(|until| self.now_ms >= until)
+    }
+
+    /// Allows the daemon the time to decode audio files, from now or no longer.
+    pub(super) fn wait_for_deck_commit(&mut self, is_sent: bool) {
+        self.patient_until_ms =
+            is_sent.then(|| self.now_ms.saturating_add(deck_commit::ANSWER_WAIT_MS));
+    }
+
+    /// The daemon has answered a request of another thread, so its silence starts anew.
+    pub(super) fn note_answer_elsewhere(&mut self) {
+        if let Some(since) = &mut self.unanswered_since_ms {
+            *since = self.now_ms;
+        }
+    }
+
+    /// Whether the questions of an attempt to attach again wait for their answers.
+    pub(super) fn is_reattaching(&self) -> bool {
+        self.is_waiting_for(PollKind::ReattachStatus)
+    }
+
+    /// Drops an attempt to attach again. It starts anew after the deck commit that comes first.
+    pub(super) fn postpone_reattach(&mut self) {
+        self.reattach_needed |= self.is_reattaching();
+        for kind in [
+            PollKind::ReattachReload,
+            PollKind::ReattachConfig,
+            PollKind::ReattachStatus,
+        ] {
+            self.forget(kind);
+        }
+    }
+
+    /// The configuration of the daemon is about to be read.
+    pub(super) fn expect_known_config(&mut self) {
+        *self.answer_lost.get_mut() = false;
+        self.reattach_after_timeout = false;
     }
 
     /// Takes the answer of `kind`, unless an operation succeeded after its question.
@@ -236,14 +288,34 @@ impl DaemonPoll {
         self.end_worker();
         self.answered.clear();
         self.unanswered_since_ms = None;
+        self.patient_until_ms = None;
         self.silence_changed |= self.before_silence.take().is_some();
         self.reattach_needed = false;
+        *self.answer_lost.get_mut() |= std::mem::take(&mut self.reattach_after_timeout);
     }
 
     /// Counts a successful operation, so that the answers to earlier questions are dropped.
     pub(super) fn record_operation(&self, request: &IpcRequest, answer: &IpcResponse) {
         if !request.is_read_only() && !matches!(answer, IpcResponse::Error { .. }) {
-            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.count_operation();
+        }
+    }
+
+    pub(super) fn count_operation(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether the daemon may run an edit that the GUI took for failed, until its configuration has
+    /// been read again.
+    pub(super) fn is_daemon_config_unknown(&self) -> bool {
+        self.reattach_after_timeout || self.answer_lost.load(Ordering::Relaxed)
+    }
+
+    /// Remembers a request without an answer. The daemon may carry it out later, so its
+    /// configuration is read again when it answers.
+    pub(super) fn record_failure(&self, err: &EngineError) {
+        if matches!(err, EngineError::Ipc(message) if is_ipc_timeout_message(message)) {
+            self.answer_lost.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -302,13 +374,19 @@ impl GuiEngineBridge {
                 }
                 Err(err) => {
                     self.observe_ipc_error(&err);
+                    if matches!(err, EngineError::NotRunning) {
+                        self.drop_stops_of_ended_daemon();
+                    }
                     if !self.is_daemon_silent() && self.poll.before_silence.take().is_some() {
                         self.poll.silence_changed = true;
                     }
                 }
             }
         }
-        self.finish_reattach();
+        // A pending deck commit takes the answers itself.
+        if !self.is_deck_commit_pending() {
+            self.finish_reattach();
+        }
         if self.poll.is_overdue() && !self.is_daemon_silent() {
             let pid = match self.daemon_lifecycle_state {
                 DaemonLifecycleState::Running { pid } => pid,
@@ -364,7 +442,14 @@ impl GuiEngineBridge {
     /// Follows a `Status` answer: a daemon that was lost or replaced is attached again (ADR 0174).
     pub(super) fn observe_ipc_answer(&mut self, status: &AudioEngineStatus) {
         self.remember_status(status.clone());
-        if !self.daemon_lifecycle_state.is_connected() || self.poll.reattach_needed {
+        if self.is_deck_commit_pending() {
+            self.follow_status_of_deck_commit(status);
+            return;
+        }
+        if !self.daemon_lifecycle_state.is_connected()
+            || self.poll.reattach_needed
+            || self.poll.is_daemon_config_unknown()
+        {
             self.begin_reattach();
         }
     }
@@ -373,49 +458,80 @@ impl GuiEngineBridge {
     /// another process than before (ADR 0174 section 4). [`Self::take_reattached`] reports the end.
     pub(crate) fn begin_reattach(&mut self) {
         self.poll.reattach_needed = true;
-        if self.poll.is_waiting_for(PollKind::ReattachStatus) {
+        // Its configuration is laid over that of the daemon by `poll_deck_commit` alone
+        // (root ADR 0263).
+        if self.is_deck_commit_pending() || self.poll.is_reattaching() {
             return;
         }
+        self.poll.reattach_after_timeout |= self.poll.answer_lost.swap(false, Ordering::Relaxed);
+        // After a timeout, a save would undo the edit that the daemon may have carried out, so the
+        // unsaved edits are laid over the answer instead.
+        let saved_config = (self.pending_save && self.poll.reattach_after_timeout)
+            .then(|| self.last_written_config())
+            .flatten();
         // An edit that only the previous daemon knew must reach the new one before it is read back.
-        if self.pending_save {
+        if self.pending_save && saved_config.is_none() {
             if self.flush_pending_save().is_err() {
                 return;
             }
             self.ask_daemon(PollKind::ReattachReload, IpcRequest::ReloadConfig);
         }
-        self.poll.reattach_base = self.config.clone();
+        self.poll.reattach_base = saved_config.unwrap_or_else(|| self.config.clone());
+        self.ask_for_daemon_config();
+    }
+
+    pub(super) fn ask_for_daemon_config(&mut self) {
         self.ask_daemon(PollKind::ReattachConfig, IpcRequest::GetConfig);
         self.ask_daemon(PollKind::ReattachStatus, IpcRequest::Status);
+    }
+
+    /// Takes the answers to [`Self::ask_for_daemon_config`] when both have arrived. The inner value
+    /// is `None` when the daemon did not answer them.
+    pub(super) fn take_reattach_answers(
+        &mut self,
+    ) -> Option<Option<(VoxidConfig, AudioEngineStatus)>> {
+        self.poll
+            .answered
+            .iter()
+            .find(|known| known.kind == PollKind::ReattachStatus)?;
+        let _ = self.poll.take(PollKind::ReattachReload);
+        let config = self.poll.take(PollKind::ReattachConfig);
+        let status = self.poll.take(PollKind::ReattachStatus);
+        Some(match (config, status) {
+            (Some(Ok(IpcResponse::Config(config))), Some(Ok(IpcResponse::Status(status)))) => {
+                Some((config.normalized(), status))
+            }
+            _ => None,
+        })
     }
 
     /// Takes over the daemon when both answers have arrived. Otherwise the next `Status` answer
     /// starts again. Edits made since the question stay on top of the answer (root ADR 0241).
     fn finish_reattach(&mut self) {
-        if !self
-            .poll
-            .answered
-            .iter()
-            .any(|known| known.kind == PollKind::ReattachStatus)
-        {
-            return;
-        }
-        let _ = self.poll.take(PollKind::ReattachReload);
-        let config = self.poll.take(PollKind::ReattachConfig);
-        let status = self.poll.take(PollKind::ReattachStatus);
-        let (Some(Ok(IpcResponse::Config(config))), Some(Ok(IpcResponse::Status(status)))) =
-            (config, status)
-        else {
+        let Some(Some((daemon_config, status))) = self.take_reattach_answers() else {
             return;
         };
-        let daemon_config = config.normalized();
         let Some(merged) = self.merge_edits_since_reattach(&daemon_config) else {
             return;
         };
+        // The daemon carried out an edit that the GUI took for failed, so it is in no file yet.
+        let regained =
+            std::mem::take(&mut self.poll.reattach_after_timeout) && self.config != merged;
         self.config = merged;
         // An edit that is already in the file still has to reach the daemon, which a save does.
-        if self.config != daemon_config && !self.pending_save {
+        if regained || (self.config != daemon_config && !self.pending_save) {
             self.mark_dirty();
         }
+        self.adopt_daemon(status);
+        self.ask_daemon(PollKind::IoDiagnostics, IpcRequest::IoDiagnostics);
+        if regained {
+            // On an error the edit stays pending for the debounced save.
+            let _ = self.flush_pending_save();
+        }
+    }
+
+    /// Follows the daemon that answered, whose configuration is already taken over.
+    pub(super) fn adopt_daemon(&mut self, status: AudioEngineStatus) {
         self.config_revision = status.config_revision;
         let running = DaemonLifecycleState::Running {
             pid: read_daemon_lock_pid(&self.runtime_dir),
@@ -425,9 +541,44 @@ impl GuiEngineBridge {
         self.open_telemetry(telemetry_shm_name.as_deref(), same_process);
         self.daemon_lifecycle_state = running;
         self.remember_status(status);
-        self.ask_daemon(PollKind::IoDiagnostics, IpcRequest::IoDiagnostics);
         self.poll.reattach_needed = false;
         self.poll.reattached = true;
+    }
+
+    /// Calls `send` with `desired`, laid over the configuration of the daemon when that may have an
+    /// edit that the GUI took for failed, so that the next edit does not undo it (root ADR 0241).
+    pub(super) fn over_unknown_daemon_config<T>(
+        &mut self,
+        desired: VoxidConfig,
+        send: impl FnOnce(&mut Self, VoxidConfig) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        if self.mode != RuntimeMode::AttachedClient || !self.poll.is_daemon_config_unknown() {
+            return send(self, desired);
+        }
+        let (remote, revision) = self.fetch_daemon_config()?;
+        let base = self
+            .pending_save
+            .then(|| self.last_written_config())
+            .flatten()
+            .unwrap_or_else(|| self.config.clone());
+        let merged = merge_unsaved(&base, &desired.normalized(), &remote)
+            .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
+        self.announce_dropped_edits(&merged.dropped_keys);
+        let kept = merge_unsaved(&base, &self.config, &remote)
+            .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
+            .config;
+        let is_kept_saved = self.last_written_config().as_ref() == Some(&kept);
+        self.config = remote;
+        self.config_revision = revision;
+        let result = send(self, merged.config);
+        if result.is_err() {
+            // The unsaved edits are only here, and those that the daemon regained in no file.
+            self.config = kept;
+            if !is_kept_saved {
+                self.mark_dirty();
+            }
+        }
+        result
     }
 
     /// Lays the edits made since `reattach_base` over the configuration of the daemon.

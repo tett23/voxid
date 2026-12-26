@@ -264,18 +264,39 @@ impl VoxidApp {
             if let Some(status) = bridge.last_attached_status() {
                 self.state.audio_status = status;
             }
-            self.sync_desired_from_bridge();
+            self.show_bridge_config();
             self.invalidate_playback_state();
             // Left by an operation that found no daemon; it would keep the state `DEGRADED`.
             let not_running = voxid::engine::EngineError::NotRunning.to_string();
             if self.last_error.as_ref() == Some(&not_running) {
                 self.last_error = None;
             }
+            self.clear_ipc_timeout_messages();
             true
         }
         #[cfg(target_family = "wasm")]
         {
             false
+        }
+    }
+
+    /// Removes the messages about a missing answer, for when the daemon has answered again and its
+    /// configuration is shown.
+    #[cfg(not(target_family = "wasm"))]
+    fn clear_ipc_timeout_messages(&mut self) {
+        use voxid::engine::is_ipc_timeout_message;
+        if self
+            .last_error
+            .as_deref()
+            .is_some_and(is_ipc_timeout_message)
+        {
+            self.last_error = None;
+        }
+        if let Some(DegradedRecoveryFeedback::Failed { message }) =
+            &self.degraded_diagnosis_modal.feedback
+            && is_ipc_timeout_message(message)
+        {
+            self.degraded_diagnosis_modal.feedback = None;
         }
     }
 

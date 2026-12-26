@@ -45,9 +45,11 @@ pub(super) fn resolve_trusted_binary_path<'a>(candidates: &[&'a str]) -> Option<
 }
 
 /// Abstracts picking an audio file via the OS file dialog (production vs. test mock) (ADR 0197).
-pub trait AudioFilePicker {
+/// The dialog is awaited on a thread of its own (root ADR 0263).
+pub trait AudioFilePicker: Send + Sync {
     fn is_supported(&self) -> bool;
-    fn pick_audio_file(&mut self, prompt: &str) -> Option<String>;
+    /// Returns when the dialog closes, with `None` when it was canceled.
+    fn pick_audio_file(&self, prompt: &str) -> Option<String>;
 }
 
 /// Production OS audio file dialog backed by `osascript` (macOS) or `zenity` (Linux) (ADR 0197).
@@ -70,7 +72,7 @@ impl AudioFilePicker for SystemAudioFilePicker {
         }
     }
 
-    fn pick_audio_file(&mut self, prompt: &str) -> Option<String> {
+    fn pick_audio_file(&self, prompt: &str) -> Option<String> {
         #[cfg(not(target_family = "wasm"))]
         {
             pick_audio_file_via_system_dialog(prompt)
@@ -164,7 +166,7 @@ pub(super) fn pick_directory_via_system_dialog(macos_prompt: &str) -> Option<Str
 impl VoxidApp {
     /// Injects a mock [`AudioFilePicker`] for automated tests (ADR 0197).
     pub fn set_audio_file_picker_for_test(&mut self, picker: Box<dyn AudioFilePicker>) {
-        self.audio_file_picker = picker;
+        self.audio_file_picker = picker.into();
     }
 
     /// Clears the active picker, replacement channel target, and search query (ADR 0197).
@@ -1081,7 +1083,9 @@ impl VoxidApp {
         };
         match bridge.foley_play(track_id, playing) {
             Ok(()) => {
-                self.deck.request_foley(track_id, playing);
+                if !bridge.is_foley_stop_held(track_id) {
+                    self.deck.request_foley(track_id, playing);
+                }
                 self.last_error = None;
             }
             Err(err) => self.last_error = Some(err.to_string()),

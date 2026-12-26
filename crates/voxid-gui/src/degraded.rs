@@ -129,6 +129,17 @@ pub struct FaultedDeviceCard {
     pub actions: Vec<DegradedActionSpec>,
 }
 
+impl FaultedDeviceCard {
+    /// Shows that another file loads in place of the faulted one. The actions stay, so that the
+    /// user can choose again (root ADR 0263).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn show_loading(&mut self) {
+        self.friendly_title.clone_from(&self.entry.display_name);
+        self.friendly_explanation = "Loading...".to_string();
+        self.technical_detail.clear();
+    }
+}
+
 /// Complete diagnosis result rendered by the modal and copied to the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DegradedDiagnosis {

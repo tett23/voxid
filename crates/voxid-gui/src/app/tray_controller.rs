@@ -134,6 +134,8 @@ impl VoxidApp {
     }
 
     pub(super) fn start_daemon_restart_now(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        self.cancel_quit_after_stop();
         let Some(bridge) = &mut self.bridge else {
             if self.disconnected_runtime_mode() != voxid::engine::RuntimeMode::AttachedClient
                 || self.is_bridge_reinit_in_progress()
@@ -191,6 +193,9 @@ impl VoxidApp {
             ),
             |bridge| bridge.is_recording_active_for_quit(&self.state.audio_status),
         );
+        // The daemon goes on recording until it gets the stop, also when it cannot be asked.
+        #[cfg(not(target_family = "wasm"))]
+        let recording_active = recording_active || self.is_recording_stop_held();
         QuitGuardContext {
             recording_active,
             recording_elapsed_ms,
@@ -219,12 +224,15 @@ impl VoxidApp {
 
     /// Executes an approved quit sequence: optionally stops active guards, flushes pending
     /// `config.toml` changes, conditionally restores OS mute, and shuts down the bridge (ADR 0175).
+    ///
+    /// Returns `false` when the quit waits for a recording to stop (root ADR 0263).
+    /// [`Self::take_quit_outcome`] returns its end.
     pub fn execute_quit(
         &mut self,
         source: QuitRequestSource,
         mode: QuitTargetMode,
         stop_guards_first: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if stop_guards_first {
             let reasons = self
                 .ui
@@ -238,10 +246,23 @@ impl VoxidApp {
                 self.last_error = Some(err.clone());
                 return Err(err);
             }
+            // The daemon stops the recording only after it has loaded the audio files.
+            #[cfg(not(target_family = "wasm"))]
+            if self.is_recording_stop_held() {
+                if self.quit_after_recording_stop(source, mode) {
+                    return Ok(false);
+                }
+                let err =
+                    "The audio service does not respond, so the recording could not be stopped."
+                        .to_string();
+                self.cancel_quit_confirmation();
+                self.last_error = Some(err.clone());
+                return Err(err);
+            }
         }
         let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
         let _ = quit_controller::apply_quit_execution(self, source, mode);
-        Ok(())
+        Ok(true)
     }
 
     /// Evaluates a quit request from any entry point against [`DEFAULT_QUIT_GUARD_PREDICATES`] (ADR 0175).
@@ -276,10 +297,17 @@ impl VoxidApp {
             .bridge
             .as_ref()
             .is_some_and(GuiEngineBridge::is_connected);
+        // A held stop is dropped when its daemon ends, so that daemon still runs.
+        #[cfg(not(target_family = "wasm"))]
+        let daemon_connected = daemon_connected || self.is_recording_stop_held();
         let Some(target_mode) = resolve_quit_target_mode(source, runtime_mode, daemon_connected)
         else {
             return QuitRequestOutcome::Ignored;
         };
+        #[cfg(not(target_family = "wasm"))]
+        if self.quit_after_recording_stop(source, target_mode) {
+            return QuitRequestOutcome::Ignored;
+        }
         let reasons = evaluate_quit_guards(predicates, &self.quit_guard_context());
         if let Some(plan) = build_quit_confirmation_plan(target_mode, reasons) {
             self.open_confirmation_overlay(OverlayState::QuitConfirmation(QuitConfirmationState {
@@ -289,7 +317,7 @@ impl VoxidApp {
             self.restore_window_from_hidden();
             return QuitRequestOutcome::ShowConfirmation(target_mode);
         }
-        if self.execute_quit(source, target_mode, false).is_ok() {
+        if self.execute_quit(source, target_mode, false) == Ok(true) {
             QuitRequestOutcome::ProceedQuit(target_mode)
         } else {
             QuitRequestOutcome::Ignored
@@ -314,14 +342,14 @@ impl VoxidApp {
                 if target_mode != QuitTargetMode::DetachKeepDaemon {
                     return QuitRequestOutcome::Ignored;
                 }
-                if self.execute_quit(state.source, target_mode, false).is_ok() {
+                if self.execute_quit(state.source, target_mode, false) == Ok(true) {
                     QuitRequestOutcome::ProceedQuit(target_mode)
                 } else {
                     QuitRequestOutcome::Ignored
                 }
             }
             QuitConfirmationChoice::StopActiveAndQuit => {
-                if self.execute_quit(state.source, target_mode, true).is_ok() {
+                if self.execute_quit(state.source, target_mode, true) == Ok(true) {
                     QuitRequestOutcome::ProceedQuit(target_mode)
                 } else {
                     QuitRequestOutcome::Ignored

@@ -49,6 +49,7 @@ pub enum IpcFrameKind {
     LiveCommitReq = 0x0005,
     AckResp = 0x0006,
     RevisionMismatchResp = 0x0007,
+    StreamHelloResp = 0x0008,
 
     // Cold/control frames carrying UTF-8 JSON payloads inside the same 12B header
     CommitConfigFullReq = 0x0101,
@@ -71,6 +72,7 @@ impl IpcFrameKind {
             0x0005 => Some(Self::LiveCommitReq),
             0x0006 => Some(Self::AckResp),
             0x0007 => Some(Self::RevisionMismatchResp),
+            0x0008 => Some(Self::StreamHelloResp),
             0x0101 => Some(Self::CommitConfigFullReq),
             0x0102 => Some(Self::GetConfigReq),
             0x0103 => Some(Self::ConfigResp),
@@ -125,9 +127,29 @@ pub enum FrameIoError {
     InvalidFrame(EngineError),
 }
 
+/// Text of the [`EngineError::Ipc`] for a peer that did not answer within the timeout. The peer
+/// may still carry out the request.
+const IPC_TIMEOUT_MESSAGE: &str =
+    "timed out waiting for the audio service to answer; it may be busy";
+
+/// Whether `message` reports that the peer did not answer within the timeout.
+#[must_use]
+pub fn is_ipc_timeout_message(message: &str) -> bool {
+    message.contains(IPC_TIMEOUT_MESSAGE)
+}
+
 impl From<FrameIoError> for EngineError {
     fn from(err: FrameIoError) -> Self {
         match err {
+            // A socket with a timeout reports `WouldBlock` on Unix and `TimedOut` on Windows.
+            FrameIoError::Io(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Self::Ipc(IPC_TIMEOUT_MESSAGE.to_string())
+            }
             FrameIoError::CleanEof => Self::Ipc("unexpected EOF reading IPC frame".to_string()),
             FrameIoError::Io(e) => Self::Ipc(format!("IPC frame I/O error: {e}")),
             FrameIoError::InvalidFrame(e) => e,
@@ -303,6 +325,24 @@ pub fn decode_hello_resp(payload: &[u8]) -> Result<HelloRespPayload, EngineError
         telemetry_shm_name,
         config_revision,
     })
+}
+
+/// Encodes the opt-in stream Hello response without JSON.
+#[cfg(any(unix, windows))]
+pub(super) fn encode_stream_hello_resp(name: &str, epoch: u64) -> Result<Vec<u8>, EngineError> {
+    let mut out = epoch.to_le_bytes().to_vec();
+    push_str(&mut out, name)?;
+    Ok(out)
+}
+
+/// Decodes the mapping identity returned by stream discovery.
+#[cfg(any(unix, windows))]
+pub(super) fn decode_stream_hello_resp(payload: &[u8]) -> Result<(String, u64), EngineError> {
+    let mut reader = Reader::new(payload);
+    let epoch = reader.read_u64()?;
+    let name = reader.read_string()?;
+    reader.expect_eof()?;
+    Ok((name, epoch))
 }
 
 /// Encodes `AckResp` payload (`config_revision: u64`).

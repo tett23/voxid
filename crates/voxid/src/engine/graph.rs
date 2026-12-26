@@ -3,6 +3,11 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+mod stream_input;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+use stream_input::GraphStreamInput;
+
 use crate::config::{
     AudioTrackConfig, HowlingGuardConfig, InputChannelMode, InputSourceKind, VoxidConfig,
 };
@@ -22,6 +27,8 @@ use crate::profiler::span::{
     SPAN_GRAPH_STAGE5_OUTPUT, SPAN_GRAPH_STAGE6_METERING,
 };
 use crate::recording::{RecordingProducer, RecordingTap};
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+use crate::stream_shm::StreamRegion;
 use crate::telemetry::{ChannelId, WaveformBucket, WaveformProducer};
 
 use super::compiled_graph::{
@@ -532,6 +539,13 @@ pub struct AudioGraph {
     ramp_samples: usize,
     master_bypass: bool,
     inputs: Vec<GraphInput>,
+    /// Persistent config IDs, absent for graphs built from a mixer snapshot.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    config_input_ids: Option<Vec<String>>,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_region: Option<Arc<StreamRegion>>,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_inputs: Vec<Option<GraphStreamInput>>,
     /// One slot per `foley_loops.tracks` entry.
     foley_slots: Vec<FilePlaybackSlot>,
     foley_tracks: Vec<AudioTrackConfig>,
@@ -622,6 +636,11 @@ impl AudioGraph {
             &graph.foley_tracks,
         ));
         let norm = config.normalized();
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        {
+            graph.config_input_ids =
+                Some(norm.inputs.iter().map(|input| input.id.clone()).collect());
+        }
         let deck_input = |kind| norm.inputs.iter().position(|d| d.source_kind == kind);
         graph.bgm_deck_input_index = deck_input(InputSourceKind::BgmDeck);
         graph.foley_input_index = deck_input(InputSourceKind::FoleyLoops);
@@ -803,6 +822,12 @@ impl AudioGraph {
             ramp_samples,
             master_bypass: false,
             inputs,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            config_input_ids: None,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_region: None,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_inputs: Vec::new(),
             foley_slots: Vec::new(),
             foley_tracks: Vec::new(),
             foley_input_index: None,
@@ -858,6 +883,36 @@ impl AudioGraph {
         let (_, dummy_cmd_rx) = super::queue::EngineCommandQueue::new(1);
         let (dummy_wf_tx, _) = crate::telemetry::WaveformRing::new(1);
         let mut rebuilt = Self::from_config(config, dummy_cmd_rx, dummy_wf_tx)?;
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        if let (Some(region), Some(old_ids), Some(new_ids)) = (
+            self.stream_region.as_ref(),
+            self.config_input_ids.as_ref(),
+            rebuilt.config_input_ids.as_ref(),
+        ) {
+            let matches: Vec<_> = self
+                .stream_inputs
+                .iter()
+                .enumerate()
+                .filter_map(|(old_index, binding)| {
+                    let binding = binding.as_ref()?;
+                    let input_id = old_ids.get(old_index)?;
+                    new_ids
+                        .iter()
+                        .position(|id| id == input_id)
+                        .map(|new_index| (new_index, binding.stream_index, binding.state))
+                })
+                .collect();
+            if !matches.is_empty() {
+                let bindings: Vec<_> = matches
+                    .iter()
+                    .map(|(input, stream, _)| (*input, *stream))
+                    .collect();
+                rebuilt.set_stream_inputs(Arc::clone(region), &bindings)?;
+                for (new_index, _, state) in matches {
+                    rebuilt.stream_inputs[new_index].as_mut().unwrap().state = state;
+                }
+            }
+        }
         std::mem::swap(&mut self.cmd_rx, &mut rebuilt.cmd_rx);
         std::mem::swap(&mut self.waveform_tx, &mut rebuilt.waveform_tx);
         std::mem::swap(&mut self.conversion_stage, &mut rebuilt.conversion_stage);
@@ -912,6 +967,46 @@ impl AudioGraph {
     #[must_use]
     pub fn is_input_enabled_at(&self, index: usize) -> Option<bool> {
         self.inputs.get(index).map(|input| input.enabled)
+    }
+
+    /// Installs stream-to-input bindings while the audio driver is stopped.
+    /// Each tuple is `(graph input index, shared stream index)`; replacing the
+    /// region also resets all stream reader state. A later config rebuild drops
+    /// bindings from snapshot-only graphs, which have no persistent input IDs.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub fn set_stream_inputs(
+        &mut self,
+        region: Arc<StreamRegion>,
+        bindings: &[(usize, usize)],
+    ) -> Result<(), EngineError> {
+        let mut next: Vec<Option<GraphStreamInput>> = std::iter::repeat_with(|| None)
+            .take(self.inputs.len())
+            .collect();
+        for &(input_index, stream_index) in bindings {
+            if input_index >= next.len() || region.stream(stream_index).is_none() {
+                return Err(EngineError::InvalidConfig(format!(
+                    "invalid stream binding ({input_index}, {stream_index})"
+                )));
+            }
+            if next[input_index].is_some() {
+                return Err(EngineError::InvalidConfig(format!(
+                    "duplicate stream binding for input {input_index}"
+                )));
+            }
+            if next
+                .iter()
+                .flatten()
+                .any(|binding| binding.stream_index == stream_index)
+            {
+                return Err(EngineError::InvalidConfig(format!(
+                    "duplicate stream binding for stream {stream_index}"
+                )));
+            }
+            next[input_index] = Some(GraphStreamInput::new(stream_index));
+        }
+        self.stream_inputs = next;
+        self.stream_region = Some(region);
+        Ok(())
     }
 
     /// Returns the cumulative algorithmic latency of active DSP nodes in frames (ADR 0108).
@@ -1133,6 +1228,10 @@ impl AudioGraph {
         for inp in &self.inputs {
             min_len = min_len.min(inp.compiled_scratch.len());
         }
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        for stream in self.stream_inputs.iter().flatten() {
+            min_len = min_len.min(stream.scratch.len());
+        }
         for bus in &self.buses {
             min_len = min_len.min(bus.buffer.len());
         }
@@ -1221,6 +1320,15 @@ impl AudioGraph {
             )
         };
 
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        if let Some(region) = self.stream_region.as_ref() {
+            for binding in self.stream_inputs.iter_mut().flatten() {
+                if let Some(stream) = region.stream(binding.stream_index) {
+                    stream.read_block(&mut binding.scratch[..n], &mut binding.state);
+                }
+            }
+        }
+
         if let Some(mut cg) = self.compiled_graph.take() {
             let san = |x: f32| if x.is_finite() { x } else { 0.0 };
             let any_solo = self.inputs.iter().any(|i| i.solo != SoloMode::Off)
@@ -1238,6 +1346,8 @@ impl AudioGraph {
             }
             for i in 0..count {
                 let raw_in = inputs.get(i).copied().unwrap_or(&[]);
+                #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                let stream_in = self.stream_inputs.get(i).and_then(Option::as_ref);
                 let bgm_for_input = bgm_target_input == Some(i);
                 let foley_for_input = foley_target_input == Some(i);
                 let group_idx = self.inputs[i].group_idx;
@@ -1255,6 +1365,11 @@ impl AudioGraph {
                         [0.0, 0.0]
                     };
                     let mut src = base;
+                    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                    if let Some(stream) = stream_in {
+                        src[0] = san(src[0] + stream.scratch[f][0]);
+                        src[1] = san(src[1] + stream.scratch[f][1]);
+                    }
                     if bgm_for_input {
                         src[0] = san(src[0] + self.bgm_scratch[f][0]);
                         src[1] = san(src[1] + self.bgm_scratch[f][1]);
@@ -1375,6 +1490,8 @@ impl AudioGraph {
             {
                 profile_scope!(SPAN_GRAPH_STAGE2_INPUT);
                 let src: &[StereoFrame] = inputs.get(idx).copied().unwrap_or(&[]);
+                #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                let stream_in = self.stream_inputs.get(idx).and_then(Option::as_ref);
                 let ring_len = input.delay_ring.len();
 
                 let bgm_for_input = bgm_target_input == Some(idx);
@@ -1388,6 +1505,13 @@ impl AudioGraph {
                     if input.enabled && bgm_for_input {
                         raw[0] += self.bgm_scratch[f][0];
                         raw[1] += self.bgm_scratch[f][1];
+                    }
+                    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                    if input.enabled
+                        && let Some(stream) = stream_in
+                    {
+                        raw[0] += stream.scratch[f][0];
+                        raw[1] += stream.scratch[f][1];
                     }
                     if input.enabled && foley_for_input {
                         raw[0] += self.foley_scratch[f][0];
@@ -2195,5 +2319,135 @@ trait OutputBusExt {
 impl OutputBusExt for crate::mixer::OutputBusConfig {
     fn gain_db_or_zero(&self) -> f32 {
         self.master_gain_db
+    }
+}
+
+#[cfg(all(test, feature = "ipc", not(target_arch = "wasm32")))]
+mod stream_input_tests {
+    use super::*;
+    use crate::config::{AudioGraphConfig, InputDevice, MixerSend, OutputDevice, SendTap};
+    use crate::stream_shm::StreamRegion;
+    use std::sync::atomic::Ordering;
+
+    fn graph(muted: bool, compiled: bool) -> AudioGraph {
+        let mut config = VoxidConfig::default();
+        let mut input = InputDevice::new("stream", "Stream");
+        input.mute = muted;
+        config.inputs.push(input);
+        config.outputs.push(OutputDevice::new("out", "Output"));
+        config.sends.push(MixerSend {
+            input_id: "stream".to_owned(),
+            output_id: "out".to_owned(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+        if compiled {
+            config.graph = Some(AudioGraphConfig::from_legacy_sends(&config));
+        }
+        let (_, commands) = super::super::queue::EngineCommandQueue::new(8);
+        let (waveform, _) = crate::telemetry::WaveformRing::new(8);
+        AudioGraph::from_config(&config.normalized(), commands, waveform).unwrap()
+    }
+
+    #[test]
+    fn stream_binding_reads_while_input_is_muted() {
+        let region = Arc::new(StreamRegion::create().unwrap());
+        let stream = region.stream(0).unwrap();
+        for frame in 0..128 {
+            stream.store_frame(0, frame, [0.25, 0.25]);
+        }
+        stream.header.write_pos[0].store(128, Ordering::Release);
+        stream.header.idle.store(false, Ordering::Release);
+        let mut graph = graph(true, false);
+        graph.set_stream_inputs(region.clone(), &[(0, 0)]).unwrap();
+        let mut output = [[0.0; 2]; 128];
+        let mut monitor = [[0.0; 2]; 128];
+        graph.process_block(&[], &mut [&mut output], &mut monitor, 128);
+        assert_eq!(stream.header.read_pos.load(Ordering::Acquire), 128);
+        assert!(output.iter().all(|sample| *sample == [0.0, 0.0]));
+    }
+
+    #[test]
+    fn stream_binding_feeds_the_graph_input() {
+        for compiled in [false, true] {
+            let region = Arc::new(StreamRegion::create().unwrap());
+            let stream = region.stream(0).unwrap();
+            for frame in 0..128 {
+                stream.store_frame(0, frame, [0.25, 0.25]);
+            }
+            stream.header.write_pos[0].store(128, Ordering::Release);
+            stream.header.idle.store(false, Ordering::Release);
+            let mut graph = graph(false, compiled);
+            graph.set_stream_inputs(region, &[(0, 0)]).unwrap();
+            let mut output = [[0.0; 2]; 128];
+            let mut monitor = [[0.0; 2]; 128];
+            graph.process_block(&[], &mut [&mut output], &mut monitor, 128);
+            assert!(
+                output[127][0] > 0.0,
+                "stream was not mixed into input, compiled={compiled}"
+            );
+        }
+    }
+
+    #[test]
+    fn stream_binding_rejects_invalid_slot_without_changing_previous_binding() {
+        let region = Arc::new(StreamRegion::create().unwrap());
+        let mut graph = graph(false, false);
+        graph.set_stream_inputs(region.clone(), &[(0, 0)]).unwrap();
+        assert!(graph.set_stream_inputs(region, &[(1, 0)]).is_err());
+        assert_eq!(graph.stream_inputs[0].as_ref().unwrap().stream_index, 0);
+    }
+
+    #[test]
+    fn stream_binding_tracks_persistent_input_id_across_reorder_and_removal() {
+        let mut config = VoxidConfig::default();
+        config.inputs.push(InputDevice::new("first", "First"));
+        config.inputs.push(InputDevice::new("second", "Second"));
+        config.outputs.push(OutputDevice::new("out", "Output"));
+        let (_, commands) = super::super::queue::EngineCommandQueue::new(8);
+        let (waveform, _) = crate::telemetry::WaveformRing::new(8);
+        let mut graph = AudioGraph::from_config(&config, commands, waveform).unwrap();
+        let region = Arc::new(StreamRegion::create().unwrap());
+        graph.set_stream_inputs(region, &[(0, 0)]).unwrap();
+
+        config.inputs.swap(0, 1);
+        graph.rebuild_from_config(&config).unwrap();
+        // Normalization sorts input IDs, so swapping the raw array is stable.
+        assert_eq!(graph.stream_inputs[0].as_ref().unwrap().stream_index, 0);
+
+        // Inserting an earlier ID moves the bound input to the next graph slot.
+        config.inputs.push(InputDevice::new("alpha", "Alpha"));
+        graph.rebuild_from_config(&config).unwrap();
+        assert!(graph.stream_inputs[0].is_none());
+        assert_eq!(graph.stream_inputs[1].as_ref().unwrap().stream_index, 0);
+
+        config.inputs.retain(|input| input.id != "first");
+        graph.rebuild_from_config(&config).unwrap();
+        assert!(graph.stream_inputs.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn snapshot_only_graph_drops_binding_on_config_rebuild() {
+        let mut config = VoxidConfig::default();
+        config.inputs.push(InputDevice::new("first", "First"));
+        config.outputs.push(OutputDevice::new("out", "Output"));
+        let snapshot = super::super::runtime::config_to_snapshot(&config).unwrap();
+        let (_, commands) = super::super::queue::EngineCommandQueue::new(8);
+        let (waveform, _) = crate::telemetry::WaveformRing::new(8);
+        let mut graph = AudioGraph::from_snapshot(
+            &snapshot,
+            config.audio.sample_rate,
+            config.audio.buffer_frames as usize,
+            commands,
+            waveform,
+        )
+        .unwrap();
+        graph
+            .set_stream_inputs(Arc::new(StreamRegion::create().unwrap()), &[(0, 0)])
+            .unwrap();
+        graph.rebuild_from_config(&config).unwrap();
+        assert!(graph.stream_region.is_none());
+        assert!(graph.stream_inputs.is_empty());
     }
 }

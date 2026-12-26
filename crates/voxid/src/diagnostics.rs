@@ -27,8 +27,12 @@ pub const DAEMON_BOOTSTRAP_LOG_FILENAME: &str = "daemon-bootstrap.log";
 pub const MAX_RECENT_IO_WARNINGS: usize = 32;
 
 /// Appends an I/O warning to `buf`, evicting the oldest entry past
-/// [`MAX_RECENT_IO_WARNINGS`] (ADR 0192).
+/// [`MAX_RECENT_IO_WARNINGS`] (ADR 0192). Every reload reports a file that still fails again, so
+/// such a warning replaces its earlier copy instead of evicting other warnings.
 pub fn push_recent_io_warning(buf: &mut std::collections::VecDeque<String>, warning: String) {
+    if is_file_source_warning(&warning) {
+        buf.retain(|kept| *kept != warning);
+    }
     if buf.len() >= MAX_RECENT_IO_WARNINGS {
         buf.pop_front();
     }
@@ -44,6 +48,32 @@ pub const FILE_SOURCE_WARNING_PREFIX: &str = "failed to load audio file for ";
 #[must_use]
 pub fn is_file_source_warning(warning: &str) -> bool {
     warning.starts_with(FILE_SOURCE_WARNING_PREFIX)
+}
+
+/// Returns `recent` without the warnings about audio files that load now. `file_faults` are the
+/// failures of the last load (`AudioEngineRuntime::file_source_faults`).
+#[must_use]
+pub fn current_io_warnings(
+    recent: &std::collections::VecDeque<String>,
+    file_faults: &[crate::engine::FaultedDeviceEntry],
+) -> Vec<String> {
+    recent
+        .iter()
+        .filter(|warning| {
+            !is_file_source_warning(warning)
+                || file_faults
+                    .iter()
+                    .any(|fault| is_warning_of_file_fault(warning, fault))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Returns `true` when `warning` reports the same failure to load a file as `fault`.
+#[must_use]
+pub fn is_warning_of_file_fault(warning: &str, fault: &crate::engine::FaultedDeviceEntry) -> bool {
+    let (id, error) = (&fault.device_id, &fault.raw_error);
+    warning == format!("{FILE_SOURCE_WARNING_PREFIX}`{id}`: {error}")
 }
 
 /// Part of the advice to change `capture_block_policy`. Audio works without following it, so

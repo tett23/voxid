@@ -377,6 +377,7 @@ mod tests {
                 &AtomicBool::new(false),
                 &DaemonTelemetryContext {
                     shm_name: None,
+                    stream_shm: None,
                     history: &history,
                 },
                 &mut self.edits,
