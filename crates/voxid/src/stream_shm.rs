@@ -160,4 +160,56 @@ mod tests {
         assert!(region.replace_input_ids(&invalid).is_err());
         assert_eq!(region.input_ids_snapshot().unwrap(), before);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_restart_unlinks_the_prior_epoch_name() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-stream-restart-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let first = StreamRegion::create_for_daemon(&dir).unwrap();
+        let old_name = first.name().to_string();
+        let old_epoch = first.epoch();
+        let second = StreamRegion::create_for_daemon(&dir).unwrap();
+        assert_ne!(second.epoch(), old_epoch);
+        assert!(StreamRegion::open(&old_name, old_epoch).is_err());
+        drop(second);
+        drop(first);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_epoch_marker_replaces_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "voxid-stream-marker-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let sentinel = dir.join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let marker = dir.join("stream-shm-epoch");
+        symlink(&sentinel, &marker).unwrap();
+        let region = StreamRegion::create_for_daemon(&dir).unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+        assert!(
+            std::fs::symlink_metadata(&marker)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        drop(region);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

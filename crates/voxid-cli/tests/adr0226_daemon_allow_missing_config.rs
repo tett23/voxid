@@ -135,7 +135,7 @@ fn adr0226_i8_daemon_starts_without_config_file() {
 
 #[cfg(any(unix, windows))]
 #[test]
-fn adr0262_stream_discovery_is_opt_in_and_stable_until_daemon_exit() {
+fn adr0262_stream_discovery_is_opt_in_and_uses_a_fresh_epoch_after_a_crash() {
     use voxid::engine::STREAM_HELLO_PROTOCOL_VERSION;
     use voxid::stream_shm::StreamRegion;
 
@@ -151,18 +151,42 @@ fn adr0262_stream_discovery_is_opt_in_and_stable_until_daemon_exit() {
         }
     }
 
+    // If a regression leaves a POSIX object after the forced exit, the test
+    // still releases the one uniquely named object it deliberately abandoned.
+    #[cfg(unix)]
+    struct CleanupNamedMapping<'a>(&'a str);
+    #[cfg(unix)]
+    impl Drop for CleanupNamedMapping<'_> {
+        fn drop(&mut self) {
+            unsafe extern "C" {
+                fn shm_unlink(name: *const std::ffi::c_char) -> std::ffi::c_int;
+            }
+            if self.0.starts_with('/')
+                && let Ok(name) = std::ffi::CString::new(self.0)
+            {
+                // SAFETY: The C string identifies this isolated test's old mapping.
+                let _ = unsafe { shm_unlink(name.as_ptr()) };
+            }
+        }
+    }
+
+    fn start(dir: &Path) -> Child {
+        isolated(dir)
+            .arg("--config")
+            .arg(dir.join("config.toml"))
+            .args(["run", "--foreground", "--allow-missing-config"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn isolated daemon")
+    }
+
     let dir = temp_dir("stream");
-    let cfg = dir.join("config.toml");
     let rt = dir.join("rt");
-    let child = isolated(&dir)
-        .arg("--config")
-        .arg(cfg)
-        .args(["run", "--foreground", "--allow-missing-config"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn isolated daemon");
-    let mut daemon = Daemon { child, dir };
+    let mut daemon = Daemon {
+        child: start(&dir),
+        dir,
+    };
     assert!(wait_for_hello(&rt, &mut daemon.child));
 
     let endpoint = engine_endpoint(&rt);
@@ -179,6 +203,8 @@ fn adr0262_stream_discovery_is_opt_in_and_stable_until_daemon_exit() {
     let IpcResponse::StreamHello { ref name, epoch } = response else {
         panic!("expected a stream mapping, got {response:?}");
     };
+    #[cfg(unix)]
+    let _cleanup = CleanupNamedMapping(name);
     let mapped = StreamRegion::open(name, epoch).unwrap();
     assert_eq!(mapped.epoch(), epoch);
     assert!(
@@ -192,11 +218,36 @@ fn adr0262_stream_discovery_is_opt_in_and_stable_until_daemon_exit() {
     assert_eq!(discover(), response);
     assert!(wait_for_hello(&rt, &mut daemon.child));
 
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    daemon.child = start(&daemon.dir);
+    assert!(wait_for_hello(&rt, &mut daemon.child));
+    let IpcResponse::StreamHello {
+        name: new_name,
+        epoch: new_epoch,
+    } = discover()
+    else {
+        panic!("expected a mapping from the replacement daemon");
+    };
+    assert_ne!(&new_name, name);
+    assert_ne!(new_epoch, epoch);
+    assert!(StreamRegion::open(&new_name, epoch).is_err());
+
+    let replacement = StreamRegion::open(&new_name, new_epoch).unwrap();
+    let old_stream = mapped.stream(0).unwrap();
+    old_stream.store_frame(0, 0, [0.25, -0.5]);
+    assert_eq!(replacement.stream(0).unwrap().load_frame(0, 0), [0.0; 2]);
+    #[cfg(unix)]
+    assert!(
+        StreamRegion::open(name, epoch).is_err(),
+        "replacement left the old name published"
+    );
     drop(mapped);
+    drop(replacement);
     let _ = voxid::engine::send_ipc_request(&endpoint, &IpcRequest::Shutdown);
     wait_exit(&mut daemon.child);
     assert!(
-        StreamRegion::open(name, epoch).is_err(),
+        StreamRegion::open(&new_name, new_epoch).is_err(),
         "daemon left its mapping behind"
     );
 }

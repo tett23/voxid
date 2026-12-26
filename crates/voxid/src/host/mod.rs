@@ -567,7 +567,7 @@ pub fn run_headless_daemon_with(
                 }
             ) {
                 if stream_region.is_none() {
-                    stream_region = open_stream_region(&mut logger);
+                    stream_region = open_stream_region(&runtime_dir, &mut logger);
                 }
                 stream_region
                     .as_ref()
@@ -1001,8 +1001,11 @@ mod tests {
 }
 
 /// The legacy daemon does not create a stream mapping until a local peer asks for one.
-fn open_stream_region(logger: &mut DaemonLogger) -> Option<crate::stream_shm::StreamRegion> {
-    match crate::stream_shm::StreamRegion::create() {
+fn open_stream_region(
+    runtime_dir: &Path,
+    logger: &mut DaemonLogger,
+) -> Option<crate::stream_shm::StreamRegion> {
+    match crate::stream_shm::StreamRegion::create_for_daemon(runtime_dir) {
         Ok(region) => {
             if region.locked_bytes() < region.byte_len() {
                 logger.warn(

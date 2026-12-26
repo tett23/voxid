@@ -1,6 +1,7 @@
 //! Native mapping and fixed layout. Mapping creation and destruction stay off the audio thread.
 
-use std::io;
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,28 +52,11 @@ pub struct StreamRegion {
 impl StreamRegion {
     /// Create a new per-daemon mapping. A failed page lock is reported by `locked_bytes`.
     pub fn create() -> io::Result<Self> {
+        let fallback_dir = std::env::temp_dir();
         for _ in 0..16 {
             let epoch = new_epoch();
-            let name = native::name(epoch);
-            match native::RegionMap::create(&name, REGION_LEN) {
-                Ok(map) => {
-                    // SAFETY: This process exclusively created a zeroed mapping of REGION_LEN.
-                    let layout = unsafe { &mut *map.ptr.cast::<RegionLayout>() };
-                    layout.meta = RegionMeta {
-                        magic: STREAM_SHM_MAGIC,
-                        version: STREAM_SHM_VERSION,
-                        byte_len: REGION_LEN as u64,
-                        epoch,
-                        stream_count: MAX_STREAMS as u32,
-                        face_frames: FACE_FRAMES as u32,
-                    };
-                    for stream in &layout.streams {
-                        stream.header.idle.store(true, Ordering::Relaxed);
-                    }
-                    // The metadata and control words are initialized before publishing the name.
-                    let map = map.with_lock();
-                    return Ok(Self { map, epoch });
-                }
+            match Self::create_epoch(epoch, &fallback_dir) {
+                Ok(region) => return Ok(region),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(err),
             }
@@ -81,6 +65,84 @@ impl StreamRegion {
             io::ErrorKind::AlreadyExists,
             "unique stream mapping name unavailable",
         ))
+    }
+
+    /// Create under the daemon's RuntimeLock. The fixed marker records the new epoch
+    /// before the mapping exists, so a crash leaves enough information to unlink it.
+    pub fn create_for_daemon(runtime_dir: &Path) -> io::Result<Self> {
+        let marker_path = runtime_dir.join("stream-shm-epoch");
+        let previous = match std::fs::symlink_metadata(&marker_path) {
+            Ok(metadata) if metadata.file_type().is_file() && metadata.len() == 17 => {
+                Some(std::fs::read_to_string(&marker_path)?)
+            }
+            Ok(_) => None,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(previous) = previous
+            && previous.len() == 17
+            && previous.ends_with('\n')
+            && let Ok(epoch) = u64::from_str_radix(previous.trim_end(), 16)
+        {
+            native::cleanup_stale(epoch, runtime_dir)?;
+        }
+        for _ in 0..16 {
+            let epoch = new_epoch();
+            let temp_path = runtime_dir.join(format!(
+                "stream-shm-epoch-{}-{epoch:016x}.tmp",
+                std::process::id()
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut temp = options.open(&temp_path)?;
+            let write_result = temp
+                .write_all(format!("{epoch:016x}\n").as_bytes())
+                .and_then(|()| temp.sync_all());
+            drop(temp);
+            if let Err(err) = write_result {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(err);
+            }
+            if let Err(err) = std::fs::rename(&temp_path, &marker_path) {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(err);
+            }
+            match Self::create_epoch(epoch, runtime_dir) {
+                Ok(region) => return Ok(region),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "unique daemon stream mapping name unavailable",
+        ))
+    }
+
+    fn create_epoch(epoch: u64, fallback_dir: &Path) -> io::Result<Self> {
+        let name = native::name(epoch);
+        let map = native::RegionMap::create(&name, REGION_LEN, fallback_dir)?;
+        // SAFETY: This process exclusively created a zeroed mapping of REGION_LEN.
+        let layout = unsafe { &mut *map.ptr.cast::<RegionLayout>() };
+        layout.meta = RegionMeta {
+            magic: STREAM_SHM_MAGIC,
+            version: STREAM_SHM_VERSION,
+            byte_len: REGION_LEN as u64,
+            epoch,
+            stream_count: MAX_STREAMS as u32,
+            face_frames: FACE_FRAMES as u32,
+        };
+        for stream in &layout.streams {
+            stream.header.idle.store(true, Ordering::Relaxed);
+        }
+        // The metadata and control words are initialized before publishing the name.
+        let map = map.with_lock();
+        Ok(Self { map, epoch })
     }
 
     /// Attach to a mapping advertised by Hello, rejecting a stale daemon epoch.
@@ -289,6 +351,7 @@ mod native {
     use std::io;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
     use std::ptr;
 
     pub(super) struct RegionMap {
@@ -309,8 +372,32 @@ mod native {
         format!("/vxs-{uid:08x}-{epoch:016x}")
     }
 
+    fn fallback_path(epoch: u64, dir: &Path) -> PathBuf {
+        dir.join(name(epoch).trim_start_matches('/'))
+    }
+
+    pub(super) fn cleanup_stale(epoch: u64, dir: &Path) -> io::Result<()> {
+        if let Ok(c_name) = CString::new(name(epoch)) {
+            let removed = unsafe { libc::shm_unlink(c_name.as_ptr()) };
+            if removed != 0 {
+                let err = io::Error::last_os_error();
+                // macOS sandboxes can reject all POSIX SHM calls; those runs use the file fallback.
+                if err.raw_os_error() != Some(libc::ENOENT)
+                    && !(cfg!(target_os = "macos") && err.raw_os_error() == Some(libc::EPERM))
+                {
+                    return Err(err);
+                }
+            }
+        }
+        match std::fs::remove_file(fallback_path(epoch, dir)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     impl RegionMap {
-        pub fn create(name: &str, len: usize) -> io::Result<Self> {
+        pub fn create(name: &str, len: usize, fallback_dir: &Path) -> io::Result<Self> {
             let c_name =
                 CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
             // SAFETY: CString is NUL terminated; O_EXCL guarantees exclusive initialization.
@@ -345,13 +432,13 @@ mod native {
             let err = io::Error::last_os_error();
             // Sandboxed macOS and Linux without usable POSIX SHM use a private file.
             if err.kind() != io::ErrorKind::AlreadyExists {
-                return Self::create_file(name, len);
+                return Self::create_file(name, len, fallback_dir);
             }
             Err(err)
         }
 
-        fn create_file(name: &str, len: usize) -> io::Result<Self> {
-            let path = std::env::temp_dir().join(name.trim_start_matches('/'));
+        fn create_file(name: &str, len: usize, fallback_dir: &Path) -> io::Result<Self> {
+            let path = fallback_dir.join(name.trim_start_matches('/'));
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -484,7 +571,7 @@ mod native {
     };
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -512,8 +599,72 @@ mod native {
         )
     }
 
+    fn fallback_path(epoch: u64, dir: &Path) -> PathBuf {
+        let name = name(epoch);
+        dir.join(name.rsplit('\\').next().unwrap_or("voxid-stream"))
+    }
+
+    fn deferred_path(epoch: u64, dir: &Path) -> PathBuf {
+        dir.join(format!("stream-shm-stale-{epoch:016x}"))
+    }
+
+    fn sharing_error(err: &io::Error) -> bool {
+        matches!(err.raw_os_error(), Some(5 | 32 | 1224))
+    }
+
+    fn retry_deferred(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(hex) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("stream-shm-stale-"))
+            else {
+                continue;
+            };
+            if hex.len() != 16 {
+                continue;
+            }
+            let Ok(epoch) = u64::from_str_radix(hex, 16) else {
+                continue;
+            };
+            let marker = deferred_path(epoch, dir);
+            if !std::fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file()) {
+                continue;
+            }
+            match std::fs::remove_file(fallback_path(epoch, dir)) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(marker);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    let _ = std::fs::remove_file(marker);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    pub(super) fn cleanup_stale(epoch: u64, dir: &Path) -> io::Result<()> {
+        retry_deferred(dir);
+        match std::fs::remove_file(fallback_path(epoch, dir)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) if sharing_error(&err) => {
+                // The old client still maps the file. Keep a path-free epoch marker for retry.
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(deferred_path(epoch, dir));
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     impl RegionMap {
-        pub fn create(name: &str, len: usize) -> io::Result<Self> {
+        pub fn create(name: &str, len: usize, fallback_dir: &Path) -> io::Result<Self> {
             let sa = OwnedSecurityAttributes::current_user_only()?;
             let wide = to_wide(name);
             let handle = unsafe {
@@ -527,7 +678,7 @@ mod native {
                 )
             };
             if handle.is_null() {
-                return Self::create_file(name, len);
+                return Self::create_file(name, len, fallback_dir);
             }
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
                 unsafe {
@@ -538,9 +689,8 @@ mod native {
             Self::map(handle, name.to_string(), len, true)
         }
 
-        fn create_file(name: &str, len: usize) -> io::Result<Self> {
-            let path =
-                std::env::temp_dir().join(name.rsplit('\\').next().unwrap_or("voxid-stream"));
+        fn create_file(name: &str, len: usize, fallback_dir: &Path) -> io::Result<Self> {
+            let path = fallback_dir.join(name.rsplit('\\').next().unwrap_or("voxid-stream"));
             let sa = OwnedSecurityAttributes::current_user_only()?;
             let wide = to_wide(&path.to_string_lossy());
             // CREATE_NEW and a current-user-only DACL protect the fallback file.
@@ -548,7 +698,7 @@ mod native {
                 CreateFileW(
                     wide.as_ptr(),
                     GENERIC_READ | GENERIC_WRITE,
-                    0x3,
+                    0x7,
                     sa.as_ptr(),
                     1,
                     0x80,
@@ -681,10 +831,10 @@ mod native {
                 UnmapViewOfFile(self.ptr.cast());
                 CloseHandle(self.handle);
             }
-            if self.owner {
-                if let Some(path) = self.name.strip_prefix("file:") {
-                    let _ = std::fs::remove_file(path);
-                }
+            if self.owner
+                && let Some(path) = self.name.strip_prefix("file:")
+            {
+                let _ = std::fs::remove_file(path);
             }
         }
     }
