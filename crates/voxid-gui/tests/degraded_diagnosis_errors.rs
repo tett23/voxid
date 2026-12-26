@@ -89,6 +89,8 @@ struct Shared {
     stop: AtomicBool,
     /// Applies the next `CommitConfig`, but answers after the client has given up.
     answer_late: AtomicBool,
+    /// Refuses the next `CommitConfig`.
+    refuse: AtomicBool,
     warnings: Mutex<Vec<String>>,
     config: Mutex<VoxidConfig>,
 }
@@ -141,6 +143,9 @@ impl Shared {
                 IpcResponse::Status(status)
             }
             IpcRequest::GetConfig => IpcResponse::Config(runtime.config().clone()),
+            IpcRequest::CommitConfig { .. } if self.refuse.swap(false, Ordering::Relaxed) => {
+                refusal()
+            }
             IpcRequest::CommitConfig { config } => {
                 commit_config_on_runtime(runtime, *config, None).unwrap();
                 *self.config.lock().unwrap() = runtime.config().clone();
@@ -156,6 +161,13 @@ impl Shared {
             }),
             _ => IpcResponse::Ok,
         }
+    }
+}
+
+fn refusal() -> IpcResponse {
+    IpcResponse::Error {
+        code: "commit_failed".to_string(),
+        message: "refused by the test".to_string(),
     }
 }
 
@@ -364,6 +376,59 @@ fn late_device_settings_are_kept_and_the_timeout_disappears(cx: &mut TestAppCont
             assert_eq!(audio.capture_block_policy, CaptureBlockPolicy::Decoupled128);
             assert_eq!(audio.buffer_frames, 1024);
         }
+    });
+}
+
+fn hide_bottom_deck(app: &mut VoxidApp) {
+    let bridge = app.bridge_mut_for_test().unwrap();
+    let mut layout = bridge.config().ui_layout.clone();
+    layout.show_bottom_deck = false;
+    bridge.set_ui_layout(layout);
+}
+
+/// The layout edit that no request has carried yet survives, on the screen and in the file.
+fn assert_deck_stays_hidden(app: &mut VoxidApp, now_ms: &mut u64, dir: &TempDir) {
+    let is_shown = |app: &VoxidApp| {
+        let bridge = app.bridge_for_test().unwrap();
+        bridge.config().ui_layout.show_bottom_deck
+    };
+    assert!(!is_shown(app), "right after the failure");
+    let deadline = Instant::now() + PATIENCE;
+    while app.has_pending_save() {
+        assert!(Instant::now() < deadline, "the layout is never saved");
+        assert!(tick_until(app, now_ms, |_| true));
+        app.pump_engine_io();
+        sleep(Duration::from_millis(20));
+        *now_ms += 20;
+    }
+    assert!(!is_shown(app), "after the save");
+    let file = voxid::fs::load_config(&dir.0.join("config.toml"));
+    assert!(!file.unwrap().unwrap().ui_layout.show_bottom_deck);
+}
+
+/// The operation after a timeout reads the configuration of the daemon, and then fails too.
+#[gpui::test]
+fn unsaved_layout_survives_a_failure_after_a_timeout(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config());
+    let daemon = FakeDaemon::start(&dir, config());
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        let mut now_ms = 10_000;
+        assert!(tick_until(app, &mut now_ms, |app| {
+            app.audio_status_state_label() != "STOPPED"
+        }));
+        daemon.shared.answer_late.store(true, Ordering::Relaxed);
+        let bridge = app.bridge_mut_for_test().unwrap();
+        assert!(bridge.set_buffer_frames(1024).is_err());
+        hide_bottom_deck(app);
+        let bridge = app.bridge_mut_for_test().unwrap();
+        daemon.shared.refuse.store(true, Ordering::Relaxed);
+        let err = bridge.set_buffer_frames(2048).unwrap_err().to_string();
+        assert!(err.contains("refused by the test"), "{err}");
+        assert_deck_stays_hidden(app, &mut now_ms, &dir);
+        // The change that the daemon carried out late is there too.
+        let bridge = app.bridge_for_test().unwrap();
+        assert_eq!(bridge.config().audio.buffer_frames, 1024);
     });
 }
 

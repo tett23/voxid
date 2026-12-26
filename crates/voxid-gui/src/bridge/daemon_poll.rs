@@ -467,14 +467,15 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Lays `desired` over the configuration of the daemon when that may have an edit that the GUI
-    /// took for failed, so that the next edit does not undo it (root ADR 0241).
-    pub(super) fn over_unknown_daemon_config(
+    /// Calls `send` with `desired`, laid over the configuration of the daemon when that may have an
+    /// edit that the GUI took for failed, so that the next edit does not undo it (root ADR 0241).
+    pub(super) fn over_unknown_daemon_config<T>(
         &mut self,
         desired: VoxidConfig,
-    ) -> Result<VoxidConfig, EngineError> {
+        send: impl FnOnce(&mut Self, VoxidConfig) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         if self.mode != RuntimeMode::AttachedClient || !self.poll.is_daemon_config_unknown() {
-            return Ok(desired);
+            return send(self, desired);
         }
         let (remote, revision) = self.fetch_daemon_config()?;
         let base = self
@@ -485,9 +486,21 @@ impl GuiEngineBridge {
         let merged = merge_unsaved(&base, &desired.normalized(), &remote)
             .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
         self.announce_dropped_edits(&merged.dropped_keys);
+        let kept = merge_unsaved(&base, &self.config, &remote)
+            .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
+            .config;
+        let is_kept_saved = self.last_written_config().as_ref() == Some(&kept);
         self.config = remote;
         self.config_revision = revision;
-        Ok(merged.config)
+        let result = send(self, merged.config);
+        if result.is_err() {
+            // The unsaved edits are only here, and those that the daemon regained in no file.
+            self.config = kept;
+            if !is_kept_saved {
+                self.mark_dirty();
+            }
+        }
+        result
     }
 
     /// Lays the edits made since `reattach_base` over the configuration of the daemon.

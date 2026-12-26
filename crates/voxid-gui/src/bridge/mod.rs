@@ -798,7 +798,12 @@ impl GuiEngineBridge {
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
     pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        let desired = self.over_unknown_daemon_config(desired)?;
+        return self.over_unknown_daemon_config(desired, Self::commit_over_known);
+        #[cfg(target_family = "wasm")]
+        self.commit_over_known(desired)
+    }
+
+    fn commit_over_known(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
         let norm = desired.normalized();
         if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
@@ -912,9 +917,21 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         // The file is written before the request is sent.
         #[cfg(not(target_family = "wasm"))]
-        self.ensure_daemon_responds()?;
-        #[cfg(not(target_family = "wasm"))]
-        let next = self.over_unknown_daemon_config(next)?;
+        {
+            self.ensure_daemon_responds()?;
+            self.over_unknown_daemon_config(next, |bridge, next| {
+                bridge.apply_structural_over_known(next, _persist_to_disk)
+            })
+        }
+        #[cfg(target_family = "wasm")]
+        self.apply_structural_over_known(next, _persist_to_disk)
+    }
+
+    fn apply_structural_over_known(
+        &mut self,
+        next: VoxidConfig,
+        _persist_to_disk: bool,
+    ) -> Result<(), EngineError> {
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &next)?;
         let norm = next.normalized();
         let stream_preserving_swap = !matches!(

@@ -226,8 +226,9 @@ impl GuiEngineBridge {
 
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            let norm = self.over_unknown_daemon_config(next)?.normalized();
-            self.send_full_config_commit(norm)?;
+            self.over_unknown_daemon_config(next, |bridge, next| {
+                bridge.send_full_config_commit(next.normalized())
+            })?;
             let _ = self.save_config_now();
             return Ok(self.status());
         }
