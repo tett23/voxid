@@ -126,9 +126,13 @@ pub fn finalize_app_exit(app: &mut VoxidApp) {
     if app.should_restore_os_mute_on_exit() {
         app.restore_os_output_mute_on_exit();
     }
-    if let Some(bridge) = &mut app.bridge
-        && let Err(err) = bridge.shutdown()
-    {
-        app.last_error = Some(err.to_string());
+    if let Some(bridge) = &mut app.bridge {
+        #[cfg(not(target_family = "wasm"))]
+        let result = bridge.shutdown_at_exit();
+        #[cfg(target_family = "wasm")]
+        let result = bridge.shutdown();
+        if let Err(err) = result {
+            app.last_error = Some(err.to_string());
+        }
     }
 }

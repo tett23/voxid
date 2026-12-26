@@ -72,10 +72,13 @@ fn canonical(path: &Path) -> String {
 fn wait_for_recorded_frames(app: &VoxidApp) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        if app
-            .bridge_for_test()
-            .is_some_and(|bridge| bridge.status().recording_elapsed_ms > 0)
-        {
+        // `status()` does not ask the daemon.
+        if app.bridge_for_test().is_some_and(|bridge| {
+            bridge
+                .is_recording_active_for_quit(&app.state.audio_status)
+                .1
+                > 0
+        }) {
             return;
         }
         std::thread::sleep(Duration::from_millis(5));

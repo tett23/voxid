@@ -408,7 +408,13 @@ impl GuiEngineBridge {
             {
                 return Ok(false);
             }
-            self.flush_pending_save()?;
+            if self.is_deck_commit_pending() {
+                self.save_and_set_aside_deck_commit()?;
+            } else {
+                self.flush_pending_save()?;
+            }
+            // The new daemon has other diagnostics.
+            self.loading_over = None;
             self.poll.stop();
             self.poll.reattach_base = self.config.clone();
             if let Some(ref client) = self.attached_ipc_client
@@ -443,13 +449,18 @@ impl GuiEngineBridge {
                 })
                 .map_err(|err| {
                     self.daemon_restart_rx = None;
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: format!("failed to spawn restart worker: {err}"),
-                    };
+                    self.fail_restart(format!("failed to spawn restart worker: {err}"));
                     EngineError::Ipc(err.to_string())
                 })?;
             Ok(true)
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn fail_restart(&mut self, message: String) {
+        self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error { message };
+        // The old daemon may go on.
+        self.resume_deck_commit();
     }
 
     /// Polls for completion of an in-flight daemon restart without blocking (ADR 0174).
@@ -477,15 +488,15 @@ impl GuiEngineBridge {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.daemon_restart_rx = None;
                     let message = "daemon restart worker exited unexpectedly".to_string();
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: message.clone(),
-                    };
+                    self.fail_restart(message.clone());
                     return Some((DaemonRestartOutcome::Failed { message }, None));
                 }
             };
             self.daemon_restart_rx = None;
             match &completion.outcome {
                 DaemonRestartOutcome::Restarted(info) => {
+                    // The new daemon has read the file, and nothing of the old one goes on.
+                    self.set_aside = None;
                     if let Some(client) = completion.client {
                         self.attached_ipc_client = Some(std::sync::Mutex::new(client));
                     }
@@ -506,9 +517,7 @@ impl GuiEngineBridge {
                 }
                 DaemonRestartOutcome::ProtocolMismatch { message, .. }
                 | DaemonRestartOutcome::Failed { message } => {
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: message.clone(),
-                    };
+                    self.fail_restart(message.clone());
                 }
             }
             Some((completion.outcome, completion.status))
@@ -528,7 +537,8 @@ impl GuiEngineBridge {
     }
 
     /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).
-    /// Refused while the daemon does not respond (root ADR 0243).
+    /// Refused while the daemon does not respond (root ADR 0243) or audio files are loading
+    /// (root ADR 0263).
     ///
     /// Integration tests use this instead of handling requests in the GUI process;
     /// a transport failure comes back as `IpcResponse::Error { code: "ipc_error" }`.
@@ -566,16 +576,25 @@ impl GuiEngineBridge {
         self.attached_request_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.ensure_daemon_responds()?;
-        let answer = if let Some(ref client) = self.attached_ipc_client {
+        self.ensure_not_loading()?;
+        let result = if let Some(ref client) = self.attached_ipc_client {
             client
                 .lock()
                 .map_err(|_| EngineError::Ipc("attached IPC client lock poisoned".to_string()))?
                 .send(req)
         } else {
             send_ipc_request(&self.endpoint, req)
-        }?;
-        self.poll.record_operation(req, &answer);
-        Ok(answer)
+        };
+        match &result {
+            Ok(answer) => {
+                self.poll.record_operation(req, answer);
+                if let IpcResponse::Status(status) = answer {
+                    self.remember_status(status.clone());
+                }
+            }
+            Err(err) => self.poll.record_failure(err),
+        }
+        result
     }
 
     #[cfg(all(test, not(target_family = "wasm")))]
@@ -690,12 +709,7 @@ impl GuiEngineBridge {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn resync_and_retry_commit(
-        &mut self,
-        desired: VoxidConfig,
-    ) -> Result<(), EngineError> {
-        (self.config, self.config_revision) = self.fetch_daemon_config()?;
-
+    pub(super) fn retry_commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         let retry_plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
         let norm = desired.normalized();
         match &retry_plan {
@@ -747,7 +761,7 @@ impl GuiEngineBridge {
     /// if the daemon reports a newer revision (ADR 0162).
     #[cfg(not(target_family = "wasm"))]
     pub fn sync_remote_config_if_stale(&mut self) -> Result<bool, EngineError> {
-        if self.mode != RuntimeMode::AttachedClient {
+        if self.mode != RuntimeMode::AttachedClient || self.is_deck_commit_pending() {
             return Ok(false);
         }
         let status = match self.send_attached_request(&IpcRequest::Status) {

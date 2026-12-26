@@ -2,6 +2,8 @@
 
 #[cfg(not(target_family = "wasm"))]
 use super::daemon_poll::PollKind;
+#[cfg(not(target_family = "wasm"))]
+use super::deck_commit::HeldStop;
 use super::*;
 
 /// Shortest interval between two `PreviewStatus` requests (root ADR 0230).
@@ -72,8 +74,8 @@ pub const RECORDING_STATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub enum IpcRecordingUpdate {
     /// The recording started, stopped, or moved to another file.
     Changed(AudioEngineStatus),
-    /// The same recording is still running; its elapsed time in milliseconds.
-    Elapsed(u64),
+    /// Everything else of the state, which may have changed.
+    Unchanged(AudioEngineStatus),
 }
 
 impl GuiEngineBridge {
@@ -101,6 +103,12 @@ impl GuiEngineBridge {
         {
             self.last_catalog = Some(snap.clone());
             return Ok(snap);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.is_deck_commit_pending()
+            && let Some(snap) = &self.last_catalog
+        {
+            return Ok(snap.clone());
         }
         self.refresh_local_catalog()
     }
@@ -493,6 +501,8 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_family = "wasm"))]
         self.ensure_daemon_responds()?;
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
         if let Some(id) = track_id {
             self.config.bgm_deck.active_track_id = Some(id.to_string());
         }
@@ -524,7 +534,8 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Stops BGM deck playback (instant or fade out) (ADR 0041).
+    /// Stops BGM deck playback (instant or fade out) (ADR 0041). While audio files are loading,
+    /// the stop is held (root ADR 0263).
     pub fn bgm_stop(
         &mut self,
         mode: Option<BgmTransitionMode>,
@@ -533,6 +544,10 @@ impl GuiEngineBridge {
         self.ensure_bgm_deck_enabled()?;
         if let Some(rt) = &mut self.runtime {
             return rt.bgm_stop(mode, fade_seconds);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.hold_stop(HeldStop::Bgm { mode, fade_seconds })? {
+            return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
@@ -556,6 +571,8 @@ impl GuiEngineBridge {
         self.ensure_bgm_track_exists(track_id)?;
         #[cfg(not(target_family = "wasm"))]
         self.ensure_daemon_responds()?;
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
         self.config.bgm_deck.active_track_id = Some(track_id.to_string());
         if let Some(m) = mode {
             self.config.bgm_deck.transition_mode = m;
@@ -599,7 +616,7 @@ impl GuiEngineBridge {
             return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
+        if self.mode == RuntimeMode::AttachedClient && !self.is_deck_commit_pending() {
             match self.send_attached_request(&IpcRequest::BgmSetFade {
                 fade_seconds: clamped,
             })? {
@@ -649,6 +666,12 @@ impl GuiEngineBridge {
         self.ensure_se_queue_enabled(queue_id)?;
         if let Some(rt) = &mut self.runtime {
             return rt.se_clear_queue(queue_id);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.hold_stop(HeldStop::SeQueue {
+            queue_id: queue_id.to_string(),
+        })? {
+            return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
@@ -717,6 +740,9 @@ impl GuiEngineBridge {
         let answer = self.exchange(PollKind::SeQueues, due, || IpcRequest::SeQueueStatus {
             queue_id: None,
         })?;
+        if answer.is_err() && self.is_deck_commit_pending() {
+            return None;
+        }
         Some(match answer {
             Ok(IpcResponse::SeQueueStatus(entries)) => entries,
             _ => Vec::new(),
@@ -730,7 +756,9 @@ impl GuiEngineBridge {
         &mut self,
         due: bool,
     ) -> Option<Result<IpcResponse, EngineError>> {
-        self.exchange(PollKind::Playback, due, || IpcRequest::PlaybackStatus)
+        let answer = self.exchange(PollKind::Playback, due, || IpcRequest::PlaybackStatus)?;
+        // What was known stays shown while the daemon decodes audio files (root ADR 0263).
+        (answer.is_ok() || !self.is_deck_commit_pending()).then_some(answer)
     }
 
     /// Starts or stops one foley loop track (ADR 0223).
@@ -742,6 +770,14 @@ impl GuiEngineBridge {
         }
         if let Some(rt) = &mut self.runtime {
             return rt.foley_play(track_id, playing);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if !playing
+            && self.hold_stop(HeldStop::Foley {
+                track_id: track_id.to_string(),
+            })?
+        {
+            return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
@@ -793,8 +829,8 @@ impl GuiEngineBridge {
     }
 
     /// Returns [`IpcRecordingUpdate::Changed`] once when another IPC client changed the recording
-    /// state or output path (ADR 0070), and [`IpcRecordingUpdate::Elapsed`] while a recording
-    /// runs. Polls the attached daemon at most every [`RECORDING_STATE_POLL_INTERVAL`]
+    /// state or output path (ADR 0070), and [`IpcRecordingUpdate::Unchanged`] for every other
+    /// answer. Polls the attached daemon at most every [`RECORDING_STATE_POLL_INTERVAL`]
     /// (root ADR 0226), which also notices a daemon that stopped or came back (ADR 0174).
     pub fn take_ipc_recording_update(&mut self) -> Option<IpcRecordingUpdate> {
         #[cfg(not(target_family = "wasm"))]
@@ -822,13 +858,11 @@ impl GuiEngineBridge {
             if !self.daemon_lifecycle_state.is_connected() {
                 return None;
             }
-            if self.observe_recording_status(&status) {
-                Some(IpcRecordingUpdate::Changed(status))
+            Some(if self.observe_recording_status(&status) {
+                IpcRecordingUpdate::Changed(status)
             } else {
-                status
-                    .recording_active
-                    .then_some(IpcRecordingUpdate::Elapsed(status.recording_elapsed_ms))
-            }
+                IpcRecordingUpdate::Unchanged(status)
+            })
         }
         #[cfg(target_family = "wasm")]
         None
@@ -879,13 +913,20 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Stops the active audio recording and finalizes the WAV header.
+    /// Stops the active audio recording and finalizes the WAV header. While audio files are
+    /// loading, the stop is held and the returned status still shows the recording
+    /// (root ADR 0263).
     pub fn stop_recording(&mut self) -> Result<AudioEngineStatus, EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
             if let Some(rt) = self.runtime.as_mut() {
                 let _ = rt.stop_recording()?;
                 return Ok(self.status());
+            }
+            let known = self.status();
+            let path = known.recording_output_path.clone();
+            if self.hold_stop(HeldStop::Recording { path })? {
+                return Ok(known);
             }
             if self.mode == RuntimeMode::AttachedClient {
                 match self.send_attached_request(&IpcRequest::StopRecording)? {
@@ -928,6 +969,10 @@ impl GuiEngineBridge {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
+        #[cfg(not(target_family = "wasm"))]
+        if self.is_deck_commit_pending() {
+            return self.commit_in_background(next.normalized());
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             self.save_config_and_record(&next)?;

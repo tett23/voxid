@@ -661,3 +661,37 @@ fn adr0252_i1_driver_keeps_running() {
     }
     assert_eq!(rt.playback_snapshot().bgm_track_id.as_deref(), Some("a"));
 }
+
+/// Files that went missing and came back under another path fail and load by their own path, and
+/// no track takes the clip of another one.
+#[test]
+fn adr0252_moved_files_never_swap_tracks() {
+    let assets = Assets::new();
+    let mut rig = Rig::new(&assets, &["a", "b"], &[], false);
+    let moved = |id: &str| assets.0.join(format!("moved-{id}.wav"));
+    for id in ["a", "b"] {
+        std::fs::rename(assets.0.join(format!("{id}.wav")), moved(id)).unwrap();
+    }
+    // The paths of `a` and `b` are changed in turn, each time from the old configuration.
+    for (chosen, failing) in [("a", "b"), ("b", "a"), ("a", "b")] {
+        let next = rig.edited(|cfg| {
+            for track in tracks_mut(cfg, TrackDeck::Bgm) {
+                let path = if track.id == chosen {
+                    moved(chosen)
+                } else {
+                    assets.0.join(format!("{}.wav", track.id))
+                };
+                track.path = path.display().to_string();
+            }
+        });
+        commit_config_on_runtime(&mut rig.rt, next, None).unwrap();
+        let faults = rig.rt.file_source_faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].device_id, failing);
+        rig.switch(chosen, Instant);
+        rig.render(1);
+        assert_eq!(rig.heard(&["a", "b"]), [chosen]);
+        rig.stop(Instant);
+        rig.render(1);
+    }
+}

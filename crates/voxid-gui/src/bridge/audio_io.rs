@@ -225,9 +225,15 @@ impl GuiEngineBridge {
         }
 
         #[cfg(not(target_family = "wasm"))]
+        if self.is_deck_commit_pending() {
+            self.commit_in_background(next.normalized())?;
+            return Ok(self.status());
+        }
+        #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            let norm = next.normalized();
-            self.send_full_config_commit(norm)?;
+            self.over_unknown_daemon_config(next, |bridge, next| {
+                bridge.send_full_config_commit(next.normalized())
+            })?;
             let _ = self.save_config_now();
             return Ok(self.status());
         }
@@ -748,12 +754,15 @@ impl GuiEngineBridge {
         if let Some(diag) = &self.last_attached_io_diagnostics
             && !diag.recent_warnings.is_empty()
         {
-            warnings.extend(
-                unseen_warnings(&self.seen_daemon_warnings, &diag.recent_warnings)
-                    .into_iter()
-                    .filter(|w| !voxid::diagnostics::is_file_source_warning(w)),
-            );
-            self.seen_daemon_warnings = diag.recent_warnings.clone();
+            // They also leave the list when the file loads, which must not make the others new.
+            let shown: Vec<String> = diag
+                .recent_warnings
+                .iter()
+                .filter(|w| !voxid::diagnostics::is_file_source_warning(w))
+                .cloned()
+                .collect();
+            warnings.extend(unseen_warnings(&self.seen_daemon_warnings, &shown));
+            self.seen_daemon_warnings = shown;
         }
         // The callers show the result as an error; this advice stays in diagnostics only.
         warnings.retain(|w| !voxid::diagnostics::is_capture_policy_hint(w));
@@ -803,6 +812,8 @@ impl GuiEngineBridge {
             .as_ref()
             .map(|rt| rt.file_source_faults().to_vec())
             .unwrap_or_default();
+        let recent_warnings =
+            voxid::diagnostics::current_io_warnings(&self.recent_io_warnings, &file_faults);
         #[cfg(not(target_family = "wasm"))]
         {
             if self.mode == RuntimeMode::AttachedClient {
@@ -821,14 +832,14 @@ impl GuiEngineBridge {
                 return Some(voxid::engine::IoDiagnosticsSnapshot {
                     clock_mode: stats.clock_mode,
                     faulted_slots: stats.faulted_slots,
-                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    recent_warnings,
                     capture_stream_metrics: driver.capture_stream_metrics().to_vec(),
                     faulted_devices,
                 });
             }
-            if !self.recent_io_warnings.is_empty() || !file_faults.is_empty() {
+            if !recent_warnings.is_empty() || !file_faults.is_empty() {
                 return Some(voxid::engine::IoDiagnosticsSnapshot {
-                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    recent_warnings,
                     faulted_devices: file_faults,
                     ..Default::default()
                 });
@@ -837,9 +848,9 @@ impl GuiEngineBridge {
         }
         #[cfg(target_family = "wasm")]
         {
-            if !self.recent_io_warnings.is_empty() || !file_faults.is_empty() {
+            if !recent_warnings.is_empty() || !file_faults.is_empty() {
                 Some(voxid::engine::IoDiagnosticsSnapshot {
-                    recent_warnings: self.recent_io_warnings.iter().cloned().collect(),
+                    recent_warnings,
                     faulted_devices: file_faults,
                     ..Default::default()
                 })
@@ -853,7 +864,7 @@ impl GuiEngineBridge {
     pub fn refresh_io_diagnostics(&mut self) -> Option<voxid::engine::IoDiagnosticsSnapshot> {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            if !self.is_daemon_silent() {
+            if !self.is_daemon_silent() && !self.is_deck_commit_pending() {
                 let answer = self.send_attached_request(&IpcRequest::IoDiagnostics);
                 self.apply_io_diagnostics(answer);
             }
@@ -875,6 +886,14 @@ impl GuiEngineBridge {
 
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn apply_io_diagnostics(&mut self, answer: Result<IpcResponse, EngineError>) {
+        if self.is_deck_commit_pending() {
+            // What was known stays shown while the daemon decodes audio files (root ADR 0263).
+            if answer.is_err() {
+                return;
+            }
+        } else {
+            self.loading_over = None;
+        }
         if let Ok(IpcResponse::IoDiagnostics(snap)) = answer {
             self.recent_io_warnings.clear();
             for w in &snap.recent_warnings {

@@ -187,7 +187,16 @@ impl GuiEngineBridge {
     }
 
     pub fn reset_howling_guard(&mut self) -> Result<(), EngineError> {
-        self.dispatch_command(EngineCommand::ResetHowlingGuard)
+        self.dispatch_command(EngineCommand::ResetHowlingGuard)?;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(status) = self.last_attached_status() {
+            self.remember_status(AudioEngineStatus {
+                howling_tripped: false,
+                current_attenuation_db: 0.0,
+                ..status
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn sync_endpoint_nodes_enabled(

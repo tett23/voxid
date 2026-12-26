@@ -73,6 +73,8 @@ mod audio_io;
 mod config_store;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod daemon_poll;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod deck_commit;
 mod graph;
 mod ipc;
 mod mixer;
@@ -182,6 +184,17 @@ pub struct GuiEngineBridge {
     attached_ipc_client: Option<std::sync::Mutex<PersistentIpcClient>>,
     #[cfg(not(target_family = "wasm"))]
     poll: daemon_poll::DaemonPoll,
+    /// Set while `config` is ahead of the daemon (root ADR 0263).
+    #[cfg(not(target_family = "wasm"))]
+    deck_commit: Option<deck_commit::DeckCommit>,
+    /// `deck_commit` and `loading_over` during a restart of the daemon, until it succeeds.
+    #[cfg(not(target_family = "wasm"))]
+    set_aside: Option<(deck_commit::DeckCommit, VoxidConfig)>,
+    /// Configuration before the audio files that are loading, until their state is read back.
+    #[cfg(not(target_family = "wasm"))]
+    loading_over: Option<VoxidConfig>,
+    #[cfg(not(target_family = "wasm"))]
+    stops_ended: Vec<deck_commit::StopOutcome>,
     #[cfg(not(target_family = "wasm"))]
     obs_ws_client: Option<ObsWebSocketClient>,
     #[cfg(not(target_family = "wasm"))]
@@ -513,6 +526,8 @@ impl GuiEngineBridge {
         self.runtime.as_ref().map(AudioEngineRuntime::config)
     }
 
+    /// State of the engine. That of an attached daemon is the last one that arrived, because the UI
+    /// thread must not wait for an answer (root ADR 0243). Without a daemon it is stopped.
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         if let Some(rt) = &self.runtime {
@@ -539,34 +554,16 @@ impl GuiEngineBridge {
             return status;
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.is_daemon_silent()
+        if self.mode == RuntimeMode::AttachedClient
+            && self.daemon_lifecycle_state.is_connected()
             && let Some(status) = self.last_attached_status()
         {
-            return status;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient
-            && let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status)
-        {
-            if let Ok(mut guard) = self.last_attached_status.lock() {
-                *guard = Some(status.clone());
-            }
-            return status;
+            return AudioEngineStatus {
+                howling_mode: self.config.howling_guard.mode,
+                ..status
+            };
         }
         self.stopped_status()
-    }
-
-    /// Same as [`Self::status`], but the last known state of an attached daemon instead of a new
-    /// answer (root ADR 0253 section 4).
-    #[must_use]
-    pub(crate) fn known_status(&self) -> AudioEngineStatus {
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return self
-                .last_attached_status()
-                .unwrap_or_else(|| self.stopped_status());
-        }
-        self.status()
     }
 
     /// State shown for an engine that does not report its own.
@@ -690,6 +687,8 @@ impl GuiEngineBridge {
         self.shutdown_preview();
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
+            // The daemon stops with the deck contents that it has. The file gets the others.
+            self.drop_deck_commit();
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
             // The final save must not wait for an answer of the stopping daemon.
             self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
@@ -713,7 +712,10 @@ impl GuiEngineBridge {
             self.config_watcher.take();
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;
-            if self.pending_save {
+            // The daemon cannot answer while it decodes audio files. It reads the file afterwards.
+            let is_daemon_busy = self.is_deck_commit_pending();
+            self.drop_deck_commit();
+            if self.pending_save && !is_daemon_busy {
                 let cfg = self.config.clone();
                 let _ = self.send_unsent_edits_of_save(&cfg);
             }
@@ -796,8 +798,52 @@ impl GuiEngineBridge {
     /// Reconciles `desired` against `self.config` (`committed_config`) using
     /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
+    ///
+    /// A change of the deck contents of an attached daemon returns before the daemon has it
+    /// (root ADR 0263).
     pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
-        let plan = voxid::engine::EngineReconciler::diff(&self.config, &desired)?;
+        #[cfg(not(target_family = "wasm"))]
+        if self.changes_deck_of_daemon(&desired) {
+            self.count_reconciliation(&desired)?;
+            return self.commit_in_background(desired.normalized());
+        }
+        self.commit_now(desired)
+    }
+
+    /// Checks `desired` and counts the rebuilds that it needs.
+    fn count_reconciliation(
+        &mut self,
+        desired: &VoxidConfig,
+    ) -> Result<voxid::engine::ReconcilePlan, EngineError> {
+        let plan = voxid::engine::EngineReconciler::diff(&self.config, desired)?;
+        if let voxid::engine::ReconcilePlan::Structural {
+            requires_stream_rebuild,
+            ..
+        } = &plan
+        {
+            self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
+            #[cfg(test)]
+            {
+                self.structural_rebuilds = self
+                    .structural_rebuilds
+                    .saturating_add(u64::from(*requires_stream_rebuild));
+            }
+            #[cfg(not(test))]
+            let _ = requires_stream_rebuild;
+        }
+        Ok(plan)
+    }
+
+    /// Same as [`Self::commit`], but waits for the daemon.
+    fn commit_now(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        return self.over_unknown_daemon_config(desired, Self::commit_over_known);
+        #[cfg(target_family = "wasm")]
+        self.commit_over_known(desired)
+    }
+
+    fn commit_over_known(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        let plan = self.count_reconciliation(&desired)?;
         let norm = desired.normalized();
         if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
             if self.config != norm {
@@ -808,7 +854,7 @@ impl GuiEngineBridge {
             return Ok(());
         }
 
-        #[cfg(any(test, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         let requires_stream_rebuild = matches!(
             plan,
             voxid::engine::ReconcilePlan::Structural {
@@ -816,14 +862,6 @@ impl GuiEngineBridge {
                 ..
             }
         );
-        if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
-            self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
-        }
-        #[cfg(test)]
-        if requires_stream_rebuild {
-            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
-        }
-
         #[cfg(not(target_family = "wasm"))]
         if requires_stream_rebuild && self.runtime.is_some() {
             self.wait_for_monitor_device_switch();
@@ -908,9 +946,28 @@ impl GuiEngineBridge {
         next: VoxidConfig,
         _persist_to_disk: bool,
     ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.changes_deck_of_daemon(&next) {
+            voxid::engine::EngineReconciler::diff(&self.config, &next)?;
+            return self.commit_in_background(next.normalized());
+        }
         // The file is written before the request is sent.
         #[cfg(not(target_family = "wasm"))]
-        self.ensure_daemon_responds()?;
+        {
+            self.ensure_daemon_responds()?;
+            self.over_unknown_daemon_config(next, |bridge, next| {
+                bridge.apply_structural_over_known(next, _persist_to_disk)
+            })
+        }
+        #[cfg(target_family = "wasm")]
+        self.apply_structural_over_known(next, _persist_to_disk)
+    }
+
+    fn apply_structural_over_known(
+        &mut self,
+        next: VoxidConfig,
+        _persist_to_disk: bool,
+    ) -> Result<(), EngineError> {
         let plan = voxid::engine::EngineReconciler::diff(&self.config, &next)?;
         let norm = next.normalized();
         let stream_preserving_swap = !matches!(
@@ -1009,6 +1066,14 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
+            let is_setting = !matches!(
+                cmd,
+                EngineCommand::SetMasterBypass(_) | EngineCommand::ResetHowlingGuard
+            );
+            // The caller has already changed `config`, which is sent as a whole later.
+            if is_setting && self.is_deck_commit_pending() {
+                return self.ensure_daemon_responds();
+            }
             match self.send_attached_request(&IpcRequest::SendCommand(cmd))? {
                 IpcResponse::Ok => return Ok(()),
                 IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
@@ -1022,5 +1087,30 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             rt.sync_config(self.config.clone());
         }
+    }
+}
+
+/// The browser has no daemon to wait for.
+#[cfg(target_family = "wasm")]
+impl GuiEngineBridge {
+    #[must_use]
+    pub const fn is_deck_commit_pending(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn is_bgm_stop_held(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn is_recording_stop_held(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn is_foley_stop_held(&self, _id: &str) -> bool {
+        false
+    }
+
+    pub(crate) const fn is_se_clear_held(&self, _id: &str) -> bool {
+        false
     }
 }

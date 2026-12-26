@@ -120,7 +120,7 @@ impl AudioFilePicker for MockAudioFilePicker {
         self.supported
     }
 
-    fn pick_audio_file(&mut self, _prompt: &str) -> Option<String> {
+    fn pick_audio_file(&self, _prompt: &str) -> Option<String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.response.clone()
     }
@@ -767,12 +767,14 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
                 source_kind: FaultedSourceKind::BgmTrack,
             })
         );
+        this.finish_loading_audio_for_test();
         assert!(
             this.trigger_degraded_action(DegradedAction::ChooseAudioFile {
                 source_id: "se-1".to_string(),
                 source_kind: FaultedSourceKind::SeButton,
             })
         );
+        this.finish_loading_audio_for_test();
         assert_eq!(picker_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             this.desired_config
@@ -877,6 +879,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
     let mut fixed_cfg = attached_cfg.clone();
     fixed_cfg.se_buttons[0].asset_path = valid_wav_str;
     bridge.commit(fixed_cfg).expect("commit fixed SE path");
+    bridge.finish_deck_commit_for_test().unwrap();
     let refreshed = bridge.refresh_io_diagnostics().expect("refresh diag");
     assert!(refreshed.faulted_devices.is_empty());
     assert!(!bridge.is_audio_degraded());

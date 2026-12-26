@@ -197,6 +197,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert!(app.desired_config.inputs.is_empty());
             assert_eq!(app.deck().selected_bgm_track(), None);
             assert!(app.bridge().unwrap().pending_save());
+            app.finish_loading_audio_for_test();
             app.flush_pending_save().unwrap();
             assert!(!app.bridge().unwrap().pending_save());
             let disk = load_config(&cfg_path).unwrap().unwrap();
@@ -298,6 +299,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 2);
             assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
             assert!(app.bridge().unwrap().pending_save());
+            app.finish_loading_audio_for_test();
             app.bgm_play();
             assert_eq!(app.last_error, None);
             app.flush_pending_save().unwrap();
@@ -315,9 +317,10 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert!(app.undo_config());
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
+            assert!(app.has_pending_save());
+            app.finish_loading_audio_for_test();
             app.bgm_play();
             assert_eq!(app.last_error, None);
-            assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();
             let disk = load_config(&cfg_path).unwrap().unwrap();
             assert_eq!(disk.bgm_deck.tracks.len(), 1);
@@ -459,6 +462,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
             assert!(app.desired_config.se_buttons.is_empty());
             assert!(app.desired_config.se_queues.is_empty());
             assert!(app.bridge().unwrap().pending_save());
+            app.finish_loading_audio_for_test();
             app.flush_pending_save().unwrap();
             let disk_after = load_config(&cfg_path).unwrap().unwrap();
             assert!(disk_after.se_buttons.is_empty());
