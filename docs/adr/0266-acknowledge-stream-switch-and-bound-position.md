@@ -1,6 +1,6 @@
 # ADR 0266: 流れの面の読了を確認し、切り替え位置を制限する
 
-Status: superseded-pending {"changes":[{"part":"不変条件 / I1","by":["docs/adr/0267-protect-old-face-and-append-current-face.md"],"kind":"replace"}],"depends":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"]}
+Status: superseded {"changes":[{"part":"不変条件 / I1","by":["docs/adr/0267-protect-old-face-and-append-current-face.md"],"kind":"replace"}],"depends":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"]}
 
 ## 文脈
 
