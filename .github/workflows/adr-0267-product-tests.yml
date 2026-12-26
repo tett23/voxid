@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 73f0856cd19324aae6d845cd40eed6c49117a184
+          ref: cb10a8177d310dbadab27c7d7da545e4a057d20b
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         shell: bash
