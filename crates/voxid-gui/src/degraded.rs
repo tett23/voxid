@@ -77,6 +77,13 @@ pub enum DegradedAction {
         source_id: String,
         source_kind: FaultedSourceKind,
     },
+    /// Removes the track or the pad of a missing file, but not the file (root ADR 0261).
+    RemoveAudioFile {
+        source_id: String,
+        source_kind: FaultedSourceKind,
+    },
+    /// Takes the moved files that were found (root ADR 0261).
+    UseFoundFiles,
     RetryAudioIo,
     RestartDaemon,
     SwitchToSafeBuffer {
@@ -319,6 +326,25 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
                         enabled: true,
                         disabled_reason: None,
                     });
+                    let remove_label = match entry.source_kind {
+                        FaultedSourceKind::BgmTrack | FaultedSourceKind::FoleyTrack => {
+                            Some("Remove from Deck")
+                        }
+                        FaultedSourceKind::SeButton => Some("Remove Pad"),
+                        _ => None,
+                    };
+                    if let Some(label) = remove_label {
+                        card_actions.push(DegradedActionSpec {
+                            action: DegradedAction::RemoveAudioFile {
+                                source_id: entry.device_id.clone(),
+                                source_kind: entry.source_kind,
+                            },
+                            label: label.to_string(),
+                            is_primary: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        });
+                    }
                     // Only Inputs can be turned off; SeButton has no `enabled` field (I5).
                     if entry.source_kind == FaultedSourceKind::Input
                         && let Some(dir) = entry.direction

@@ -144,6 +144,8 @@ mod driver_setup_adapter;
 mod form_drafts;
 mod layout_state;
 mod layout_state_adapter;
+#[cfg(not(target_family = "wasm"))]
+mod missing_files_adapter;
 mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
@@ -167,6 +169,8 @@ pub use self::layout_state::{
     clamp_deck_height, clamp_eq_panel_height, clamp_inspector_height, clamp_split_ratio,
     effective_panel_height, step_pane_height_value,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use self::missing_files_adapter::MissingFileFinder;
 pub use self::os_output_mute::{OsMuteTapFallbackGuard, OsOutputMute, OutputDeviceMuteError};
 pub use self::regions::UiTickOutcome;
 pub(crate) use self::regions::{AppRegionKind, AppRegions};
@@ -346,6 +350,8 @@ pub struct VoxidApp {
     audio_file_picker: std::sync::Arc<dyn AudioFilePicker>,
     #[cfg(not(target_family = "wasm"))]
     audio_loading: deck_commit_adapter::AudioLoading,
+    #[cfg(not(target_family = "wasm"))]
+    missing_files: missing_files_adapter::MissingFiles,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
@@ -1319,6 +1325,8 @@ impl VoxidApp {
             audio_file_picker: std::sync::Arc::new(SystemAudioFilePicker),
             #[cfg(not(target_family = "wasm"))]
             audio_loading: deck_commit_adapter::AudioLoading::default(),
+            #[cfg(not(target_family = "wasm"))]
+            missing_files: missing_files_adapter::MissingFiles::default(),
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -1706,6 +1714,7 @@ impl VoxidApp {
             dirty |= self.poll_audio_file_choice();
             dirty |= self.poll_deck_add();
             dirty |= self.poll_deck_commit();
+            dirty |= self.poll_missing_files();
         }
         dirty |= self.poll_driver_install();
         dirty |= self.poll_driver_uninstall();
@@ -1749,6 +1758,7 @@ impl VoxidApp {
                 let _ = self.poll_audio_file_choice();
                 let _ = self.poll_deck_add();
                 let _ = self.poll_deck_commit();
+                let _ = self.poll_missing_files();
             }
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
             return UiTickOutcome::default();

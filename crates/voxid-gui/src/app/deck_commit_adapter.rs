@@ -12,8 +12,22 @@ use crate::bridge::deck_commit::{DeckCommitNews, HeldStop, StopOutcome};
 use crate::tray::DaemonLifecycleState;
 
 const TARGET_GONE: &str = "The audio item is no longer there, so nothing was changed.";
-const FILE_UPDATED: &str = "Updated audio file.";
-const FILE_UPDATED_WITH_ISSUE: &str = "Updated audio file, but another issue remains";
+
+/// What the diagnosis shows after a change of audio files.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChangeResult {
+    pub(super) done: &'static str,
+    /// Another fault remains.
+    pub(super) done_with_issue: &'static str,
+    /// The change was refused without a reason.
+    pub(super) failed: &'static str,
+}
+
+const FILE_CHOSEN: ChangeResult = ChangeResult {
+    done: "Updated audio file.",
+    done_with_issue: "Updated audio file, but another issue remains",
+    failed: "Could not update audio file.",
+};
 
 /// Time after which a daemon that cannot be reached no longer holds a quit, same as for one that
 /// does not respond.
@@ -34,8 +48,8 @@ pub(super) struct AudioLoading {
     choice: Option<AudioFileChoice>,
     /// Shown while files load.
     op_id: Option<OperationId>,
-    /// The diagnosis still has to show the result of a chosen file.
-    is_result_due: bool,
+    /// The diagnosis still has to show this.
+    result_due: Option<ChangeResult>,
     /// Time of the last tick, to advance the recording time without an answer.
     ticked_at_ms: Option<u64>,
     /// Quit that waits for the held stop of the recording.
@@ -171,15 +185,29 @@ impl VoxidApp {
             Some(deck) => StateAction::SetTrackAudioFile { deck, id, path },
             None => StateAction::SetSeButtonAudioFile { id, path },
         };
-        if self.dispatch_with_undo(action) {
-            self.audio_loading.is_result_due = true;
-            self.degraded_diagnosis_modal.feedback = None;
-        } else {
-            let message = self.last_error.clone();
-            self.fail_audio_file(
-                message.unwrap_or_else(|| "Could not update audio file.".to_string()),
-            );
+        self.change_audio_files(FILE_CHOSEN, |app| app.dispatch_with_undo(action));
+    }
+
+    /// Runs `change` from the diagnosis and saves. The daemon takes the files in the background, and
+    /// the diagnosis shows the result after that.
+    pub(super) fn change_audio_files(
+        &mut self,
+        result: ChangeResult,
+        change: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        if let Err(message) = self.ensure_daemon_attached() {
+            self.fail_audio_file(message);
+            return false;
         }
+        // While the daemon loads, this saves nothing: the configuration is saved once it is taken.
+        if change(self) && self.dispatch_effect(BridgeEffect::SaveConfigNow) {
+            self.audio_loading.result_due = Some(result);
+            self.degraded_diagnosis_modal.feedback = None;
+            return true;
+        }
+        let message = self.last_error.clone();
+        self.fail_audio_file(message.unwrap_or_else(|| result.failed.to_string()));
+        false
     }
 
     /// Follows the audio files that the daemon loads. Runs also while the window is hidden.
@@ -210,7 +238,7 @@ impl VoxidApp {
             // They hold what the daemon has refused.
             self.undo_stack.clear();
             self.redo_stack.clear();
-            if std::mem::take(&mut self.audio_loading.is_result_due) {
+            if self.audio_loading.result_due.take().is_some() {
                 self.fail_audio_file(message.clone());
             }
             self.last_error = Some(message);
@@ -244,11 +272,13 @@ impl VoxidApp {
 
     /// Shows what became of a chosen file once the daemon has reported on it.
     fn show_audio_file_result(&mut self) -> bool {
-        if !self.audio_loading.is_result_due || self.is_loading_audio_files() {
+        if self.is_loading_audio_files() {
             return false;
         }
-        self.audio_loading.is_result_due = false;
-        self.show_degraded_recovery_result(FILE_UPDATED, FILE_UPDATED_WITH_ISSUE);
+        let Some(result) = self.audio_loading.result_due.take() else {
+            return false;
+        };
+        self.show_degraded_recovery_result(result.done, result.done_with_issue);
         true
     }
 

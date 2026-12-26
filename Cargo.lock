@@ -6168,6 +6168,7 @@ name = "voxid"
 version = "0.1.0"
 dependencies = [
  "flacenc",
+ "icu_normalizer",
  "libc",
  "nnnoiseless",
  "serde",

@@ -28,5 +28,8 @@ symphonia.workspace = true
 flacenc.workspace = true
 nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
