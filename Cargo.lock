@@ -6167,7 +6167,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "voxid"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "flacenc",
+ "futures-lite",
  "libc",
  "nnnoiseless",
  "serde",
@@ -6175,6 +6177,7 @@ dependencies = [
  "symphonia",
  "toml 1.2.3+spec-1.1.0",
  "voxid-shm",
+ "zbus 6.6.0",
 ]
 
 [[package]]

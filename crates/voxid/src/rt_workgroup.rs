@@ -934,10 +934,15 @@ mod windows {
 pub use windows::{MmcssApi, MockMmcssApi, MockMmcssState, Win32MmcssApi, WindowsAudioWorkgroup};
 
 #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+mod system_rtkit;
+
+#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
 mod linux {
     use std::sync::{Arc, Mutex};
 
     use super::{AudioWorkgroup, RtScheduleConfig, RtScheduleError, RtScheduleMode};
+
+    use super::system_rtkit::{SystemRtKitClient, TIMEOUT};
 
     const HIGH_PRIORITY_NICE_TARGET: i32 = -11;
 
@@ -980,6 +985,8 @@ mod linux {
             kernel_tid: u64,
             nice_level: i32,
         ) -> Result<(), RtScheduleError>;
+        /// Releases transport resources that are needed only for startup.
+        fn finish_startup(&mut self) {}
     }
 
     #[derive(Debug)]
@@ -1244,61 +1251,82 @@ mod linux {
         unsafe { libc::syscall(libc::SYS_gettid) as u64 }
     }
 
-    /// Attempts Stage 1 (`RTKit::MakeThreadRealtime`).
-    ///
-    /// Returns `Ok(())` on success, or `Err(Some(limits))` / `Err(None)` so Stage 3
-    /// can reuse limits when they were already retrieved.
+    /// Attempts Stage 1 and retains fetched limits for Stage 3.
     fn try_rtkit_realtime(
         client: &mut dyn RtKitClient,
         kernel_tid: u64,
         config: &RtScheduleConfig,
-    ) -> Result<(), Option<RtKitLimits>> {
-        let Ok(limits) = client.limits() else {
-            return Err(None);
-        };
+        use_inherited_limits: bool,
+    ) -> Result<u32, (Option<RtKitLimits>, RtScheduleError)> {
+        let limits = client.limits().map_err(|err| (None, err))?;
         if limits.max_realtime_priority == 0 || limits.rttime_usec_max == 0 {
-            return Err(Some(limits));
+            return Err((Some(limits), RtScheduleError::DeviceUnavailable));
         }
-        let Ok(current) = client.get_rlimit_rttime() else {
-            return Err(Some(limits));
-        };
-        let needs_adjust = current
+        let current = client
+            .get_rlimit_rttime()
+            .map_err(|err| (Some(limits), err))?;
+        if use_inherited_limits {
+            if current.soft_usec.is_none_or(|soft| soft == 0)
+                || current
+                    .hard_usec
+                    .is_none_or(|hard| hard == 0 || hard > limits.rttime_usec_max)
+            {
+                eprintln!(
+                    "voxid rtkit: stage=rlimit_rttime required_hard_usec=1..={} inherited_soft_usec={:?} inherited_hard_usec={:?}",
+                    limits.rttime_usec_max, current.soft_usec, current.hard_usec
+                );
+                return Err((Some(limits), RtScheduleError::PermissionDenied));
+            }
+        } else if current
             .soft_usec
-            .is_none_or(|soft| soft > limits.rttime_usec_max);
-        if needs_adjust {
+            .is_none_or(|soft| soft > limits.rttime_usec_max)
+        {
             let target = current
                 .hard_usec
                 .map_or(limits.rttime_usec_max, |h| h.min(limits.rttime_usec_max));
-            if client.set_rlimit_rttime_soft(target).is_err() {
-                return Err(Some(limits));
-            }
+            client
+                .set_rlimit_rttime_soft(target)
+                .map_err(|err| (Some(limits), err))?;
         }
-        let clamped_priority = u32::from(config.rt_priority).clamp(1, limits.max_realtime_priority);
-        match client.make_thread_realtime(kernel_tid, clamped_priority) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(Some(limits)),
-        }
+        let priority = u32::from(config.rt_priority).clamp(1, limits.max_realtime_priority);
+        client
+            .make_thread_realtime(kernel_tid, priority)
+            .map_err(|err| (Some(limits), err))?;
+        Ok(priority)
     }
 
-    /// Attempts Stage 3 (`RTKit::MakeThreadHighPriority`) as an optional nice adjustment.
-    ///
-    /// Returns `Some(prev_nice)` when applied so `leave()`/`Drop` can restore it.
+    fn confirmed_policy(priority: u32, required_policy: Option<i32>) -> Option<i32> {
+        let mut current = libc::sched_param { sched_priority: 0 };
+        // SAFETY: pid 0 selects the calling thread and getparam writes a valid sched_param.
+        let (policy, rc) = unsafe {
+            (
+                libc::sched_getscheduler(0),
+                libc::sched_getparam(0, &raw mut current),
+            )
+        };
+        let base = policy & !libc::SCHED_RESET_ON_FORK;
+        (rc == 0
+            && matches!(base, libc::SCHED_FIFO | libc::SCHED_RR)
+            && required_policy.is_none_or(|required| base == required)
+            && u32::try_from(current.sched_priority) == Ok(priority))
+        .then_some(policy)
+    }
+
+    /// Returns the previous nice level when Stage 3 is applied.
     fn try_rtkit_high_priority(
         client: &mut dyn RtKitClient,
         kernel_tid: u64,
         limits: RtKitLimits,
-    ) -> Option<i32> {
+    ) -> Result<Option<i32>, RtScheduleError> {
         if limits.min_nice_level >= 0 {
-            return None;
+            return Ok(None);
         }
         let nice_level = HIGH_PRIORITY_NICE_TARGET
             .max(limits.min_nice_level)
             .clamp(-20, 19);
-        let prev_nice = client.get_thread_nice().ok()?;
-        client
-            .make_thread_high_priority(kernel_tid, nice_level)
-            .ok()
-            .map(|()| prev_nice)
+        let prev_nice = client.get_thread_nice()?;
+        client.make_thread_high_priority(kernel_tid, nice_level)?;
+        Ok(Some(prev_nice))
     }
 
     /// Linux real-time thread priority adapter (RTKit staged escalation + `SCHED_FIFO` fallback).
@@ -1308,6 +1336,7 @@ mod linux {
         prev_policy: libc::c_int,
         prev_param: libc::sched_param,
         rtkit: Option<Box<dyn RtKitClient>>,
+        timer_startup: bool,
     }
 
     impl LinuxAudioWorkgroup {
@@ -1320,6 +1349,7 @@ mod linux {
                 prev_policy: libc::SCHED_OTHER,
                 prev_param: libc::sched_param { sched_priority: 0 },
                 rtkit: None,
+                timer_startup: false,
             }
         }
 
@@ -1332,8 +1362,17 @@ mod linux {
                 prev_policy: libc::SCHED_OTHER,
                 prev_param: libc::sched_param { sched_priority: 0 },
                 rtkit: Some(client),
+                timer_startup: false,
             }
         }
+    }
+
+    pub(crate) fn enter_linux_timer(
+        config: &RtScheduleConfig,
+    ) -> super::RtWorkgroupGuard<LinuxAudioWorkgroup> {
+        let mut workgroup = LinuxAudioWorkgroup::with_rtkit(Box::new(SystemRtKitClient::new()));
+        workgroup.timer_startup = true;
+        super::RtWorkgroupGuard::enter(workgroup, config)
     }
 
     impl Default for LinuxAudioWorkgroup {
@@ -1342,8 +1381,11 @@ mod linux {
         }
     }
 
-    impl AudioWorkgroup for LinuxAudioWorkgroup {
-        fn join(&mut self, config: &RtScheduleConfig) -> Result<RtScheduleMode, RtScheduleError> {
+    impl LinuxAudioWorkgroup {
+        fn join_inner(
+            &mut self,
+            config: &RtScheduleConfig,
+        ) -> Result<RtScheduleMode, RtScheduleError> {
             if self.mode.is_some() {
                 return Err(RtScheduleError::AlreadyJoined);
             }
@@ -1358,19 +1400,51 @@ mod linux {
                 self.prev_param = prev_param;
             }
 
+            if self.timer_startup {
+                // SAFETY: pid 0 selects the calling thread.
+                let policy = unsafe { libc::sched_getscheduler(0) };
+                if policy >= 0 {
+                    self.prev_policy = policy;
+                }
+            }
             let kernel_tid = current_kernel_tid();
             let mut cached_limits: Option<RtKitLimits> = None;
 
             // Stage 1: RTKit::MakeThreadRealtime
+            let mut rtkit_error = RtScheduleError::DeviceUnavailable;
             if let Some(client) = self.rtkit.as_mut() {
-                match try_rtkit_realtime(client.as_mut(), kernel_tid, config) {
-                    Ok(()) => {
-                        self.mode = Some(LinuxAppliedMode::RtKitRealtime);
-                        self.fallback_reason = None;
-                        return Ok(RtScheduleMode::RtPriority);
+                match try_rtkit_realtime(client.as_mut(), kernel_tid, config, self.timer_startup) {
+                    Ok(priority) => {
+                        let policy = self
+                            .timer_startup
+                            .then(|| confirmed_policy(priority, None))
+                            .flatten();
+                        if let Some(policy) = policy {
+                            eprintln!(
+                                "voxid rtkit: outcome=confirmed route=rtkit tid={kernel_tid} policy={policy} priority={priority}"
+                            );
+                        } else if self.timer_startup {
+                            eprintln!(
+                                "voxid rtkit: stage=verify_rtkit tid={kernel_tid} error=policy_or_priority_mismatch"
+                            );
+                            // The reply may have changed policy, even if it did not match the request.
+                            self.restore_timer_policy()?;
+                        }
+                        if policy.is_some() || !self.timer_startup {
+                            self.mode = Some(LinuxAppliedMode::RtKitRealtime);
+                            self.fallback_reason = None;
+                            return Ok(RtScheduleMode::RtPriority);
+                        }
                     }
-                    Err(limits) => {
+                    Err((limits, err)) => {
+                        if err == TIMEOUT && limits.is_some() {
+                            eprintln!(
+                                "voxid rtkit: outcome=reply_timeout route=rtkit tid={kernel_tid}"
+                            );
+                            return Err(err);
+                        }
                         cached_limits = limits;
+                        rtkit_error = err;
                     }
                 }
             }
@@ -1384,12 +1458,30 @@ mod linux {
                 libc::pthread_setschedparam(pthread_id, libc::SCHED_FIFO, &raw const rt_param)
             };
             if rc == 0 {
-                self.mode = Some(LinuxAppliedMode::SchedFifo);
-                self.fallback_reason = None;
-                return Ok(RtScheduleMode::RtPriority);
+                let policy = self
+                    .timer_startup
+                    .then(|| confirmed_policy(prio as u32, Some(libc::SCHED_FIFO)))
+                    .flatten();
+                if let Some(policy) = policy {
+                    eprintln!(
+                        "voxid rtkit: outcome=confirmed route=fifo tid={kernel_tid} policy={policy} priority={prio} rtkit_error={rtkit_error}"
+                    );
+                } else if self.timer_startup {
+                    eprintln!(
+                        "voxid rtkit: stage=verify_fifo tid={kernel_tid} error=policy_or_priority_mismatch"
+                    );
+                    self.restore_timer_policy()?;
+                }
+                if policy.is_some() || !self.timer_startup {
+                    self.mode = Some(LinuxAppliedMode::SchedFifo);
+                    self.fallback_reason = None;
+                    return Ok(RtScheduleMode::RtPriority);
+                }
             }
             let stage2_err = if rc == libc::EPERM || rc == libc::EACCES {
                 RtScheduleError::PermissionDenied
+            } else if rc == 0 {
+                RtScheduleError::DeviceUnavailable
             } else {
                 RtScheduleError::OsError(rc)
             };
@@ -1397,17 +1489,72 @@ mod linux {
             // Stage 3: RTKit::MakeThreadHighPriority (degraded Standard mode with saved nice)
             if let Some(client) = self.rtkit.as_mut()
                 && let Some(limits) = cached_limits
-                && let Some(prev_nice) =
-                    try_rtkit_high_priority(client.as_mut(), kernel_tid, limits)
             {
-                self.mode = Some(LinuxAppliedMode::RtKitHighPriority { prev_nice });
-                self.fallback_reason = Some(stage2_err);
-                return Ok(RtScheduleMode::Standard);
+                match try_rtkit_high_priority(client.as_mut(), kernel_tid, limits) {
+                    Ok(Some(prev_nice)) => {
+                        if self.timer_startup {
+                            eprintln!(
+                                "voxid rtkit: outcome=fallback route=nice tid={kernel_tid} rtkit_error={rtkit_error} fifo_error={stage2_err}"
+                            );
+                        }
+                        self.mode = Some(LinuxAppliedMode::RtKitHighPriority { prev_nice });
+                        self.fallback_reason = Some(stage2_err);
+                        return Ok(RtScheduleMode::Standard);
+                    }
+                    Err(TIMEOUT) if self.timer_startup => {
+                        eprintln!("voxid rtkit: outcome=reply_timeout route=nice tid={kernel_tid}");
+                        return Err(TIMEOUT);
+                    }
+                    _ => {}
+                }
             }
 
+            if self.timer_startup {
+                eprintln!(
+                    "voxid rtkit: outcome=fallback route=standard tid={kernel_tid} rtkit_error={rtkit_error} fifo_error={stage2_err}"
+                );
+            }
             self.mode = None;
             self.fallback_reason = None;
             Err(stage2_err)
+        }
+
+        fn restore_timer_policy(&self) -> Result<(), RtScheduleError> {
+            // SAFETY: pid 0 selects the calling thread, and prev_param was read at join.
+            let rc = unsafe {
+                let policy = libc::sched_getscheduler(0);
+                let reset_flag = if policy >= 0 {
+                    policy & libc::SCHED_RESET_ON_FORK
+                } else {
+                    0
+                };
+                libc::sched_setscheduler(
+                    0,
+                    self.prev_policy | reset_flag,
+                    &raw const self.prev_param,
+                )
+            };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(RtScheduleError::OsError(
+                    std::io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or(libc::EIO),
+                ))
+            }
+        }
+    }
+
+    impl AudioWorkgroup for LinuxAudioWorkgroup {
+        fn join(&mut self, config: &RtScheduleConfig) -> Result<RtScheduleMode, RtScheduleError> {
+            let result = self.join_inner(config);
+            if self.timer_startup
+                && let Some(client) = self.rtkit.as_mut()
+            {
+                client.finish_startup();
+            }
+            result
         }
 
         fn leave(&mut self) -> Result<(), RtScheduleError> {
@@ -1416,6 +1563,11 @@ mod linux {
                 return Ok(());
             };
             match mode {
+                LinuxAppliedMode::RtKitRealtime | LinuxAppliedMode::SchedFifo
+                    if self.timer_startup =>
+                {
+                    self.restore_timer_policy()
+                }
                 LinuxAppliedMode::RtKitRealtime | LinuxAppliedMode::SchedFifo => {
                     let pthread_id = unsafe { libc::pthread_self() };
                     let rc = unsafe {
@@ -1457,9 +1609,118 @@ mod linux {
             }
         }
     }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const LIMITS: RtKitLimits = RtKitLimits {
+            max_realtime_priority: 20,
+            min_nice_level: -10,
+            rttime_usec_max: 100_000,
+        };
+
+        #[test]
+        fn adr0268_i1_i3_requests_current_tid_and_preserves_inherited_limits() {
+            for hard_usec in [100_000, 99_999] {
+                let limit = RttimeLimit {
+                    soft_usec: Some(10_000),
+                    hard_usec: Some(hard_usec),
+                };
+                let mut client = MockRtKitClient::new(LIMITS, limit);
+                let state = client.state_handle();
+                let tid = current_kernel_tid();
+                assert_eq!(
+                    try_rtkit_realtime(&mut client, tid, &RtScheduleConfig::default(), true),
+                    Ok(20),
+                );
+                assert_eq!(state.realtime_calls(), [(tid, 20)]);
+                assert_eq!(state.current_rttime(), limit);
+                assert!(state.set_rlimit_calls().is_empty());
+            }
+        }
+
+        #[test]
+        fn adr0268_i3_a2_invalid_inherited_limits_skip_realtime_request() {
+            for limit in [
+                RttimeLimit {
+                    soft_usec: Some(90_000),
+                    hard_usec: None,
+                },
+                RttimeLimit {
+                    soft_usec: Some(90_000),
+                    hard_usec: Some(100_001),
+                },
+                RttimeLimit {
+                    soft_usec: Some(0),
+                    hard_usec: Some(100_000),
+                },
+                RttimeLimit {
+                    soft_usec: Some(0),
+                    hard_usec: Some(0),
+                },
+            ] {
+                let mut client = MockRtKitClient::new(LIMITS, limit);
+                let state = client.state_handle();
+                assert!(
+                    try_rtkit_realtime(
+                        &mut client,
+                        current_kernel_tid(),
+                        &RtScheduleConfig::default(),
+                        true
+                    )
+                    .is_err()
+                );
+                assert_eq!(state.current_rttime(), limit);
+                assert!(state.set_rlimit_calls().is_empty());
+                assert!(state.realtime_calls().is_empty());
+            }
+        }
+
+        #[test]
+        fn adr0268_i4_acknowledgment_does_not_imply_kernel_realtime_policy() {
+            let worker = std::thread::spawn(|| {
+                let standard = libc::sched_param { sched_priority: 0 };
+                // SAFETY: This is a dedicated test thread and priority 0 is valid for SCHED_OTHER.
+                let result = unsafe {
+                    libc::sched_setscheduler(
+                        0,
+                        libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK,
+                        &raw const standard,
+                    )
+                };
+                assert_eq!(result, 0);
+                assert_eq!(confirmed_policy(1, None), None);
+            });
+            worker.join().unwrap();
+        }
+
+        #[test]
+        fn adr0268_i2_i5_a2_unconfirmed_reply_is_not_followed_by_another_request() {
+            let client = MockRtKitClient::new(
+                LIMITS,
+                RttimeLimit {
+                    soft_usec: Some(100_000),
+                    hard_usec: Some(100_000),
+                },
+            )
+            .with_realtime_error(TIMEOUT);
+            let state = client.state_handle();
+            let mut workgroup = LinuxAudioWorkgroup::with_rtkit(Box::new(client));
+            workgroup.timer_startup = true;
+            let guard =
+                super::super::RtWorkgroupGuard::enter(workgroup, &RtScheduleConfig::default());
+            assert_eq!(guard.outcome().mode, RtScheduleMode::Standard);
+            assert_eq!(guard.outcome().fallback_reason, Some(TIMEOUT));
+            assert_eq!(state.realtime_calls().len(), 1);
+            assert!(state.high_priority_calls().is_empty());
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", not(target_family = "wasm")))]
 pub use linux::{
     LinuxAudioWorkgroup, MockRtKitClient, MockRtKitState, RtKitClient, RtKitLimits, RttimeLimit,
 };
+
+#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+pub(crate) use linux::enter_linux_timer;
