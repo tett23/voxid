@@ -1,0 +1,75 @@
+name: ADR 0267 native probes
+
+on:
+  push:
+    branches: [verify/adr-0267-native-probes]
+    paths:
+      - .github/workflows/adr-0267-native-probes.yml
+      - docs/research/adr0267-platform/ci-probe.rs
+
+permissions:
+  contents: read
+
+jobs:
+  native-probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: bash scripts/ci-rust-toolchain.sh
+      - name: Measure Linux page locking and scheduling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          test "$(id -u)" -ne 0
+          id
+          ulimit -l
+          rustc --edition 2024 -O docs/research/adr0267-platform/ci-probe.rs -o "$RUNNER_TEMP/voxid-probe"
+          "$RUNNER_TEMP/voxid-probe" 250 600
+      - name: Measure Windows page locking and scheduling as a standard user
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:PUBLIC 'voxid-adr-0267'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          rustc --edition 2024 -O docs/research/adr0267-platform/ci-probe.rs -o "$dir\voxid-probe.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'rustc failed' }
+
+          $name = 'voxid_probe'
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + '!a9Z') -AsPlainText -Force
+          New-LocalUser -Name $name -Password $password | Out-Null
+          try {
+            $user = Get-LocalUser -Name $name
+            $members = Get-LocalGroupMember -SID 'S-1-5-32-545'
+            if ($user.SID -notin $members.SID) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name }
+            $identity = "$env:COMPUTERNAME\$name"
+            $credential = [pscredential]::new($identity, $password)
+            & icacls $dir /grant "${identity}:(OI)(CI)RX" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'probe directory ACL failed' }
+            $start = [Diagnostics.ProcessStartInfo]::new("$dir\voxid-probe.exe", '250 600')
+            $start.WorkingDirectory = $dir
+            $start.UserName = $name
+            $start.Domain = $env:COMPUTERNAME
+            $start.Password = $credential.Password
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $process = [Diagnostics.Process]::Start($start)
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            Write-Output $stdout.GetAwaiter().GetResult()
+            Write-Output $stderr.GetAwaiter().GetResult()
+            if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          } finally {
+            Remove-LocalUser -Name $name
+          }
