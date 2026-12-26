@@ -469,3 +469,51 @@ fn timeout_is_named_instead_of_the_os_error() {
         );
     }
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn adr0262_stream_hello_leaves_legacy_hello_unchanged() {
+    use voxid::engine::{
+        IPC_PROTOCOL_VERSION, IpcResponse, STREAM_HELLO_PROTOCOL_VERSION, negotiate_hello_response,
+        negotiate_stream_hello_response,
+    };
+
+    let legacy = negotiate_hello_response(IPC_PROTOCOL_VERSION, Some("/telemetry".into()), 7);
+    let stream = Some(("/stream", 42));
+    assert_eq!(
+        negotiate_stream_hello_response(IPC_PROTOCOL_VERSION, Some("/telemetry".into()), 7, stream),
+        legacy,
+    );
+    assert_eq!(
+        negotiate_stream_hello_response(STREAM_HELLO_PROTOCOL_VERSION, None, 7, stream),
+        IpcResponse::StreamHello {
+            name: "/stream".into(),
+            epoch: 42,
+        },
+    );
+    assert!(matches!(
+        negotiate_stream_hello_response(STREAM_HELLO_PROTOCOL_VERSION, None, 7, None),
+        IpcResponse::Error { code, .. } if code == "stream_shm_unavailable"
+    ));
+    assert!(matches!(
+        negotiate_hello_response(STREAM_HELLO_PROTOCOL_VERSION, None, 7),
+        IpcResponse::Error { code, .. } if code == "protocol_mismatch"
+    ));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn adr0262_stream_hello_has_a_separate_binary_response() {
+    use voxid::engine::IpcResponse;
+    use voxid::engine::ipc::{decode_frame_to_response, encode_response_to_frame};
+
+    let response = IpcResponse::StreamHello {
+        name: "/stream".into(),
+        epoch: 42,
+    };
+    let (kind, mut frame) = encode_response_to_frame(&response).unwrap();
+    assert_eq!(kind, IpcFrameKind::StreamHelloResp);
+    assert_eq!(decode_frame_to_response(kind, &frame).unwrap(), response);
+    frame.push(0);
+    assert!(decode_frame_to_response(kind, &frame).is_err());
+}

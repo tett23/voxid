@@ -135,6 +135,7 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Hello { .. })
+        | Ok(IpcResponse::StreamHello { .. })
         | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))
@@ -168,6 +169,7 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
     match send_ipc_request(&sock, &request) {
         Ok(IpcResponse::Ok)
         | Ok(IpcResponse::Hello { .. })
+        | Ok(IpcResponse::StreamHello { .. })
         | Ok(IpcResponse::TelemetryBatch { .. })
         | Ok(IpcResponse::Status(_))
         | Ok(IpcResponse::Config(_))

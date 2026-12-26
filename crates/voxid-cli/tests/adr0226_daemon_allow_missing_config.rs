@@ -132,3 +132,71 @@ fn adr0226_i8_daemon_starts_without_config_file() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn adr0262_stream_discovery_is_opt_in_and_stable_until_daemon_exit() {
+    use voxid::engine::STREAM_HELLO_PROTOCOL_VERSION;
+    use voxid::stream_shm::StreamRegion;
+
+    struct Daemon {
+        child: Child,
+        dir: PathBuf,
+    }
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    let dir = temp_dir("stream");
+    let cfg = dir.join("config.toml");
+    let rt = dir.join("rt");
+    let child = isolated(&dir)
+        .arg("--config")
+        .arg(cfg)
+        .args(["run", "--foreground", "--allow-missing-config"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn isolated daemon");
+    let mut daemon = Daemon { child, dir };
+    assert!(wait_for_hello(&rt, &mut daemon.child));
+
+    let endpoint = engine_endpoint(&rt);
+    let discover = || {
+        voxid::engine::send_ipc_request(
+            &endpoint,
+            &IpcRequest::Hello {
+                protocol_version: STREAM_HELLO_PROTOCOL_VERSION,
+            },
+        )
+        .unwrap()
+    };
+    let response = discover();
+    let IpcResponse::StreamHello { ref name, epoch } = response else {
+        panic!("expected a stream mapping, got {response:?}");
+    };
+    let mapped = StreamRegion::open(name, epoch).unwrap();
+    assert_eq!(mapped.epoch(), epoch);
+    assert!(
+        mapped
+            .stream(0)
+            .unwrap()
+            .header
+            .idle
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert_eq!(discover(), response);
+    assert!(wait_for_hello(&rt, &mut daemon.child));
+
+    drop(mapped);
+    let _ = voxid::engine::send_ipc_request(&endpoint, &IpcRequest::Shutdown);
+    wait_exit(&mut daemon.child);
+    assert!(
+        StreamRegion::open(name, epoch).is_err(),
+        "daemon left its mapping behind"
+    );
+}

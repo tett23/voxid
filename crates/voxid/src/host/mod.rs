@@ -242,6 +242,7 @@ pub fn run_headless_daemon_with(
             None
         }
     };
+    let mut stream_region = None;
     let initial_epoch = telemetry_writer.as_ref().map_or(1, |w| w.epoch());
     let telemetry_shm_name = telemetry_writer.as_ref().map(|w| w.shm_name());
     let mut telemetry_history = crate::engine::TelemetryHistoryBuffer::new(
@@ -552,12 +553,32 @@ pub fn run_headless_daemon_with(
 
         let telemetry_ctx = DaemonTelemetryContext {
             shm_name: telemetry_shm_name.as_deref(),
+            stream_shm: None,
             history: &telemetry_history,
         };
         // The front end saves an edit before it sends the next one, so looking at the files
         // before each request keeps that save from undoing the next edit later.
         let mut config_adopted = false;
         let _ = server.poll(|req| {
+            let stream_shm = if matches!(
+                req,
+                crate::engine::IpcRequest::Hello {
+                    protocol_version: crate::engine::STREAM_HELLO_PROTOCOL_VERSION,
+                }
+            ) {
+                if stream_region.is_none() {
+                    stream_region = open_stream_region(&mut logger);
+                }
+                stream_region
+                    .as_ref()
+                    .map(|region| (region.name(), region.epoch()))
+            } else {
+                None
+            };
+            let ipc_context = DaemonTelemetryContext {
+                stream_shm,
+                ..telemetry_ctx
+            };
             config_adopted |= observe_config_files(
                 path,
                 &mut config_watch,
@@ -572,7 +593,7 @@ pub fn run_headless_daemon_with(
                 io_driver_opt.as_mut(),
                 req,
                 &stop_flag,
-                &telemetry_ctx,
+                &ipc_context,
                 &mut unsaved_edits,
                 Instant::now(),
                 &mut logger,
@@ -976,5 +997,30 @@ mod tests {
             compute_daemon_wait_timeout(Some(now - Duration::from_millis(5)), now),
             Duration::ZERO
         );
+    }
+}
+
+/// The legacy daemon does not create a stream mapping until a local peer asks for one.
+fn open_stream_region(logger: &mut DaemonLogger) -> Option<crate::stream_shm::StreamRegion> {
+    match crate::stream_shm::StreamRegion::create() {
+        Ok(region) => {
+            if region.locked_bytes() < region.byte_len() {
+                logger.warn(
+                    "stream_shm",
+                    &format!(
+                        "locked {} bytes of stream shared memory; remaining pages are unlocked",
+                        region.locked_bytes(),
+                    ),
+                );
+            }
+            Some(region)
+        }
+        Err(error) => {
+            logger.warn(
+                "stream_shm",
+                &format!("could not create stream shared memory: {error}"),
+            );
+            None
+        }
     }
 }

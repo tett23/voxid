@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::ipc_wire::{
     FrameIoError, HelloRespPayload, IPC_FRAME_HEADER_BYTES, IpcFrameKind, decode_ack_payload,
     decode_frame_header, decode_hello_req, decode_hello_resp, decode_live_commit_payload,
-    decode_revision_mismatch_payload, decode_status_resp, encode_ack_payload, encode_frame_header,
-    encode_hello_req, encode_hello_resp, encode_live_commit_payload,
-    encode_revision_mismatch_payload, encode_status_resp, read_frame, write_frame,
+    decode_revision_mismatch_payload, decode_status_resp, decode_stream_hello_resp,
+    encode_ack_payload, encode_frame_header, encode_hello_req, encode_hello_resp,
+    encode_live_commit_payload, encode_revision_mismatch_payload, encode_status_resp,
+    encode_stream_hello_resp, read_frame, write_frame,
 };
 use super::{
     EngineError, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, PeerCredentials, PeerUserId,
@@ -567,6 +568,10 @@ pub fn encode_response_to_frame(
             })?;
             Ok((IpcFrameKind::HelloResp, body))
         }
+        IpcResponse::StreamHello { name, epoch } => Ok((
+            IpcFrameKind::StreamHelloResp,
+            encode_stream_hello_resp(name, *epoch)?,
+        )),
         IpcResponse::Status(status) => Ok((IpcFrameKind::StatusResp, encode_status_resp(status)?)),
         IpcResponse::Ack(ack) => Ok((IpcFrameKind::AckResp, encode_ack_payload(*ack).to_vec())),
         IpcResponse::RevisionMismatch(mm) => Ok((
@@ -611,6 +616,10 @@ pub fn decode_frame_to_response(
                 telemetry_shm_name: p.telemetry_shm_name,
                 config_revision: p.config_revision,
             })
+        }
+        IpcFrameKind::StreamHelloResp => {
+            let (name, epoch) = decode_stream_hello_resp(payload)?;
+            Ok(IpcResponse::StreamHello { name, epoch })
         }
         IpcFrameKind::StatusResp => Ok(IpcResponse::Status(decode_status_resp(payload)?)),
         IpcFrameKind::AckResp => Ok(IpcResponse::Ack(decode_ack_payload(payload)?)),
