@@ -1,6 +1,6 @@
 # ADR 0267: 古い面の再利用を待ち、現在の面には先を書き足す
 
-Status: proposed {"depends":["docs/adr/0266-acknowledge-stream-switch-and-bound-position.md"]}
+Status: accepted-pending {"depends":["docs/adr/0266-acknowledge-stream-switch-and-bound-position.md"]}
 
 ## 文脈
 
