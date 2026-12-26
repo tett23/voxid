@@ -1,0 +1,36 @@
+name: ADR 0267 product tests
+
+on:
+  push:
+    branches: [verify/adr-0267-native-probes]
+    paths:
+      - .github/workflows/adr-0267-product-tests.yml
+
+permissions:
+  contents: read
+
+jobs:
+  stream-receiver-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 73f0856cd19324aae6d845cd40eed6c49117a184
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: bash scripts/ci-rust-toolchain.sh
+      - name: Test mapping, reader, producer, and graph binding
+        run: cargo test -p voxid --features ipc --lib stream_ -- --test-threads=1
+      - name: Test legacy and opt-in Hello framing
+        run: cargo test -p voxid --features ipc --test adr0166_ipc_wire
+      - name: Test discovery with an isolated daemon
+        run: cargo test -p voxid-cli --test adr0226_daemon_allow_missing_config -- --test-threads=1
