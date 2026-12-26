@@ -56,6 +56,11 @@ For local player integrations, the daemon offers an opt-in shared-memory stream 
 
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 
+In the node editor, groups with both `in` and `out` use `BYP` to pass audio through the group without processing it.
+Groups with a port on only one side use `ON` and `OFF`.
+A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
+[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+
 ### Linux real-time scheduling with RTKit
 
 For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.

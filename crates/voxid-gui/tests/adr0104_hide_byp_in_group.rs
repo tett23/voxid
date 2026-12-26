@@ -1,4 +1,4 @@
-//! Integration tests for ADR 0104: hide BYP buttons for groups and in-group nodes,
+//! Integration tests for ADR 0104: hide BYP buttons for in-group nodes,
 //! and restore them when a node leaves the group
 //! (docs/adr/0104-node-group-off-bypasses-remove-byp-button.md).
 
@@ -106,15 +106,7 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
         config_with_grouped_and_standalone_nodes(),
     );
 
-    // 1. Group header and in-group node card must not render BYP; standalone node card must.
-    assert!(
-        vcx.debug_bounds("group-en-grp-1").is_some(),
-        "group ON/OFF button must be rendered"
-    );
-    assert!(
-        vcx.debug_bounds("group-byp-grp-1").is_none(),
-        "group BYP button must not be rendered"
-    );
+    // 1. In-group node cards hide BYP; standalone node cards show it.
     assert!(
         vcx.debug_bounds("card-en-n-grouped").is_some(),
         "in-group node ON/OFF button must be rendered"
@@ -207,4 +199,73 @@ fn adr0104_i4_a2_hide_byp_in_group_and_restore_on_ungroup(cx: &mut gpui::TestApp
     vcx.run_until_parked();
 
     assert!(vcx.debug_bounds("ctx-node-bypass").is_some());
+}
+
+#[gpui::test]
+fn adr0269_i2_i3_a2_series_group_header_and_menu_share_undoable_bypass(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut cfg = config_with_grouped_and_standalone_nodes();
+    let group = &mut cfg.graph.as_mut().unwrap().node_groups[0];
+    group.enabled = false;
+    group.bypass = true;
+    let (window, mut vcx, _, _dir) = setup_app(cx, "series-byp", cfg);
+
+    assert!(vcx.debug_bounds("group-en-grp-1").is_none());
+    let swaps_before = window
+        .read_with(&vcx, |this, _| {
+            this.bridge().unwrap().structural_graph_swap_count()
+        })
+        .unwrap();
+    let button = vcx.debug_bounds("group-byp-grp-1").expect("BYP button");
+    vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .update(&mut vcx, |this, _, cx| {
+            let graph = this.current_graph_snapshot().unwrap();
+            assert!(graph.node_groups[0].enabled);
+            assert!(!graph.node_groups[0].bypass);
+            assert!(this.undo_config());
+            let graph = this.current_graph_snapshot().unwrap();
+            assert!(!graph.node_groups[0].enabled);
+            assert!(graph.node_groups[0].bypass);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let title = vcx.debug_bounds("group-title-grp-1").expect("group title");
+    vcx.simulate_mouse_down(title.center(), MouseButton::Right, Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("ctx-group-enable").is_none());
+    let menu = vcx
+        .debug_bounds("ctx-group-bypass")
+        .expect("group BYP menu item");
+    vcx.simulate_mouse_down(menu.center(), MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_up(menu.center(), MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            let graph = this.current_graph_snapshot().unwrap();
+            assert!(graph.node_groups[0].enabled);
+            assert!(!graph.node_groups[0].bypass);
+        })
+        .unwrap();
+
+    let button = vcx.debug_bounds("group-byp-grp-1").expect("BYP button");
+    vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |this, _| {
+            let graph = this.current_graph_snapshot().unwrap();
+            assert!(graph.node_groups[0].enabled);
+            assert!(graph.node_groups[0].bypass);
+            assert_eq!(
+                this.bridge().unwrap().structural_graph_swap_count(),
+                swaps_before
+            );
+        })
+        .unwrap();
 }

@@ -29,6 +29,7 @@ use crate::ui::tokens::{
 mod geometry;
 mod layout;
 mod params;
+mod routing;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,8 @@ pub use self::params::{
     dsp_node_param_range, dsp_node_param_summary, dsp_node_param_summary_for_graph,
     dsp_param_slider_step, node_has_ref_in_edge, param_value_to_ratio, ratio_to_param_value,
 };
+
+pub(crate) use self::routing::{graph_edge_color, stopped_edge_endpoints};
 
 pub(crate) use self::geometry::EDGE_AVOID_MARGIN_PX;
 pub(crate) use self::geometry::RectF32;
