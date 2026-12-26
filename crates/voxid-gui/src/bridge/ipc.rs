@@ -586,7 +586,12 @@ impl GuiEngineBridge {
             send_ipc_request(&self.endpoint, req)
         };
         match &result {
-            Ok(answer) => self.poll.record_operation(req, answer),
+            Ok(answer) => {
+                self.poll.record_operation(req, answer);
+                if let IpcResponse::Status(status) = answer {
+                    self.remember_status(status.clone());
+                }
+            }
             Err(err) => self.poll.record_failure(err),
         }
         result
