@@ -5,11 +5,15 @@
 const CI_WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
 const GIT_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 
-/// Sharded jobs and the packages each one tests.
-const SHARDED_JOBS: [(&str, &[&str]); 3] = [
-    ("test-gui", &["voxid-gui"]),
-    ("wasi-test", &["voxid", "voxid-shm"]),
-    ("windows-test", &["voxid", "voxid-cli", "voxid-shm"]),
+/// Sharded jobs, the shards of each one, and the packages it tests.
+const SHARDED_JOBS: [(&str, &str, &[&str]); 3] = [
+    ("test-gui", "[1, 2, 3]", &["voxid-gui"]),
+    ("wasi-test", "[1, 2]", &["voxid", "voxid-shm"]),
+    (
+        "windows-test",
+        "[1, 2]",
+        &["voxid", "voxid-cli", "voxid-shm"],
+    ),
 ];
 
 /// Trimmed lines of one job of a workflow.
@@ -23,13 +27,13 @@ fn job_lines<'a>(yaml: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn check_i2(yaml: &str, name: &str, packages: &[&str]) -> Result<(), String> {
+fn check_i2(yaml: &str, name: &str, shards: &str, packages: &[&str]) -> Result<(), String> {
     let lines = job_lines(yaml, name);
     let ensure = |ok: bool, message: &str| ok.then_some(()).ok_or(format!("{name}: {message}"));
 
     ensure(
-        lines.contains(&"fail-fast: false") && lines.contains(&"shard: [1, 2]"),
-        "must run two shards without fail-fast",
+        lines.contains(&"fail-fast: false") && lines.contains(&format!("shard: {shards}").as_str()),
+        &format!("must run shards {shards} without fail-fast"),
     )?;
 
     let selection = format!(
@@ -85,8 +89,8 @@ fn adr0245_i2_sharded_jobs_use_strategy_context() {
             .any(|line| line == "scripts/ci-test-shard.sh text eol=lf")
     );
 
-    for (name, packages) in SHARDED_JOBS {
-        assert_eq!(check_i2(CI_WORKFLOW, name, packages), Ok(()));
+    for (name, shards, packages) in SHARDED_JOBS {
+        assert_eq!(check_i2(CI_WORKFLOW, name, shards, packages), Ok(()));
 
         let start = CI_WORKFLOW.find(&format!("\n  {name}:")).unwrap();
         // Edit the steps that test, not the ones that set the job up.
@@ -104,7 +108,7 @@ fn adr0245_i2_sharded_jobs_use_strategy_context() {
             assert!(job.contains(from), "{from:?} not found in {name}");
             let edited = format!("{before}{}", job.replacen(from, to, 1));
             assert!(
-                check_i2(&edited, name, packages).is_err(),
+                check_i2(&edited, name, shards, packages).is_err(),
                 "{name}: {from:?} -> {to:?} must be rejected"
             );
         }
@@ -200,7 +204,7 @@ mod script {
 
     #[test]
     fn adr0245_i1_shards_cover_every_target_once() {
-        for (job, packages) in SHARDED_JOBS {
+        for (job, _, packages) in SHARDED_JOBS {
             let expected: BTreeSet<String> = packages
                 .iter()
                 .flat_map(|package| targets_from_files(package))
