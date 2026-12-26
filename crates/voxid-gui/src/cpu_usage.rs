@@ -110,6 +110,36 @@ pub fn compute_cpu_usage_pct(
     Some((pct.clamp(0.0, 100.0) as f32).clamp(0.0, 100.0))
 }
 
+/// Texts of the compact top-bar audio status, with the numbers that change while audio runs apart
+/// from the rest, so that they can have a fixed width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactAudioStatus {
+    /// State and sample rate.
+    pub lead: String,
+    pub latency_ms: String,
+    /// `None` while no finite value is known.
+    pub cpu_pct: Option<String>,
+}
+
+impl CompactAudioStatus {
+    #[must_use]
+    pub fn new(state_label: &str, status: &AudioEngineStatus, cpu_usage_pct: Option<f32>) -> Self {
+        let sr_khz = if status.sample_rate_hz.is_multiple_of(1000) {
+            format!("{} kHz", status.sample_rate_hz / 1000)
+        } else {
+            format!("{:.1} kHz", f64::from(status.sample_rate_hz) / 1000.0)
+        };
+        let latency_ms = status.estimated_latency_ms.round().max(0.0);
+        Self {
+            lead: format!("{state_label} | {sr_khz}"),
+            latency_ms: format!("{latency_ms:.0}"),
+            cpu_pct: cpu_usage_pct
+                .filter(|pct| pct.is_finite())
+                .map(|pct| format!("{pct:.1}")),
+        }
+    }
+}
+
 /// Formats the compact top-bar audio status string without internal latency abbreviations
 /// (root ADR 0201), appending ` | CPU: X.X%` when `cpu_usage_pct` is finite.
 #[must_use]
@@ -118,17 +148,13 @@ pub fn format_compact_audio_status_label(
     status: &AudioEngineStatus,
     cpu_usage_pct: Option<f32>,
 ) -> String {
-    let sr_khz = if status.sample_rate_hz.is_multiple_of(1000) {
-        format!("{} kHz", status.sample_rate_hz / 1000)
-    } else {
-        format!("{:.1} kHz", f64::from(status.sample_rate_hz) / 1000.0)
-    };
-    let latency_ms = status.estimated_latency_ms.round().max(0.0);
-    let base = format!("{state_label} | {sr_khz} | {latency_ms:.0} ms");
-    match cpu_usage_pct.filter(|pct| pct.is_finite()) {
-        Some(pct) => format!("{base} | CPU: {pct:.1}%"),
-        None => base,
-    }
+    let CompactAudioStatus {
+        lead,
+        latency_ms,
+        cpu_pct,
+    } = CompactAudioStatus::new(state_label, status, cpu_usage_pct);
+    let cpu = cpu_pct.map_or_else(String::new, |pct| format!(" | CPU: {pct}%"));
+    format!("{lead} | {latency_ms} ms{cpu}")
 }
 
 /// Formats the detailed internal latency breakdown for hover tooltips and `Details / Advanced`

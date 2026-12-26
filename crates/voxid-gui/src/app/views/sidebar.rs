@@ -1040,19 +1040,11 @@ impl VoxidApp {
                                 );
                                 let qid = str_id.clone();
                                 row.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(badge))
-                                    .child(
-                                        small_toggle(
-                                            format!("ch-se-clr-{}", cid.0),
-                                            "Clear",
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.clear_se_queue(&qid);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
+                                    .child(self.se_clear_button(
+                                        format!("ch-se-clr-{}", cid.0),
+                                        &qid,
+                                        cx,
+                                    ))
                             }
                             _ => row,
                         })

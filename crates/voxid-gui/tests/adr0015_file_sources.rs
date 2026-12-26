@@ -76,6 +76,7 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
             TrackDeck::Foley,
         )
         .unwrap();
+    bridge.finish_deck_commit_for_test().unwrap();
 
     // Control via GuiEngineBridge
     bridge.bgm_play(Some(&bgm_id), None, None).unwrap();

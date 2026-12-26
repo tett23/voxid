@@ -182,6 +182,7 @@ fn adr0208_i4_a2_remove_se_button_action_supports_undo_and_persistence(
             this.has_pending_save(),
             "remove_se_button must mark config dirty for debounced save"
         );
+        this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
     });
 

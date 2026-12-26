@@ -1032,7 +1032,13 @@ impl VoxidApp {
     pub(crate) fn project_desired_config_into_state(&mut self) {
         self.project_desired_config();
         if let Some(bridge) = &self.bridge {
+            let elapsed_ms = self.state.audio_status.recording_elapsed_ms;
             self.state.audio_status = bridge.status();
+            // The last status is old while audio files load (root ADR 0263).
+            let status = &mut self.state.audio_status;
+            if bridge.is_deck_commit_pending() && status.recording_active {
+                status.recording_elapsed_ms = status.recording_elapsed_ms.max(elapsed_ms);
+            }
         }
     }
 
@@ -1808,6 +1814,10 @@ impl VoxidApp {
         };
         if self.state.audio_status.recording_active {
             match bridge.stop_recording() {
+                // The recording goes on until the daemon takes the stop (root ADR 0263).
+                Ok(_) if bridge.is_recording_stop_held() => {
+                    self.recording_status_notice = None;
+                }
                 Ok(status) => {
                     self.handle_recording_stopped(status);
                 }

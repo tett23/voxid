@@ -224,7 +224,10 @@ pub(super) fn build_io_diagnostics_snapshot(
     IoDiagnosticsSnapshot {
         clock_mode,
         faulted_slots,
-        recent_warnings: recent_warnings.iter().cloned().collect(),
+        recent_warnings: crate::diagnostics::current_io_warnings(
+            recent_warnings,
+            runtime.file_source_faults(),
+        ),
         capture_stream_metrics,
         faulted_devices,
     }

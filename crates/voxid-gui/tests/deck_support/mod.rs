@@ -61,7 +61,7 @@ pub fn set_input_enabled(cfg: &mut VoxidConfig, kind: InputSourceKind, enabled: 
     }
 }
 
-/// Ticks until no asset is being added to a deck.
+/// Ticks until no asset is being added to a deck and the daemon has the added ones.
 pub fn finish_deck_adds(app: &mut VoxidApp) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.is_deck_add_in_progress() {
@@ -69,6 +69,7 @@ pub fn finish_deck_adds(app: &mut VoxidApp) {
         let _ = app.tick_loading();
         std::thread::sleep(Duration::from_millis(2));
     }
+    app.finish_loading_audio_for_test();
 }
 
 /// Adds an asset to a deck, and returns after the addition has ended.

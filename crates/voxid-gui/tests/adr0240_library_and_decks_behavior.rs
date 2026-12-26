@@ -170,6 +170,7 @@ fn adr0240_failed_se_addition_continues_with_the_next_one(cx: &mut TestAppContex
         app.start_add_asset(&good, se_pad(Some("q-a")));
         assert_eq!(app.state.loading_tracker.active_count(), 1);
         wait_until(app, "additions", |app| !app.is_deck_add_in_progress());
+        app.finish_loading_audio_for_test();
         let mut queues: Vec<_> = app
             .desired_config
             .se_buttons

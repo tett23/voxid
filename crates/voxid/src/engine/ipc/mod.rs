@@ -951,6 +951,20 @@ pub fn send_ipc_request(
     decode_frame_to_response(rk, &rp)
 }
 
+/// Same as [`send_ipc_request`], but waits for the answer no longer than `wait`. After that the
+/// daemon still carries out the request when it gets to it, also when this process has ended.
+pub fn post_ipc_request(
+    endpoint: impl Into<IpcEndpoint>,
+    request: &IpcRequest,
+    wait: Duration,
+) -> Result<IpcResponse, EngineError> {
+    let (req_kind, req_payload) = encode_request_to_frame(request)?;
+    let mut stream = transport::connect(&endpoint.into(), wait)?;
+    let (rk, rp) =
+        exchange_frame_on_stream(&mut stream, req_kind, &req_payload).map_err(EngineError::from)?;
+    decode_frame_to_response(rk, &rp)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::transport::duration_to_poll_timeout_ms;
