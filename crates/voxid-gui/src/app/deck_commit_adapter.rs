@@ -134,7 +134,7 @@ impl VoxidApp {
         attached.map_err(|err| err.to_string())
     }
 
-    fn fail_audio_file(&mut self, message: impl Into<String>) {
+    pub(super) fn fail_audio_file(&mut self, message: impl Into<String>) {
         self.degraded_diagnosis_modal.feedback = Some(DegradedRecoveryFeedback::Failed {
             message: message.into(),
         });

@@ -86,7 +86,8 @@ pub enum StateAction {
         id: String,
         path: String,
     },
-    /// Replaces the files of tracks and pads whose path is still `old_path`, all in one change
+    /// Replaces the files of tracks and pads whose path is still `old_path`, all in one change.
+    /// Leaves out a file that another track or pad has already
     /// (root ADR 0261).
     RelinkAudioFiles {
         files: Vec<AudioFileRelink>,
@@ -285,6 +286,13 @@ pub struct SessionAudioState {
     pub master_bypass: bool,
 }
 
+fn has_audio_file(config: &VoxidConfig, path: &str) -> bool {
+    let decks = [TrackDeck::Bgm, TrackDeck::Foley];
+    let mut tracks = decks.iter().flat_map(|deck| deck.tracks(config));
+    tracks.any(|track| track.path == path)
+        || config.se_buttons.iter().any(|pad| pad.asset_path == path)
+}
+
 /// New file of a BGM track, a foley track, or an SE pad (root ADR 0261).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioFileRelink {
@@ -453,7 +461,9 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
             let mut next = current.clone();
             for file in files {
                 let (kind, id) = (file.source_kind, &file.source_id);
-                if deck_item_path(&next, kind, id) != Some(file.old_path.as_str()) {
+                if deck_item_path(&next, kind, id) != Some(file.old_path.as_str())
+                    || has_audio_file(current, &file.path)
+                {
                     continue;
                 }
                 match kind {

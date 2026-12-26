@@ -630,20 +630,20 @@ impl VoxidApp {
             ));
         }
         if !found.is_empty() {
-            section = section.child(
-                div().flex().child(
-                    pill_button(
-                        "degraded-use-found-files",
-                        format!("Use Found Files ({})", found.len()),
-                        true,
-                    )
-                    .debug_selector(|| "degraded-use-found-files".to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.trigger_degraded_action(DegradedAction::UseFoundFiles);
-                        cx.notify();
-                    })),
-                ),
-            );
+            section = section.child(div().flex().child(if self.is_checking_found_files() {
+                pill_button_disabled("degraded-use-found-files", "Checking files...")
+            } else {
+                pill_button(
+                    "degraded-use-found-files",
+                    format!("Use Found Files ({})", found.len()),
+                    true,
+                )
+                .debug_selector(|| "degraded-use-found-files".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.trigger_degraded_action(DegradedAction::UseFoundFiles);
+                    cx.notify();
+                }))
+            }));
         }
         Some(section)
     }

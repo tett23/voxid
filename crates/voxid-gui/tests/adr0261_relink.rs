@@ -249,7 +249,9 @@ fn tick_until(app: &mut VoxidApp, what: &str, done: impl Fn(&VoxidApp) -> bool) 
 /// Ticks until the daemon has the change and `config.toml` too.
 fn settle(app: &mut VoxidApp, daemon: &FakeDaemon, dir: &TempDir) {
     tick_until(app, "the change ends", |app| {
-        !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+        !app.is_checking_found_files()
+            && !app.is_loading_audio_files()
+            && !app.bridge_for_test().unwrap().has_pending_save()
     });
     app.tick_ui();
     let shown = app.desired_config.normalized();
@@ -352,6 +354,9 @@ fn adr0261_a1_i5_i6_moved_files_are_taken_in_one_step(cx: &mut TestAppContext) {
 
     click(cx, &app, "degraded-use-found-files");
     app.update(cx, |app, _| {
+        tick_until(app, "the files are checked", |app| {
+            !app.is_checking_found_files()
+        });
         let relinked = [
             dir.path("streaming/bgm/one.mp3"),
             dir.path("streaming/bgm/two.mp3"),
@@ -438,9 +443,16 @@ fn adr0261_i5_reducer_changes_only_paths_that_are_still_old() {
         },
     )
     .unwrap();
-    let mut expected = config;
+    let mut expected = config.clone();
     expected.foley_loops.tracks[0].path = "/new/f.wav".to_string();
     assert_eq!(next, expected);
+
+    // Another track has the file already.
+    let mut taken = file(FOLEY, "f", "/old/f.wav");
+    taken.path = "/old/b.wav".to_string();
+    let files = vec![taken];
+    let next = reduce(&config, StateAction::RelinkAudioFiles { files }).unwrap();
+    assert_eq!(next, config);
 }
 
 /// `A2`: the finder does not return until the test lets it.
@@ -524,4 +536,50 @@ fn adr0261_i7_a2_search_does_not_hold_the_ui_and_ends_with_the_diagnosis(cx: &mu
         }
         assert_eq!(started.load(Ordering::Relaxed), 2);
     });
+}
+
+/// What was found is looked at again when the button is pressed.
+#[gpui::test]
+fn adr0261_i5_found_file_that_no_longer_fits_is_left_alone(cx: &mut TestAppContext) {
+    for change in ["candidate gone", "old file back", "used", "used by a link"] {
+        let dir = TempDir::new();
+        let config = moved_library(&dir);
+        let (app, daemon, cx) = open_app(cx, &dir, &config);
+        app.update(cx, |app, _| {
+            app.open_degraded_diagnosis_modal();
+            tick_until(app, "the search ends", |app| {
+                app.found_audio_files().len() == 2
+            });
+            let candidate = dir.path("streaming/bgm/one.mp3");
+            let mut other = "assets/bgm_loop.wav".to_string();
+            match change {
+                "candidate gone" => fs::remove_file(&candidate).unwrap(),
+                "old file back" => dir.file("streaming/one.mp3"),
+                _ => {
+                    other.clone_from(&candidate);
+                    if change == "used by a link" {
+                        other = dir.path("link.mp3");
+                        std::os::unix::fs::symlink(&candidate, &other).unwrap();
+                    }
+                    assert!(app.dispatch_with_undo(StateAction::SetTrackAudioFile {
+                        deck: voxid::edit::TrackDeck::Bgm,
+                        id: "loop".to_string(),
+                        path: other.clone(),
+                    }));
+                    settle(app, &daemon, &dir);
+                }
+            }
+            let two = dir.path("streaming/bgm/two.mp3");
+            assert!(app.trigger_degraded_action(DegradedAction::UseFoundFiles));
+            tick_until(app, "the other file is taken", |app| {
+                bgm_paths(&app.desired_config)[1] == two
+            });
+            settle(app, &daemon, &dir);
+            assert_eq!(
+                bgm_paths(&app.desired_config),
+                [dir.path("streaming/one.mp3"), two, other],
+                "{change}"
+            );
+        });
+    }
 }

@@ -76,7 +76,48 @@ pub struct MissingFileSearch {
     /// Neither the home directory nor one above it is searched as a former folder, except for the
     /// files directly in it.
     pub home_dir: Option<PathBuf>,
+    /// Folders that are only searched when the search starts in them, see
+    /// [`macos_guarded_dirs`].
+    pub guarded_dirs: Vec<PathBuf>,
     pub limits: SearchLimits,
+}
+
+/// Folders for which macOS asks the user, or which lead to such folders. A search that comes
+/// from outside must not bring up that question.
+#[must_use]
+pub fn macos_guarded_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
+    let in_home = ["Desktop", "Documents", "Downloads", "Library", "Pictures"];
+    let in_home = home_dir.into_iter().flat_map(|home| {
+        let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+        in_home.map(|name| home.join(name))
+    });
+    // The disk with the home directories is also mounted below `/System/Volumes`.
+    let volumes = ["/Volumes", "/System/Volumes"].map(PathBuf::from);
+    in_home.chain(volumes).collect()
+}
+
+impl MissingFilesReport {
+    /// Splits off the found files that `config` cannot take any more: the old file is back, the
+    /// found one is gone, or another track or pad uses it. Reads the file system.
+    #[must_use]
+    pub fn outdated(&self, config: &VoxidConfig) -> Vec<MissingFile> {
+        let found = self.items.iter().filter(|item| {
+            let MissingFileResult::Found { path } = &item.result else {
+                return false;
+            };
+            let is_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+            let is_missing = matches!(Path::new(&item.old_path).try_exists(), Ok(false));
+            let real = Path::new(path).canonicalize().ok();
+            let is_used = sources(config).any(|source| {
+                source.path == path
+                    || (Path::new(source.path).is_absolute()
+                        && real.is_some()
+                        && Path::new(source.path).canonicalize().ok() == real)
+            });
+            !is_file || !is_missing || is_used
+        });
+        found.cloned().collect()
+    }
 }
 
 impl MissingFileSearch {
@@ -107,6 +148,7 @@ impl MissingFileSearch {
             limits: self.limits,
             deadline: Instant::now() + self.limits.time,
             is_cancelled,
+            guarded_dirs: &self.guarded_dirs,
             entries: 0,
             incomplete: false,
             candidates: missing
@@ -114,7 +156,8 @@ impl MissingFileSearch {
                 .filter_map(|source| Some((file_name(source.path)?, Vec::new())))
                 .collect(),
         };
-        walk.run(self.places(&missing));
+        let places = self.places(&missing, &mut walk.incomplete);
+        walk.run(places);
 
         let items = missing
             .iter()
@@ -142,7 +185,7 @@ impl MissingFileSearch {
     }
 
     /// Folders to start from.
-    fn places(&self, missing: &[Source<'_>]) -> Vec<(PathBuf, Levels)> {
+    fn places(&self, missing: &[Source<'_>], incomplete: &mut bool) -> Vec<(PathBuf, Levels)> {
         let dirs = &self.config.assets.asset_dirs;
         let base_dir = self.base_dir.as_deref();
         let mut places: Vec<_> = [&dirs.bgm, &dirs.sfx, &dirs.recorded]
@@ -162,6 +205,7 @@ impl MissingFileSearch {
             };
             // Only an asset directory may itself be a link.
             if folder.is_symlink() {
+                *incomplete = true;
                 continue;
             }
             let Ok(real) = folder.canonicalize() else {
@@ -248,6 +292,7 @@ struct Walk<'a> {
     limits: SearchLimits,
     deadline: Instant,
     is_cancelled: &'a AtomicBool,
+    guarded_dirs: &'a [PathBuf],
     entries: usize,
     incomplete: bool,
     /// By normalized name.
@@ -273,7 +318,7 @@ impl Walk<'_> {
             if seen.get(&real).is_some_and(|before| *before >= levels) {
                 continue;
             }
-            seen.insert(real, levels);
+            seen.insert(real.clone(), levels);
             let Ok(entries) = std::fs::read_dir(&folder) else {
                 self.incomplete = true;
                 continue;
@@ -302,6 +347,9 @@ impl Walk<'_> {
                     self.take_file(&entry.path(), &name);
                 } else if kind.is_dir() {
                     match levels {
+                        Some(_) if self.guarded_dirs.contains(&real.join(&name)) => {
+                            self.incomplete = true;
+                        }
                         Some(0) => self.incomplete = true,
                         Some(levels) => queue.push_back((entry.path(), Some(levels - 1))),
                         None => {}

@@ -17,6 +17,8 @@ const FILES_RELINKED: ChangeResult = ChangeResult {
     done_with_issue: "Updated audio files, but another issue remains",
     failed: "Could not update the audio files.",
 };
+const FILES_CHANGED: &str =
+    "The files have changed since the search. Close and open this diagnosis to search again.";
 const FILE_REMOVED: ChangeResult = ChangeResult {
     done: "Removed. Undo brings it back.",
     done_with_issue: "Removed, but another issue remains",
@@ -40,6 +42,14 @@ pub(super) struct MissingFiles {
     /// The open diagnosis has started its one search.
     is_searched: bool,
     report: Option<MissingFilesReport>,
+    /// Found files that no longer fit, looked up after the button was pressed. Those of `files`
+    /// that are not in it are taken.
+    checking: Option<FoundFileCheck>,
+}
+
+struct FoundFileCheck {
+    files: Vec<AudioFileRelink>,
+    outdated: Receiver<Vec<MissingFile>>,
 }
 
 impl Default for MissingFiles {
@@ -49,6 +59,7 @@ impl Default for MissingFiles {
             running: None,
             is_searched: false,
             report: None,
+            checking: None,
         }
     }
 }
@@ -154,6 +165,7 @@ impl VoxidApp {
     /// Follows the diagnosis: one search each time it is open with a missing file, and none after
     /// it has closed.
     pub(super) fn poll_missing_files(&mut self) -> bool {
+        let is_applied = self.poll_found_file_check();
         let is_open = self.ui.is_degraded_diagnosis_open();
         if !is_open {
             self.missing_files.is_searched = false;
@@ -162,10 +174,10 @@ impl VoxidApp {
                 running.is_cancelled.store(true, Ordering::Relaxed);
             }
         }
-        let mut dirty = false;
+        let mut dirty = is_applied;
         if let Some(running) = &self.missing_files.running {
             let report = match running.report.try_recv() {
-                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Empty) => return is_applied,
                 Ok(report) => Some(report),
                 Err(TryRecvError::Disconnected) => None,
             };
@@ -174,7 +186,7 @@ impl VoxidApp {
             if is_wanted {
                 self.missing_files.report = report;
             }
-            dirty = is_open;
+            dirty |= is_open;
         }
         if is_open && !self.missing_files.is_searched && self.has_missing_file_fault() {
             self.start_missing_file_search();
@@ -198,13 +210,19 @@ impl VoxidApp {
 
     fn start_missing_file_search(&mut self) {
         self.missing_files.is_searched = true;
+        let home_dir = std::env::home_dir();
         let search = MissingFileSearch {
             config: self.desired_config.clone(),
             base_dir: self
                 .bridge
                 .as_ref()
                 .and_then(|bridge| bridge.asset_scan_spec().0),
-            home_dir: std::env::home_dir(),
+            guarded_dirs: if cfg!(target_os = "macos") {
+                voxid::missing_files::macos_guarded_dirs(home_dir.as_deref())
+            } else {
+                Vec::new()
+            },
+            home_dir,
             ..MissingFileSearch::default()
         };
         let finder = Arc::clone(&self.missing_files.finder);
@@ -227,15 +245,74 @@ impl VoxidApp {
         }
     }
 
-    /// Takes every found file as one change with one undo step.
+    /// Whether the found files are looked at again before they are taken.
+    #[must_use]
+    pub const fn is_checking_found_files(&self) -> bool {
+        self.missing_files.checking.is_some()
+    }
+
+    /// Looks at the found files again on a thread. [`Self::poll_missing_files`] takes those that
+    /// still fit.
     pub(super) fn use_found_audio_files(&mut self) -> bool {
         let files = self.found_audio_files();
-        if files.is_empty() {
+        let Some(report) = self.missing_files.report.clone() else {
+            return false;
+        };
+        if files.is_empty() || self.is_checking_found_files() {
             return false;
         }
+        let config = self.desired_config.clone();
+        let (tx, outdated) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("voxid-found-files".to_string())
+            .spawn(move || {
+                let _ = tx.send(report.outdated(&config));
+            });
+        if let Err(err) = spawned {
+            self.fail_audio_file(format!("Could not check the files: {err}"));
+            return false;
+        }
+        self.missing_files.checking = Some(FoundFileCheck { files, outdated });
+        true
+    }
+
+    /// Takes the checked files as one change with one undo step. Waits while a value is dragged.
+    fn poll_found_file_check(&mut self) -> bool {
+        if self.drag_start_config_snapshot.is_some() {
+            return false;
+        }
+        let Some(check) = &self.missing_files.checking else {
+            return false;
+        };
+        let outdated = match check.outdated.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Ok(outdated) => Some(outdated),
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let Some(mut check) = self.missing_files.checking.take() else {
+            return false;
+        };
+        match outdated {
+            Some(outdated) => {
+                check.files.retain(|file| {
+                    !outdated.iter().any(|item| {
+                        item.source_kind == file.source_kind && item.source_id == file.source_id
+                    })
+                });
+                if let Some(report) = &mut self.missing_files.report {
+                    report.items.retain(|item| !outdated.contains(item));
+                }
+            }
+            None => check.files.clear(),
+        }
+        if check.files.is_empty() {
+            self.fail_audio_file(FILES_CHANGED);
+            return true;
+        }
         self.change_audio_files(FILES_RELINKED, |app| {
-            app.dispatch_with_undo(StateAction::RelinkAudioFiles { files })
-        })
+            app.dispatch_with_undo(StateAction::RelinkAudioFiles { files: check.files })
+        });
+        true
     }
 
     /// Removes the track or the pad of a missing file. The file system is not touched.

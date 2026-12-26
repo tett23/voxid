@@ -11,6 +11,7 @@ use voxid::config::{AudioTrackConfig, SeButtonConfig};
 use voxid::engine::FaultedSourceKind;
 use voxid::missing_files::{
     MissingFile, MissingFileResult, MissingFileSearch, MissingFilesReport, SearchLimits,
+    macos_guarded_dirs,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -326,4 +327,48 @@ fn adr0261_i4_links_and_unreadable_folders_end() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(report.incomplete, !is_readable);
     assert_eq!(report.items.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0261_i4_former_folder_that_is_a_link_is_reported_as_left_out() {
+    let mut library = Library::new();
+    library
+        .file("disk/new/one.wav")
+        .bgm("1", "link/one.wav")
+        .bgm("2", "gone/two.wav");
+    std::os::unix::fs::symlink(library.root.join("disk"), library.root.join("link")).unwrap();
+    let report = library.run();
+    assert!(report.incomplete, "{report:?}");
+    assert_eq!(report.items[0].result, MissingFileResult::NotFound);
+}
+
+#[test]
+fn adr0261_guarded_folder_is_only_searched_from_inside() {
+    let mut library = Library::new();
+    library
+        .file("home/Documents/new/one.wav")
+        .file("home/Documents/songs/new/two.wav")
+        .file("home/music/three.wav")
+        .bgm("1", "gone/one.wav")
+        .bgm("3", "gone/three.wav");
+    let home = library.root.join("home");
+    library.search.guarded_dirs = macos_guarded_dirs(Some(&home));
+    library.search.config.assets.asset_dirs.bgm = vec!["home".to_string()];
+    let report = library.run();
+    assert!(report.incomplete);
+    let results: Vec<_> = report.items.iter().map(|item| &item.result).collect();
+    let three = library.found("3", "home/music/three.wav").1;
+    assert_eq!(results, [&MissingFileResult::NotFound, &three]);
+
+    // The original folder is inside.
+    library.bgm("2", "home/Documents/songs/two.wav");
+    let report = library.run();
+    let two = library.found("2", "home/Documents/songs/new/two.wav").1;
+    assert_eq!(report.items[2].result, two);
+    assert_eq!(report.items[0].result, MissingFileResult::NotFound);
+
+    library.search.config.assets.asset_dirs.bgm = vec!["home/Documents".to_string()];
+    let one = library.found("1", "home/Documents/new/one.wav").1;
+    assert_eq!(library.run().items[0].result, one);
 }
