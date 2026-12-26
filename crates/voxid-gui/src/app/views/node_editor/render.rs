@@ -2,6 +2,18 @@
 
 use super::*;
 
+fn group_context_menu_width(bypass_only: bool, text_scale: f32, canvas_width: f32) -> f32 {
+    if !bypass_only {
+        return GROUP_CONTEXT_MENU_WIDTH;
+    }
+    let width = 196.0 * text_scale;
+    if canvas_width > 0.0 {
+        width.min(canvas_width)
+    } else {
+        width
+    }
+}
+
 impl crate::app::VoxidApp {
     pub(super) fn render_graph_port_chip(
         direction: PortChipDirection,
@@ -113,49 +125,55 @@ impl crate::app::VoxidApp {
                 format!("group-byp-{id}"),
             ),
         };
-        let en_label = on_off_toggle_label(enabled);
-        let id_en = id.clone();
-
-        let en_btn = on_off_toggle_scaled(en_id.clone(), enabled, layout.scale)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if is_group {
-                    this.set_node_group_enabled_with_undo(&id_en, !enabled);
-                } else {
-                    this.set_graph_node_enabled_with_undo(&id_en, !enabled);
-                }
-                cx.notify();
-            }));
-
         let mut controls = div()
             .flex()
             .when(!is_group, |el| el.flex_wrap())
             .flex_shrink_0()
             .max_w_full()
             .items_center()
-            .gap(px(layout.header_gap))
-            .child(crate::app::with_abbreviated_tooltip(
-                en_btn, en_id, en_label, cx,
-            ));
+            .gap(px(layout.header_gap));
 
-        if show_bypass {
-            let id_byp = id.clone();
-            let byp_dbg = byp_id.clone();
-            let byp_btn = small_toggle_scaled(byp_id.clone(), "BYP", bypass, layout.scale)
-                .debug_selector(move || byp_dbg.clone())
+        if !is_group || !show_bypass {
+            let en_label = on_off_toggle_label(enabled);
+            let id_en = id.clone();
+            let en_btn = on_off_toggle_scaled(en_id.clone(), enabled, layout.scale)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_group {
-                        this.set_node_group_bypass_with_undo(&id_byp, !bypass);
+                        this.set_node_group_enabled_with_undo(&id_en, !enabled);
                     } else {
-                        this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
+                        this.set_graph_node_enabled_with_undo(&id_en, !enabled);
                     }
                     cx.notify();
                 }));
+            controls = controls.child(crate::app::with_abbreviated_tooltip(
+                en_btn, en_id, en_label, cx,
+            ));
+        }
+
+        if show_bypass {
+            let id_byp = id.clone();
+            let byp_dbg = byp_id.clone();
+            let byp_btn = small_toggle_scaled(
+                byp_id.clone(),
+                "BYP",
+                bypass || (is_group && !enabled),
+                layout.scale,
+            )
+            .debug_selector(move || byp_dbg.clone())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_group {
+                    this.toggle_series_group_bypass_with_undo(&id_byp);
+                } else {
+                    this.set_graph_node_bypass_with_undo(&id_byp, !bypass);
+                }
+                cx.notify();
+            }));
             controls = controls.child(crate::app::with_abbreviated_tooltip(
                 byp_btn, byp_id, "BYP", cx,
             ));
@@ -184,9 +202,13 @@ impl crate::app::VoxidApp {
 
         let mut header = div()
             .px(px(layout.header_pad_x))
-            .py(px(layout.header_pad_y));
+            .py(px(layout.header_pad_y))
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE));
         if is_group {
+            let header_debug = format!("group-header-{id}");
             header = header
+                .debug_selector(move || header_debug.clone())
                 .h(px(group_chrome_metrics(
                     self.layout.graph_zoom(),
                     self.layout.ui_text_scale(),
@@ -194,10 +216,7 @@ impl crate::app::VoxidApp {
                 .header_h))
                 .flex_shrink_0();
         } else {
-            header = header
-                .flex_wrap()
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE));
+            header = header.flex_wrap();
         }
         let title_dbg = title_id.clone();
         let title_el = if is_group
@@ -504,6 +523,11 @@ impl crate::app::VoxidApp {
         let render_cache = self.get_or_build_graph_render_cache(&graph, view);
         let edges_shared: Rc<Vec<GraphEdgeConfig>> = Rc::new(graph.edges.clone());
         let edges_for_canvas = Rc::clone(&edges_shared);
+        let stopped_endpoints = stopped_edge_endpoints(
+            &graph,
+            &self.desired_config.inputs,
+            &self.desired_config.outputs,
+        );
         let render_cache_for_canvas = Rc::clone(&render_cache);
         let selected_for_canvas = selected.clone();
         let canvas_origin_cell = Rc::clone(self.node_editor.canvas_origin());
@@ -603,13 +627,7 @@ impl crate::app::VoxidApp {
                         GraphSelection::Edge { from, to }
                             if from == &edge.from && to == &edge.to
                     );
-                    let color = if is_sel {
-                        ACCENT_AMBER
-                    } else if edge.enabled {
-                        ACCENT_BLUE
-                    } else {
-                        TEXT_MUTED
-                    };
+                    let color = graph_edge_color(edge, &stopped_endpoints, is_sel);
 
                     let mut pb = PathBuilder::stroke(px(if is_sel { 3.0 } else { 2.0 }));
                     pb.move_to(point(
@@ -869,17 +887,28 @@ impl crate::app::VoxidApp {
             };
             let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, view);
             let is_group_selected = self.node_editor.selected_group() == Some(group.id.as_str());
-            let frame_border = endpoint_frame_border(
-                group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
-                is_group_selected,
-                group.enabled,
-            );
-            let group_state_badge =
-                group_frame_state_badge(drop_target_eval.as_ref(), is_group_selected, group);
             let group_kind = derive_group_kind(group, &graph.nodes);
             let (group_in_ports, group_out_ports) = group_kind.ports();
             let show_group_in = !group_in_ports.is_empty();
             let show_group_out = !group_out_ports.is_empty();
+            let bypass_only = show_group_in && show_group_out;
+            // Legacy OFF on a series group still passes its input through.
+            let effective_group = (bypass_only && !group.enabled).then(|| NodeGroupConfig {
+                enabled: true,
+                bypass: true,
+                ..group.clone()
+            });
+            let display_group = effective_group.as_ref().unwrap_or(group);
+            let frame_border = endpoint_frame_border(
+                group_frame_drop_state(drop_target_eval.as_ref(), &group.id),
+                is_group_selected,
+                display_group.enabled,
+            );
+            let group_state_badge = group_frame_state_badge(
+                drop_target_eval.as_ref(),
+                is_group_selected,
+                display_group,
+            );
             let gid_sel = group.id.clone();
             let gid_ctx = group.id.clone();
             let g_enabled = group.enabled;
@@ -953,7 +982,11 @@ impl crate::app::VoxidApp {
                                 my - oy,
                                 cw,
                                 ch,
-                                GROUP_CONTEXT_MENU_WIDTH,
+                                group_context_menu_width(
+                                    bypass_only,
+                                    this.layout.ui_text_scale(),
+                                    cw,
+                                ),
                                 GROUP_CONTEXT_MENU_HEIGHT,
                             );
                             let _ = this.open_group_context_menu(gid_ctx.clone(), cx_pos, cy_pos);
@@ -965,7 +998,7 @@ impl crate::app::VoxidApp {
                         group.name.clone(),
                         g_enabled,
                         g_bypass,
-                        false,
+                        bypass_only,
                         cx,
                     ))
                     .when_some(group_state_badge, |el, st| {
@@ -1489,19 +1522,41 @@ impl crate::app::VoxidApp {
             && let Some(group) = graph.node_groups.iter().find(|g| g.id == ctx_group_id)
         {
             let (cw, ch) = self.node_editor.canvas_size().get();
+            let (inputs, outputs) = derive_group_kind(group, &graph.nodes).ports();
+            let bypass_only = !inputs.is_empty() && !outputs.is_empty();
+            let menu_width = group_context_menu_width(bypass_only, self.layout.ui_text_scale(), cw);
             let (mx, my) = if cw > 0.0 && ch > 0.0 {
                 clamp_context_menu_position(
                     raw_mx,
                     raw_my,
                     cw,
                     ch,
-                    GROUP_CONTEXT_MENU_WIDTH,
+                    menu_width,
                     GROUP_CONTEXT_MENU_HEIGHT,
                 )
             } else {
                 (raw_mx, raw_my)
             };
             let cur_enabled = group.enabled;
+            let (toggle_id, toggle_label) = if bypass_only {
+                (
+                    "ctx-group-bypass",
+                    if !cur_enabled || group.bypass {
+                        "Resume Group Processing"
+                    } else {
+                        "Bypass Group"
+                    },
+                )
+            } else {
+                (
+                    "ctx-group-enable",
+                    if cur_enabled {
+                        "Disable Group"
+                    } else {
+                        "Enable Group"
+                    },
+                )
+            };
             let id_edit = ctx_group_id.clone();
             let id_rename = ctx_group_id.clone();
             let id_en = ctx_group_id.clone();
@@ -1510,8 +1565,8 @@ impl crate::app::VoxidApp {
             let id_mv_u = ctx_group_id.clone();
             let id_mv_d = ctx_group_id.clone();
             let id_ungroup = ctx_group_id;
-            let mut group_menu = ContextMenuFrame::new("group-context-menu", mx, my)
-                .width_px(GROUP_CONTEXT_MENU_WIDTH);
+            let mut group_menu =
+                ContextMenuFrame::new("group-context-menu", mx, my).width_px(menu_width);
             if ch > 0.0 {
                 group_menu = group_menu.max_height_px((ch - 8.0).max(80.0));
             }
@@ -1572,20 +1627,17 @@ impl crate::app::VoxidApp {
                             })),
                     )
                     .child(
-                        pill_button_menu_item(
-                            "ctx-group-enable",
-                            if cur_enabled {
-                                "Disable Group"
-                            } else {
-                                "Enable Group"
-                            },
-                        )
-                        .debug_selector(|| "ctx-group-enable".to_string())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_node_group_enabled_with_undo(&id_en, !cur_enabled);
-                            this.close_graph_context_menu();
-                            cx.notify();
-                        })),
+                        pill_button_menu_item(toggle_id, toggle_label)
+                            .debug_selector(move || toggle_id.to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if bypass_only {
+                                    this.toggle_series_group_bypass_with_undo(&id_en);
+                                } else {
+                                    this.set_node_group_enabled_with_undo(&id_en, !cur_enabled);
+                                }
+                                this.close_graph_context_menu();
+                                cx.notify();
+                            })),
                     )
                     .child(
                         pill_button_danger("ctx-group-ungroup", "Ungroup")

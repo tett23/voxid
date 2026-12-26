@@ -2873,7 +2873,7 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
                 f32::from(click_pos.y) - oy,
                 tight_bounds.0.max(cw.min(0.0)),
                 tight_bounds.1.max(ch.min(0.0)),
-                GROUP_CONTEXT_MENU_WIDTH,
+                196.0_f32.min(tight_bounds.0),
                 GROUP_CONTEXT_MENU_HEIGHT,
             );
             assert!((mx - expected_x).abs() < 1e-3);
@@ -2886,7 +2886,7 @@ fn adr0119_i1_group_right_click_opens_clamped_menu_and_clears_others(
 
     assert!(vcx.debug_bounds("group-context-menu").is_some());
     assert!(vcx.debug_bounds("ctx-group-edit").is_some());
-    assert!(vcx.debug_bounds("ctx-group-enable").is_some());
+    assert!(vcx.debug_bounds("ctx-group-bypass").is_some());
     assert!(vcx.debug_bounds("ctx-group-ungroup").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2915,9 +2915,9 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
         .unwrap();
     vcx.run_until_parked();
 
-    // 1. Disable Group
+    // 1. Bypass Group
     adr0119_right_click_group(&mut vcx);
-    adr0119_left_click_selector(&mut vcx, "ctx-group-enable");
+    adr0119_left_click_selector(&mut vcx, "ctx-group-bypass");
     window
         .read_with(&vcx, |this, _| {
             let graph = this.current_graph_snapshot().expect("graph");
@@ -2926,7 +2926,8 @@ fn adr0119_i2_group_context_menu_actions_update_state_and_close(cx: &mut gpui::T
                 .iter()
                 .find(|g| g.id == "grp-1")
                 .expect("grp-1");
-            assert!(!grp.enabled);
+            assert!(grp.enabled);
+            assert!(grp.bypass);
             assert!(this.active_group_context_menu().is_none());
         })
         .unwrap();
@@ -4513,7 +4514,7 @@ fn adr0235_i1_i2_a1_group_ports_clear_header_and_cards(cx: &mut gpui::TestAppCon
                     let frame = adr0235_bounds(&mut vcx, &format!("node-group-frame-{gid}"));
                     let ports = ["in", "out"]
                         .map(|p| adr0235_bounds(&mut vcx, &format!("port-group-{p}-{gid}")));
-                    let buttons = ["en", "ungroup"]
+                    let buttons = ["byp", "ungroup"]
                         .map(|b| adr0235_bounds(&mut vcx, &format!("group-{b}-{gid}")));
                     assert_eq!(ports[0].top(), ports[1].top(), "{at}");
                     for port in ports {

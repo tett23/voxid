@@ -1,6 +1,6 @@
 # ADR 0104: グループおよびグループ内ノードの OFF 自動バイパス化とグループ内 BYP ボタン削除
 
-Status: accepted
+Status: superseded {"changes":[{"part":"直列グループ枠の ON/OFF 表示と BYP 非表示","by":["docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md"],"kind":"replace"}]}
 
 ## 文脈
 

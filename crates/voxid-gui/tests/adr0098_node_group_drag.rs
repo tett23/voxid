@@ -271,23 +271,19 @@ fn adr0098_i4_a4_group_header_fits_within_min_width(cx: &mut gpui::TestAppContex
     let frame = vcx
         .debug_bounds("node-group-frame-grp-1")
         .expect("group frame bounds");
-    let en = vcx
-        .debug_bounds("group-en-grp-1")
-        .expect("group ON button bounds");
-    // Per ADR 0104, group header BYP button is not rendered.
-    assert!(
-        vcx.debug_bounds("group-byp-grp-1").is_none(),
-        "group BYP button must be hidden per ADR 0104"
-    );
+    let bypass = vcx
+        .debug_bounds("group-byp-grp-1")
+        .expect("series group BYP button bounds");
+    assert!(vcx.debug_bounds("group-en-grp-1").is_none());
     let ungroup = vcx
         .debug_bounds("group-ungroup-grp-1")
         .expect("group Ungroup button bounds");
 
     let frame_right: f32 = (frame.origin.x + frame.size.width).into();
-    let en_right: f32 = (en.origin.x + en.size.width).into();
+    let bypass_right: f32 = (bypass.origin.x + bypass.size.width).into();
     let ungroup_right: f32 = (ungroup.origin.x + ungroup.size.width).into();
 
-    assert!(en_right <= frame_right, "ON button overflowed frame");
+    assert!(bypass_right <= frame_right, "BYP button overflowed frame");
     assert!(
         ungroup_right <= frame_right,
         "Ungroup button ({ungroup_right}) overflowed frame right ({frame_right})"
@@ -328,4 +324,28 @@ fn adr0235_i2_a1_group_ports_do_not_overlap_first_member(cx: &mut gpui::TestAppC
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn adr0269_i1_a1_group_port_row_follows_its_header_at_each_zoom(cx: &mut gpui::TestAppContext) {
+    let (window, mut vcx, _, _dir) = setup_app(cx, "divider", config_with_empty_group());
+    for zoom in [1.0, 0.625] {
+        window
+            .update(&mut vcx, |this, _, cx| {
+                this.layout_mut_for_test()
+                    .edit_for_test(|config| config.graph_zoom = zoom);
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+
+        let header = vcx
+            .debug_bounds("group-header-grp-1")
+            .expect("group header");
+        let boundary = f32::from(header.origin.y + header.size.height);
+        for id in ["port-group-in-grp-1", "port-group-out-grp-1"] {
+            let port = vcx.debug_bounds(id).expect("group port");
+            assert!((f32::from(port.origin.y) - boundary).abs() <= 1.0);
+        }
+    }
 }
