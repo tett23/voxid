@@ -527,7 +527,7 @@ impl GuiEngineBridge {
     }
 
     /// State of the engine. That of an attached daemon is the last one that arrived, because the UI
-    /// thread must not wait for an answer (root ADR 0243).
+    /// thread must not wait for an answer (root ADR 0243). Without a daemon it is stopped.
     #[must_use]
     pub fn status(&self) -> AudioEngineStatus {
         if let Some(rt) = &self.runtime {
@@ -555,6 +555,7 @@ impl GuiEngineBridge {
         }
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient
+            && self.daemon_lifecycle_state.is_connected()
             && let Some(status) = self.last_attached_status()
         {
             return AudioEngineStatus {

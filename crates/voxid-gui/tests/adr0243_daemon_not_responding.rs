@@ -21,7 +21,9 @@ use voxid::engine::{
 use voxid::ui_state::{AudioEngineStatus, ChannelId};
 use voxid_gui::app::{BridgeEffect, VoxidApp};
 use voxid_gui::bridge::DaemonRestartController;
-use voxid_gui::quit_guard::{QuitRequestOutcome, QuitRequestSource, QuitTargetMode};
+use voxid_gui::quit_guard::{
+    QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
+};
 use voxid_gui::tray::{TrayAction, TrayBackend, TrayDispatchOutcome, TrayMenuSnapshot};
 
 type Operation = fn(&mut VoxidApp);
@@ -796,5 +798,36 @@ fn adr0243_shown_state_follows_the_last_answer(cx: &mut TestAppContext) {
             .unwrap();
         app.sync_desired_from_bridge();
         assert!(app.state.audio_status.recording_active);
+    });
+}
+
+/// The recording ended with the daemon, so nothing is left to stop before the quit.
+#[gpui::test]
+fn adr0243_quit_works_after_the_recording_daemon_has_ended(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config(0.0));
+    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        daemon.shared.recording_ms.store(4_000, Ordering::Relaxed);
+        tick_until(app, 10_000, "recording", |app| {
+            app.state.audio_status.recording_active
+        });
+        assert_eq!(
+            app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
+        );
+        drop(daemon);
+        tick_until(app, 11_000, "the end of the daemon", |app| {
+            app.audio_status_state_label() == "STOPPED"
+        });
+        let _ = app.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit);
+        // Many operations show the state of the bridge again when they end.
+        app.sync_desired_from_bridge();
+        assert!(!app.state.audio_status.recording_active);
+        assert_eq!(app.audio_status_state_label(), "STOPPED");
+        assert_eq!(
+            app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::ProceedQuit(QuitTargetMode::StopEngine)
+        );
     });
 }
