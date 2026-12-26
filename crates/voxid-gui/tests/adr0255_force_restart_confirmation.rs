@@ -135,6 +135,12 @@ impl FakeDaemon {
         // The answers of a `poll` that already runs are written before this returns.
         sleep(Duration::from_millis(50));
     }
+
+    fn refuse_connections(&self) {
+        self.shared.refuses.store(true, Ordering::Relaxed);
+        // Let the server close its socket before asking for a restart.
+        sleep(Duration::from_millis(50));
+    }
 }
 
 impl Drop for FakeDaemon {
@@ -246,7 +252,7 @@ fn adr0255_i5_i6_forced_only_after_the_prompt_that_tells_of_the_recording(cx: &m
         tick_until(app, "recording", |app| {
             app.state.audio_status.recording_active
         });
-        daemon.set_silent(true);
+        daemon.refuse_connections();
         assert_eq!(
             app.dispatch_tray_action(TrayAction::RestartDaemon),
             TrayDispatchOutcome::ConfirmRestartWhileRecording
@@ -320,7 +326,7 @@ fn adr0255_prompt_shows_the_hidden_window_and_closes_with_the_daemon(cx: &mut Te
             use_restart(app, &restart);
             app.activate_tray();
             app.resident_mut_for_test().enter_tray_resident();
-            daemon.set_silent(true);
+            daemon.refuse_connections();
             app.dispatch_tray_action(TrayAction::RestartDaemon);
             let mut shown = 0;
             let deadline = Instant::now() + PATIENCE;
@@ -439,16 +445,19 @@ fn adr0255_refused_connection_alone_does_not_close_the_prompt(cx: &mut TestAppCo
     let restart = FakeRestart::new(|_| still_running());
     app.update(cx, |app, _| {
         use_restart(app, &restart);
-        daemon.set_silent(true);
+        daemon.refuse_connections();
         app.dispatch_tray_action(TrayAction::RestartDaemon);
         tick_until(app, "prompt", is_asked);
-        daemon.shared.refuses.store(true, Ordering::Relaxed);
-        tick_for(app, Duration::from_secs(4));
+        app.set_now_ms_override_for_test(Some(100_000));
+        tick_for(app, Duration::from_millis(50));
+        app.set_now_ms_override_for_test(Some(104_000));
+        tick_for(app, Duration::from_millis(50));
         assert!(is_asked(app), "the daemon still holds the lock");
 
         assert!(app.cancel_force_restart());
         drop(daemon);
-        tick_for(app, Duration::from_secs(2));
+        app.set_now_ms_override_for_test(Some(106_000));
+        tick_for(app, Duration::from_millis(50));
         assert_eq!(restart.forces(), [false], "the user has given it up");
     });
 }
