@@ -224,15 +224,17 @@ fn adr0255_i2_force_ends_no_daemon_that_exits_and_works_without_one() {
     assert!(root.daemon_answers());
 }
 
-/// The hung daemon dies during the wait, and one that waits for the lock takes its place.
+/// The hung daemon dies during the wait. Either the waiting daemon or the restart can acquire
+/// the free lock first, depending on scheduling.
 #[test]
-fn adr0255_i2_force_keeps_the_daemon_that_took_over() {
+fn adr0255_i2_force_restarts_after_the_hung_daemon_exits() {
     // Windows starts none while the lock is held.
     if cfg!(windows) {
         return;
     }
     let root = TestRoot::new();
     let daemon = root.start_daemon();
+    let old_pid = daemon.0.id();
     let mut waiting = root.spawn("waiting", &["--wait-for-lock"]);
     daemon.hang();
     std::thread::scope(|scope| {
@@ -244,7 +246,8 @@ fn adr0255_i2_force_keeps_the_daemon_that_took_over() {
         assert_eq!(text(&out.stderr), "");
     });
     assert!(waiting.is_running());
-    assert_eq!(root.holder(), Some(waiting.0.id()));
+    assert_ne!(root.holder(), Some(old_pid));
+    assert!(root.daemon_answers());
 }
 
 #[test]

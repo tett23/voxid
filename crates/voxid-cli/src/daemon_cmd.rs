@@ -1761,6 +1761,42 @@ mod tests {
             });
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0255_i2_force_leaves_a_daemon_that_has_taken_over() {
+        let mut old = HungDaemon::start("taken-over");
+        let dir = old.dir.clone();
+        let remembered = LockHolder::find(&dir).unwrap();
+        old.child.kill().unwrap();
+        old.child.wait().unwrap();
+
+        let child = std::process::Command::new(dir.join("voxid"))
+            .args(["--exact", "daemon_cmd::tests::hold_the_lock_for_adr0255"])
+            .env(HUNG_DAEMON_DIR, &dir)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut successor = HungDaemon { dir, child };
+        assert!(
+            wait_until(std::time::Duration::from_secs(60), || {
+                LockHolder::find(&successor.dir).and_then(|holder| holder.pid)
+                    == Some(successor.child.id())
+            }),
+            "the successor did not take the lock"
+        );
+
+        let mut restart = OldDaemon {
+            holder: Some(remembered),
+            ..OldDaemon::default()
+        };
+        assert_eq!(restart.end_if_remaining(&successor.dir), Ok(()));
+        assert!(successor.child.try_wait().unwrap().is_none());
+        assert_eq!(
+            LockHolder::find(&successor.dir).and_then(|holder| holder.pid),
+            Some(successor.child.id())
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
