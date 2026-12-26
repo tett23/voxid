@@ -20,6 +20,9 @@ pub(super) const ANSWER_WAIT_MS: u64 = 60_000;
 /// Same as the default of [`PersistentIpcClient`].
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the end of the process waits for the answer to the held stop of the recording.
+const EXIT_STOP_WAIT: Duration = Duration::from_secs(1);
+
 const LOADING_MESSAGE: &str = "Audio files are still loading. Try again in a moment.";
 const NOT_APPLIED_MESSAGE: &str = "The audio service stopped twice before it finished loading the audio files, so the change was undone.";
 
@@ -132,6 +135,9 @@ enum DeckCommitState {
 pub(super) struct DeckCommit {
     /// What the daemon accepted last.
     settled: VoxidConfig,
+    /// What the edits started from, when a save for a restart that failed has put them into the
+    /// file before the daemon had them.
+    base: Option<VoxidConfig>,
     state: DeckCommitState,
     /// The commit repeats one whose result was unknown and which the daemon did not run.
     resent: bool,
@@ -388,6 +394,7 @@ impl GuiEngineBridge {
                 sent: settled.clone(),
             },
             settled: settled.clone(),
+            base: None,
             resent: false,
             sent_any: false,
             stops: Vec::new(),
@@ -410,6 +417,7 @@ impl GuiEngineBridge {
         };
         let is_sent = deck.send(&self.endpoint, Job::Commit(Box::new(next.clone())));
         deck.settled = settled;
+        deck.base = None;
         deck.resent = resent;
         deck.sent_any = true;
         deck.state = DeckCommitState::Sent {
@@ -475,19 +483,55 @@ impl GuiEngineBridge {
         }
     }
 
-    /// Saves the configuration of the screen without asking the daemon, and forgets the commit.
-    /// The daemon reads the file when it starts.
-    pub(super) fn save_and_drop_deck_commit(&mut self) -> Result<(), EngineError> {
+    /// Saves the configuration of the screen without asking the daemon, which reads the file when
+    /// it starts. Sets the commit aside, in case the restart fails and the daemon goes on.
+    pub(super) fn save_and_set_aside_deck_commit(&mut self) -> Result<(), EngineError> {
+        let written_before = self.last_written_config();
         let cfg = self.config.normalized();
         self.save_config_and_record(&cfg)?;
         self.pending_save = false;
         self.last_dirty_at = None;
-        self.drop_deck_commit();
+        if let Some(mut deck) = self.deck_commit.take() {
+            deck.base
+                .get_or_insert_with(|| written_before.unwrap_or_else(|| deck.settled.clone()));
+            if matches!(deck.state, DeckCommitState::Reading { .. }) {
+                // The restart drops the question.
+                deck.state = DeckCommitState::Unknown {
+                    sent: deck.sent().clone(),
+                };
+            }
+            self.set_aside = self.loading_over.take().map(|before| (deck, before));
+        }
+        self.poll.wait_for_deck_commit(false);
         Ok(())
+    }
+
+    /// Goes on with the commit and the held stops after a restart that failed.
+    pub(super) fn resume_deck_commit(&mut self) {
+        let Some((deck, before)) = self.set_aside.take() else {
+            return;
+        };
+        self.poll.wait_for_deck_commit(deck.is_in_flight());
+        self.deck_commit = Some(deck);
+        self.loading_over = Some(before);
+    }
+
+    /// Shuts down when the process ends without a request to quit. The daemon still gets the held
+    /// stop of the recording, which it can carry out after this process has ended.
+    pub fn shutdown_at_exit(&mut self) -> Result<(), EngineError> {
+        self.drop_stops_of_ended_daemon();
+        let is_stop_due = self.is_recording_stop_held();
+        let result = self.shutdown();
+        if is_stop_due {
+            let request = IpcRequest::StopRecording;
+            let _ = voxid::engine::post_ipc_request(&self.endpoint, &request, EXIT_STOP_WAIT);
+        }
+        result
     }
 
     pub(super) fn drop_deck_commit(&mut self) {
         self.deck_commit = None;
+        self.set_aside = None;
         self.loading_over = None;
         self.poll.wait_for_deck_commit(false);
     }
@@ -693,7 +737,8 @@ impl GuiEngineBridge {
             return;
         };
         let (resent, sent_any) = (deck.resent, deck.sent_any);
-        let deck_base = base.as_ref().unwrap_or(&deck.settled);
+        let written = deck.base.as_ref().or(base.as_ref());
+        let deck_base = written.unwrap_or(&deck.settled);
         let (expected, dropped) = lay_over(deck_base, &sent, &read, &read);
         self.announce_dropped_edits(&dropped);
         self.adopt_daemon(status);

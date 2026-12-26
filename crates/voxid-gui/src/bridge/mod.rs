@@ -187,6 +187,9 @@ pub struct GuiEngineBridge {
     /// Set while `config` is ahead of the daemon (root ADR 0263).
     #[cfg(not(target_family = "wasm"))]
     deck_commit: Option<deck_commit::DeckCommit>,
+    /// `deck_commit` and `loading_over` during a restart of the daemon, until it succeeds.
+    #[cfg(not(target_family = "wasm"))]
+    set_aside: Option<(deck_commit::DeckCommit, VoxidConfig)>,
     /// Configuration before the audio files that are loading, until their state is read back.
     #[cfg(not(target_family = "wasm"))]
     loading_over: Option<VoxidConfig>,

@@ -409,7 +409,7 @@ impl GuiEngineBridge {
                 return Ok(false);
             }
             if self.is_deck_commit_pending() {
-                self.save_and_drop_deck_commit()?;
+                self.save_and_set_aside_deck_commit()?;
             } else {
                 self.flush_pending_save()?;
             }
@@ -449,13 +449,18 @@ impl GuiEngineBridge {
                 })
                 .map_err(|err| {
                     self.daemon_restart_rx = None;
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: format!("failed to spawn restart worker: {err}"),
-                    };
+                    self.fail_restart(format!("failed to spawn restart worker: {err}"));
                     EngineError::Ipc(err.to_string())
                 })?;
             Ok(true)
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn fail_restart(&mut self, message: String) {
+        self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error { message };
+        // The old daemon may go on.
+        self.resume_deck_commit();
     }
 
     /// Polls for completion of an in-flight daemon restart without blocking (ADR 0174).
@@ -483,15 +488,15 @@ impl GuiEngineBridge {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.daemon_restart_rx = None;
                     let message = "daemon restart worker exited unexpectedly".to_string();
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: message.clone(),
-                    };
+                    self.fail_restart(message.clone());
                     return Some((DaemonRestartOutcome::Failed { message }, None));
                 }
             };
             self.daemon_restart_rx = None;
             match &completion.outcome {
                 DaemonRestartOutcome::Restarted(info) => {
+                    // The new daemon has read the file, and nothing of the old one goes on.
+                    self.set_aside = None;
                     if let Some(client) = completion.client {
                         self.attached_ipc_client = Some(std::sync::Mutex::new(client));
                     }
@@ -512,9 +517,7 @@ impl GuiEngineBridge {
                 }
                 DaemonRestartOutcome::ProtocolMismatch { message, .. }
                 | DaemonRestartOutcome::Failed { message } => {
-                    self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error {
-                        message: message.clone(),
-                    };
+                    self.fail_restart(message.clone());
                 }
             }
             Some((completion.outcome, completion.status))

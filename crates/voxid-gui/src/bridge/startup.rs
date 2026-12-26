@@ -673,6 +673,7 @@ impl GuiEngineBridge {
             poll: super::daemon_poll::DaemonPoll::default(),
             deck_commit: None,
             loading_over: None,
+            set_aside: None,
             stops_ended: Vec::new(),
             obs_ws_client: None,
             obs_connection_state: ObsConnectionState::Disabled,
@@ -808,6 +809,8 @@ impl GuiEngineBridge {
             deck_commit: None,
             #[cfg(not(target_family = "wasm"))]
             loading_over: None,
+            #[cfg(not(target_family = "wasm"))]
+            set_aside: None,
             #[cfg(not(target_family = "wasm"))]
             stops_ended: Vec::new(),
             #[cfg(not(target_family = "wasm"))]

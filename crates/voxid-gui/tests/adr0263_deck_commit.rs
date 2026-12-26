@@ -24,6 +24,7 @@ use voxid::engine::{
 };
 use voxid::telemetry::IoClockMode;
 use voxid::ui_state::{AudioEngineStatus, ChannelId, DeviceLatencyMetrics};
+use voxid_gui::app::quit_controller::finalize_app_exit;
 use voxid_gui::app::{AudioFilePicker, DegradedRecoveryFeedback, VoxidApp};
 use voxid_gui::bridge::DaemonRestartController;
 use voxid_gui::degraded::DegradedAction;
@@ -132,6 +133,8 @@ struct Shared {
     holding: AtomicBool,
     /// No request gets an answer.
     silent: AtomicBool,
+    /// Nobody can connect, although the daemon runs.
+    unreachable: AtomicBool,
     /// A commit has arrived and is held.
     is_held: AtomicBool,
     /// Other than to apply and answer, in the order of the commits.
@@ -329,6 +332,11 @@ impl FakeDaemon {
             move || {
                 let _lock = lock;
                 while !shared.stop.load(Ordering::Relaxed) {
+                    if shared.unreachable.load(Ordering::Relaxed) {
+                        server = None;
+                        sleep(Duration::from_millis(1));
+                        continue;
+                    }
                     let current = server
                         .take()
                         .unwrap_or_else(|| IpcServer::bind(endpoint.clone()).unwrap());
@@ -1249,5 +1257,152 @@ fn adr0263_i2_restart_during_the_wait_keeps_the_changes(cx: &mut TestAppContext)
         assert_eq!(paths(&cfg, BGM), [new("1"), old("2")]);
         assert_eq!(paths(&cfg, FOLEY), [new("1"), old("2")]);
         assert_eq!(daemon.shared.commit_count(), 0);
+    });
+}
+
+struct FailedRestart;
+
+impl DaemonRestartController for FailedRestart {
+    fn restart_and_wait(&self, _config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {
+        Err("refused by the test".to_string())
+    }
+}
+
+/// The daemon goes on after a restart that failed, so it still has to get the stop and the
+/// changes.
+#[gpui::test]
+fn adr0263_i3_i10_failed_restart_keeps_the_stop_and_the_changes(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        driver.daemon.hold();
+        driver.set_file(BGM, "1", new("1"));
+        driver.wait_for_held_commit();
+        driver.set_file(FOLEY, "1", new("1"));
+        driver.app.toggle_recording();
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
+        bridge.set_daemon_restart_controller_for_test(FailedRestart);
+        assert!(bridge.begin_daemon_restart().unwrap());
+        let deadline = Instant::now() + PATIENCE;
+        while !driver.app.poll_daemon_restart() {
+            assert!(Instant::now() < deadline, "the restart never ends");
+            sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            driver.app.last_error.as_deref(),
+            Some("refused by the test")
+        );
+        assert!(
+            driver
+                .app
+                .bridge_for_test()
+                .unwrap()
+                .is_recording_stop_held()
+        );
+        assert!(driver.app.is_loading_audio_files());
+
+        driver.daemon.release();
+        let cfg = driver.settle(dir);
+        assert_eq!(paths(&cfg, BGM), [new("1"), old("2")]);
+        assert_eq!(paths(&cfg, FOLEY), [new("1"), old("2")]);
+        assert_eq!(*driver.daemon.shared.recording.lock().unwrap(), None);
+        let received = driver.daemon.shared.received().clone();
+        let stops = received.iter().filter(|name| *name == "stop recording");
+        assert_eq!(stops.count(), 1, "{received:?}");
+    });
+}
+
+/// A daemon that runs but cannot be reached does not hold the quit for ever.
+#[gpui::test]
+fn adr0263_i10_quit_without_stopping_is_offered_when_unreachable(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        driver.daemon.hold();
+        driver.set_file(BGM, "1", new("1"));
+        driver.wait_for_held_commit();
+        driver.app.toggle_recording();
+        assert_eq!(
+            driver.app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::Ignored
+        );
+        driver.daemon.plan([Commit::ApplyThenCut]);
+        let unreachable = &driver.daemon.shared.unreachable;
+        unreachable.store(true, Ordering::Relaxed);
+        driver.daemon.release();
+        driver.tick_until("the connection is lost", |app, _| {
+            app.audio_status_state_label() == "STOPPED"
+        });
+        let lost_at = driver.now_ms;
+        let outcome = loop {
+            driver.tick();
+            if let Some(outcome) = driver.app.take_quit_outcome() {
+                break outcome;
+            }
+            assert!(driver.now_ms < lost_at + 10_000, "the quit waits for ever");
+            sleep(Duration::from_millis(5));
+        };
+        assert!(driver.now_ms >= lost_at + 2_900, "too early");
+        assert_eq!(
+            outcome,
+            QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
+        );
+        assert!(
+            driver
+                .app
+                .bridge_for_test()
+                .unwrap()
+                .is_recording_stop_held()
+        );
+        assert_eq!(
+            driver
+                .app
+                .resolve_quit_confirmation(QuitConfirmationChoice::QuitKeepDaemonRunning),
+            QuitRequestOutcome::ProceedQuit(QuitTargetMode::DetachKeepDaemon)
+        );
+        assert_eq!(paths(&dir.saved(), BGM), [new("1"), old("2")]);
+        unreachable.store(false, Ordering::Relaxed);
+    });
+}
+
+/// macOS ends the GUI from the Dock and at a logout without asking it. The daemon gets the stop
+/// before the GUI is gone, and carries it out after the files.
+#[gpui::test]
+fn adr0263_i10_exit_without_a_request_sends_the_held_stop(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        driver.daemon.hold();
+        driver.set_file(BGM, "1", new("1"));
+        driver.wait_for_held_commit();
+        driver.app.toggle_recording();
+        let took = timed(|| finalize_app_exit(driver.app));
+        assert!(took < Duration::from_secs(4), "the exit takes {took:?}");
+        assert_eq!(paths(&dir.saved(), BGM), [new("1"), old("2")]);
+        driver.daemon.release();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while driver.daemon.shared.recording.lock().unwrap().is_some() {
+            assert!(Instant::now() < deadline, "the recording never stops");
+            sleep(Duration::from_millis(5));
+        }
+    });
+}
+
+/// The user has chosen to keep the recording, so nothing stops it at the exit.
+#[gpui::test]
+fn adr0263_i10_quit_that_keeps_the_recording_sends_no_stop(cx: &mut TestAppContext) {
+    with_app(cx, |driver, _| {
+        driver.daemon.hold();
+        let sent_at = driver.now_ms;
+        driver.set_file(BGM, "1", new("1"));
+        driver.wait_for_held_commit();
+        driver.app.toggle_recording();
+        driver.tick_at(sent_at + 60_000);
+        driver.tick();
+        assert!(matches!(
+            driver.app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::ShowConfirmation(_)
+        ));
+        let _ = driver
+            .app
+            .resolve_quit_confirmation(QuitConfirmationChoice::QuitKeepDaemonRunning);
+        finalize_app_exit(driver.app);
+        driver.daemon.release();
+        sleep(Duration::from_millis(500));
+        assert!(driver.daemon.shared.recording.lock().unwrap().is_some());
     });
 }

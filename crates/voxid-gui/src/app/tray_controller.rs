@@ -193,6 +193,9 @@ impl VoxidApp {
             ),
             |bridge| bridge.is_recording_active_for_quit(&self.state.audio_status),
         );
+        // The daemon goes on recording until it gets the stop, also when it cannot be asked.
+        #[cfg(not(target_family = "wasm"))]
+        let recording_active = recording_active || self.is_recording_stop_held();
         QuitGuardContext {
             recording_active,
             recording_elapsed_ms,
@@ -294,6 +297,9 @@ impl VoxidApp {
             .bridge
             .as_ref()
             .is_some_and(GuiEngineBridge::is_connected);
+        // A held stop is dropped when its daemon ends, so that daemon still runs.
+        #[cfg(not(target_family = "wasm"))]
+        let daemon_connected = daemon_connected || self.is_recording_stop_held();
         let Some(target_mode) = resolve_quit_target_mode(source, runtime_mode, daemon_connected)
         else {
             return QuitRequestOutcome::Ignored;

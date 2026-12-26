@@ -104,7 +104,7 @@ pub use ipc::read_peer_credentials;
 #[cfg(all(any(unix, windows), feature = "ipc"))]
 pub use ipc::{
     DEFAULT_DAEMON_WAIT_TIMEOUT, HelloFailure, IpcClient, IpcEndpoint, IpcServer, IpcWaitOutcome,
-    PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, send_ipc_request,
+    PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, post_ipc_request, send_ipc_request,
 };
 #[cfg(feature = "ipc")]
 pub use ipc_wire::{

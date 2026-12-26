@@ -9,10 +9,15 @@ use voxid::engine::FaultedSourceKind;
 
 use super::*;
 use crate::bridge::deck_commit::{DeckCommitNews, HeldStop, StopOutcome};
+use crate::tray::DaemonLifecycleState;
 
 const TARGET_GONE: &str = "The audio item is no longer there, so nothing was changed.";
 const FILE_UPDATED: &str = "Updated audio file.";
 const FILE_UPDATED_WITH_ISSUE: &str = "Updated audio file, but another issue remains";
+
+/// Time after which a daemon that cannot be reached no longer holds a quit, same as for one that
+/// does not respond.
+const UNREACHABLE_AFTER_MS: u64 = 3_000;
 
 /// An open file dialog.
 struct AudioFileChoice {
@@ -37,6 +42,8 @@ pub(super) struct AudioLoading {
     quit_after_stop: Option<(QuitRequestSource, QuitTargetMode)>,
     /// Outcome of that quit, for the caller that can close the window.
     quit_outcome: Option<QuitRequestOutcome>,
+    /// Since when the daemon cannot be reached.
+    unreachable_since_ms: Option<u64>,
 }
 
 impl VoxidApp {
@@ -287,13 +294,13 @@ impl VoxidApp {
     }
 
     /// Lets the quit wait for the held stop of the recording. Returns `false` when none is held,
-    /// or when the daemon does not respond and the user has to choose.
+    /// or when the daemon does not respond or cannot be reached and the user has to choose.
     pub(super) fn quit_after_recording_stop(
         &mut self,
         source: QuitRequestSource,
         mode: QuitTargetMode,
     ) -> bool {
-        if !self.is_recording_stop_held() || self.ensure_daemon_responds().is_err() {
+        if !self.is_recording_stop_held() || !self.may_daemon_stop_soon() {
             return false;
         }
         self.audio_loading.quit_after_stop = Some((source, mode));
@@ -301,22 +308,37 @@ impl VoxidApp {
         true
     }
 
-    fn ensure_daemon_responds(&self) -> Result<(), String> {
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(bridge) = &self.bridge {
-            return bridge
-                .ensure_daemon_responds()
-                .map_err(|err| err.to_string());
-        }
-        Ok(())
+    fn may_daemon_stop_soon(&self) -> bool {
+        let is_unreachable = self
+            .audio_loading
+            .unreachable_since_ms
+            .is_some_and(|since| self.now_ms().saturating_sub(since) >= UNREACHABLE_AFTER_MS);
+        !is_unreachable
+            && self
+                .bridge
+                .as_ref()
+                .is_none_or(|bridge| bridge.ensure_daemon_responds().is_ok())
+    }
+
+    fn follow_reachability(&mut self) {
+        let is_unreachable = self.bridge.as_ref().is_some_and(|bridge| {
+            matches!(
+                bridge.daemon_lifecycle_state(),
+                DaemonLifecycleState::Disconnected | DaemonLifecycleState::Error { .. }
+            )
+        });
+        let since = self.audio_loading.unreachable_since_ms;
+        self.audio_loading.unreachable_since_ms =
+            is_unreachable.then(|| since.unwrap_or_else(|| self.now_ms()));
     }
 
     fn poll_quit_after_stop(&mut self) -> bool {
+        self.follow_reachability();
         let Some((source, mode)) = self.audio_loading.quit_after_stop else {
             return false;
         };
         if self.is_recording_stop_held() {
-            if self.ensure_daemon_responds().is_ok() {
+            if self.may_daemon_stop_soon() {
                 return false;
             }
             self.audio_loading.quit_after_stop = None;
