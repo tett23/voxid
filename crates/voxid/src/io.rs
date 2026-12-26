@@ -2306,10 +2306,13 @@ impl PlatformAudioIoDriver {
             block_frames: n as u32,
             rt_priority: 70,
         };
+        #[cfg(not(target_os = "linux"))]
         let mut _rt_guard = None;
 
         let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
         let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
+        #[cfg(target_os = "linux")]
+        let _rt_guard = crate::rt_workgroup::enter_linux_timer(&rt_cfg);
         let mut next_tick = std::time::Instant::now();
         while !stop.load(Ordering::Acquire) {
             let mut out_slices: [&mut [StereoFrame]; MAX_IO_SLOTS] =
@@ -2348,18 +2351,12 @@ impl PlatformAudioIoDriver {
                 vring.write_outputs_from_slices(&out_bufs, n);
             }
             callbacks.fetch_add(1, Ordering::Relaxed);
+            #[cfg(not(target_os = "linux"))]
             if _rt_guard.is_none() {
                 #[cfg(target_os = "macos")]
                 {
                     _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
                         crate::rt_workgroup::MacOsAudioWorkgroup::new(None),
-                        &rt_cfg,
-                    ));
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
-                        crate::rt_workgroup::LinuxAudioWorkgroup::new(),
                         &rt_cfg,
                     ));
                 }

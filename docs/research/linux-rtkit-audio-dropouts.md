@@ -129,3 +129,79 @@ Voxid の実装後は、同じ入力と判定を製品の仮想出力で再実�
 - [P5] Voxid のコミット `3acc5488b486115a257ebcb7e3b8622c029978ff`、[`io.rs` の Linux タイマースレッド](https://github.com/tett23/voxid/blob/3acc5488b486115a257ebcb7e3b8622c029978ff/crates/voxid/src/io.rs#L2359) と [`rt_workgroup.rs` の RTKit 適用処理](https://github.com/tett23/voxid/blob/3acc5488b486115a257ebcb7e3b8622c029978ff/crates/voxid/src/rt_workgroup.rs#L1251)。
 - [P6] PipeWire 1.6.12、[RT module](https://docs.pipewire.org/page_module_rt.html)。
 - [P7] RTKit 0.14、[Polkit アクション定義](https://sources.debian.org/src/rtkit/0.14-1/org.freedesktop.RealtimeKit1.policy) の `org.freedesktop.RealtimeKit1.acquire-real-time`。
+
+## Voxid 本体での比較
+
+### 測定経路と比較条件
+
+独立プローブに加えて、[RTKit の接続を実装した Voxid](../adr/0268-linux-rtkit-system-bus.md) の `TimerFallback` を測った。
+`voxid run --foreground` で仮想出力を持つデーモンを起動し、`voxid foley play tone on` で既知の連続試験音を流した。
+出力は PipeWire の `Audio/Source` ノードを通り、`pw-record` で録音した。
+
+```mermaid
+flowchart LR
+    F["既知の PCM 試験音"] --> V["Voxid の Foley 再生と TimerFallback"]
+    V --> D["Voxid の仮想出力"]
+    D --> P["PipeWire で録音"]
+    V --> W["処理ブロック開始時刻を採取"]
+    P --> C["録音 PCM の連続無音を集計"]
+```
+
+通常優先度と RTKit を、同じ試験用バイナリ、Voxid 設定、録音経路で比較した。
+通常優先度の試行では Voxid だけに存在しない system bus のソケットを指定して、RTKit の昇格要求が成立しないようにした。
+RTKit の試行ではコンテナ内の system bus を使い、試験用ユーザーにだけ昇格を許可した。
+どちらも UID 1000、capability なし、`RLIMIT_RTPRIO=0:0`、`RLIMIT_RTTIME=100000:100000` とした。
+Voxid と PipeWire のその他のスレッドで昇格の有無が変わらないよう、今回のコンテナでは PipeWire の RT モジュールを停止した。
+
+サンプルレートを 48 kHz、Voxid のブロックと PipeWire の quantum と上限を 256 フレームに揃えた。
+Voxid のタイマースレッドと CPU 負荷を CPU 1 に、PipeWire と録音および Voxid のほかのスレッドを CPU 0 に置いた。
+起床間隔を測るため、別コピーの Voxid のタイマーループに、ブロックごとの単調時計時刻を事前確保したメモリへ記録する処理だけを足した。
+時刻はデーモン停止時に書き出す。
+
+`pw-record` で得た 48 kHz、ステレオの PCM は、30 秒試行では前後各 1 秒を含む 32 秒分を記録した。
+前後各 1 秒を除き、両チャンネルがともに 0 の区間が連続 48 フレーム（1 ms）以上続く場合を、録音上の音切れ 1 回と数えた。
+起床間隔は、先頭の PCM チャンクが録音側に届いた時点から 1 秒後を始点とする、単調時計上の同じ長さの区間で集計した。
+PCM のサンプル時計と単調時計のずれ、および最初のチャンクの配送遅延があるため、個別の起床遅延と無音の照合には使っていない。
+
+### 結果
+
+Colima の Debian 13.8 arm64 コンテナで、無負荷の試行を各条件 1 回、高負荷の試行を各条件 2 回行った。
+高負荷時は通常優先度の runnable スレッドを CPU 1 で 63 本動かした。
+各試行は 30 秒、2 組目の高負荷試行では通常優先度と RTKit の実行順を逆にした。
+通常優先度側は `SCHED_OTHER`、nice 0、RTKit 側は `SCHED_RR | SCHED_RESET_ON_FORK`、優先度 20 であることをカーネルから確認した。
+
+| 条件 | 起床間隔の標本数 | 起床間隔 p99 | 最大起床間隔 | PCM 欠落回数 | PCM 欠落合計 | 最長の PCM 欠落 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 無負荷、通常 | 5,284 | 14.069 ms | 47.234 ms | 340 | 1,669.333 ms | 13.333 ms |
+| 無負荷、RTKit | 5,289 | 13.483 ms | 27.946 ms | 350 | 1,706.667 ms | 21.333 ms |
+| 高負荷 1、通常 | 1,641 | 79.730 ms | 179.956 ms | 830 | 21,218.667 ms | 162.667 ms |
+| 高負荷 1、RTKit | 5,583 | 5.739 ms | 42.581 ms | 12 | 74.667 ms | 10.667 ms |
+| 高負荷 2、RTKit | 5,617 | 5.377 ms | 26.727 ms | 3 | 16.000 ms | 5.333 ms |
+| 高負荷 2、通常 | 1,605 | 74.649 ms | 978.122 ms | 818 | 21,410.667 ms | 997.333 ms |
+
+高負荷の両試行で、RTKit を使うと起床間隔の p99 と、録音上の音切れの回数、合計、最長が減った。
+高負荷の集計対象は全試行で 1,440,000 フレームで、PCM は期待した ±12,000 または両チャンネルが 0 だった。
+通常優先度の高負荷時は処理できたブロックが少ないため、起床間隔の標本数には差がある。
+無負荷の各 1 試行では、RTKit 側の起床間隔の最大値は小さく、録音の無音合計はわずかに長かった。
+無負荷の通常優先度側では、期待振幅とゼロのどちらでもないフレームが 1,360 個あり、両方の無負荷試行で 32 秒分の PCM を受け取るまでに実時間で約 34 秒かかった。
+無負荷での効果をこの試行数から判断することはできない。
+
+### フォールバックの対照試験
+
+Polkit が実時間要求と nice 補助の両方を拒否したとき、Voxid は通常優先度へフォールバックした。
+別の試行では、D-Bus の Unix ソケットが認証データを受信した後に応答を止めた。
+Voxid は起動診断に `stage=system_bus error=deadline_exceeded` を記録し、通常優先度で最初のブロックを処理した。
+認証データを試験側が受信してから最初のタイマーブロックまでの区間は 249.881 ms だった。
+この二つの対照ではそれぞれ 5 秒、240,000 フレームを集計し、1 ms 以上の無音は 0 回だった。
+system bus が存在しない場合と、`RLIMIT_RTTIME` のハード上限が無限の場合にも、通常優先度で音声処理が続くことを確認した。
+対照試験の録音とログは `/private/tmp/voxid-0268-product/final-controls/` と `/private/tmp/voxid-0268-product/monotonic-smoke/` にある。
+
+### 再現と限界
+
+計測スクリプトと設定は `/private/tmp/voxid-0268-product/reproduce.tar.gz`、手順は同じディレクトリの `reproduce.txt` にある。
+コンテナは Linux 6.8.0-117、PipeWire 1.4.2、WirePlumber 0.5.8、RTKit 0.13 を使用した。
+Rust 1.101.0 で `cargo build --locked -j2 -p voxid-cli --features native-pipewire` を実行した。
+計測時のソースと最終実装の差分は、タイマーの時刻採取と、D-Bus の型の再公開先の表記、単体テストの変更である。
+計測バイナリの SHA-256 は `387bae6c52b097805eba566e7360e7dabf12f54605bff4a6eeb67960fdf20e8e` である。
+波形、時刻列、カーネルから読んだ優先度、Voxid と RTKit のログは `/private/tmp/voxid-0268-product/full-product/` に、集計は同じディレクトリの `summary.tsv` にある。
+これらの録音はコンテナ内の仮想出力までを検査したもので、物理デバイスの音切れや一般的な負荷条件での改善量を確定するものではない。
