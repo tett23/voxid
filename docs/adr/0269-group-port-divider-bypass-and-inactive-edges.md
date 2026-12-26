@@ -1,6 +1,6 @@
 # ADR 0269: グループのポート行を区切り、バイパス操作と停止中の配線を示す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
