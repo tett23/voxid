@@ -282,6 +282,9 @@ impl VoxidApp {
         {
             return EscapeOutcome::ClosedConfirmation;
         }
+        if self.cancel_force_restart() {
+            return EscapeOutcome::ClosedConfirmation;
+        }
         if self.cancel_gui_restart() {
             return EscapeOutcome::ClosedConfirmation;
         }
@@ -355,6 +358,7 @@ impl VoxidApp {
             }
             OverlayKind::None
             | OverlayKind::RestartConfirmation
+            | OverlayKind::ForceRestartConfirmation
             | OverlayKind::QuitConfirmation
             | OverlayKind::GuiRestartConfirmation => EscapeOutcome::None,
         }

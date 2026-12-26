@@ -291,6 +291,54 @@ pub struct RestartConfirmationState {
     pub recording_elapsed_ms: u64,
 }
 
+/// Recording of a daemon that does not answer any more, as far as the GUI knows (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastSeenRecording {
+    Active {
+        elapsed_ms: u64,
+    },
+    Inactive,
+    /// The GUI has never received a `Status`.
+    Unknown,
+}
+
+/// Prompt to end a daemon that did not exit when it was asked to (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceRestartConfirmationState {
+    pub pid: Option<u32>,
+    pub recording: LastSeenRecording,
+}
+
+impl ForceRestartConfirmationState {
+    pub const TITLE: &'static str = "Force Restart Daemon?";
+    pub const CANCEL_LABEL: &'static str = "Cancel";
+    pub const PROCEED_LABEL: &'static str = "Force Restart";
+
+    #[must_use]
+    pub fn message(&self) -> String {
+        let daemon = self.pid.map_or_else(
+            || "The daemon".to_string(),
+            |pid| format!("The daemon (PID {pid})"),
+        );
+        match self.recording {
+            LastSeenRecording::Active { elapsed_ms } => {
+                let seconds = elapsed_ms / 1000;
+                format!(
+                    "{daemon} did not stop. It was recording ({:02}:{:02}) when it last answered. Force Restart ends the daemon and the recording now. The file is kept, but up to about 5 seconds at its end can be missing. voxid record repair can recover part of them.",
+                    seconds / 60,
+                    seconds % 60
+                )
+            }
+            LastSeenRecording::Inactive => format!(
+                "{daemon} did not stop. Force Restart ends it now, and audio stops until the new daemon starts. If a recording started after the last answer, up to about 5 seconds at its end can be missing."
+            ),
+            LastSeenRecording::Unknown => format!(
+                "{daemon} is running but does not answer. Force Restart ends it now. If it is recording, up to about 5 seconds at the end of the file can be missing."
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuSnapshot {
     pub icon_state: TrayIconState,

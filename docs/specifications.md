@@ -770,12 +770,39 @@ CI の `test-gui` は二つの組に分かれ（[root ADR 0245](adr/0245-shard-s
 メニューの文字に含まれる `&` は、そのまま `&` と表示する。`tray_native.rs` は、`muda` が一つの `&` をニーモニックの印として扱うため、`muda` に渡す項目の文字をすべて `escape_menu_text` に通して `&&` に置き換える（ツールチップの文字は置き換えない、[root ADR 0234](adr/0234-window-content-size-persistence-and-tray-ampersand.md)）。
 `Open Logs` は `DaemonLogOpener`（本番実装 `OsDaemonLogOpener` は Unix・Windows の双方で有効、`WasmInProcess` は `WasmNoopDaemonLogOpener`）を経由し、`select_log_open_target` が空ファイルやディレクトリを作らずに存在する `daemon.log` または親ディレクトリを選び、`plan_open_logs_command` がシェルを介さずに macOS `/usr/bin/open`（ファイルは `-t` 付き）・Linux `xdg-open`・Windows `explorer.exe` を起動する。
 `GuiEngineBridge::is_connected()` は `!self.shut_down && self.daemon_lifecycle_state.is_connected()` を返し、`self.bridge == None` 時も `disconnected_runtime_mode()` が接続ポリシーから想定 `RuntimeMode` を投影して再初期化停止中かつ `AttachedClient` 想定であれば `restart_daemon_enabled` を有効とし（再初期化中は `Daemon: Restarting...` / `Restarting Daemon...` で無効化）、`quit_gui_enabled` は `Restarting` 中に必ず無効とする（[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
-再起動の正本は共通 CLI サブコマンド `voxid daemon restart`（Unix では `Privilege::Root` を `EXIT_NOPERM` で拒否し、純粋関数 `plan_daemon_restart` の OS 別計画に従って `IpcRequest::Shutdown`、ロック／ソケット解放待機、サービスマネージャまたはデタッチ起動、`IPC_PROTOCOL_VERSION` を検証する `Hello` 待機を順に実行する。Windows では、解放待機と `schtasks /End` の後もロックが保持されていれば、起動せずに `EXIT_IOERR` で失敗する）とし、GUI は `DaemonRestartController` を経由してバックグラウンドで非ブロッキング実行する。`daemon restart` は、デーモンを止める前に `config.toml` の有無を一度だけ確かめる。無いのに指定も無いとき、または有無を確かめられないときは、何も止めずに `EXIT_IOERR` で失敗する。`config.toml` が無くても `--allow-missing-config` があれば、デーモンを止め、サービスには頼まずに `run --foreground --allow-missing-config` をデタッチして起動する（Windows の `schtasks /End` は呼ぶ）。ファイルは作らない。GUI はこの指定を常に渡す（[root ADR 0244](adr/0244-restart-daemon-without-config-file.md)）。例外として `self.bridge == None` 時は不要な `IpcRequest::Shutdown` 送信と起動競合を避けるため `voxid daemon restart` CLI ではなく共通の `start_bridge_reinit` による再接続優先フローを用い（`engine.lock` 保持中は重複 `spawn_daemon` を呼ばず待機し、ロック保持のままタイムアウトした場合は `EngineError::AlreadyRunning`、解放時は `EngineError::NotRunning` を返す）、完了は `tick_loading`、`poll_tray_backend`、および非表示時 `tick_ui` の `poll_bridge_reinit()` で回収する（診断モーダル閉鎖中かつ `active_action == None` のときはモーダルの `feedback` を上書きしない、[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
+再起動の正本は共通 CLI サブコマンド `voxid daemon restart`（Unix では `Privilege::Root` を `EXIT_NOPERM` で拒否し、純粋関数 `plan_daemon_restart` の OS 別計画に従って `IpcRequest::Shutdown`、ロック／ソケット解放待機、サービスマネージャまたはデタッチ起動、`IPC_PROTOCOL_VERSION` を検証する `Hello` 待機を順に実行する。Windows では、解放待機と `schtasks /End` の後に別のプロセスがロックを握っていれば、起動せずに `EXIT_IOERR` で失敗する）とし、GUI は `DaemonRestartController` を経由してバックグラウンドで非ブロッキング実行する。`daemon restart` は、デーモンを止める前に `config.toml` の有無を一度だけ確かめる。無いのに指定も無いとき、または有無を確かめられないときは、何も止めずに `EXIT_IOERR` で失敗する。`config.toml` が無くても `--allow-missing-config` があれば、デーモンを止め、サービスには頼まずに `run --foreground --allow-missing-config` をデタッチして起動する（Windows の `schtasks /End` は呼ぶ）。ファイルは作らない。GUI はこの指定を常に渡す（[root ADR 0244](adr/0244-restart-daemon-without-config-file.md)）。例外として `self.bridge == None` 時は不要な `IpcRequest::Shutdown` 送信と起動競合を避けるため `voxid daemon restart` CLI ではなく共通の `start_bridge_reinit` による再接続優先フローを用い（`engine.lock` 保持中は重複 `spawn_daemon` を呼ばず待機し、ロック保持のままタイムアウトした場合は `EngineError::AlreadyRunning`、解放時は `EngineError::NotRunning` を返す）、完了は `tick_loading`、`poll_tray_backend`、および非表示時 `tick_ui` の `poll_bridge_reinit()` で回収する（診断モーダル閉鎖中かつ `active_action == None` のときはモーダルの `feedback` を上書きしない、[root ADR 0220](adr/0220-tray-restart-daemon-reconnect-when-bridge-unavailable.md)）。
 
 `voxid daemon restart` は、`config.toml` の有無を確かめた後、`Shutdown` を送る前に、デーモンが起動中かを見る（[root ADR 0260](adr/0260-wait-for-starting-daemon.md)）。
 起動中なら、`Shutdown` もサービスのコマンドも送らずに待つ。`voxid: the daemon (PID <PID>) is still starting; waiting for it` を標準エラー出力に出し、起動を終えて `Hello` に応答したら、`already started; not restarted` と出して終了コード 0 で終わる。起動が 120 秒を超えるか、起動中のデーモンが終わったら、上の手順で起動し直す。
 新しいデーモンの `Hello` を待つ時間は 5 秒、macOS のサービスでは 15 秒である。起動中の時間は、合わせて 120 秒までは、これに数えない。
 起動の途中で落ちて起動し直すことをくり返すデーモンでは、どちらの待ちも 120 秒で打ち切り、`the daemon keeps starting anew without becoming ready` と標準エラー出力に出して、終了コード 74 で終わる。
+
+##### 止まらないデーモンの強制終了
+
+`voxid daemon restart` は、`Shutdown` を送る前にロックの持ち主を覚え（`voxid::engine::LockHolder`）、送った後に終わるのを 3 秒待つ（[root ADR 0255](adr/0255-force-restart-unresponsive-daemon.md)）。
+待った後も同じプロセスがロックを握っていれば、`--force` の有無で次のように分かれる。持ち主が替わっていれば、待機中のデーモンが引き継いだとみて、止まらないデーモンとはみなさない。
+
+`--force` が無いときは、終了コード 75（`EXIT_TEMPFAIL`）と、`--force` を案内する文で終わる。デタッチして起動するときと Windows では、起動せずにすぐ終わる。macOS と Linux のサービスでは、サービスのコマンドを呼び、`Hello` の待ちが失敗した後に確かめる。
+
+`--force` を付けると、計画の起動の段の直前に `ForceStop` が入る（純粋関数 `with_force_stop`）。
+
+1. `Shutdown` に `Ok` が返ったときは、録音を閉じる時間を与えるために、終わるのを 3 秒ではなく 10 秒待つ。
+2. 止まらないデーモンを、下の確かめの後に `SIGKILL`（Windows では `TerminateProcess`）で終わらせる。
+3. そのプロセスが終わり、ロックを放すのを最長 3 秒待つ。終わらなければ、起動せずに終了コード 75 で失敗する。
+4. macOS のサービスに起動を頼む計画では、新しい持ち主が現れるのを最長 3 秒待つ。現れれば `launchctl` を呼ばない。`kickstart -k` が、引き継いだデーモンを止めるためである。
+
+終わらせる前の確かめ（`voxid::engine::end_daemon` と純粋関数 `check_force_stop`）は、次をすべて求める。一つでも満たさないか、調べられなければ、誰も終わらせず、新しいデーモンも起動せずに、理由を示して `EXIT_IOERR` で失敗する。
+
+- 起動中（`Starting`）でない。
+- ロックが握られていて、`engine.state` の PID と開始時刻が、覚えたものと同じである。`engine.lock` の PID も同じである（Windows では、ロックの間は読めないので確かめない）。
+- その PID のプロセスの開始時刻が同じで、利用者が自分と同じで、名前が `voxid`（Windows では `voxid.exe`）である。
+
+Linux では `pidfd`、Windows ではプロセスのハンドルを確かめの前に開き、それを使って終わらせるので、PID が使いまわされても別のプロセスには届かない。
+
+GUI は、利用者が頼んだ再起動が終了コード 75 で失敗したときだけ、確認（`OverlayState::ForceRestartConfirmation`、題は `Force Restart Daemon?`、ボタンは `Cancel` と `Force Restart`）を出す。まだ一度もつながっていない GUI では、利用者が押した再接続が `AlreadyRunning` で失敗し、デーモンが起動中でもないときに出す。自動の接続では出さない。
+本文は、最後に受け取った `Status` が録音中か、録音中でないか、`Status` を一度も受け取っていないかの三つで変わり、録音中だったときは、録音が終わることと、終わりの最大で約 5 秒が欠けうることを示す。
+`Force Restart` を押すと、CLI の引数に `--force` を足して裏のスレッドで動かす。つながっていない GUI は、その後につなぎ直す。強制の再起動が失敗したときは、もう一度は尋ねず、理由を `last_error` に出す。
+デーモンが応答したか終わったときは、確認を閉じる。ほかの確認が開いているときは、それを置き換えず、失敗の文を出す。
 
 再起動開始前には `flush_pending_save()` で保留中の `config.toml` 保存をフラッシュして旧 `PersistentIpcClient` を閉じ、`os_output_mute_guard` を維持したまま、`Restarting` 中の二重実行を抑止する。
 再接続時は `Hello` 折衝後に `TelemetryShmReader` を再オープンして `last_seq` を `0` にリセット（開けない場合は `PollTelemetry` フォールバックへ切替）して `GetConfig` と `Status` を同期し、`protocol_mismatch` 発生時は GUI 内のエンジンへフォールバックせず `DaemonLifecycleState::Error` へ遷移する。起動の時点で接続に失敗したときは、`protocol_mismatch` なら `BridgeLink` の `disconnected_daemon_lifecycle` を `Error { message }` として診断の理由に `ProtocolMismatch` を出し、自動起動の失敗や待ちの時間切れ（`NotRunning`）とロックだけが握られている場合（`AlreadyRunning`）は `Disconnected` として理由を `DaemonDisconnected` とする（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。その後の自動の接続は、デーモンが応答したのにつながらなかったとき（`protocol_mismatch`、`config.toml` の誤り、誤った形の応答）だけ、この状態と `last_error` を新しい理由に替える。応答の無い試みでは替えず、トレイは `Restarting` にならず、`Restart Daemon` は押せるままである。つながると、`last_error` からは接続の失敗の文と `NotRunning` の文だけを消す。手動の再接続では `last_error` をすべて消す。どちらの接続でも、UI スレッドはデーモンの応答を待たず、設定をデーモンのものに置き換え、`undo_stack` と `redo_stack` を空にし、未接続の間に設定が変わっていれば `last_error` に "Changes made before the audio service connected were not kept." と出す（[root ADR 0253](adr/0253-attach-automatically-when-late-daemon-answers.md)）。接続中の GUI は、他の IPC クライアントによる録音の開始と停止を、デーモンの `Status` を最短 250 ms（`RECORDING_STATE_POLL_INTERVAL`）ごとに問い合わせて知る。デーモンが起動時や I/O の切り替えで出したドライバーの警告は `IoDiagnostics.recent_warnings` に入り、GUI はそのうち未表示のものをエラーバナーへ出す（[root ADR 0226](adr/0226-gui-always-attaches-to-daemon.md)）。
@@ -847,7 +874,7 @@ macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ�
 送った要求に 3 秒応答が無いと、GUI は「応答が無い」状態（`NotResponding { pid }`）になる。
 [デッキの変更](#デッキの変更の送信)の結果を待つ間だけは、変更を送ってから 60 秒たち、ほかの要求にも 3 秒応答が無いときに、この状態になる（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。
 
-- 表示: `audio-status-label` は `NOT RESPONDING`、トレイの行は `Daemon: Not responding`、トレイのアイコンは切断のものになる。診断の理由は `DaemonNotResponding` で、`Restart Daemon` を案内する。
+- 表示: `audio-status-label` は `NOT RESPONDING`、トレイの行は `Daemon: Not responding`、トレイのアイコンは切断のものになる。診断の理由は `DaemonNotResponding` で、`Restart Daemon` と、止まらないときの[強制終了](#止まらないデーモンの強制終了)を案内する。
 - 操作: 送らずに断り、理由を `last_error` に出し、値を変えない。`Restart Daemon` は使える。
 - `Stop Engine & Quit`: GUI の実行時ディレクトリがサービスの使う既定と同じなら、`voxid daemon stop` を呼ぶ。サービスが動かしているデーモンは、サービスと一緒に止まる。サービスが動かしていないデーモンは、`Shutdown` に応答できないので止まらず、GUI だけが終わる（[root ADR 0242](adr/0242-service-daemon-waits-for-engine-lock.md)）。
 - 終了: `is_connected()` は真のままなので、`Cmd+Q` はデーモンを止めない。終了と再起動の前の録音の確認には、最後に受け取った `Status` を使う。
@@ -985,7 +1012,7 @@ GUI の中でマスターバイパスの値を持つのは `VoxidApp` の欄 `se
 Undo および Redo の公開 API は `undo_config` および `redo_config` に一本化している。
 
 また、UI ローカル状態は排他性を型で表す `WorkspaceUiState`（`app/workspace_ui.rs`、`VoxidApp` の欄 `ui`）へ整理している。
-`OverlayState`（および判別子 `OverlayKind`）は `Settings`、`ConfigProfileManage`、`ChainExport`、`ChainImport`、`ChainPreview`、`FoleyEditor`、`DegradedDiagnosis`（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）、`Consent`、`RestartConfirmation`（[ADR 0174](adr/0174-tray-daemon-status-and-restart.md)）、`QuitConfirmation`（[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md)）、および `GuiRestartConfirmation`（[root ADR 0227](adr/0227-tray-restart-gui.md)）を単一バリアントとして表す。
+`OverlayState`（および判別子 `OverlayKind`）は `Settings`、`ConfigProfileManage`、`ChainExport`、`ChainImport`、`ChainPreview`、`FoleyEditor`、`DegradedDiagnosis`（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）、`Consent`、`RestartConfirmation`（[ADR 0174](adr/0174-tray-daemon-status-and-restart.md)）、`ForceRestartConfirmation`（[root ADR 0255](adr/0255-force-restart-unresponsive-daemon.md)）、`QuitConfirmation`（[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md)）、および `GuiRestartConfirmation`（[root ADR 0227](adr/0227-tray-restart-gui.md)）を単一バリアントとして表す。
 `ContextMenuState` は `ConfigProfileMenu`、`Channel`、`Node`、`Edge`、`Group`、`SePad`、`DeckTrack`、`Overflow`、および `AddNodePalette` の 9 バリアントを排他管理し、同時表示を高々 1 件に制限する（[root ADR 0201](adr/0201-ui-information-architecture-and-progressive-disclosure.md)）。
 デバイス選択ドロップダウンは `DevicePicker` で表し、選択の種類と、選んだデバイスで置き換えるチャンネルを一つの値に持つ。
 開いているオーバーレイ、メニュー、デバイス選択は `WorkspaceUiState` だけが非公開の欄に持つ。メニューとデバイス選択は一方を開くと他方を閉じ、オーバーレイを開くと両方を閉じる（[root ADR 0246](adr/0246-single-source-for-overlay-and-selection-state.md)）。

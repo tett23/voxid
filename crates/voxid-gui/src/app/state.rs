@@ -9,7 +9,7 @@ use super::AssetTextField;
 use crate::chain_ui::ChainImportPreviewState;
 use crate::foley_editor::WaveformEditorSession;
 use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
-use crate::tray::RestartConfirmationState;
+use crate::tray::{ForceRestartConfirmationState, RestartConfirmationState};
 
 /// Centralized focus handles, explicit ring, and nested restore stack for all modals (root ADR 0200).
 #[derive(Debug, Clone)]
@@ -25,6 +25,7 @@ pub struct ModalFocusHandles {
     pub consent: gpui::FocusHandle,
     pub onboarding_wizard: gpui::FocusHandle,
     pub restart_confirmation: gpui::FocusHandle,
+    pub force_restart_confirmation: gpui::FocusHandle,
     pub quit_confirmation: gpui::FocusHandle,
     pub gui_restart_confirmation: gpui::FocusHandle,
     pub active_focus_ring: Vec<gpui::FocusHandle>,
@@ -49,6 +50,7 @@ impl ModalFocusHandles {
             consent: cx.focus_handle(),
             onboarding_wizard: cx.focus_handle(),
             restart_confirmation: cx.focus_handle(),
+            force_restart_confirmation: cx.focus_handle(),
             quit_confirmation: cx.focus_handle(),
             gui_restart_confirmation: cx.focus_handle(),
             active_focus_ring: Vec::new(),
@@ -74,6 +76,7 @@ impl ModalFocusHandles {
             OverlayKind::Consent => Some(&self.consent),
             OverlayKind::OnboardingWizard => Some(&self.onboarding_wizard),
             OverlayKind::RestartConfirmation => Some(&self.restart_confirmation),
+            OverlayKind::ForceRestartConfirmation => Some(&self.force_restart_confirmation),
             OverlayKind::QuitConfirmation => Some(&self.quit_confirmation),
             OverlayKind::GuiRestartConfirmation => Some(&self.gui_restart_confirmation),
         }
@@ -146,6 +149,8 @@ pub enum OverlayKind {
     Consent,
     OnboardingWizard,
     RestartConfirmation,
+    /// Prompt to end a daemon that did not exit (root ADR 0255).
+    ForceRestartConfirmation,
     QuitConfirmation,
     /// Restart-GUI-while-recording confirmation (root ADR 0227).
     GuiRestartConfirmation,
@@ -159,7 +164,10 @@ impl OverlayKind {
     pub const fn is_high_priority_confirmation(self) -> bool {
         matches!(
             self,
-            Self::RestartConfirmation | Self::QuitConfirmation | Self::GuiRestartConfirmation
+            Self::RestartConfirmation
+                | Self::ForceRestartConfirmation
+                | Self::QuitConfirmation
+                | Self::GuiRestartConfirmation
         )
     }
 
@@ -170,6 +178,7 @@ impl OverlayKind {
             self,
             Self::Consent
                 | Self::RestartConfirmation
+                | Self::ForceRestartConfirmation
                 | Self::QuitConfirmation
                 | Self::GuiRestartConfirmation
         )
@@ -235,6 +244,7 @@ pub enum OverlayState {
     },
     OnboardingWizard(OnboardingWizardState),
     RestartConfirmation(RestartConfirmationState),
+    ForceRestartConfirmation(ForceRestartConfirmationState),
     QuitConfirmation(QuitConfirmationState),
     GuiRestartConfirmation(GuiRestartConfirmationPlan),
 }
@@ -256,6 +266,7 @@ impl OverlayState {
             Self::Consent { .. } => OverlayKind::Consent,
             Self::OnboardingWizard(_) => OverlayKind::OnboardingWizard,
             Self::RestartConfirmation(_) => OverlayKind::RestartConfirmation,
+            Self::ForceRestartConfirmation(_) => OverlayKind::ForceRestartConfirmation,
             Self::QuitConfirmation(_) => OverlayKind::QuitConfirmation,
             Self::GuiRestartConfirmation(_) => OverlayKind::GuiRestartConfirmation,
         }

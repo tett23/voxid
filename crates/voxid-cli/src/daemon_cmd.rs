@@ -11,7 +11,7 @@ use voxid::daemon::{
     DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep,
     check_daemon_privilege, check_legacy_linux_service_warning, daemon_service_path,
     format_daemon_status_text, plan_daemon_restart, plan_daemon_stop,
-    render_service_definition_with_log_dir,
+    render_service_definition_with_log_dir, with_force_stop,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::diagnostics::{
@@ -21,7 +21,9 @@ use voxid::diagnostics::{
 #[cfg(target_arch = "wasm32")]
 use voxid::driver::EXIT_UNAVAILABLE;
 #[cfg(not(target_arch = "wasm32"))]
-use voxid::driver::{EXIT_IOERR, EXIT_NOPERM, EXIT_PROTOCOL, Privilege};
+use voxid::driver::{EXIT_IOERR, EXIT_NOPERM, EXIT_PROTOCOL, EXIT_TEMPFAIL, Privilege};
+#[cfg(not(target_arch = "wasm32"))]
+use voxid::engine::LockHolder;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum DaemonOutputFormat {
@@ -49,7 +51,7 @@ pub enum DaemonCommand {
     Stop,
     #[command(
         about = "Restart the resident audio daemon",
-        long_about = "Restart the resident audio daemon\n\nGracefully shuts down the running daemon if reachable, waits for lock/socket release, starts it via the installed user-level service manager (or detached process if no service is installed), and waits for IPC Hello readiness. Refuses to run as root on Unix (exit 77)."
+        long_about = "Restart the resident audio daemon\n\nGracefully shuts down the running daemon if reachable, waits for lock/socket release, starts it via the installed user-level service manager (or detached process if no service is installed), and waits for IPC Hello readiness. Fails with exit 75 if the running daemon does not exit. Refuses to run as root on Unix (exit 77)."
     )]
     Restart {
         #[arg(
@@ -57,6 +59,11 @@ pub enum DaemonCommand {
             help = "Start with the default configuration in memory when config.toml is missing (the file is not created)"
         )]
         allow_missing_config: bool,
+        #[arg(
+            long,
+            help = "End the running daemon if it does not exit when asked; a running recording can lose up to about 5 seconds at its end"
+        )]
+        force: bool,
     },
     #[command(about = "Show service installation, process, and IPC protocol status")]
     Status {
@@ -329,6 +336,7 @@ pub fn run_daemon_command(
         }
         DaemonCommand::Restart {
             allow_missing_config,
+            force,
         } => {
             // Checked before anything stops, so a restart that cannot start a daemon again keeps
             // the running one (root ADR 0244).
@@ -356,6 +364,7 @@ pub fn run_daemon_command(
                 &abs_cfg,
                 config_missing,
             );
+            let steps = if force { with_force_stop(steps) } else { steps };
             execute_restart_plan(
                 mode,
                 &steps,
@@ -386,8 +395,16 @@ pub fn run_daemon_command(
 /// Waits until no engine holds the lock of `runtime_dir`, and returns whether that happened.
 #[cfg(not(target_arch = "wasm32"))]
 fn wait_for_lock_release(runtime_dir: &Path, timeout: std::time::Duration) -> bool {
+    wait_until(timeout, || {
+        !voxid::engine::is_runtime_lock_held(runtime_dir)
+    })
+}
+
+/// Asks every 25 ms whether `done`, and returns whether that happened within `timeout`.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_until(timeout: std::time::Duration, done: impl Fn() -> bool) -> bool {
     let deadline = std::time::Instant::now() + timeout;
-    while voxid::engine::is_runtime_lock_held(runtime_dir) {
+    while !done() {
         if std::time::Instant::now() >= deadline {
             return false;
         }
@@ -526,8 +543,6 @@ fn execute_restart_plan(
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
 ) -> ExitCode {
-    const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
     let rt = runtime_dir
         .map(std::path::PathBuf::from)
         .unwrap_or_else(voxid::engine::default_runtime_dir);
@@ -543,6 +558,7 @@ fn execute_restart_plan(
         HELLO_WAIT_TIMEOUT
     };
 
+    let mut old_daemon = OldDaemon::default();
     for step in steps {
         let is_windows_end = kind == DaemonServiceKind::WindowsUserTask
             && matches!(step, DaemonRestartStep::RunCommand { args, .. }
@@ -553,6 +569,14 @@ fn execute_restart_plan(
             step,
             DaemonRestartStep::RunCommand { .. } | DaemonRestartStep::SpawnDetached { .. }
         ) && !is_windows_end;
+        // `launchctl` and `systemctl` can still stop it, so only the `Hello` tells there.
+        if starts_daemon
+            && (kind == DaemonServiceKind::WindowsUserTask
+                || matches!(step, DaemonRestartStep::SpawnDetached { .. }))
+            && let Some(old) = old_daemon.remaining(&rt)
+        {
+            return did_not_exit(&old);
+        }
         if kind == DaemonServiceKind::WindowsUserTask
             && starts_daemon
             && voxid::engine::is_runtime_lock_held(&rt)
@@ -576,40 +600,29 @@ fn execute_restart_plan(
                 }
             }
             DaemonRestartStep::SendIpcShutdown => {
-                let _ = voxid::engine::send_ipc_request(
-                    &endpoint,
-                    &voxid::engine::IpcRequest::Shutdown,
+                old_daemon.holder = LockHolder::find(&rt);
+                old_daemon.accepted_shutdown = matches!(
+                    voxid::engine::send_ipc_request(
+                        &endpoint,
+                        &voxid::engine::IpcRequest::Shutdown,
+                    ),
+                    Ok(voxid::engine::IpcResponse::Ok)
                 );
             }
             DaemonRestartStep::WaitForExit => {
-                // The PID in the lock file is not readable on Windows while the lock is held.
-                #[cfg(not(unix))]
-                wait_for_lock_release(&rt, EXIT_WAIT_TIMEOUT);
-                #[cfg(unix)]
-                {
-                    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
-                    let sock = voxid::engine::socket_file_path(&rt);
-                    let lock_path = voxid::engine::lock_file_path(&rt);
-                    let old_pid = std::fs::read_to_string(&lock_path)
-                        .ok()
-                        .and_then(|s| s.trim().parse::<i32>().ok());
-                    let deadline = std::time::Instant::now() + EXIT_WAIT_TIMEOUT;
-                    while std::time::Instant::now() < deadline {
-                        let done = match old_pid {
-                            Some(pid) => !unix_pid_alive(pid) && !sock.exists(),
-                            None => !sock.exists() && !lock_path.exists(),
-                        };
-                        if done {
-                            break;
-                        }
-                        if let Some(pid) = old_pid
-                            && !unix_pid_alive(pid)
-                        {
-                            // Dead process may leave a stale socket/lock file; let startup clean it up.
-                            break;
-                        }
-                        std::thread::sleep(POLL_INTERVAL);
-                    }
+                let is_forced = steps.contains(&DaemonRestartStep::ForceStop);
+                old_daemon.wait_for_end(
+                    &rt,
+                    if is_forced && old_daemon.accepted_shutdown {
+                        ACCEPTED_EXIT_WAIT_TIMEOUT
+                    } else {
+                        EXIT_WAIT_TIMEOUT
+                    },
+                );
+            }
+            DaemonRestartStep::ForceStop => {
+                if let Err(code) = old_daemon.end_if_remaining(&rt) {
+                    return code;
                 }
             }
             DaemonRestartStep::RunCommand {
@@ -617,6 +630,13 @@ fn execute_restart_plan(
                 args,
                 fallback_command,
             } => {
+                // `kickstart -k` would stop the daemon of the service that has just taken over.
+                if kind == DaemonServiceKind::MacOsLaunchAgent
+                    && old_daemon.was_ended
+                    && wait_until(EXIT_WAIT_TIMEOUT, || LockHolder::find(&rt).is_some())
+                {
+                    continue;
+                }
                 let primary_ok = match service_command_ok(mode, program, args) {
                     Ok(ok) => ok,
                     Err(code) => return code,
@@ -664,6 +684,9 @@ fn execute_restart_plan(
                 if let Err((message, code)) =
                     wait_for_hello(&rt, hello_timeout, voxid::engine::STARTUP_GRACE)
                 {
+                    if let Some(old) = old_daemon.remaining(&rt) {
+                        return did_not_exit(&old);
+                    }
                     eprintln!("error: {message}");
                     return ExitCode::from(code);
                 }
@@ -674,17 +697,84 @@ fn execute_restart_plan(
     ExitCode::SUCCESS
 }
 
-#[cfg(unix)]
-fn unix_pid_alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
+/// How long the old daemon may take to exit, and a waiting one to take its place.
+#[cfg(not(target_arch = "wasm32"))]
+const EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long a daemon that accepted `Shutdown` may take to close a recording before `--force` ends
+/// it (root ADR 0255).
+#[cfg(not(target_arch = "wasm32"))]
+const ACCEPTED_EXIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The daemon that a restart replaces (root ADR 0255).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct OldDaemon {
+    /// Who held the lock before `Shutdown` was sent.
+    holder: Option<LockHolder>,
+    accepted_shutdown: bool,
+    /// Whether `--force` had to end it.
+    was_ended: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OldDaemon {
+    /// The daemon, if it still holds the lock.
+    fn remaining(&self, runtime_dir: &Path) -> Option<LockHolder> {
+        self.holder.filter(|old| old.still_holds(runtime_dir))
     }
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+
+    fn wait_for_end(&self, runtime_dir: &Path, timeout: std::time::Duration) -> bool {
+        self.holder
+            .is_none_or(|old| wait_until(timeout, || old.has_ended(runtime_dir)))
     }
-    // SAFETY: Signal 0 only probes process existence without sending a signal.
-    let rc = unsafe { kill(pid, 0) };
-    rc == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+
+    /// Ends the daemon if it did not exit, or fails without starting another one.
+    fn end_if_remaining(&mut self, runtime_dir: &Path) -> Result<(), ExitCode> {
+        let Some(old) = self.remaining(runtime_dir) else {
+            return Ok(());
+        };
+        if let Err(refusal) = voxid::engine::end_daemon(runtime_dir, &old) {
+            // It may have exited while it was looked at.
+            if self.remaining(runtime_dir).is_none() {
+                return Ok(());
+            }
+            let process = old.pid.map_or_else(
+                || "the running daemon".to_string(),
+                |pid| format!("process {pid}"),
+            );
+            eprintln!("error: did not end {process}: {refusal}");
+            return Err(ExitCode::from(EXIT_IOERR));
+        }
+        self.was_ended = true;
+        let pid = pid_suffix(&old);
+        eprintln!("voxid: the daemon{pid} did not exit; ending it");
+        if self.wait_for_end(runtime_dir, EXIT_WAIT_TIMEOUT) {
+            return Ok(());
+        }
+        eprintln!(
+            "error: the daemon{pid} still runs {} s after it was ended",
+            EXIT_WAIT_TIMEOUT.as_secs()
+        );
+        Err(ExitCode::from(EXIT_TEMPFAIL))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pid_suffix(daemon: &LockHolder) -> String {
+    daemon
+        .pid
+        .map_or_else(String::new, |pid| format!(" (PID {pid})"))
+}
+
+/// Reports a daemon that was asked to exit and still runs (root ADR 0255 section 1).
+#[cfg(not(target_arch = "wasm32"))]
+fn did_not_exit(daemon: &LockHolder) -> ExitCode {
+    eprintln!(
+        "error: the running daemon{} did not exit; run `voxid daemon restart --force` to end it (a running recording can lose up to about 5 seconds at its end)",
+        pid_suffix(daemon)
+    );
+    ExitCode::from(EXIT_TEMPFAIL)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1393,6 +1483,7 @@ mod tests {
             &cfg,
             DaemonCommand::Restart {
                 allow_missing_config: true,
+                force: false,
             },
             Privilege::Root,
         );
@@ -1410,6 +1501,7 @@ mod tests {
             &cfg,
             DaemonCommand::Restart {
                 allow_missing_config: true,
+                force: false,
             },
             Privilege::Root,
         );
@@ -1531,6 +1623,105 @@ mod tests {
         assert!(text2.contains("err-line"), "text2={text2}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Root of a hung daemon: a copy of this test binary named `voxid`, which the test starts and
+    /// which holds the lock without answering.
+    #[cfg(unix)]
+    struct HungDaemon {
+        dir: std::path::PathBuf,
+        child: std::process::Child,
+    }
+
+    #[cfg(unix)]
+    const HUNG_DAEMON_DIR: &str = "VOXID_ADR0255_HUNG_DAEMON_DIR";
+
+    #[cfg(unix)]
+    impl HungDaemon {
+        fn start(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("vx255-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("voxid");
+            std::fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
+            let child = std::process::Command::new(&bin)
+                .args(["--exact", "daemon_cmd::tests::hold_the_lock_for_adr0255"])
+                .env(HUNG_DAEMON_DIR, &dir)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let daemon = Self { dir, child };
+            assert!(
+                wait_until(std::time::Duration::from_secs(60), || {
+                    voxid::engine::daemon_phase(&daemon.dir) == voxid::engine::DaemonPhase::Ready
+                }),
+                "the copy does not take the lock"
+            );
+            daemon
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for HungDaemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Does nothing unless [`HungDaemon`] runs it.
+    #[cfg(unix)]
+    #[test]
+    fn hold_the_lock_for_adr0255() {
+        let Some(dir) = std::env::var_os(HUNG_DAEMON_DIR) else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        let _lock = voxid::engine::RuntimeLock::acquire(dir).unwrap();
+        let state = voxid::engine::EngineStateFile::starting(dir);
+        state.mark_ready();
+        std::thread::sleep(std::time::Duration::from_secs(300));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0255_i7_launchctl_is_not_called_for_a_daemon_that_took_over() {
+        for takes_over in [true, false] {
+            let mut daemon = HungDaemon::start(if takes_over { "over" } else { "alone" });
+            let log = daemon.dir.join("service-commands.log");
+            let steps = [
+                DaemonRestartStep::SendIpcShutdown,
+                DaemonRestartStep::ForceStop,
+                DaemonRestartStep::RunCommand {
+                    program: "launchctl".to_string(),
+                    args: vec!["kickstart".to_string()],
+                    fallback_command: None,
+                },
+            ];
+            let dir = daemon.dir.clone();
+            std::thread::scope(|scope| {
+                let restart = scope.spawn(|| {
+                    execute_restart_plan(
+                        ServiceCommandMode::Record(&log),
+                        &steps,
+                        DaemonServiceKind::MacOsLaunchAgent,
+                        Some(&dir),
+                        None,
+                        None,
+                    )
+                });
+                daemon.child.wait().unwrap();
+                // The daemon of the service tries the lock every second.
+                let new = takes_over.then(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    voxid::engine::RuntimeLock::acquire(&dir).unwrap()
+                });
+                assert_eq!(restart.join().unwrap(), ExitCode::SUCCESS);
+                assert_eq!(log.exists(), !takes_over);
+                drop(new);
+            });
+        }
     }
 }
 

@@ -7,6 +7,8 @@ use voxid::ui_state::OperationId;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 #[cfg(not(target_family = "wasm"))]
+use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
 use std::thread::JoinHandle;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
@@ -16,8 +18,9 @@ use voxid::engine::{EngineError, HelloFailure};
 
 #[cfg(not(target_family = "wasm"))]
 use crate::bridge::{
-    CliServiceStopper, DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, GuiEngineBridge,
-    PreparedBridgeReinit, ServiceStopper,
+    CliDaemonRestartController, CliServiceStopper, DAEMON_AUTOSTART_TIMEOUT,
+    DaemonRestartController, DaemonSpawnerFn, GuiEngineBridge, PreparedBridgeReinit,
+    ServiceStopper, lock_holder_pid, run_restart_controller,
 };
 use crate::bridge::{DaemonLogOpener, OsDaemonLogOpener};
 use crate::tray::DaemonLifecycleState;
@@ -96,7 +99,26 @@ fn try_to_attach(
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct BridgeReinitCompletion {
     pub op_id: Option<OperationId>,
-    pub result: Result<PreparedBridgeReinit, String>,
+    pub result: Result<PreparedBridgeReinit, ReinitFailure>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug)]
+pub(crate) struct ReinitFailure {
+    pub message: String,
+    /// The PID, if known, of a daemon that runs, does not answer, and is not starting. `None`
+    /// also after a forced restart (root ADR 0255).
+    pub remaining_pid: Option<Option<u32>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl From<String> for ReinitFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            remaining_pid: None,
+        }
+    }
 }
 
 /// Change of the daemon behind a bridge that the GUI did not ask for (ADR 0174).
@@ -122,7 +144,8 @@ pub struct BridgeLink {
     bridge_in_process_test_daemon: bool,
     bridge_reinit_op_id: Option<OperationId>,
     #[cfg(not(target_family = "wasm"))]
-    bridge_reinit_rx: Option<std::sync::mpsc::Receiver<Result<PreparedBridgeReinit, String>>>,
+    bridge_reinit_rx:
+        Option<std::sync::mpsc::Receiver<Result<PreparedBridgeReinit, ReinitFailure>>>,
     #[cfg(not(target_family = "wasm"))]
     bridge_reinit_spawner: Option<DaemonSpawnerFn>,
     disconnected_daemon_lifecycle: DaemonLifecycleState,
@@ -133,6 +156,8 @@ pub struct BridgeLink {
     daemon_reconnect_count: u64,
     #[cfg(not(target_family = "wasm"))]
     service_stopper: Box<dyn ServiceStopper>,
+    #[cfg(not(target_family = "wasm"))]
+    restart_controller: Arc<Mutex<dyn DaemonRestartController>>,
     #[cfg(not(target_family = "wasm"))]
     auto_attach: Option<AutoAttach>,
     /// `None` disables the automatic attempts.
@@ -170,6 +195,8 @@ impl BridgeLink {
             daemon_reconnect_count: 0,
             #[cfg(not(target_family = "wasm"))]
             service_stopper: Box::new(CliServiceStopper),
+            #[cfg(not(target_family = "wasm"))]
+            restart_controller: Arc::new(Mutex::new(CliDaemonRestartController)),
             #[cfg(not(target_family = "wasm"))]
             auto_attach: None,
             #[cfg(not(target_family = "wasm"))]
@@ -271,18 +298,27 @@ impl BridgeLink {
 
     /// Prepares a new bridge on a worker thread; [`Self::poll_reinit`] returns it. Replaces the
     /// automatic attempts, because this one may also start the daemon (root ADR 0253 section 2).
+    /// With `force`, the daemon that does not answer is replaced first (root ADR 0255).
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn start_reinit(&mut self, op_id: OperationId) {
+    pub(crate) fn start_reinit(&mut self, op_id: OperationId, force: bool) {
         self.stop_auto_attach();
         self.bridge_reinit_op_id = Some(op_id);
         let config_path = self.bridge_config_path.clone();
         let runtime_dir = self.bridge_runtime_dir.clone();
         let in_process_test_daemon = self.bridge_in_process_test_daemon;
         let spawner = self.bridge_reinit_spawner;
+        let controller = Arc::clone(&self.restart_controller);
         let (tx, rx) = std::sync::mpsc::channel();
         self.bridge_reinit_rx = Some(rx);
         std::thread::spawn(move || {
             let lock_dir = runtime_dir.clone();
+            if force
+                && let Err(err) =
+                    run_restart_controller(&*controller, &config_path, &runtime_dir, true)
+            {
+                let _ = tx.send(Err(err.into_message().into()));
+                return;
+            }
             let res = if in_process_test_daemon {
                 GuiEngineBridge::prepare_for_test(config_path, runtime_dir)
             } else {
@@ -293,13 +329,21 @@ impl BridgeLink {
                     spawner,
                 )
             };
-            let _ = tx.send(res.map_err(|err| match err {
-                EngineError::AlreadyRunning
-                    if voxid::engine::starting_daemon_pid(&lock_dir).is_some() =>
-                {
-                    crate::degraded::DAEMON_STARTING_EXPLANATION.to_string()
+            let _ = tx.send(res.map_err(|err| {
+                match err {
+                    EngineError::AlreadyRunning
+                        if voxid::engine::starting_daemon_pid(&lock_dir).is_some() =>
+                    {
+                        crate::degraded::DAEMON_STARTING_EXPLANATION
+                            .to_string()
+                            .into()
+                    }
+                    err => ReinitFailure {
+                        message: err.to_string(),
+                        remaining_pid: (err == EngineError::AlreadyRunning && !force)
+                            .then(|| lock_holder_pid(&lock_dir)),
+                    },
                 }
-                err => err.to_string(),
             }));
         });
     }
@@ -313,11 +357,12 @@ impl BridgeLink {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(
                 "Audio engine bridge reinitialization worker disconnected unexpectedly."
-                    .to_string(),
+                    .to_string()
+                    .into(),
             ),
         };
         self.bridge_reinit_rx = None;
-        self.record_reinit_outcome(result.as_ref().err().map(String::as_str));
+        self.record_reinit_outcome(result.as_ref().err().map(|err| err.message.as_str()));
         Some(BridgeReinitCompletion {
             op_id: self.bridge_reinit_op_id.take(),
             result,
@@ -386,6 +431,24 @@ impl BridgeLink {
                 .service_stopper
                 .stop(&self.bridge_config_path, runtime_dir)
                 .is_ok()
+    }
+
+    /// Whether a daemon holds the lock. Takes a free lock for a moment.
+    pub(crate) fn is_daemon_running(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            voxid::engine::is_runtime_lock_held(&self.bridge_runtime_dir)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
+    /// Replaces the restart that a forced reconnection runs first.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_restart_controller_for_test(&mut self, controller: impl DaemonRestartController) {
+        self.restart_controller = Arc::new(Mutex::new(controller));
     }
 
     /// Replaces the stopper used by `Stop Engine & Quit`.
@@ -472,10 +535,10 @@ mod tests {
             DaemonLifecycleState::Stopped
         );
 
-        tx.send(Err("refused".to_string())).unwrap();
+        tx.send(Err("refused".to_string().into())).unwrap();
         let done = link.poll_reinit().unwrap();
         assert_eq!(done.op_id, Some(7));
-        assert_eq!(done.result.err().as_deref(), Some("refused"));
+        assert_eq!(done.result.err().unwrap().message, "refused");
         assert_eq!(
             *link.disconnected_lifecycle(),
             DaemonLifecycleState::Error {
@@ -491,7 +554,7 @@ mod tests {
         let (tx, rx) = channel();
         link.bridge_reinit_rx = Some(rx);
         drop(tx);
-        let error = link.poll_reinit().unwrap().result.err().unwrap();
+        let error = link.poll_reinit().unwrap().result.err().unwrap().message;
         assert!(error.contains("disconnected unexpectedly"), "{error}");
         assert!(!link.is_reinit_in_progress());
     }

@@ -321,7 +321,7 @@ fn adr0226_file_source_warnings_are_classified() {
 
 #[test]
 fn adr0244_i5_restart_always_allows_a_missing_config() {
-    let args = super::ipc::daemon_restart_args(std::path::Path::new("/no/such/config.toml"));
+    let args = super::ipc::daemon_restart_args(std::path::Path::new("/no/such/config.toml"), false);
     assert_eq!(
         args,
         [
@@ -335,14 +335,27 @@ fn adr0244_i5_restart_always_allows_a_missing_config() {
 }
 
 #[test]
+fn adr0255_i5_force_is_an_argument_only_when_it_is_wanted() {
+    let config = std::path::Path::new("/no/such/config.toml");
+    let mut args = super::ipc::daemon_restart_args(config, true);
+    assert_eq!(args.pop().unwrap(), "--force");
+    assert_eq!(args, super::ipc::daemon_restart_args(config, false));
+}
+
+#[test]
 fn adr0244_i5_adr0174_i4_first_edit_is_saved_before_the_restart() {
     /// Reports what `config.toml` holds when the restart begins.
     struct ReadConfig(std::sync::Mutex<std::sync::mpsc::Sender<Option<VoxidConfig>>>);
     impl DaemonRestartController for ReadConfig {
-        fn restart_and_wait(&self, config_path: &Path, _: &Path) -> Result<(), String> {
+        fn restart_and_wait(
+            &self,
+            config_path: &Path,
+            _: &Path,
+            _: bool,
+        ) -> Result<(), DaemonRestartError> {
             let saved = voxid::fs::load_config(config_path).unwrap();
             self.0.lock().unwrap().send(saved).unwrap();
-            Err("not restarted".to_string())
+            Err("not restarted".to_string().into())
         }
     }
 

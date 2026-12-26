@@ -36,15 +36,53 @@ pub enum DaemonRestartOutcome {
         actual: u32,
         message: String,
     },
+    /// The daemon did not exit when asked, so only a forced restart replaces it (root ADR 0255).
+    StillRunning {
+        pid: Option<u32>,
+        message: String,
+    },
     Failed {
         message: String,
     },
 }
 
+/// Why `voxid daemon restart` failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonRestartError {
+    /// The CLI ended with the exit code 75 (root ADR 0255).
+    StillRunning {
+        message: String,
+    },
+    Other {
+        message: String,
+    },
+}
+
+impl From<String> for DaemonRestartError {
+    fn from(message: String) -> Self {
+        Self::Other { message }
+    }
+}
+
+impl DaemonRestartError {
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::StillRunning { message } | Self::Other { message } => message,
+        }
+    }
+}
+
 /// Abstract daemon restart runner so non-blocking lifecycle transitions can be
 /// tested deterministically without invoking real OS service managers (ADR 0174).
 pub trait DaemonRestartController: Send + 'static {
-    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String>;
+    /// `force` ends a daemon that does not exit when asked (root ADR 0255).
+    fn restart_and_wait(
+        &self,
+        config_path: &Path,
+        runtime_dir: &Path,
+        force: bool,
+    ) -> Result<(), DaemonRestartError>;
 }
 
 /// Default [`DaemonRestartController`] that invokes `voxid --config <path> daemon restart` (ADR 0174).
@@ -72,19 +110,28 @@ pub(super) fn voxid_cli_candidates() -> Vec<PathBuf> {
 /// Arguments of the daemon restart. The CLI alone decides whether `config.toml` is missing, so
 /// the flag is always passed (root ADR 0244).
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn daemon_restart_args(config_path: &Path) -> Vec<std::ffi::OsString> {
-    vec![
+pub(super) fn daemon_restart_args(config_path: &Path, force: bool) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
         "--config".into(),
         config_path.as_os_str().to_owned(),
         "daemon".into(),
         "restart".into(),
         "--allow-missing-config".into(),
-    ]
+    ];
+    if force {
+        args.push("--force".into());
+    }
+    args
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl DaemonRestartController for CliDaemonRestartController {
-    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(
+        &self,
+        config_path: &Path,
+        runtime_dir: &Path,
+        force: bool,
+    ) -> Result<(), DaemonRestartError> {
         let candidates = voxid_cli_candidates();
         let mut last_err = String::from("voxid binary not found");
         for bin in candidates {
@@ -92,28 +139,37 @@ impl DaemonRestartController for CliDaemonRestartController {
             apply_windows_no_window(&mut cmd);
             let output = cmd
                 .env("VOXID_RUNTIME_DIR", runtime_dir)
-                .args(daemon_restart_args(config_path))
+                .args(daemon_restart_args(config_path, force))
                 .output();
             match output {
                 Ok(out) if out.status.success() => return Ok(()),
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    let detail = if stderr.is_empty() {
+                    let message = if stderr.is_empty() {
                         format!("exit status {}", out.status)
                     } else {
                         stderr
                     };
-                    return Err(detail);
+                    let is_still_running =
+                        out.status.code() == Some(i32::from(voxid::driver::EXIT_TEMPFAIL));
+                    return Err(if is_still_running {
+                        DaemonRestartError::StillRunning { message }
+                    } else {
+                        message.into()
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     last_err = format!("{}: {err}", bin.display());
                 }
                 Err(err) => {
-                    return Err(format!("failed to execute {}: {err}", bin.display()));
+                    return Err(DaemonRestartError::from(format!(
+                        "failed to execute {}: {err}",
+                        bin.display()
+                    )));
                 }
             }
         }
-        Err(last_err)
+        Err(last_err.into())
     }
 }
 
@@ -132,20 +188,48 @@ pub(super) fn read_daemon_lock_pid(runtime_dir: &Path) -> Option<u32> {
         .and_then(|s| s.trim().parse::<u32>().ok())
 }
 
+/// PID of the daemon that holds the lock, on Windows too.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn lock_holder_pid(runtime_dir: &Path) -> Option<u32> {
+    voxid::engine::LockHolder::find(runtime_dir)?.pid
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_restart_controller(
+    controller: &std::sync::Mutex<dyn DaemonRestartController>,
+    config_path: &Path,
+    runtime_dir: &Path,
+    force: bool,
+) -> Result<(), DaemonRestartError> {
+    match controller.lock() {
+        Ok(guard) => guard.restart_and_wait(config_path, runtime_dir, force),
+        Err(_) => Err("daemon restart controller lock poisoned".to_string().into()),
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn run_daemon_restart_worker(
     controller: &std::sync::Mutex<dyn DaemonRestartController>,
     config_path: &Path,
     runtime_dir: &Path,
     endpoint: &IpcEndpoint,
+    force: bool,
 ) -> DaemonRestartCompletion {
-    let restart_res = match controller.lock() {
-        Ok(guard) => guard.restart_and_wait(config_path, runtime_dir),
-        Err(_) => Err("daemon restart controller lock poisoned".to_string()),
-    };
-    if let Err(message) = restart_res {
+    if let Err(err) = run_restart_controller(controller, config_path, runtime_dir, force) {
+        let outcome = match err {
+            // To offer what has just failed again would not help.
+            DaemonRestartError::StillRunning { message } if !force => {
+                DaemonRestartOutcome::StillRunning {
+                    pid: lock_holder_pid(runtime_dir),
+                    message,
+                }
+            }
+            err => DaemonRestartOutcome::Failed {
+                message: err.into_message(),
+            },
+        };
         return DaemonRestartCompletion {
-            outcome: DaemonRestartOutcome::Failed { message },
+            outcome,
             client: None,
             config: None,
             status: None,
@@ -394,8 +478,15 @@ impl GuiEngineBridge {
     /// Returns `Ok(true)` if a restart was started, or `Ok(false)` if not in
     /// `AttachedClient` mode or if a restart is already in progress.
     pub fn begin_daemon_restart(&mut self) -> Result<bool, EngineError> {
+        self.begin_daemon_restart_with(false)
+    }
+
+    /// Same as [`Self::begin_daemon_restart`]. `force` ends a daemon that does not exit when
+    /// asked, so only the confirmation of the user may set it (root ADR 0255).
+    pub(crate) fn begin_daemon_restart_with(&mut self, force: bool) -> Result<bool, EngineError> {
         #[cfg(target_family = "wasm")]
         {
+            let _ = force;
             Ok(false)
         }
         #[cfg(not(target_family = "wasm"))]
@@ -444,6 +535,7 @@ impl GuiEngineBridge {
                         &config_path,
                         &runtime_dir,
                         &endpoint,
+                        force,
                     );
                     let _ = tx.send(completion);
                 })
@@ -516,6 +608,7 @@ impl GuiEngineBridge {
                     let _ = self.refresh_io_diagnostics();
                 }
                 DaemonRestartOutcome::ProtocolMismatch { message, .. }
+                | DaemonRestartOutcome::StillRunning { message, .. }
                 | DaemonRestartOutcome::Failed { message } => {
                     self.fail_restart(message.clone());
                 }

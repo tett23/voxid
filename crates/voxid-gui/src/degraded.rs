@@ -450,7 +450,7 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         reasons.push(DegradedReasonEntry {
             reason: DegradedReason::DaemonNotResponding,
             title: "Audio service is not responding".to_string(),
-            explanation: "The audio service is running but does not answer, so changes are not possible now. If it does not recover, press Restart Daemon. Restarting stops the audio and any recording.".to_string(),
+            explanation: "The audio service is running but does not answer, so changes are not possible now. If it does not recover, press Restart Daemon. If the daemon does not stop, you can then force it. Restarting stops the audio and any recording.".to_string(),
         });
     }
     if matches!(

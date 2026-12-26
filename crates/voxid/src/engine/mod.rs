@@ -116,8 +116,8 @@ pub use ipc_wire::{
 pub use local_bridge::LocalBridgeServer;
 #[cfg(all(any(unix, windows), feature = "ipc"))]
 pub use lock::{
-    DaemonPhase, EnginePhase, EngineState, EngineStateFile, STARTUP_GRACE, daemon_phase,
-    engine_state_path, settled_daemon_phase, starting_daemon_pid,
+    DaemonPhase, EnginePhase, EngineState, EngineStateFile, LockHolder, STARTUP_GRACE,
+    daemon_phase, end_daemon, engine_state_path, settled_daemon_phase, starting_daemon_pid,
 };
 #[cfg(all(any(unix, windows), feature = "fs"))]
 pub use lock::{

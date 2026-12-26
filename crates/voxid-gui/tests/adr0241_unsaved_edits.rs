@@ -16,7 +16,7 @@ use voxid::fs::{load_config, save_config};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::{
     CONFIG_WATCH_DEBOUNCE, ConfigReloadOutcome, ConfigWatchEvent, DaemonRestartController,
-    DaemonRestartOutcome, GuiEngineBridge, SAVE_DEBOUNCE,
+    DaemonRestartError, DaemonRestartOutcome, GuiEngineBridge, SAVE_DEBOUNCE,
 };
 use voxid_gui::tray::DaemonLifecycleState;
 
@@ -133,14 +133,19 @@ impl RestartUntil {
 }
 
 impl DaemonRestartController for RestartUntil {
-    fn restart_and_wait(&self, _config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        runtime_dir: &Path,
+        _: bool,
+    ) -> Result<(), DaemonRestartError> {
         let config = self.0.lock().unwrap().recv().unwrap()?;
         let commit = IpcRequest::CommitConfig {
             config: Box::new(config),
         };
         match send_ipc_request(engine_endpoint(runtime_dir), &commit) {
             Ok(IpcResponse::Config(_)) => Ok(()),
-            other => Err(format!("{other:?}")),
+            other => Err(format!("{other:?}").into()),
         }
     }
 }

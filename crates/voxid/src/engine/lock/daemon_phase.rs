@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use super::process::process_started;
 use super::{is_runtime_lock_held, lock_file_path};
 
 const STATE_FILENAME: &str = "engine.state";
@@ -57,18 +58,18 @@ pub fn engine_state_path(runtime_dir: &Path) -> PathBuf {
 
 /// What a reader sees of a runtime directory at one time.
 #[derive(Debug, Clone, Copy)]
-struct Observation {
-    is_lock_held: bool,
+pub(super) struct Observation {
+    pub(super) is_lock_held: bool,
     /// `None` where the lock file cannot be read while it is held (Windows).
-    lock_pid: Option<u32>,
+    pub(super) lock_pid: Option<u32>,
     /// `engine.state` and when it was written.
-    state: Option<(EngineState, SystemTime)>,
+    pub(super) state: Option<(EngineState, SystemTime)>,
     /// When the process with the PID in `engine.state` started. `None` if there is none.
     process_started: Option<u64>,
 }
 
 impl Observation {
-    fn read(runtime_dir: &Path) -> Self {
+    pub(super) fn read(runtime_dir: &Path) -> Self {
         let state = read_engine_state(&engine_state_path(runtime_dir));
         Self {
             is_lock_held: is_runtime_lock_held(runtime_dir),
@@ -80,7 +81,7 @@ impl Observation {
         }
     }
 
-    fn phase(&self, now: SystemTime) -> DaemonPhase {
+    pub(super) fn phase(&self, now: SystemTime) -> DaemonPhase {
         if !self.is_lock_held {
             return DaemonPhase::NotRunning;
         }
@@ -97,6 +98,12 @@ impl Observation {
             EnginePhase::Starting if is_recent => DaemonPhase::Starting,
             EnginePhase::Starting => DaemonPhase::StartupOverdue,
         }
+    }
+
+    /// `engine.state`, if the process that holds the lock wrote it.
+    pub(super) fn state_of_holder(&self) -> Option<EngineState> {
+        let (state, _) = self.state?;
+        (self.is_lock_held && self.is_of_holder(&state)).then_some(state)
     }
 
     fn is_of_holder(&self, state: &EngineState) -> bool {
@@ -194,51 +201,6 @@ impl Drop for EngineStateFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
-}
-
-/// Start time of the process `pid`, in the unit of the OS.
-#[cfg(target_os = "macos")]
-fn process_started(pid: u32) -> io::Result<u64> {
-    let pid = libc::c_int::try_from(pid).map_err(io::Error::other)?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: `info` is writable for `size` bytes, and all-zero bytes are a valid `proc_bsdinfo`.
-    let (written, info) = unsafe {
-        let written = libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        );
-        (written, info.assume_init())
-    };
-    if written != size {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
-}
-
-/// Start time of the process `pid`, in the unit of the OS.
-#[cfg(target_os = "linux")]
-fn process_started(pid: u32) -> io::Result<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    // The name in field 2 may contain spaces and parentheses. `starttime` is field 22.
-    stat.rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(22 - 3))
-        .and_then(|field| field.parse().ok())
-        .ok_or_else(|| io::Error::other("unexpected format of /proc/<pid>/stat"))
-}
-
-/// Start time of the process `pid`, in the unit of the OS.
-#[cfg(windows)]
-fn process_started(pid: u32) -> io::Result<u64> {
-    crate::win32::process_creation_time(pid)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn process_started(_pid: u32) -> io::Result<u64> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use voxid::engine::{
 };
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::VoxidApp;
-use voxid_gui::bridge::{DaemonRestartController, TestDaemon};
+use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError, TestDaemon};
 use voxid_gui::degraded::DegradedReason;
 use voxid_gui::tray::{DaemonLifecycleState, TrayBackend, TrayMenuSnapshot};
 
@@ -292,11 +292,11 @@ fn adr0174_edits_around_a_lost_daemon_are_not_dropped_silently(cx: &mut TestAppC
 struct HeldRestart(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldRestart {
-    fn restart_and_wait(&self, _config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(&self, _: &Path, _: &Path, _: bool) -> Result<(), DaemonRestartError> {
         while !self.0.load(Ordering::Relaxed) {
             sleep(Duration::from_millis(5));
         }
-        Err("held".to_string())
+        Err("held".to_string().into())
     }
 }
 

@@ -465,6 +465,9 @@ pub enum DaemonRestartStep {
     SendIpcShutdown,
     /// Wait for lock/socket release or old daemon PID exit.
     WaitForExit,
+    /// End the daemon without its cooperation if it did not exit. Only with `--force`
+    /// (root ADR 0255).
+    ForceStop,
     /// Execute a user-level service manager command (with optional fallback command).
     RunCommand {
         program: String,
@@ -592,6 +595,108 @@ pub fn plan_daemon_restart(
     )
 }
 
+/// Puts [`DaemonRestartStep::ForceStop`] just before the step that starts the daemon, for
+/// `voxid daemon restart --force` (root ADR 0255).
+#[must_use]
+pub fn with_force_stop(steps: Vec<DaemonRestartStep>) -> Vec<DaemonRestartStep> {
+    let start = steps
+        .iter()
+        .rposition(|step| {
+            matches!(
+                step,
+                DaemonRestartStep::RunCommand { .. } | DaemonRestartStep::SpawnDetached { .. }
+            )
+        })
+        .unwrap_or(steps.len());
+    let mut steps = steps;
+    steps.insert(start, DaemonRestartStep::ForceStop);
+    steps
+}
+
+/// A process, told apart from a later one with the same PID by its start time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    /// In the unit of the OS. Only comparable for equality.
+    pub started: u64,
+}
+
+/// What the OS tells about a process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessFacts {
+    /// In the same unit as [`ProcessIdentity::started`].
+    pub started: u64,
+    pub is_own_user: bool,
+    /// Name of its executable, without `.exe`.
+    pub name: String,
+}
+
+/// What must be known of a daemon before it is ended without its cooperation (root ADR 0255).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForceStopFacts {
+    /// The holder of the lock before `Shutdown` was sent.
+    pub remembered: ProcessIdentity,
+    pub is_lock_held: bool,
+    /// What `engine.state` says now.
+    pub recorded: Option<ProcessIdentity>,
+    /// Whether the holder is still starting (root ADR 0260).
+    pub is_starting: bool,
+    pub lock_pid: Option<u32>,
+    /// `false` on Windows, where a held lock file cannot be read.
+    pub is_lock_pid_readable: bool,
+    /// The process that has the PID of `remembered` now.
+    pub process: ProcessFacts,
+}
+
+/// Why a daemon was not ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForceStopRefusal {
+    /// `engine.state` does not describe the holder of the lock.
+    UnknownHolder,
+    Starting,
+    NotTheDaemon,
+    /// The OS refused to tell the facts or to end it.
+    Failed(String),
+}
+
+impl std::fmt::Display for ForceStopRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownHolder => "`engine.state` of this runtime directory does not identify it",
+            Self::Starting => "it is still starting",
+            Self::NotTheDaemon => {
+                "it does not look like the voxid daemon of this runtime directory"
+            }
+            Self::Failed(reason) => reason,
+        })
+    }
+}
+
+impl std::error::Error for ForceStopRefusal {}
+
+/// Decides whether the process described by `facts` may be ended (root ADR 0255 section 3).
+pub fn check_force_stop(facts: &ForceStopFacts) -> Result<(), ForceStopRefusal> {
+    if facts.is_starting {
+        return Err(ForceStopRefusal::Starting);
+    }
+    let is_lock_pid_right = if facts.is_lock_pid_readable {
+        facts.lock_pid == Some(facts.remembered.pid)
+    } else {
+        true
+    };
+    let is_the_daemon = facts.is_lock_held
+        && facts.recorded == Some(facts.remembered)
+        && is_lock_pid_right
+        && facts.process.started == facts.remembered.started
+        && facts.process.is_own_user
+        && facts.process.name == "voxid";
+    if is_the_daemon {
+        Ok(())
+    } else {
+        Err(ForceStopRefusal::NotTheDaemon)
+    }
+}
+
 /// A single step of `voxid daemon stop` (root ADR 0242).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonStopStep {
@@ -691,5 +796,109 @@ mod tests {
     fn adr0224_i5_login_home_dir_reads_the_password_database() {
         let home = crate::engine::login_home_dir().expect("pw_dir");
         assert!(home.is_dir(), "pw_dir={}", home.display());
+    }
+
+    #[test]
+    fn adr0255_i3_only_the_confirmed_daemon_may_be_ended() {
+        type Change = fn(&mut ForceStopFacts);
+
+        let daemon = ProcessIdentity {
+            pid: 10,
+            started: 7,
+        };
+        let confirmed = ForceStopFacts {
+            remembered: daemon,
+            is_lock_held: true,
+            recorded: Some(daemon),
+            is_starting: false,
+            lock_pid: Some(10),
+            is_lock_pid_readable: true,
+            process: ProcessFacts {
+                started: 7,
+                is_own_user: true,
+                name: "voxid".to_string(),
+            },
+        };
+        assert_eq!(check_force_stop(&confirmed), Ok(()));
+        let unreadable_lock = ForceStopFacts {
+            lock_pid: None,
+            is_lock_pid_readable: false,
+            ..confirmed.clone()
+        };
+        assert_eq!(check_force_stop(&unreadable_lock), Ok(()));
+
+        let changes: [(&str, Change); 11] = [
+            ("the lock is free", |f| f.is_lock_held = false),
+            ("no engine.state", |f| f.recorded = None),
+            ("another PID in engine.state", |f| {
+                f.recorded = Some(ProcessIdentity {
+                    pid: 11,
+                    started: 7,
+                });
+            }),
+            ("another start in engine.state", |f| {
+                f.recorded = Some(ProcessIdentity {
+                    pid: 10,
+                    started: 8,
+                });
+            }),
+            ("another PID in engine.lock", |f| f.lock_pid = Some(11)),
+            ("no PID in engine.lock", |f| f.lock_pid = None),
+            ("the process started later", |f| f.process.started = 8),
+            ("the process started earlier", |f| f.process.started = 6),
+            ("another user", |f| f.process.is_own_user = false),
+            ("another name", |f| f.process.name = "sleep".to_string()),
+            ("a longer name", |f| {
+                f.process.name = "voxid-gui".to_string();
+            }),
+        ];
+        for (what, change) in changes {
+            let mut facts = confirmed.clone();
+            change(&mut facts);
+            assert_eq!(
+                check_force_stop(&facts),
+                Err(ForceStopRefusal::NotTheDaemon),
+                "{what}"
+            );
+        }
+        let starting = ForceStopFacts {
+            is_starting: true,
+            ..confirmed
+        };
+        assert_eq!(check_force_stop(&starting), Err(ForceStopRefusal::Starting));
+    }
+
+    #[test]
+    fn adr0255_i1_force_stop_comes_just_before_the_start() {
+        for kind in [
+            DaemonServiceKind::MacOsLaunchAgent,
+            DaemonServiceKind::LinuxSystemdUser,
+            DaemonServiceKind::WindowsUserTask,
+        ] {
+            for service_installed in [false, true] {
+                let plan = plan_daemon_restart_for_uid(
+                    kind,
+                    service_installed,
+                    Path::new("service"),
+                    Path::new("voxid"),
+                    Path::new("config.toml"),
+                    false,
+                    501,
+                );
+                assert!(!plan.contains(&DaemonRestartStep::ForceStop));
+                let forced = with_force_stop(plan.clone());
+                let at = forced.len() - 3;
+                assert_eq!(forced[at], DaemonRestartStep::ForceStop, "{kind:?}");
+                assert_eq!(forced[..at], plan[..at]);
+                assert_eq!(forced[at + 1..], plan[at..]);
+                // `schtasks /End` comes first, and does not start anything.
+                assert_eq!(
+                    forced[..at]
+                        .iter()
+                        .any(|step| matches!(step, DaemonRestartStep::RunCommand { .. })),
+                    service_installed && kind == DaemonServiceKind::WindowsUserTask
+                );
+            }
+        }
     }
 }

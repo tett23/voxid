@@ -107,7 +107,12 @@ impl VoxidApp {
             self.sync_desired_from_bridge();
             self.invalidate_playback_state();
         }
-        if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
+        if let crate::bridge::DaemonRestartOutcome::StillRunning { pid, .. } = &outcome
+            && self.ask_to_force_restart(*pid)
+        {
+            self.degraded_diagnosis_modal.active_action = None;
+            self.degraded_diagnosis_modal.feedback = None;
+        } else if self.degraded_diagnosis_modal.active_action == Some(DegradedAction::RestartDaemon)
             || self.ui.is_degraded_diagnosis_open()
         {
             match &outcome {
@@ -118,6 +123,7 @@ impl VoxidApp {
                     );
                 }
                 crate::bridge::DaemonRestartOutcome::ProtocolMismatch { message, .. }
+                | crate::bridge::DaemonRestartOutcome::StillRunning { message, .. }
                 | crate::bridge::DaemonRestartOutcome::Failed { message } => {
                     self.degraded_diagnosis_modal.active_action = None;
                     self.degraded_diagnosis_modal.feedback =
@@ -126,14 +132,89 @@ impl VoxidApp {
                         });
                 }
             }
-        } else if let crate::bridge::DaemonRestartOutcome::Failed { message } = &outcome {
+        } else if let crate::bridge::DaemonRestartOutcome::Failed { message }
+        | crate::bridge::DaemonRestartOutcome::StillRunning { message, .. } = &outcome
+        {
             // The next `Status` poll replaces the lifecycle state that carries the message.
             self.last_error = Some(message.clone());
         }
         true
     }
 
-    pub(super) fn start_daemon_restart_now(&mut self) -> bool {
+    /// Asks whether to end the daemon that did not exit, and returns whether the prompt is open.
+    /// Another confirmation of the user is not replaced (root ADR 0255 section 4).
+    pub(super) fn ask_to_force_restart(&mut self, pid: Option<u32>) -> bool {
+        if self.resident.is_quit_committed()
+            || self.active_overlay_kind().is_high_priority_confirmation()
+        {
+            return false;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let last_status = self
+            .bridge
+            .as_ref()
+            .and_then(GuiEngineBridge::last_attached_status);
+        #[cfg(target_family = "wasm")]
+        let last_status: Option<voxid::ui_state::AudioEngineStatus> = None;
+        let recording = match last_status {
+            Some(status) if status.recording_active => crate::tray::LastSeenRecording::Active {
+                elapsed_ms: status.recording_elapsed_ms,
+            },
+            Some(_) => crate::tray::LastSeenRecording::Inactive,
+            None => crate::tray::LastSeenRecording::Unknown,
+        };
+        self.open_confirmation_overlay(OverlayState::ForceRestartConfirmation(
+            crate::tray::ForceRestartConfirmationState { pid, recording },
+        ));
+        self.last_lock_check_ms = None;
+        self.must_show_window = !self.resident.is_visible();
+        self.restore_window_from_hidden();
+        true
+    }
+
+    /// Closes the prompt of [`Self::ask_to_force_restart`] once the daemon answers or has ended,
+    /// and returns `true` when it did.
+    pub(super) fn poll_force_restart_confirmation(&mut self) -> bool {
+        use crate::tray::DaemonLifecycleState;
+
+        if self.ui.force_restart_confirmation().is_none() {
+            return false;
+        }
+        let is_settled = match &self.bridge {
+            Some(bridge) => matches!(
+                bridge.daemon_lifecycle_state(),
+                DaemonLifecycleState::Running { .. }
+                    | DaemonLifecycleState::Restarting
+                    | DaemonLifecycleState::Stopped
+                    | DaemonLifecycleState::Disconnected
+            ),
+            None => {
+                let now_ms = self.now_ms();
+                let due = self.last_lock_check_ms.is_none_or(|last| {
+                    now_ms.saturating_sub(last) >= TRAY_HIDDEN_STATUS_POLL_INTERVAL_MS
+                });
+                if due {
+                    self.last_lock_check_ms = Some(now_ms);
+                }
+                due && !self.bridge_link.is_daemon_running()
+            }
+        };
+        is_settled && self.cancel_force_restart()
+    }
+
+    /// `Force Restart` of the prompt: ends the daemon and starts another one (root ADR 0255).
+    pub fn confirm_force_restart(&mut self) -> bool {
+        self.cancel_force_restart() && self.start_daemon_restart_now(true)
+    }
+
+    /// Dismisses the prompt without ending the daemon. Returns `true` when it was open.
+    pub fn cancel_force_restart(&mut self) -> bool {
+        self.close_overlay_of(OverlayKind::ForceRestartConfirmation)
+            .is_some()
+    }
+
+    /// `force` only after the user confirmed it (root ADR 0255).
+    pub(super) fn start_daemon_restart_now(&mut self, force: bool) -> bool {
         #[cfg(not(target_family = "wasm"))]
         self.cancel_quit_after_stop();
         let Some(bridge) = &mut self.bridge else {
@@ -142,9 +223,9 @@ impl VoxidApp {
             {
                 return false;
             }
-            return self.start_bridge_reinit(None, None);
+            return self.start_bridge_reinit(None, None, force);
         };
-        match bridge.begin_daemon_restart() {
+        match bridge.begin_daemon_restart_with(force) {
             Ok(started) => started,
             Err(err) => {
                 bridge.set_daemon_lifecycle_state_for_test(
@@ -160,7 +241,7 @@ impl VoxidApp {
     /// Confirms restarting the resident daemon while recording is active (ADR 0174).
     pub fn confirm_restart_daemon(&mut self) -> bool {
         self.close_overlay_of(OverlayKind::RestartConfirmation);
-        self.start_daemon_restart_now()
+        self.start_daemon_restart_now(false)
     }
 
     /// Dismisses the restart-while-recording confirmation prompt without restarting (ADR 0174).
@@ -443,7 +524,7 @@ impl VoxidApp {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowGuiRestartConfirmation;
         }
-        if self.ui.quit_confirmation().is_some() || self.ui.restart_confirmation().is_some() {
+        if self.active_overlay_kind().is_high_priority_confirmation() {
             self.restore_window_from_hidden();
             return crate::tray::TrayDispatchOutcome::ShowWindowFromTray;
         }
@@ -518,6 +599,7 @@ impl VoxidApp {
         for kind in [
             OverlayKind::QuitConfirmation,
             OverlayKind::RestartConfirmation,
+            OverlayKind::ForceRestartConfirmation,
             OverlayKind::GuiRestartConfirmation,
         ] {
             self.close_overlay_of(kind);
@@ -546,6 +628,10 @@ impl VoxidApp {
                 self.state.audio_status = status;
             }
             let _ = self.follow_daemon();
+        }
+        let _ = self.poll_force_restart_confirmation();
+        if std::mem::take(&mut self.must_show_window) {
+            outcomes.push(crate::tray::TrayDispatchOutcome::ShowWindowFromTray);
         }
         backend.apply_snapshot(&self.tray_menu_snapshot());
         outcomes

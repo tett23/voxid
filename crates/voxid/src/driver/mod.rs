@@ -45,6 +45,9 @@ pub const EXIT_UNAVAILABLE: u8 = 69;
 /// Exit code for I/O failure during install/uninstall (`EX_IOERR`).
 pub const EXIT_IOERR: u8 = 74;
 
+/// A daemon that was asked to exit still runs (`EX_TEMPFAIL`, root ADR 0255).
+pub const EXIT_TEMPFAIL: u8 = 75;
+
 /// Exit code for shared-memory protocol version mismatch (`EX_PROTOCOL`).
 pub const EXIT_PROTOCOL: u8 = 76;
 
