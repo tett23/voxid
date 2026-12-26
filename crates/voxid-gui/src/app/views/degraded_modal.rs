@@ -367,6 +367,16 @@ impl VoxidApp {
                     false
                 }
             }
+            #[cfg(not(target_family = "wasm"))]
+            DegradedAction::RemoveAudioFile {
+                source_id,
+                source_kind,
+            } => self.remove_faulted_audio_file(source_kind, &source_id),
+            #[cfg(not(target_family = "wasm"))]
+            DegradedAction::UseFoundFiles => self.use_found_audio_files(),
+            // The browser demo does not follow the files of a daemon.
+            #[cfg(target_family = "wasm")]
+            DegradedAction::RemoveAudioFile { .. } | DegradedAction::UseFoundFiles => false,
             DegradedAction::RetryAudioIo => {
                 if self.bridge.is_none() {
                     return self.start_bridge_reinit(
@@ -542,6 +552,102 @@ impl VoxidApp {
         }
     }
 
+    /// What the search for moved files says about the file of `card` (root ADR 0261).
+    #[cfg_attr(target_family = "wasm", allow(clippy::unused_self))]
+    fn card_search_note(
+        &self,
+        card: &crate::degraded::FaultedDeviceCard,
+        secrets: &[String],
+    ) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let note = self.missing_file_note(card.entry.source_kind, &card.entry.device_id)?;
+            Some(redact_diagnostic_text(&note, secrets))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (card, secrets);
+            None
+        }
+    }
+
+    /// Progress of the search for moved files, and what it found (root ADR 0261).
+    #[cfg(target_family = "wasm")]
+    #[allow(clippy::unused_self)]
+    fn render_missing_files(&self, _: &[String], _: &mut Context<Self>) -> Option<gpui::Div> {
+        None
+    }
+
+    /// Progress of the search for moved files, and what it found (root ADR 0261).
+    #[cfg(not(target_family = "wasm"))]
+    fn render_missing_files(
+        &self,
+        secrets: &[String],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let found = self.found_audio_files();
+        let is_searching = self.is_searching_missing_files();
+        let is_incomplete = self.is_missing_file_search_incomplete();
+        if found.is_empty() && !is_searching && !is_incomplete {
+            return None;
+        }
+        let muted = |text: String| div().text_xs().text_color(rgb(TEXT_MUTED)).child(text);
+        let mut section = div()
+            .id("degraded-missing-files")
+            .debug_selector(|| "degraded-missing-files".to_string())
+            .p_2()
+            .rounded_sm()
+            .bg(rgb(BG_CARD))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap_1p5();
+        if is_searching {
+            section = section.child(muted("Looking for moved files...".to_string()));
+        }
+        for file in &found {
+            let name = self.audio_file_name(file.source_kind, &file.source_id);
+            let redact = |text: &str| redact_diagnostic_text(text, secrets);
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(redact(&name)),
+                    )
+                    .child(muted(format!("From: {}", redact(&file.old_path))))
+                    .child(muted(format!("To: {}", redact(&file.path)))),
+            );
+        }
+        if is_incomplete {
+            section = section.child(muted(
+                "Not every folder was searched, so there can be other files of the same name."
+                    .to_string(),
+            ));
+        }
+        if !found.is_empty() {
+            section = section.child(div().flex().child(if self.is_checking_found_files() {
+                pill_button_disabled("degraded-use-found-files", "Checking files...")
+            } else {
+                pill_button(
+                    "degraded-use-found-files",
+                    format!("Use Found Files ({})", found.len()),
+                    true,
+                )
+                .debug_selector(|| "degraded-use-found-files".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.trigger_degraded_action(DegradedAction::UseFoundFiles);
+                    cx.notify();
+                }))
+            }));
+        }
+        Some(section)
+    }
+
     pub(in crate::app) fn render_degraded_diagnosis_modal(
         &self,
         cx: &mut Context<Self>,
@@ -653,6 +759,7 @@ impl VoxidApp {
                 .flex()
                 .flex_col()
                 .gap_3()
+                .children(self.render_missing_files(&secrets, cx))
                 // Per-device / per-file plain-language cards (ADR 0197).
                 .when(!diagnosis.device_cards.is_empty(), |col| {
                     let mut list = div().flex().flex_col().gap_2();
@@ -711,6 +818,17 @@ impl VoxidApp {
                                         .text_color(rgb(TEXT_MUTED))
                                         .child(card.friendly_explanation.clone()),
                                 )
+                                .when_some(self.card_search_note(card, &secrets), |c, note| {
+                                    c.child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("degraded-device-card-{card_idx}-search")
+                                            })
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(note),
+                                    )
+                                })
                                 .when(needs_file_picker_note, |c| {
                                     c.child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(
                                         "Choose a replacement file from the channel settings.",

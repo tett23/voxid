@@ -7,7 +7,7 @@ use voxid::config::{
     SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError, TrackDeck};
-use voxid::engine::EngineError;
+use voxid::engine::{EngineError, FaultedSourceKind};
 use voxid::group_sync::{sync_endpoint_groups_from_channel_groups, validate_group_sync_invariants};
 use voxid::ui_state::{clamp_delay_ms, clamp_gain_db};
 
@@ -85,6 +85,12 @@ pub enum StateAction {
     SetSeButtonAudioFile {
         id: String,
         path: String,
+    },
+    /// Replaces the files of tracks and pads whose path is still `old_path`, all in one change.
+    /// Leaves out a file that another track or pad has already
+    /// (root ADR 0261).
+    RelinkAudioFiles {
+        files: Vec<AudioFileRelink>,
     },
     /// Removes an existing SE pad button by `id`, preserving queues and inputs (ADR 0208).
     RemoveSeButton {
@@ -280,6 +286,42 @@ pub struct SessionAudioState {
     pub master_bypass: bool,
 }
 
+fn has_audio_file(config: &VoxidConfig, path: &str) -> bool {
+    let decks = [TrackDeck::Bgm, TrackDeck::Foley];
+    let mut tracks = decks.iter().flat_map(|deck| deck.tracks(config));
+    tracks.any(|track| track.path == path)
+        || config.se_buttons.iter().any(|pad| pad.asset_path == path)
+}
+
+/// New file of a BGM track, a foley track, or an SE pad (root ADR 0261).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioFileRelink {
+    pub source_kind: FaultedSourceKind,
+    pub source_id: String,
+    /// Path when the search began.
+    pub old_path: String,
+    pub path: String,
+}
+
+/// Path of a BGM track, a foley track, or an SE pad.
+pub(crate) fn deck_item_path<'a>(
+    config: &'a VoxidConfig,
+    kind: FaultedSourceKind,
+    id: &str,
+) -> Option<&'a str> {
+    let deck = match kind {
+        FaultedSourceKind::BgmTrack => TrackDeck::Bgm,
+        FaultedSourceKind::FoleyTrack => TrackDeck::Foley,
+        FaultedSourceKind::SeButton => {
+            let mut pads = config.se_buttons.iter();
+            return pads.find(|b| b.id == id).map(|b| b.asset_path.as_str());
+        }
+        _ => return None,
+    };
+    let mut tracks = deck.tracks(config).iter();
+    tracks.find(|t| t.id == id).map(|t| t.path.as_str())
+}
+
 /// Pure reducer producing the next validated & normalized `(VoxidConfig, SessionAudioState)`
 /// pair from `(config, session)` and `action` (root ADR 0178, invariant `I4`).
 pub fn reduce_with_session(
@@ -413,6 +455,33 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
                 )));
             };
             btn.asset_path = path;
+            validate_and_normalize(next)
+        }
+        StateAction::RelinkAudioFiles { files } => {
+            let mut next = current.clone();
+            for file in files {
+                let (kind, id) = (file.source_kind, &file.source_id);
+                if deck_item_path(&next, kind, id) != Some(file.old_path.as_str())
+                    || has_audio_file(current, &file.path)
+                {
+                    continue;
+                }
+                match kind {
+                    FaultedSourceKind::BgmTrack => {
+                        next = edit::set_track_path(&next, TrackDeck::Bgm, id, &file.path)
+                            .map_err(map_edit_err)?;
+                    }
+                    FaultedSourceKind::FoleyTrack => {
+                        next = edit::set_track_path(&next, TrackDeck::Foley, id, &file.path)
+                            .map_err(map_edit_err)?;
+                    }
+                    _ => {
+                        if let Some(btn) = next.se_buttons.iter_mut().find(|b| b.id == *id) {
+                            btn.asset_path = file.path;
+                        }
+                    }
+                }
+            }
             validate_and_normalize(next)
         }
         StateAction::RemoveSeButton { id } => {

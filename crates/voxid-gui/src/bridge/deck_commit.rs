@@ -13,6 +13,7 @@ use voxid::engine::FaultedSourceKind;
 
 use super::daemon_poll::PollKind;
 use super::*;
+use crate::state_actions::deck_item_path;
 
 /// How long the daemon may take to decode the files of one commit. It is shown as not responding
 /// only after this time.
@@ -299,21 +300,6 @@ fn is_deck_change(current: &VoxidConfig, next: &VoxidConfig) -> bool {
             .collect()
     }
     files(current) != files(next) || inputs(current) != inputs(next)
-}
-
-/// File of a deck track or an SE pad.
-fn deck_item_path<'a>(cfg: &'a VoxidConfig, kind: FaultedSourceKind, id: &str) -> Option<&'a str> {
-    let deck = match kind {
-        FaultedSourceKind::BgmTrack => TrackDeck::Bgm,
-        FaultedSourceKind::FoleyTrack => TrackDeck::Foley,
-        FaultedSourceKind::SeButton => {
-            let button = cfg.se_buttons.iter().find(|button| button.id == id)?;
-            return Some(&button.asset_path);
-        }
-        _ => return None,
-    };
-    let track = deck.tracks(cfg).iter().find(|track| track.id == id)?;
-    Some(&track.path)
 }
 
 /// Lays the difference between `base` and `ours` over `theirs`. When the result would not be
