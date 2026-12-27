@@ -445,7 +445,23 @@ pub fn encode_status_resp(status: &AudioEngineStatus) -> Result<Vec<u8>, EngineE
     Ok(out)
 }
 
-/// Decodes `StatusResp` payload in the exact layout of ADR 0166 §4.
+/// Extends the ADR 0166 layout with recording session data for a client that requested it.
+pub(crate) fn encode_recording_status_resp(
+    status: &AudioEngineStatus,
+) -> Result<Vec<u8>, EngineError> {
+    let mut out = encode_status_resp(status)?;
+    if status.recording_start_path.is_some() || status.recording_error.is_some() {
+        for value in [&status.recording_start_path, &status.recording_error] {
+            out.push(u8::from(value.is_some()));
+            if let Some(value) = value {
+                push_str(&mut out, value)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Decodes both the ADR 0166 layout and the opt-in root ADR 0270 recording extension.
 pub fn decode_status_resp(payload: &[u8]) -> Result<AudioEngineStatus, EngineError> {
     let mut r = Reader::new(payload);
     let running = r.read_bool()?;
@@ -474,6 +490,18 @@ pub fn decode_status_resp(payload: &[u8]) -> Result<AudioEngineStatus, EngineErr
     } else {
         None
     };
+    let read_optional_string = |r: &mut Reader<'_>| {
+        if r.read_bool()? {
+            r.read_string().map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+    let (recording_start_path, recording_error) = if r.pos == r.buf.len() {
+        (None, None)
+    } else {
+        (read_optional_string(&mut r)?, read_optional_string(&mut r)?)
+    };
     r.expect_eof()?;
     Ok(AudioEngineStatus {
         running,
@@ -489,6 +517,8 @@ pub fn decode_status_resp(payload: &[u8]) -> Result<AudioEngineStatus, EngineErr
         recording_elapsed_ms,
         recording_dropped_frames,
         recording_output_path,
+        recording_start_path,
+        recording_error,
         config_revision,
     })
 }

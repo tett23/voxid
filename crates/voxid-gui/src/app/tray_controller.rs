@@ -543,6 +543,9 @@ impl VoxidApp {
             if let Some(bridge) = &mut self.bridge
                 && let Some(status) = bridge.refresh_tray_status_lightweight(due)
             {
+                if status.recording_error.is_some() {
+                    self.recording_status_notice = status.recording_error.clone();
+                }
                 self.state.audio_status = status;
             }
             let _ = self.follow_daemon();

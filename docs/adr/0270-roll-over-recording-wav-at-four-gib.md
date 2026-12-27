@@ -1,6 +1,6 @@
 # ADR 0270: 録音 WAV が 4 GiB に達する前に次のファイルへ切り替える
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

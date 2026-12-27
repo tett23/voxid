@@ -427,6 +427,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `voxid perf` サブコマンド群は、[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md) および [ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md) に従い `status`、`enable`、`disable`、`reset`、`report`、および `bench` を提供し、`--format text|json|chrome-trace`、`--top <N>`、`--out <PATH>`、および `--snapshot` を受け付け、テキスト出力と JSON 出力に `p99_upper_ns` と `rt_schedule` を含める。
 
 `voxid record` サブコマンド群は、[ADR 0026](adr/0026-audio-recording-and-output-directory.md) に従い `start [--target <monitor|input:<id>|bus:<id>>]`、`stop`、および `dir [<PATH> | --reset]` を提供し、32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）での録音開始・停止と保存先ディレクトリの参照・変更・既定復帰を行う。また、`voxid status` は `recording_active`、`recording_elapsed_ms`、および `recording_output_dir` を出力する。
+録音ファイルのパスや録音エラーがあるときは、それぞれ `recording_output_path` と `recording_error` を出力する。
 
 `voxid record repair [--write] <FILE>...` は、異常終了で長さが実際より短く記録された録音を直す（[root ADR 0233](adr/0233-crash-safe-recording-wav-header.md)）。
 既定では診断だけを 1 ファイル 1 行で表示し、`--write` を付けたときだけヘッダーの `RIFF` と `data` のサイズ欄を書き直す。サンプルとファイルの長さは変えない。
@@ -577,8 +578,21 @@ BGM Deck の切り替え方（`Instant` か `Fade`）とフェードの長さは
 - 前回の同期から 480,000 フレーム（10 秒）以上を書いた後、リングが空になった時点でヘッダーを書き直して `sync_data` を呼ぶ。1 回の同期に 1 秒以上かかったら、その録音では以後の定期の同期をやめる。
 - 定期の更新か同期が失敗しても録音を続け、`RecordingSummary::checkpoint_failures` に数え、録音ごとに最初の 1 回だけ標準エラーへ警告する。書き込み位置をデータの末尾へ戻せないときは、録音をエラーで終える。
 - サンプルの書き込みが失敗したときは、書き終えたフレーム数でヘッダーを更新してから、元のエラーを返す。
-- サイズ欄は `MAX_WAV_DATA_BYTES`（4,294,967,256 バイト、536,870,907 フレーム、約 3 時間 6 分）で止める。その後のサンプルもファイルへ書き続け、上限に達したときに一度だけ標準エラーへ警告する。
 - GUI の波形エディタは、録音中のファイルを開かず、録音中である旨を `recording_status_notice` に表示する。
+
+長時間の録音は、各 WAV がヘッダー込みで 4 GiB に達する前に、フレーム境界で次の WAV に切り替わる（[root ADR 0270](adr/0270-roll-over-recording-wav-at-four-gib.md)）。
+先頭ファイルは通常の名前で保存し、2 ファイル目からは同じ名前の末尾に `-part-0002` からの連番を付ける。
+既存のファイルがある番号は飛ばす。
+現在のファイルを同期して確定した後、残りのフレームがあるときに次のファイルを作る。
+切り替えに失敗したときは録音エラーを通知し、確定済みのファイルを保持する。
+異常終了後は `voxid record repair` でファイルごとに診断して修復できる。
+
+ファイルが切り替わっても録音時間、ドロップ数、ライブ波形は同じ録音として続く。
+ステータスは書き込み中のファイルのパスを返す。
+GUI は開始時のファイルのパスを使い、デーモンとの再接続後も同じ録音に保留中の停止操作を送る。
+開始時のパスを返さない旧デーモンでは、従来の出力パスで照合する。
+旧クライアントにも書き込み中のパスを返す。
+分割をまたいで波形履歴と保留中の停止操作を引き継ぐには、開始時のパスを受け取れる GUI が必要である。
 
 録音中の波形は、書き出しスレッドが WAV に書いたサンプルから作る（[root ADR 0237](adr/0237-live-recording-waveform-row.md)）。
 

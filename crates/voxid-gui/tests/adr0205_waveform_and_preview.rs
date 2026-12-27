@@ -107,6 +107,8 @@ fn adr0205_i1_sync_config_into_shell_state_sets_has_graph_node() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            recording_start_path: None,
+            recording_error: None,
             config_revision: 0,
         },
     );
