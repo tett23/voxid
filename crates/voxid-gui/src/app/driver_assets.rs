@@ -448,12 +448,12 @@ impl VoxidApp {
     }
 
     /// Clears the history of the recording row when the recording started, stopped, or changed
-    /// its file since the last tick, and returns whether a history was removed (root ADR 0237).
+    /// sessions since the last tick, and returns whether a history was removed (root ADR 0270).
     fn sync_recording_waveform_source(&mut self) -> bool {
         let status = &self.state.audio_status;
         let current = status
             .recording_active
-            .then_some(&status.recording_output_path);
+            .then_some(status.recording_session_path());
         self.waveform.follow_recording(current)
             && self.state.histories.remove(&RECORDING_CHANNEL_ID).is_some()
     }

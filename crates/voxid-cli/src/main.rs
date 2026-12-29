@@ -13,6 +13,7 @@ mod perf_cmd;
 mod profile_cmd;
 mod record_repair_cmd;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -1225,7 +1226,7 @@ fn render_status(
     live: Option<&AudioEngineStatus>,
 ) -> String {
     let count_enabled = |flags: Vec<bool>| flags.iter().filter(|e| **e).count();
-    let header = [
+    let mut status = [
         format!(
             "config: {}{}",
             path.display(),
@@ -1270,7 +1271,18 @@ fn render_status(
     ]
     .map(|line| line + "\n")
     .concat();
-    header + &render_devices(config, None)
+    if let Some(live) = live {
+        for (key, value) in [
+            ("recording_output_path", &live.recording_output_path),
+            ("recording_error", &live.recording_error),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(status, "{key}: {value}");
+            }
+        }
+    }
+    status.push_str(&render_devices(config, None));
+    status
 }
 
 fn render_devices(config: &VoxidConfig, kind: Option<DeviceKind>) -> String {

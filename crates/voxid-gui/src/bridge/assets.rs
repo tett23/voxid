@@ -835,6 +835,11 @@ impl GuiEngineBridge {
     pub fn take_ipc_recording_update(&mut self) -> Option<IpcRecordingUpdate> {
         #[cfg(not(target_family = "wasm"))]
         {
+            if let Some(runtime) = self.runtime.as_mut() {
+                return runtime
+                    .poll_recording_failure()
+                    .map(|_| IpcRecordingUpdate::Changed(runtime.status()));
+            }
             if self.mode != RuntimeMode::AttachedClient
                 || self.shut_down
                 || self.daemon_lifecycle_state == crate::tray::DaemonLifecycleState::Restarting
@@ -926,7 +931,7 @@ impl GuiEngineBridge {
                 return Ok(self.status());
             }
             let known = self.known_status();
-            let path = known.recording_output_path.clone();
+            let path = known.recording_session_path().clone();
             if self.hold_stop(HeldStop::Recording { path })? {
                 return Ok(known);
             }
