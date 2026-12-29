@@ -211,7 +211,6 @@ const BGM_DECK_HEADER_CANDIDATES: &[&str] = &[
 ];
 
 const SE_QUEUES_HEADER_CANDIDATES: &[&str] = &[
-    "se-panel-collapse",
     "se-queues-more-trigger",
     "se-bridge-status",
     "se-deck-add-queue",

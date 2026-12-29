@@ -438,3 +438,37 @@ fn adr0223_a4_externally_restored_old_config_is_announced_and_backed_up() {
     drop(bridge);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn root_adr0271_a1_foley_mode_control_edits_only_its_track(cx: &mut gpui::TestAppContext) {
+    let dir = temp_dir("foley-mode");
+    let cfg_path = dir.join("config.toml");
+    let mut cfg = base_config();
+    deck_support::add_foley_track(&mut cfg, "f-1", "Footstep", "step.wav");
+    deck_support::add_foley_track(&mut cfg, "f-2", "Rain", "rain.wav");
+    save_config(&cfg_path, &cfg).unwrap();
+    let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
+    window
+        .update(&mut vcx, |app, _, cx| {
+            app.layout_mut_for_test()
+                .edit_for_test(|c| c.deck_height_px = 300.0);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    click(&mut vcx, "foley-mode-f-1", MouseButton::Left);
+    let mode = |vcx: &mut VisualTestContext| {
+        snapshot(vcx, window)
+            .foley_loops
+            .tracks
+            .into_iter()
+            .map(|track| track.playback_mode)
+            .collect::<Vec<_>>()
+    };
+    use voxid::config::FoleyPlaybackMode::{Loop, OneShot};
+    assert_eq!(mode(&mut vcx), [OneShot, Loop]);
+    click(&mut vcx, "foley-mode-f-1", MouseButton::Left);
+    assert_eq!(mode(&mut vcx), [Loop, Loop]);
+    let _ = fs::remove_dir_all(&dir);
+}

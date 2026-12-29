@@ -194,6 +194,7 @@ fn adr0215_i1_a1_remove_track_clears_only_the_matching_active_track() {
     });
     cfg.bgm_deck.tracks = ["bgm-1", "bgm-2"]
         .map(|id| AudioTrackConfig {
+            playback_mode: Default::default(),
             id: id.to_string(),
             name: id.to_string(),
             path: format!("{id}.wav"),

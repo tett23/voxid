@@ -202,6 +202,7 @@ fn plan_se_queue(config: &mut VoxidConfig, taken: &BTreeSet<String>) -> (String,
 fn push_track(tracks: &mut Vec<AudioTrackConfig>, input: &InputDevice) {
     let taken: BTreeSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
     tracks.push(AudioTrackConfig {
+        playback_mode: Default::default(),
         id: unique_id(&input.id, &taken),
         name: input.name.clone(),
         path: legacy_path(input),

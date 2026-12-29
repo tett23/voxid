@@ -93,6 +93,9 @@ pub struct DeckState {
     se_search_query: String,
     se_search_focused: bool,
     se_page_index: usize,
+    pub(crate) bgm_list_scroll: gpui::ScrollHandle,
+    pub(crate) foley_list_scroll: gpui::ScrollHandle,
+    pub(crate) se_list_scroll: gpui::ScrollHandle,
     cached_se_queue_statuses: Vec<SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -116,6 +119,9 @@ impl DeckState {
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
+            bgm_list_scroll: gpui::ScrollHandle::new(),
+            foley_list_scroll: gpui::ScrollHandle::new(),
+            se_list_scroll: gpui::ScrollHandle::new(),
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
             #[cfg(not(target_family = "wasm"))]
@@ -438,6 +444,7 @@ mod tests {
 
     fn track(id: &str) -> AudioTrackConfig {
         AudioTrackConfig {
+            playback_mode: Default::default(),
             id: id.to_string(),
             name: id.to_string(),
             path: format!("{id}.wav"),
