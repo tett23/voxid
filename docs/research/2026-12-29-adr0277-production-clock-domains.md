@@ -44,9 +44,15 @@ Aggregate Device の試作では、同一コールバックで 44.1 kHz の 512 
 試作は形状確認までのため、負荷下での音声連続性や候補の合計推定値は検証できていない。
 この構成で 16 ms を達成できないことから、本番への適用は見送る。
 
+現行の独立コールバックでも、待ち行列の充填量だけを減らす案に同じトレースを適用した。[P5]
+各マーカーを入力公開後の最初の出力コールバックの先頭に置くモデルで、有負荷時の p95 は 31.332 ms だった。
+出力内のオフセットや処理時間をゼロとした計算でも 16 ms を超えたため、観測した公開・要求の時刻を保つ限り、リングの目標短縮だけでは足りない。
+現行の 512 フレームを維持する次の候補には、タップによる入力の公開時刻、または物理出力へ渡す時刻を変えられる根拠が必要となる。
+
 ## 参考文献
 
 - [P1] [現行経路の予備測定](../benchmarks/2026-12-29-adr0277-production-512-smoke.md) と同記録の `input.tsv`、`output.tsv`。
 - [P2] Apple, [Capturing system audio with Core Audio taps](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) のタップと Aggregate Device の節。
 - [P3] [本番相当の 512 フレームでの現行経路](../benchmarks/2026-12-29-adr0277-production-512-baseline.md)。
 - [P4] [Aggregate Device の同一コールバックの時刻差](../benchmarks/2026-12-29-adr0277-aggregate-clock-preflight.md)。
+- [P5] [本番相当の 512 フレーム経路での待ち行列なしの再生モデル](../benchmarks/2026-12-29-production-512-zero-queue-replay.md)。
