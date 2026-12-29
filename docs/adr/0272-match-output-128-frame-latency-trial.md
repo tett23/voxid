@@ -1,6 +1,6 @@
 # ADR 0272: Match Output の 128 フレームで入出力遅延を測る
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
