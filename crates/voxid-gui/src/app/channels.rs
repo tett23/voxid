@@ -1778,8 +1778,8 @@ impl VoxidApp {
 
     pub(super) fn handle_recording_stopped(&mut self, status: AudioEngineStatus) {
         let prev_output_path = self.state.audio_status.recording_output_path.clone();
+        self.recording_status_notice = status.recording_error.clone();
         self.state.audio_status = status;
-        self.recording_status_notice = None;
         if let Some(path_str) = self.state.audio_status.recording_output_path.as_deref() {
             let path = PathBuf::from(path_str);
             #[cfg(not(target_family = "wasm"))]

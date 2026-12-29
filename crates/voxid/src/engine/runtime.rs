@@ -320,6 +320,10 @@ pub struct AudioEngineRuntime {
     #[cfg(feature = "fs")]
     recording_writer: Option<RecordingWriter>,
     recording_output_path: Option<String>,
+    #[cfg(feature = "fs")]
+    recording_error: Option<EngineError>,
+    #[cfg(feature = "fs")]
+    pending_recording_stop: bool,
     /// 録音開始前に保持していた直近の有効録音パス（0 フレーム停止時の復元用、ADR 0207）。
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     prev_recording_output_path: Option<String>,
@@ -415,6 +419,10 @@ impl AudioEngineRuntime {
             #[cfg(feature = "fs")]
             recording_writer: None,
             recording_output_path: None,
+            #[cfg(feature = "fs")]
+            recording_error: None,
+            #[cfg(feature = "fs")]
+            pending_recording_stop: false,
             prev_recording_output_path: None,
             profiler_aggregator,
             virtual_backend: None,
@@ -491,13 +499,18 @@ impl AudioEngineRuntime {
         let writer_active = self.recording_writer.is_some();
         #[cfg(not(feature = "fs"))]
         let writer_active = false;
-        let recording_active = self.recording_telemetry.is_active() || writer_active;
+        #[cfg(feature = "fs")]
+        let recording_error = self.recording_error.as_ref().map(ToString::to_string);
+        #[cfg(not(feature = "fs"))]
+        let recording_error = None;
+        let recording_active =
+            recording_error.is_none() && (self.recording_telemetry.is_active() || writer_active);
         let recording_elapsed_ms = self
             .recording_telemetry
             .recorded_frames()
             .saturating_mul(1000)
             / u64::from(sr);
-        AudioEngineStatus {
+        let status = AudioEngineStatus {
             running: self.running,
             sample_rate_hz: sr,
             block_size_frames: frames,
@@ -511,8 +524,19 @@ impl AudioEngineRuntime {
             recording_elapsed_ms,
             recording_dropped_frames: self.recording_telemetry.dropped_frames(),
             recording_output_path: self.recording_output_path.clone(),
+            recording_start_path: None,
+            recording_error,
             config_revision: self.config_revision,
+        };
+        #[cfg(feature = "fs")]
+        if let Some(writer) = &self.recording_writer {
+            return AudioEngineStatus {
+                recording_output_path: Some(writer.current_path().display().to_string()),
+                recording_start_path: Some(writer.path().display().to_string()),
+                ..status
+            };
         }
+        status
     }
 
     /// Returns graph execution statistics.
@@ -1497,6 +1521,13 @@ impl AudioEngineRuntime {
                 "recording is already active".to_string(),
             ));
         }
+        if self.pending_recording_stop
+            || (self.recording_error.is_some() && self.recording_telemetry.is_active())
+        {
+            return Err(EngineError::InvalidConfig(
+                "the audio thread is still stopping the previous recording".to_string(),
+            ));
+        }
         let target = target_override.unwrap_or_else(|| self.config.recording.target.clone());
         let tap = self.resolve_recording_tap(&target)?;
         let output_dir = crate::fs::resolve_recording_dir(
@@ -1516,6 +1547,7 @@ impl AudioEngineRuntime {
             return Err(err);
         }
         self.recording_writer = Some(writer);
+        self.recording_error = None;
         self.recording_wf_rx = Some(waveform_rx);
         self.prev_recording_output_path = self.recording_output_path.replace(path_str.clone());
         Ok(path_str)
@@ -1537,20 +1569,52 @@ impl AudioEngineRuntime {
     /// Stops the active recording, finalizes the WAV header, and returns the summary.
     #[cfg(feature = "fs")]
     pub fn stop_recording(&mut self) -> Result<RecordingSummary, EngineError> {
-        let writer = self
-            .recording_writer
-            .take()
-            .ok_or_else(|| EngineError::InvalidConfig("no active recording".to_string()))?;
-        let _ = self.send_command(EngineCommand::StopRecording);
-        let (consumer, summary) = writer.stop()?;
-        self.recording_consumer = Some(consumer);
+        let writer = self.recording_writer.take().ok_or_else(|| {
+            self.recording_error
+                .clone()
+                .unwrap_or_else(|| EngineError::InvalidConfig("no active recording".to_string()))
+        })?;
+        self.pending_recording_stop = self.send_command(EngineCommand::StopRecording).is_err();
+        let mut current_path = writer.current_path();
+        let result = writer
+            .stop_recovering_consumer()
+            .and_then(|(consumer, path, summary)| {
+                self.recording_consumer = Some(consumer);
+                current_path = path;
+                summary
+            });
+        let summary = match result {
+            Ok(summary) => summary,
+            Err(err) => {
+                self.prev_recording_output_path = None;
+                self.recording_output_path = Some(current_path.display().to_string());
+                self.recording_error = Some(err.clone());
+                return Err(err);
+            }
+        };
         if summary.frames_written == 0 {
             self.recording_output_path = self.prev_recording_output_path.take();
         } else {
             self.prev_recording_output_path = None;
-            self.recording_output_path = Some(summary.path.display().to_string());
+            self.recording_output_path = Some(summary.last_path.display().to_string());
         }
         Ok(summary)
+    }
+
+    /// Reaps a writer that has exited on its own and reports the recording failure.
+    #[cfg(feature = "fs")]
+    pub fn poll_recording_failure(&mut self) -> Option<EngineError> {
+        if self.pending_recording_stop {
+            self.pending_recording_stop = self.send_command(EngineCommand::StopRecording).is_err();
+        }
+        if self
+            .recording_writer
+            .as_ref()
+            .is_some_and(RecordingWriter::is_finished)
+        {
+            return self.stop_recording().err();
+        }
+        None
     }
 
     /// Returns [`EngineError::UnsupportedTarget`] when `fs` support is disabled (e.g. `wasm32`).
@@ -2713,4 +2777,172 @@ pub fn commit_config_on_runtime_with_crossfade(
         }
     }
     Ok(plan)
+}
+
+#[cfg(all(test, feature = "fs"))]
+mod recording_rollover_tests {
+    use super::*;
+    use crate::file_source::{AudioFileDecoder, WavFileDecoder};
+    use crate::telemetry::RECORDING_CHANNEL_ID;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn root_adr0270_i4_a1_runtime_status_and_stop_count_every_segment() {
+        let dir = std::env::temp_dir().join(format!("vx270-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = VoxidConfig::default();
+        config
+            .inputs
+            .push(crate::config::InputDevice::new("mic", "Mic"));
+        config
+            .outputs
+            .push(crate::config::OutputDevice::new("main", "Main"));
+        let mut rt =
+            AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon).unwrap();
+        let (wf_tx, wf_rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+        let writer = RecordingWriter::start_with_waveform_and_limit(
+            rt.recording_consumer.take().unwrap(),
+            &dir,
+            wf_tx,
+            128,
+        )
+        .unwrap();
+        let first_path = writer.path().to_owned();
+        let start = first_path.display().to_string();
+        rt.recording_writer = Some(writer);
+        rt.recording_wf_rx = Some(wf_rx);
+        let tap = rt
+            .resolve_recording_tap(&RecordingTarget::MonitorOutput)
+            .unwrap();
+        rt.send_command(EngineCommand::StartRecording { tap })
+            .unwrap();
+        let input = [[0.2, -0.1]; 128];
+        let mut output = [[0.0; 2]; 128];
+        let mut monitor = [[0.0; 2]; 128];
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 128);
+        let before = rt.status();
+        assert_eq!(before.recording_output_path.as_ref(), Some(&start));
+        assert_eq!(before.recording_session_path().as_ref(), Some(&start));
+        assert_eq!(before.recording_elapsed_ms, 2);
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 128);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let after = loop {
+            let status = rt.status();
+            if status.recording_output_path.as_ref() != Some(&start) {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "writer never switched files");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(after.recording_session_path().as_ref(), Some(&start));
+        assert_eq!(after.recording_elapsed_ms, 5);
+        assert_eq!(after.recording_dropped_frames, 0);
+
+        let summary = rt.stop_recording().unwrap();
+        assert_eq!(summary.frames_written, 256);
+        assert_eq!(summary.path, first_path);
+        assert_eq!(summary.dropped_frames, 0);
+        assert_eq!(
+            after.recording_output_path.as_deref(),
+            summary.last_path.to_str()
+        );
+        let decoded_frames = [&summary.path, &summary.last_path]
+            .into_iter()
+            .map(|path| {
+                WavFileDecoder
+                    .decode_stereo_48khz(path)
+                    .unwrap()
+                    .frames
+                    .len()
+            })
+            .sum::<usize>();
+        assert_eq!(decoded_frames, 256);
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 128);
+        let stopped = rt.status();
+        assert!(!stopped.recording_active);
+        assert_eq!(stopped.recording_elapsed_ms, 5);
+        assert_eq!(stopped.recording_output_path, after.recording_output_path);
+        let mut buckets = Vec::new();
+        rt.drain_waveform_buckets(|bucket| {
+            if bucket.channel_id == RECORDING_CHANNEL_ID {
+                buckets.push(bucket);
+            }
+        });
+        assert_eq!(buckets.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_adr0270_i5_failed_rollover_notifies_and_allows_another_recording() {
+        let dir = std::env::temp_dir().join(format!("vx270-failure-{}", std::process::id()));
+        let moved = dir.with_extension("moved");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&moved);
+        let mut config = VoxidConfig::default();
+        config.recording.output_dir = Some(dir.display().to_string());
+        config
+            .inputs
+            .push(crate::config::InputDevice::new("mic", "Mic"));
+        config
+            .outputs
+            .push(crate::config::OutputDevice::new("main", "Main"));
+        let mut rt =
+            AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon).unwrap();
+        let (wf_tx, _wf_rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
+        let writer = RecordingWriter::start_with_waveform_and_limit(
+            rt.recording_consumer.take().unwrap(),
+            &dir,
+            wf_tx,
+            128,
+        )
+        .unwrap();
+        let first_filename = writer.path().file_name().unwrap().to_owned();
+        rt.recording_writer = Some(writer);
+        let tap = rt
+            .resolve_recording_tap(&RecordingTarget::MonitorOutput)
+            .unwrap();
+        rt.send_command(EngineCommand::StartRecording { tap })
+            .unwrap();
+
+        std::fs::rename(&dir, &moved).unwrap();
+        let input = [[0.2, -0.1]; 256];
+        let mut output = [[0.0; 2]; 256];
+        let mut monitor = [[0.0; 2]; 256];
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 256);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let error = loop {
+            if let Some(error) = rt.poll_recording_failure() {
+                break error.to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "writer did not report a rollover failure"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(error.contains("-part-0002.wav"), "{error}");
+        let failed = rt.status();
+        assert!(!failed.recording_active);
+        assert_eq!(failed.recording_error.as_deref(), Some(error.as_str()));
+        assert_eq!(
+            WavFileDecoder
+                .decode_stereo_48khz(&moved.join(first_filename))
+                .unwrap()
+                .frames
+                .len(),
+            128
+        );
+
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 256);
+        rt.start_recording(&dir.join("config.toml"), None).unwrap();
+        assert!(rt.status().recording_error.is_none());
+        rt.process_block(&[&input], &mut [&mut output], &mut monitor, 256);
+        let summary = rt.stop_recording().unwrap();
+        assert_eq!(summary.frames_written, 256);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(moved).unwrap();
+    }
 }

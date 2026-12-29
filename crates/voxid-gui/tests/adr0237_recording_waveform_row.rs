@@ -366,3 +366,22 @@ fn root_adr0237_a2_attached_gui_receives_recording_buckets(cx: &mut TestAppConte
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[gpui::test]
+fn root_adr0270_i4_segment_change_keeps_recording_waveform(cx: &mut TestAppContext) {
+    let dir = temp_dir("rollover");
+    let app = detached_app(cx, &dir, 0);
+    app.update(cx, |this, _| {
+        set_recording(this, Some("/rec/take.wav"));
+        this.tick_waveform();
+        assert!(this.push_waveform_bucket_for_test(bucket(RECORDING_CHANNEL_ID, 0.5)));
+        this.tick_waveform();
+        assert_eq!(recorded_peaks(this), [0.5]);
+
+        set_recording(this, Some("/rec/take-part-0002.wav"));
+        this.state.audio_status.recording_start_path = Some("/rec/take.wav".to_string());
+        assert!(this.push_waveform_bucket_for_test(bucket(RECORDING_CHANNEL_ID, 0.75)));
+        this.tick_waveform();
+        assert_eq!(recorded_peaks(this), [0.5, 0.75]);
+    });
+}
