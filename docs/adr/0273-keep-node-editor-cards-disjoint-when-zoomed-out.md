@@ -1,6 +1,6 @@
 # ADR 0273: ノードエディタの縮小でカードが重ならないようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
