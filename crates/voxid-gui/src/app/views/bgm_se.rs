@@ -1237,12 +1237,15 @@ impl VoxidApp {
                     notice,
                 ))
             });
-        let list =
-            Self::deck_list_viewport("bgm-track-scroll", fixed_header, &self.deck.bgm_list_scroll);
+        let list = Self::deck_list_viewport(
+            "bgm-track-scroll",
+            fixed_header,
+            self.deck.bgm_list_scroll(),
+        );
         let card = if fixed_controls {
-            card.child(controls).child(list.child(track_row))
+            card.child(list.child(track_row)).child(controls)
         } else {
-            card.child(list.child(controls).child(track_row))
+            card.child(list.child(track_row).child(controls))
         };
 
         if two_columns {
@@ -1481,7 +1484,7 @@ impl VoxidApp {
                 Self::deck_list_viewport(
                     "foley-track-scroll",
                     fixed_header,
-                    &self.deck.foley_list_scroll,
+                    self.deck.foley_list_scroll(),
                 )
                 .child(list.flex_shrink_0()),
             );
@@ -1624,8 +1627,11 @@ impl VoxidApp {
             );
         }
 
-        let mut body =
-            Self::deck_list_viewport("se-content-scroll", fixed_header, &self.deck.se_list_scroll);
+        let mut body = Self::deck_list_viewport(
+            "se-content-scroll",
+            fixed_header,
+            self.deck.se_list_scroll(),
+        );
         {
             if !queues.is_empty() {
                 let mut status_row = div()
