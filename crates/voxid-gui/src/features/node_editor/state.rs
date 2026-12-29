@@ -101,7 +101,12 @@ pub struct NodeEditorState {
     binaural_elev_dragging_node: Option<(String, bool)>,
     #[cfg(test)]
     graph_cache_rebuild_count_for_test: Cell<usize>,
+    #[cfg(test)]
+    painted_edges_for_test: PaintedEdges,
 }
+
+#[cfg(test)]
+type PaintedEdges = Rc<RefCell<Vec<(u32, f32)>>>;
 
 impl Default for NodeEditorState {
     fn default() -> Self {
@@ -139,6 +144,8 @@ impl NodeEditorState {
             binaural_elev_dragging_node: None,
             #[cfg(test)]
             graph_cache_rebuild_count_for_test: Cell::new(0),
+            #[cfg(test)]
+            painted_edges_for_test: PaintedEdges::default(),
         }
     }
 
@@ -669,6 +676,11 @@ impl NodeEditorState {
     pub(crate) fn last_render_cache_for_test(&self) -> Option<Rc<GraphRenderCache>> {
         let slot = self.graph_render_cache.borrow();
         slot.as_ref().map(|(_, cache)| Rc::clone(cache))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted_edges_for_test(&self) -> PaintedEdges {
+        Rc::clone(&self.painted_edges_for_test)
     }
 
     #[cfg(test)]

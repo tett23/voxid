@@ -4583,6 +4583,64 @@ fn adr0235_i1_i2_a1_group_ports_clear_header_and_cards(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn root_adr0274_a1_a3_canvas_repaints_downstream_edges_on_mic_toggle(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, window, mut vcx) = adr0235_setup(cx, "adr0274-downstream");
+    window
+        .update(&mut vcx, |this, _, cx| {
+            let graph = this.desired_config.graph.as_mut().unwrap();
+            graph.nodes[0].device_id = Some("in-1".to_string());
+            graph.nodes[3].kind = GraphNodeKind::Limiter;
+            graph.nodes.push(test_node_with_kind(
+                "n-m3",
+                GraphNodeKind::GainPan,
+                598.0,
+                146.0,
+            ));
+            graph.node_groups[1].node_ids.push("n-m3".to_string());
+            this.node_editor_mut_for_test().bump_graph_revision();
+            cx.notify();
+        })
+        .unwrap();
+    adr0235_set_view(&window, &mut vcx, 1.0, 1.0, None);
+    for (enabled, selected, expected) in [
+        (true, false, [(ACCENT_BLUE, 2.0); 3]),
+        (
+            false,
+            true,
+            [(TEXT_MUTED, 2.0), (TEXT_MUTED, 3.0), (TEXT_MUTED, 2.0)],
+        ),
+        (
+            true,
+            true,
+            [(ACCENT_BLUE, 2.0), (ACCENT_AMBER, 3.0), (ACCENT_BLUE, 2.0)],
+        ),
+    ] {
+        window
+            .update(&mut vcx, |this, _, cx| {
+                assert!(this.set_graph_node_enabled_with_undo("n-in", enabled));
+                if selected {
+                    let graph = this.desired_config.graph.as_ref().unwrap();
+                    let edge = graph.edges[1].clone();
+                    this.node_editor_mut_for_test()
+                        .select_edge(edge.from, edge.to);
+                }
+                cx.notify();
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        let painted = window
+            .update(&mut vcx, |this, _, _| {
+                this.node_editor().painted_edges_for_test().borrow().clone()
+            })
+            .unwrap();
+        assert_eq!(painted, expected, "enabled={enabled}, selected={selected}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn adr0235_i3_a1_group_edge_ends_at_port_center(cx: &mut gpui::TestAppContext) {
     let (dir, window, mut vcx) = adr0235_setup(cx, "adr0235-edge-ends");
     for zoom in ADR0235_ZOOMS {

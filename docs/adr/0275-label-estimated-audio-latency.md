@@ -1,6 +1,6 @@
 # ADR 0275: トップバーとメニューバーの遅延を推定値として表示する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

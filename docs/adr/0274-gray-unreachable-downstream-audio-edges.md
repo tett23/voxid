@@ -1,6 +1,6 @@
 # ADR 0274: 入力から信号が届かない下流のエッジを灰色にする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -63,8 +63,11 @@ The full list of commands and the configuration format are in [docs/specificatio
 
 In the node editor, groups with both `in` and `out` use `BYP` to pass audio through the group without processing it.
 Groups with a port on only one side use `ON` and `OFF`.
-A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
-[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+A divider separates the group header from its ports. Gray edges show connections that the current routing cannot feed from an enabled audio source.
+[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md) · [Routing colors](docs/adr/0274-gray-unreachable-downstream-audio-edges.md)
+
+The top bar and menu bar label estimated audio latency and show the calculation in their details.
+[Latency display](docs/adr/0275-label-estimated-audio-latency.md)
 
 Zooming out preserves the spacing of node and group outlines.
 At low zoom levels, the node editor uses a compact view when the full controls no longer fit.

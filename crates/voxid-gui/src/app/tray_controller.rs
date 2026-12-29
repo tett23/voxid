@@ -80,10 +80,30 @@ impl VoxidApp {
         }
     }
 
+    pub(crate) fn live_latency_status(&self) -> Option<&voxid::ui_state::AudioEngineStatus> {
+        self.latency_status_from(self.tray_status_inputs())
+    }
+
+    fn latency_status_from<'a>(
+        &self,
+        inputs: crate::tray::TrayStatusInputs<'a>,
+    ) -> Option<&'a voxid::ui_state::AudioEngineStatus> {
+        #[cfg(not(target_family = "wasm"))]
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::latency_status_awaits_reattach)
+        {
+            return None;
+        }
+        inputs.live_audio_status()
+    }
+
     /// Projects the current `VoxidApp` state into a [`crate::tray::TrayMenuSnapshot`] (ADR 0164, ADR 0174).
     #[must_use]
     pub fn tray_menu_snapshot(&self) -> crate::tray::TrayMenuSnapshot {
-        crate::tray::build_tray_menu_snapshot(self.tray_status_inputs())
+        let inputs = self.tray_status_inputs();
+        crate::tray::build_tray_menu_snapshot_with_latency(inputs, self.latency_status_from(inputs))
     }
 
     /// Polls for completion of an in-flight non-blocking daemon restart and synchronizes

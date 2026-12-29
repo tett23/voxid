@@ -610,6 +610,11 @@ impl GuiEngineBridge {
         }
     }
 
+    /// Whether the GUI still needs to adopt the status of the reattached daemon.
+    pub(crate) fn latency_status_awaits_reattach(&self) -> bool {
+        self.poll.reattach_needed || self.poll.reattached
+    }
+
     /// Returns `true` once after [`Self::begin_reattach`] has succeeded.
     pub(crate) fn take_reattached(&mut self) -> bool {
         std::mem::take(&mut self.poll.reattached)

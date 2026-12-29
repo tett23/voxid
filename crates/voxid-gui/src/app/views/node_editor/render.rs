@@ -620,7 +620,7 @@ impl crate::app::VoxidApp {
         let render_cache = self.get_or_build_graph_render_cache(&graph, view);
         let edges_shared: Rc<Vec<GraphEdgeConfig>> = Rc::new(graph.edges.clone());
         let edges_for_canvas = Rc::clone(&edges_shared);
-        let stopped_endpoints = stopped_edge_endpoints(
+        let active_edges = reachable_graph_edges(
             &graph,
             &self.desired_config.inputs,
             &self.desired_config.outputs,
@@ -631,6 +631,8 @@ impl crate::app::VoxidApp {
         let canvas_bounds_cell = Rc::clone(self.node_editor.canvas_size());
         let snap_guides = self.node_editor.snap_guides();
         let marquee_for_canvas = self.node_editor.marquee();
+        #[cfg(test)]
+        let painted_edges = self.node_editor.painted_edges_for_test();
 
         let bg_and_edges_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -709,8 +711,10 @@ impl crate::app::VoxidApp {
                     ));
                 }
 
+                #[cfg(test)]
+                painted_edges.borrow_mut().clear();
                 // Draw directed edges from cached bezier segments (ADR 0181).
-                for edge in edges_for_canvas.iter() {
+                for (edge, active) in edges_for_canvas.iter().zip(&active_edges) {
                     let key = (edge.from.clone(), edge.to.clone());
                     let Some(segments) = render_cache_for_canvas.routed_edges.get(&key) else {
                         continue;
@@ -724,9 +728,10 @@ impl crate::app::VoxidApp {
                         GraphSelection::Edge { from, to }
                             if from == &edge.from && to == &edge.to
                     );
-                    let color = graph_edge_color(edge, &stopped_endpoints, is_sel);
+                    let color = graph_edge_color(*active, is_sel);
 
-                    let mut pb = PathBuilder::stroke(px(if is_sel { 3.0 } else { 2.0 }));
+                    let width = if is_sel { 3.0 } else { 2.0 };
+                    let mut pb = PathBuilder::stroke(px(width));
                     pb.move_to(point(
                         bounds.origin.x + px(first_seg.0.0),
                         bounds.origin.y + px(first_seg.0.1),
@@ -739,6 +744,8 @@ impl crate::app::VoxidApp {
                     }
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, rgb(color));
+                        #[cfg(test)]
+                        painted_edges.borrow_mut().push((color, width));
                     }
                 }
 
