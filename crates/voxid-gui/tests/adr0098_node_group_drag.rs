@@ -345,7 +345,12 @@ fn adr0269_i1_a1_group_port_row_follows_its_header_at_each_zoom(cx: &mut gpui::T
         let boundary = f32::from(header.origin.y + header.size.height);
         for id in ["port-group-in-grp-1", "port-group-out-grp-1"] {
             let port = vcx.debug_bounds(id).expect("group port");
-            assert!((f32::from(port.origin.y) - boundary).abs() <= 1.0);
+            if vcx.debug_bounds("group-byp-grp-1").is_some() {
+                assert!((f32::from(port.origin.y) - boundary).abs() <= 1.0);
+            } else {
+                assert_eq!(f32::from(port.size.height), 4.0);
+                assert!(f32::from(port.origin.y) >= boundary);
+            }
         }
     }
 }

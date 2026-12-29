@@ -9,9 +9,9 @@ use gpui::{Bounds, FocusHandle, Pixels};
 use voxid::config::{AudioGraphConfig, GraphPortRef, NodeGroupConfig, NodePosition};
 
 use super::{
-    DspParamDragState, EndpointDragTarget, GraphRenderCache, GraphView, NodeGraphCacheKey,
-    endpoint_bounds_world, endpoint_position, is_canvas_empty_click, is_node_in_any_group,
-    layout_group_members, snap_endpoint_position,
+    DspParamDragState, EndpointDragTarget, GraphRenderCache, GraphView, NodeGraphCacheKey, RectF32,
+    compute_group_bounds, endpoint_canvas_rect, endpoint_position, is_canvas_empty_click,
+    is_node_in_any_group, layout_group_members, snap_endpoint_position,
 };
 
 /// Area of an element, written when it is painted.
@@ -79,6 +79,7 @@ pub struct NodeEditorState {
     canvas_bounds: Rc<Cell<(f32, f32)>>,
     dragging_endpoint: Option<(EndpointDragTarget, f32, f32)>,
     dragging_endpoint_raw: Option<NodePosition>,
+    frozen_group_bounds: Option<(String, RectF32)>,
     panning_canvas: Option<(f32, f32)>,
     pan_start_pos: Option<(f32, f32)>,
     active_snap_guides: (Option<f32>, Option<f32>),
@@ -116,6 +117,7 @@ impl NodeEditorState {
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0))),
             dragging_endpoint: None,
             dragging_endpoint_raw: None,
+            frozen_group_bounds: None,
             panning_canvas: None,
             pan_start_pos: None,
             active_snap_guides: (None, None),
@@ -302,8 +304,7 @@ impl NodeEditorState {
         let (min_x, max_x) = (sx.min(ex), sx.max(ex));
         let (min_y, max_y) = (sy.min(ey), sy.max(ey));
         let touches = |id: &str| {
-            endpoint_bounds_world(graph, id).is_some_and(|world| {
-                let (x, y, w, h) = view.rect_to_canvas(world);
+            endpoint_canvas_rect(graph, id, view).is_some_and(|(x, y, w, h)| {
                 x + w >= min_x && x <= max_x && y + h >= min_y && y <= max_y
             })
         };
@@ -397,6 +398,16 @@ impl NodeEditorState {
     ) {
         self.drag_preview_graph = None;
         self.dragging_endpoint_raw = graph.and_then(|g| endpoint_position(g, &target));
+        self.frozen_group_bounds = match (&target, graph) {
+            (EndpointDragTarget::Node(id), Some(graph)) => graph
+                .node_groups
+                .iter()
+                .find(|group| group.node_ids.contains(id))
+                .and_then(|group| {
+                    compute_group_bounds(group, &graph.nodes).map(|rect| (group.id.clone(), rect))
+                }),
+            _ => None,
+        };
         self.dragging_endpoint = Some((target, pointer.0, pointer.1));
     }
 
@@ -437,6 +448,9 @@ impl NodeEditorState {
     pub(crate) fn finish_endpoint_drag(
         &mut self,
     ) -> (Option<EndpointDragTarget>, Option<AudioGraphConfig>) {
+        if self.frozen_group_bounds.take().is_some() {
+            self.bump_graph_revision();
+        }
         self.dragging_endpoint_raw = None;
         self.active_snap_guides = (None, None);
         (
@@ -545,7 +559,11 @@ impl NodeEditorState {
         {
             return Rc::clone(cached);
         }
-        let built = Rc::new(GraphRenderCache::build(graph, view));
+        let frozen = self
+            .frozen_group_bounds
+            .as_ref()
+            .map(|(id, rect)| (id.as_str(), *rect));
+        let built = Rc::new(GraphRenderCache::build(graph, view, frozen));
         *slot = Some((key, Rc::clone(&built)));
         #[cfg(test)]
         self.graph_cache_rebuild_count_for_test.set(

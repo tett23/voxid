@@ -66,6 +66,11 @@ Groups with a port on only one side use `ON` and `OFF`.
 A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
 [Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
 
+Zooming out preserves the spacing of node and group outlines.
+At low zoom levels, the node editor uses a compact view when the full controls no longer fit.
+An orange outline shows which node or group is selected.
+[Node editor zoom](docs/adr/0273-keep-node-editor-cards-disjoint-when-zoomed-out.md)
+
 ### Linux real-time scheduling with RTKit
 
 For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.

@@ -100,6 +100,108 @@ impl crate::app::VoxidApp {
         }
     }
 
+    fn render_card_ports(
+        geometry: CardGeometry,
+        border: f32,
+        target: &EndpointDragTarget,
+        ports: (&[&str], &[&str]),
+        pending_from: Option<&GraphPortRef>,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let (node_id, group) = match target {
+            EndpointDragTarget::Node(id) => (id, false),
+            EndpointDragTarget::Group(id) => (id, true),
+        };
+        let mut elements = Vec::new();
+        for (direction, names) in [
+            (PortChipDirection::Input, ports.0),
+            (PortChipDirection::Output, ports.1),
+        ] {
+            let side = match direction {
+                PortChipDirection::Input => "in",
+                PortChipDirection::Output => "out",
+            };
+            for (row, &name) in names.iter().enumerate() {
+                let ((x, y), chip_w) = geometry.port(direction, row, name);
+                let left = x - geometry.rect.0 - border;
+                let top = y - geometry.rect.1 - border;
+                let id = if group {
+                    format!("port-group-{side}-{node_id}")
+                } else {
+                    format!("port-{side}-{node_id}-{name}")
+                };
+                if geometry.compact {
+                    let d = COMPACT_PORT_DIAMETER;
+                    let color = match direction {
+                        PortChipDirection::Input => ACCENT_GREEN,
+                        PortChipDirection::Output => ACCENT_AMBER,
+                    };
+                    elements.push(
+                        div()
+                            .id(id.clone())
+                            .debug_selector(move || id.clone())
+                            .absolute()
+                            .left(px(left - d / 2.0))
+                            .top(px(top - d / 2.0))
+                            .w(px(d))
+                            .h(px(d))
+                            .rounded_sm()
+                            .bg(rgb(color))
+                            .into_any_element(),
+                    );
+                } else {
+                    let port = GraphPortRef {
+                        node_id: node_id.clone(),
+                        port: name.to_string(),
+                    };
+                    let highlighted = match direction {
+                        PortChipDirection::Input => pending_from.is_some(),
+                        PortChipDirection::Output => pending_from == Some(&port),
+                    };
+                    elements.push(
+                        Self::render_graph_port_chip(
+                            direction,
+                            port,
+                            name,
+                            id,
+                            highlighted,
+                            zoom,
+                            cx,
+                        )
+                        .absolute()
+                        .left(px(left - chip_w / 2.0))
+                        .top(px(top - geometry.port_h / 2.0))
+                        .w(px(chip_w))
+                        .h(px(geometry.port_h))
+                        .overflow_hidden()
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+        elements
+    }
+
+    fn render_compact_endpoint_title(
+        id: String,
+        title: String,
+        height: f32,
+        view: GraphView,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id.clone())
+            .debug_selector(move || id.clone())
+            .h(px(height))
+            .px(px(view.zoom_px(6.0)))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .text_color(rgb(TEXT_PRIMARY))
+            .text_size(crate::ui::rem_from_base_px(view.zoom_px(14.0).max(7.0)))
+            .child(div().min_w(px(0.0)).truncate().child(title))
+    }
+
     pub(super) fn render_endpoint_header(
         &self,
         target: EndpointDragTarget,
@@ -209,11 +311,6 @@ impl crate::app::VoxidApp {
             let header_debug = format!("group-header-{id}");
             header = header
                 .debug_selector(move || header_debug.clone())
-                .h(px(group_chrome_metrics(
-                    self.layout.graph_zoom(),
-                    self.layout.ui_text_scale(),
-                )
-                .header_h))
                 .flex_shrink_0();
         } else {
             header = header.flex_wrap();
@@ -614,7 +711,7 @@ impl crate::app::VoxidApp {
 
                 // Draw directed edges from cached bezier segments (ADR 0181).
                 for edge in edges_for_canvas.iter() {
-                    let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+                    let key = (edge.from.clone(), edge.to.clone());
                     let Some(segments) = render_cache_for_canvas.routed_edges.get(&key) else {
                         continue;
                     };
@@ -669,7 +766,7 @@ impl crate::app::VoxidApp {
         let edges_for_left_hit = Rc::clone(&edges_shared);
         let render_cache_for_left_hit = Rc::clone(&render_cache);
         let edges_for_right_hit = edges_shared;
-        let render_cache_for_right_hit = render_cache;
+        let render_cache_for_right_hit = Rc::clone(&render_cache);
 
         let mut canvas_area = crate::ui::apply_focus_ring(
             div()
@@ -851,7 +948,6 @@ impl crate::app::VoxidApp {
         .child(bg_and_edges_canvas);
 
         // Render group frames behind node cards
-        let group_chrome = group_chrome_metrics(zoom, view.text_scale());
         let endpoint_layout = EndpointZoomLayout::from_zoom(zoom);
         let drop_target_eval = match self.node_editor.dragging_endpoint() {
             Some((EndpointDragTarget::Node(nid), cur_x, cur_y)) => {
@@ -870,22 +966,11 @@ impl crate::app::VoxidApp {
             }
             _ => None,
         };
-        let dragging_node_id = match self.node_editor.dragging_endpoint() {
-            Some((EndpointDragTarget::Node(nid), _, _)) => Some(nid.as_str()),
-            _ => None,
-        };
         for group in &graph.node_groups {
-            let Some(group_bounds) = rendered_group_bounds(
-                group,
-                &graph,
-                self.drag_start_config_snapshot
-                    .as_ref()
-                    .and_then(|c| c.graph.as_ref()),
-                dragging_node_id,
-            ) else {
+            let Some(geometry) = render_cache.card(&group.id) else {
                 continue;
             };
-            let (gx, gy, gw, gh) = group_frame_rect_px(group_bounds, view);
+            let (gx, gy, gw, gh) = geometry.rect;
             let is_group_selected = self.node_editor.selected_group() == Some(group.id.as_str());
             let group_kind = derive_group_kind(group, &graph.nodes);
             let (group_in_ports, group_out_ports) = group_kind.ports();
@@ -904,26 +989,44 @@ impl crate::app::VoxidApp {
                 is_group_selected,
                 display_group.enabled,
             );
-            let group_state_badge = group_frame_state_badge(
-                drop_target_eval.as_ref(),
-                is_group_selected,
-                display_group,
-            );
+            let group_state_badge =
+                group_frame_state_badge(drop_target_eval.as_ref(), display_group);
             let gid_sel = group.id.clone();
             let gid_ctx = group.id.clone();
-            let g_enabled = group.enabled;
-            let g_bypass = group.bypass;
-            let group_in_ref = GraphPortRef {
-                node_id: group.id.clone(),
-                port: "in".to_string(),
+            let target = EndpointDragTarget::Group(group.id.clone());
+            let ports = Self::render_card_ports(
+                geometry,
+                frame_border.width_px,
+                &target,
+                (group_in_ports, group_out_ports),
+                pending_from.as_ref(),
+                zoom,
+                cx,
+            );
+            let header = if geometry.compact {
+                let header = format!("group-header-{}", group.id);
+                div()
+                    .id(header.clone())
+                    .debug_selector(move || header.clone())
+                    .child(Self::render_compact_endpoint_title(
+                        format!("group-title-{}", group.id),
+                        group.name.clone(),
+                        geometry.header_h,
+                        view,
+                    ))
+                    .into_any_element()
+            } else {
+                self.render_endpoint_header(
+                    target,
+                    group.name.clone(),
+                    group.enabled,
+                    group.bypass,
+                    bypass_only,
+                    cx,
+                )
+                .h(px(geometry.header_h))
+                .into_any_element()
             };
-            let group_out_ref = GraphPortRef {
-                node_id: group.id.clone(),
-                port: "out".to_string(),
-            };
-            let is_group_out_pending = pending_from.as_ref() == Some(&group_out_ref);
-            let port_in_dbg = format!("port-group-in-{}", group.id);
-            let port_out_dbg = format!("port-group-out-{}", group.id);
             let frame_dbg = format!("node-group-frame-{}", group.id);
 
             canvas_area = canvas_area.child(
@@ -934,7 +1037,9 @@ impl crate::app::VoxidApp {
                     .left(px(gx))
                     .top(px(gy))
                     .w(px(gw))
-                    .min_h(px(gh))
+                    .h(px(gh))
+                    .aria_label(group.name.clone())
+                    .aria_selected(is_group_selected)
                     .overflow_hidden()
                     .rounded_md()
                     .border(px(frame_border.width_px))
@@ -993,14 +1098,7 @@ impl crate::app::VoxidApp {
                             cx.notify();
                         }),
                     )
-                    .child(self.render_endpoint_header(
-                        EndpointDragTarget::Group(group.id.clone()),
-                        group.name.clone(),
-                        g_enabled,
-                        g_bypass,
-                        bypass_only,
-                        cx,
-                    ))
+                    .child(header)
                     .when_some(group_state_badge, |el, st| {
                         let st_dbg = format!("group-state-badge-{}", group.id);
                         el.child(
@@ -1014,46 +1112,12 @@ impl crate::app::VoxidApp {
                                 .child(badge(st.label, st.tone)),
                         )
                     })
-                    .when(show_group_in, |el| {
-                        el.child(
-                            Self::render_graph_port_chip(
-                                PortChipDirection::Input,
-                                group_in_ref,
-                                "in",
-                                port_in_dbg,
-                                pending_from.is_some(),
-                                zoom,
-                                cx,
-                            )
-                            .absolute()
-                            .left(px(endpoint_layout.group_port_offset_x))
-                            .top(px(group_chrome.header_h))
-                            .h(px(group_chrome.port_h)),
-                        )
-                    })
-                    .when(show_group_out, |el| {
-                        el.child(
-                            Self::render_graph_port_chip(
-                                PortChipDirection::Output,
-                                group_out_ref,
-                                "out",
-                                port_out_dbg,
-                                is_group_out_pending,
-                                zoom,
-                                cx,
-                            )
-                            .absolute()
-                            .right(px(endpoint_layout.group_port_offset_x))
-                            .top(px(group_chrome.header_h))
-                            .h(px(group_chrome.port_h)),
-                        )
-                    }),
+                    .children(ports),
             );
         }
 
         // Render interactive node cards on top of the canvas
         for node in &graph.nodes {
-            let (nx, ny) = view.point_to_canvas((node.position.x, node.position.y));
             let is_selected = self.node_editor.selected_nodes().contains(&node.id);
             let (in_ports, out_ports) = node.kind.ports();
             let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
@@ -1065,73 +1129,60 @@ impl crate::app::VoxidApp {
                 .clone()
                 .unwrap_or_else(|| node.kind.display_name().to_string());
 
-            let ports_row = (!in_group).then(|| {
-                let mut ports_row = div()
-                    .flex()
-                    .justify_between()
-                    .p(px(endpoint_layout.ports_row_pad))
-                    .gap(px(endpoint_layout.ports_row_gap));
-
-                let mut in_col = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(endpoint_layout.ports_row_gap));
-                for &port_name in in_ports {
-                    let target_ref = GraphPortRef {
-                        node_id: node.id.clone(),
-                        port: port_name.to_string(),
-                    };
-                    let port_id = format!("port-in-{}-{port_name}", node.id);
-                    let can_connect = pending_from.is_some();
-                    in_col = in_col.child(Self::render_graph_port_chip(
-                        PortChipDirection::Input,
-                        target_ref,
-                        port_name,
-                        port_id,
-                        can_connect,
-                        zoom,
-                        cx,
-                    ));
-                }
-
-                let mut out_col = div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(endpoint_layout.ports_row_gap));
-                for &port_name in out_ports {
-                    let src_ref = GraphPortRef {
-                        node_id: node.id.clone(),
-                        port: port_name.to_string(),
-                    };
-                    let port_id = format!("port-out-{}-{port_name}", node.id);
-                    let is_pending = pending_from.as_ref() == Some(&src_ref);
-                    out_col = out_col.child(Self::render_graph_port_chip(
-                        PortChipDirection::Output,
-                        src_ref,
-                        port_name,
-                        port_id,
-                        is_pending,
-                        zoom,
-                        cx,
-                    ));
-                }
-
-                ports_row = ports_row.child(in_col).child(out_col);
-                ports_row
-            });
-
-            let param_badge = dsp_node_param_summary_for_graph(node, &graph);
+            let Some(geometry) = render_cache.card(&node.id) else {
+                continue;
+            };
+            let (nx, ny, nw, nh) = geometry.rect;
+            let target = EndpointDragTarget::Node(node.id.clone());
+            let param_badge = (!geometry.compact)
+                .then(|| dsp_node_param_summary_for_graph(node, &graph))
+                .flatten();
             let card_debug_id = format!("graph-node-{}", node.id);
             let badge_debug_id = format!("node-param-badge-{}", node.id);
             let frame_border = endpoint_frame_border(None, is_selected, node.enabled);
+            let ports = if in_group {
+                Vec::new()
+            } else {
+                Self::render_card_ports(
+                    geometry,
+                    frame_border.width_px,
+                    &target,
+                    (in_ports, out_ports),
+                    pending_from.as_ref(),
+                    zoom,
+                    cx,
+                )
+            };
+            let header = if geometry.compact {
+                Self::render_compact_endpoint_title(
+                    format!("card-title-{}", node.id),
+                    title.clone(),
+                    geometry.header_h,
+                    view,
+                )
+                .into_any_element()
+            } else {
+                self.render_endpoint_header(
+                    target,
+                    title.clone(),
+                    node.enabled,
+                    node.bypass,
+                    !in_group,
+                    cx,
+                )
+                .h(px(geometry.header_h))
+                .into_any_element()
+            };
             let card = div()
                 .id(card_debug_id.clone())
                 .debug_selector(move || card_debug_id.clone())
                 .absolute()
                 .left(px(nx))
                 .top(px(ny))
-                .w(px(NODE_WIDTH * view.scale()))
+                .w(px(nw))
+                .h(px(nh))
+                .aria_label(title)
+                .aria_selected(is_selected)
                 .overflow_hidden()
                 .rounded_md()
                 .border(px(frame_border.width_px))
@@ -1218,53 +1269,22 @@ impl crate::app::VoxidApp {
                         cx.notify();
                     }),
                 )
-                .child(self.render_endpoint_header(
-                    EndpointDragTarget::Node(node.id.clone()),
-                    title,
-                    node.enabled,
-                    node.bypass,
-                    !in_group,
-                    cx,
-                ))
-                .when(is_selected || param_badge.is_some(), |d| {
-                    let badge_id = badge_debug_id.clone();
-                    let sel_dbg = format!("node-selected-badge-{}", node.id);
+                .child(header)
+                .when_some(param_badge, |d, param_text| {
                     d.child(
                         div()
+                            .id(badge_debug_id.clone())
+                            .debug_selector(move || badge_debug_id.clone())
+                            .h(px(geometry.badge_h))
                             .px(px(endpoint_layout.badge_pad_x))
                             .pb(px(endpoint_layout.badge_pad_bottom))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child(div().flex_1().min_w(px(0.0)).when_some(
-                                param_badge,
-                                |p, param_text| {
-                                    p.child(
-                                        div()
-                                            .id(badge_id.clone())
-                                            .debug_selector(move || badge_id.clone())
-                                            .truncate()
-                                            .text_size(crate::ui::rem_from_base_px(
-                                                endpoint_layout.badge_font_size,
-                                            ))
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(param_text),
-                                    )
-                                },
-                            ))
-                            .when(is_selected, |row| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(sel_dbg.clone()))
-                                        .debug_selector(move || sel_dbg.clone())
-                                        .flex_shrink_0()
-                                        .child(badge("SEL", BadgeTone::Info)),
-                                )
-                            }),
+                            .truncate()
+                            .text_size(crate::ui::rem_from_base_px(endpoint_layout.badge_font_size))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(param_text),
                     )
                 })
-                .when_some(ports_row, |d, row| d.child(row));
+                .children(ports);
 
             canvas_area = canvas_area.child(card);
         }

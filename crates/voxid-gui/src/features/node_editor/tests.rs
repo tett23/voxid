@@ -1,7 +1,7 @@
 use super::geometry::{edge_bezier_geometry, eval_cubic_bezier};
 use super::layout::{
     EndpointFrameBorder, FrameDropState, find_drop_target_group_id, find_drop_target_group_id_at,
-    node_context_menu_item_count,
+    group_chrome_metrics, group_frame_rect_px, node_context_menu_item_count,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -2395,12 +2395,38 @@ fn adr0114_i6_a1_drag_single_member_group_keeps_prev_frame_bounds() {
         edges: Vec::new(),
         node_groups: vec![group.clone()],
     };
-    let mut curr = prev.clone();
-    curr.nodes[0].position = NodePosition { x: 500.0, y: 300.0 };
-
-    let expected_prev_bounds = compute_group_bounds(&group, &prev.nodes);
-    let actual_bounds = rendered_group_bounds(&group, &curr, Some(&prev), Some("n-gain"));
-    assert_eq!(actual_bounds, expected_prev_bounds);
+    let mut editor = NodeEditorState::new();
+    let view = GraphView::new((0.0, 0.0), 0.5, 1.0);
+    let expected = editor
+        .render_cache(&prev, view)
+        .card(&group.id)
+        .unwrap()
+        .rect;
+    editor.start_endpoint_drag(
+        EndpointDragTarget::Node("n-gain".into()),
+        (0.0, 0.0),
+        Some(&prev),
+    );
+    assert!(editor.drag_endpoint_to((190.0, 67.0), view, Some(&prev)));
+    let curr = editor.preview_graph().unwrap();
+    assert_ne!(curr.nodes[0].position, prev.nodes[0].position);
+    assert_eq!(
+        editor
+            .render_cache(curr, view)
+            .card(&group.id)
+            .unwrap()
+            .rect,
+        expected
+    );
+    let (_, curr) = editor.finish_endpoint_drag();
+    assert_ne!(
+        editor
+            .render_cache(&curr.unwrap(), view)
+            .card(&group.id)
+            .unwrap()
+            .rect,
+        expected
+    );
 }
 
 #[test]
@@ -2696,7 +2722,6 @@ fn adr0116_i5_i6_a1_zoom_out_scales_interior_layout_and_preserves_wcag_at_1x() {
     assert!(layout_half.port_chip_min_w >= WCAG_TARGET_MIN_PX);
     assert!(layout_half.port_chip_min_h >= WCAG_TARGET_MIN_PX);
     assert!((layout_half.port_chip_icon_size - ICON_SIZE_XS_PX * 0.5).abs() < 1e-6);
-    assert!((layout_half.group_port_offset_x - 2.0).abs() < 1e-6);
 
     let toggle_half = crate::ui::accessibility::scaled_button_metrics(
         crate::ui::accessibility::InteractiveButtonKind::SmallToggle,
@@ -3688,14 +3713,14 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
         ACCENT_RED
     );
     assert_eq!(
-        group_frame_state_badge(Some(&ok_eval), false, &g_in),
+        group_frame_state_badge(Some(&ok_eval), &g_in),
         Some(super::layout::GroupStateBadge {
             label: "DROP OK",
             tone: crate::ui::primitives::BadgeTone::Success,
         })
     );
     assert_eq!(
-        group_frame_state_badge(Some(&bad_mix), false, &g_in),
+        group_frame_state_badge(Some(&bad_mix), &g_in),
         Some(super::layout::GroupStateBadge {
             label: "INCOMPATIBLE",
             tone: crate::ui::primitives::BadgeTone::Danger,
@@ -3704,14 +3729,15 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
     let mut g_byp = g_in.clone();
     g_byp.bypass = true;
     assert_eq!(
-        group_frame_state_badge(None, true, &g_byp),
-        Some(super::layout::GroupStateBadge {
-            label: "SEL",
-            tone: crate::ui::primitives::BadgeTone::Info,
-        })
+        endpoint_frame_border(None, true, g_byp.enabled).color,
+        ACCENT_AMBER
     );
     assert_eq!(
-        group_frame_state_badge(None, false, &g_byp),
+        endpoint_frame_border(None, true, g_byp.enabled).width_px,
+        2.0
+    );
+    assert_eq!(
+        group_frame_state_badge(None, &g_byp),
         Some(super::layout::GroupStateBadge {
             label: "BYP",
             tone: crate::ui::primitives::BadgeTone::Warning,
@@ -3719,8 +3745,8 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
     );
     let mut g_off = g_in.clone();
     g_off.enabled = false;
-    assert_eq!(group_frame_state_badge(None, false, &g_off), None);
-    assert_eq!(group_frame_state_badge(None, false, &g_in), None);
+    assert_eq!(group_frame_state_badge(None, &g_off), None);
+    assert_eq!(group_frame_state_badge(None, &g_in), None);
 
     // Splitter dropped into InputEndpoint -> Incompatible (find_drop_target wrapper still None)
     let bad_split =
@@ -4278,28 +4304,21 @@ fn adr0231_drop_evals() -> [Option<DropTargetEvaluation>; 5] {
 #[test]
 fn adr0231_i3_a1_group_badge_never_says_off() {
     for (i, eval) in adr0231_drop_evals().iter().enumerate() {
-        for selected in [false, true] {
-            for enabled in [false, true] {
-                for bypass in [false, true] {
-                    let label = group_frame_state_badge(
-                        eval.as_ref(),
-                        selected,
-                        &adr0231_group(enabled, bypass),
-                    )
+        for enabled in [false, true] {
+            for bypass in [false, true] {
+                let label = group_frame_state_badge(eval.as_ref(), &adr0231_group(enabled, bypass))
                     .map(|b| b.label);
-                    let expected = match (i, selected, enabled, bypass) {
-                        (1, ..) => Some("DROP OK"),
-                        (2, ..) => Some("INCOMPATIBLE"),
-                        (_, true, ..) => Some("SEL"),
-                        (_, false, true, true) => Some("BYP"),
-                        _ => None,
-                    };
-                    assert_eq!(
-                        label, expected,
-                        "eval={eval:?} selected={selected} enabled={enabled} bypass={bypass}"
-                    );
-                    assert_ne!(label, Some("OFF"));
-                }
+                let expected = match (i, enabled, bypass) {
+                    (1, ..) => Some("DROP OK"),
+                    (2, ..) => Some("INCOMPATIBLE"),
+                    (_, true, true) => Some("BYP"),
+                    _ => None,
+                };
+                assert_eq!(
+                    label, expected,
+                    "eval={eval:?} enabled={enabled} bypass={bypass}"
+                );
+                assert_ne!(label, Some("OFF"));
             }
         }
     }
@@ -4371,31 +4390,22 @@ fn adr0231_i6_a1_frame_colors_meet_non_text_contrast() {
 
 #[test]
 fn adr0235_i2_i3_a1_group_chrome_metrics_boundaries() {
-    // (zoom, text_scale, header_h, port_h, extra_top)
-    for (zoom, text_scale, header_h, port_h, extra_top) in [
-        (1.0, 1.0, 40.0, 29.0, 5.0),
-        (1.0 / 1.08, 1.0, 38.0, 27.0, 2.0 + 38.0 + 27.0 - 66.0 / 1.08),
-        (0.5, 1.0, 28.0, 24.0, 21.0),
-        (0.5, 2.0, 36.0, 27.0, 0.0),
-        (2.0, 1.0, 40.0, 29.0, 0.0),
-    ] {
-        let m = group_chrome_metrics(zoom, text_scale);
-        let label = format!("zoom={zoom}, text_scale={text_scale}: {m:?}");
-        assert_eq!(m.header_h, header_h, "{label}");
-        assert_eq!(m.port_h, port_h, "{label}");
-        assert_eq!(m.port_center_y, 1.5 + header_h + port_h / 2.0, "{label}");
-        assert!((m.extra_top - extra_top).abs() < 1e-3, "{label}");
-
-        let view = GraphView::new((10.0, 20.0), zoom, text_scale);
-        let scale = zoom * text_scale;
-        let rect = group_frame_rect_px((100.0, 80.0, 260.0, 110.0), view);
-        assert_eq!(rect.0, 110.0 * scale, "{label}");
-        assert_eq!(rect.1, 100.0 * scale - m.extra_top, "{label}");
-        assert_eq!(rect.2, 260.0 * scale, "{label}");
-        // The bottom edge does not move.
-        assert!((rect.1 + rect.3 - 210.0 * scale).abs() < 1e-3, "{label}");
+    for text_scale in [1.0, 2.0] {
+        let base = group_chrome_metrics(GraphView::new((0.0, 0.0), 1.0, text_scale));
+        for zoom in [0.5, 1.0 / 1.08, 1.0, 2.0] {
+            let m = group_chrome_metrics(GraphView::new((0.0, 0.0), zoom, text_scale));
+            assert_eq!(m.header_h, base.header_h * zoom);
+            assert_eq!(m.port_h, base.port_h * zoom);
+            assert_eq!(m.extra_top, base.extra_top * zoom);
+            let view = GraphView::new((10.0, 20.0), zoom, text_scale);
+            let scale = zoom * text_scale;
+            let rect = group_frame_rect_px((100.0, 80.0, 260.0, 110.0), view);
+            assert_eq!(rect.0, 110.0 * scale);
+            assert_eq!(rect.1, 100.0 * scale - m.extra_top);
+            assert_eq!(rect.2, 260.0 * scale);
+            assert!((rect.1 + rect.3 - 210.0 * scale).abs() < 1e-3);
+        }
     }
-    assert_eq!(group_chrome_metrics(1.0, 1.0).port_center_y, 56.0);
 }
 
 const ADR0235_ZOOMS: [f32; 4] = [0.5, 1.0 / 1.08, 1.0, 2.0];
@@ -4405,6 +4415,18 @@ const ADR0235_TEXT_SCALES: [f32; 2] = [1.0, 2.0];
 fn adr0235_setup(
     cx: &mut gpui::TestAppContext,
     label: &str,
+) -> (
+    std::path::PathBuf,
+    gpui::WindowHandle<crate::app::VoxidApp>,
+    gpui::VisualTestContext,
+) {
+    adr0273_setup_with(cx, label, |_| {})
+}
+
+fn adr0273_setup_with(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    customize: impl FnOnce(&mut AudioGraphConfig),
 ) -> (
     std::path::PathBuf,
     gpui::WindowHandle<crate::app::VoxidApp>,
@@ -4441,6 +4463,7 @@ fn adr0235_setup(
             group("grp-e", Vec::new(), 580.0, 80.0),
         ],
     });
+    customize(cfg.graph.as_mut().unwrap());
     let dir = adr0119_temp_dir(label);
     let cfg_path = dir.join("config.toml");
     voxid::fs::save_config(&cfg_path, &cfg).unwrap();
@@ -4514,11 +4537,20 @@ fn adr0235_i1_i2_a1_group_ports_clear_header_and_cards(cx: &mut gpui::TestAppCon
                     let frame = adr0235_bounds(&mut vcx, &format!("node-group-frame-{gid}"));
                     let ports = ["in", "out"]
                         .map(|p| adr0235_bounds(&mut vcx, &format!("port-group-{p}-{gid}")));
-                    let buttons = ["byp", "ungroup"]
-                        .map(|b| adr0235_bounds(&mut vcx, &format!("group-{b}-{gid}")));
+                    let buttons: Vec<_> = ["byp", "ungroup"]
+                        .into_iter()
+                        .filter_map(|b| {
+                            vcx.debug_bounds(Box::leak(format!("group-{b}-{gid}").into_boxed_str()))
+                        })
+                        .collect();
+                    let compact = zoom * text_scale < 0.75
+                        || group_chrome_metrics(GraphView::new((0.0, 0.0), zoom, text_scale))
+                            .port_h
+                            < WCAG_TARGET_MIN_PX;
+                    assert_eq!(buttons.len(), if compact { 0 } else { 2 }, "{at}");
                     assert_eq!(ports[0].top(), ports[1].top(), "{at}");
                     for port in ports {
-                        for button in buttons {
+                        for &button in &buttons {
                             let (w, h) = adr0235_overlap(port, button);
                             assert!(
                                 w <= 0.0 || h <= 0.0,
@@ -4557,7 +4589,7 @@ fn adr0235_i3_a1_group_edge_ends_at_port_center(cx: &mut gpui::TestAppContext) {
         for text_scale in ADR0235_TEXT_SCALES {
             for selected in [None, Some("grp-s"), Some("grp-e")] {
                 adr0235_set_view(&window, &mut vcx, zoom, text_scale, selected);
-                let origin_y = f32::from(adr0235_bounds(&mut vcx, "node-editor-canvas").top());
+                let origin = adr0235_bounds(&mut vcx, "node-editor-canvas").origin;
                 let edges = window
                     .update(&mut vcx, |this, _, _| {
                         let cache = this.node_editor().last_render_cache_for_test();
@@ -4565,21 +4597,31 @@ fn adr0235_i3_a1_group_edge_ends_at_port_center(cx: &mut gpui::TestAppContext) {
                     })
                     .unwrap();
                 let ends = |from: &str, to: &str| {
-                    let segments = &edges[&(from.to_string(), to.to_string())];
-                    (segments[0].0.1, segments[segments.len() - 1].3.1)
+                    let key = (
+                        GraphPortRef {
+                            node_id: from.to_string(),
+                            port: "out".into(),
+                        },
+                        GraphPortRef {
+                            node_id: to.to_string(),
+                            port: "in".into(),
+                        },
+                    );
+                    let segments = &edges[&key];
+                    (segments[0].0, segments[segments.len() - 1].3)
                 };
-                for (port, end_y) in [
+                for (port, (end_x, end_y)) in [
                     ("port-group-in-grp-s", ends("n-in", "grp-s").1),
                     ("port-group-out-grp-s", ends("grp-s", "grp-e").0),
                     ("port-group-in-grp-e", ends("grp-s", "grp-e").1),
                     ("port-group-out-grp-e", ends("grp-e", "n-out").0),
                 ] {
-                    let center = f32::from(adr0235_bounds(&mut vcx, port).center().y);
+                    let center = adr0235_bounds(&mut vcx, port).center();
+                    let expected = point(origin.x + px(end_x), origin.y + px(end_y));
                     assert!(
-                        (origin_y + end_y - center).abs() <= 1.5,
-                        "{port} zoom={zoom} text={text_scale} selected={selected:?}: \
-                         edge ends at {}, port center is {center}",
-                        origin_y + end_y
+                        (expected.x - center.x).abs() <= px(1.5)
+                            && (expected.y - center.y).abs() <= px(1.5),
+                        "{port} zoom={zoom} text={text_scale} selected={selected:?}, expected {expected:?}, actual {center:?}",
                     );
                 }
             }
@@ -5022,17 +5064,22 @@ fn adr0239_i5_a1_title_width_scales_with_text(cx: &mut gpui::TestAppContext) {
         for node_id in ["n-in", "n-m1"] {
             let mut width = |text_scale| {
                 adr0239_set_view(&window, &mut vcx, (0.0, 0.0), zoom, text_scale);
-                adr0239_rect(&mut vcx, &format!("card-title-{node_id}")).2
+                let title = adr0239_rect(&mut vcx, &format!("card-title-{node_id}"));
+                let frame = adr0239_rect(&mut vcx, &format!("graph-node-{node_id}"));
+                assert!(title.2 > 0.0 && title.0 + title.2 <= frame.0 + frame.2 + 1.0);
+                let control = Box::leak(format!("card-en-{node_id}").into_boxed_str());
+                (title.2, vcx.debug_bounds(control).is_none())
             };
-            let base = width(1.0);
-            assert!(base > 0.0, "zoom={zoom} {node_id}: title has no width");
+            let (base, base_compact) = width(1.0);
             for text_scale in ADR0239_TEXT_SCALES {
-                let scaled = width(text_scale);
-                assert!(
-                    scaled >= text_scale * base - 2.0,
-                    "zoom={zoom} text={text_scale} {node_id}: \
-                     title width went from {base} to {scaled}"
-                );
+                let (scaled, compact) = width(text_scale);
+                // At the presentation boundary the regular controls take title space.
+                if compact == base_compact {
+                    assert!(
+                        scaled >= text_scale * base - 2.0,
+                        "zoom={zoom} text={text_scale} {node_id}: title width went from {base} to {scaled}"
+                    );
+                }
             }
         }
     }
@@ -5047,40 +5094,6 @@ fn adr0239_i6_a1_text_scale_one_keeps_geometry(cx: &mut gpui::TestAppContext) {
     for zoom in ADR0239_ZOOMS {
         let view = GraphView::new(pan, zoom, 1.0);
         assert_eq!(view.scale().to_bits(), zoom.to_bits());
-
-        // The formulas from before root ADR 0239.
-        let mut tops: BTreeMap<String, (f32, f32, f32)> = BTreeMap::new();
-        let mut obstacles = Vec::new();
-        for node in &graph.nodes {
-            let x = (node.position.x + pan.0) * zoom;
-            let y = (node.position.y + pan.1) * zoom;
-            tops.insert(node.id.clone(), (x, y, 176.0 * zoom));
-            if !is_node_in_any_group(&node.id, &graph.node_groups) {
-                obstacles.push(EdgeObstacleRect {
-                    id: node.id.clone(),
-                    rect: (x, y, 176.0 * zoom, node_card_height(node) * zoom),
-                });
-            }
-        }
-        let chrome = group_chrome_metrics(zoom, 1.0);
-        let extra_top = (2.0 + chrome.header_h + chrome.port_h - 66.0 * zoom).max(0.0);
-        assert_eq!(chrome.extra_top, extra_top, "zoom={zoom}");
-        for group in &graph.node_groups {
-            let bounds = compute_group_bounds(group, &graph.nodes).unwrap();
-            let rect = (
-                (bounds.0 + pan.0) * zoom,
-                (bounds.1 + pan.1) * zoom - extra_top,
-                bounds.2 * zoom,
-                bounds.3 * zoom + extra_top,
-            );
-            assert_eq!(group_frame_rect_px(bounds, view), rect, "zoom={zoom}");
-            tops.insert(group.id.clone(), (rect.0, rect.1, rect.2));
-            obstacles.push(EdgeObstacleRect {
-                id: group.id.clone(),
-                rect,
-            });
-        }
-
         adr0239_set_view(&window, &mut vcx, pan, zoom, 1.0);
         let (rects, edges) = window
             .update(&mut vcx, |this, _, _| {
@@ -5089,37 +5102,34 @@ fn adr0239_i6_a1_text_scale_one_keeps_geometry(cx: &mut gpui::TestAppContext) {
                 (cache.endpoint_rects.clone(), cache.routed_edges.clone())
             })
             .unwrap();
-        assert_eq!(rects, tops, "zoom={zoom}");
-        assert_eq!(edges.len(), graph.edges.len());
-        for edge in &graph.edges {
-            let (from, to) = (&edge.from.node_id, &edge.to.node_id);
-            let port_y = |id: &String| {
-                if graph.node_groups.iter().any(|g| &g.id == id) {
-                    chrome.port_center_y
-                } else {
-                    42.0 * zoom
-                }
-            };
-            let mut excluded = vec![from.as_str(), to.as_str()];
-            for group in &graph.node_groups {
-                if &group.id == from || &group.id == to {
-                    excluded.extend(group.node_ids.iter().map(String::as_str));
-                }
-            }
-            let expected = edge_routed_segments(
-                (tops[from].0, tops[from].1),
-                tops[from].2,
-                (tops[to].0, tops[to].1),
-                (port_y(from), port_y(to)),
-                zoom,
-                &obstacles,
-                &excluded,
-            );
+        for node in &graph.nodes {
+            let (x, y, w) = rects[&node.id];
             assert_eq!(
-                edges[&(from.clone(), to.clone())],
-                expected,
-                "zoom={zoom} {from} -> {to}"
+                (x, y),
+                (
+                    (node.position.x + pan.0) * zoom,
+                    (node.position.y + pan.1) * zoom
+                )
             );
+            assert_eq!(w, NODE_WIDTH * zoom);
+        }
+        assert_eq!(edges.len(), graph.edges.len());
+        let origin = adr0235_bounds(&mut vcx, "node-editor-canvas").origin;
+        for edge in &graph.edges {
+            let segments = &edges[&(edge.from.clone(), edge.to.clone())];
+            for (side, port, endpoint) in [
+                ("out", &edge.from, segments[0].0),
+                ("in", &edge.to, segments.last().unwrap().3),
+            ] {
+                let id = if graph.node_groups.iter().any(|g| g.id == port.node_id) {
+                    format!("port-group-{side}-{}", port.node_id)
+                } else {
+                    format!("port-{side}-{}-{}", port.node_id, port.port)
+                };
+                let center = adr0235_bounds(&mut vcx, &id).center();
+                assert!((center.x - origin.x - px(endpoint.0)).abs() <= px(1.0));
+                assert!((center.y - origin.y - px(endpoint.1)).abs() <= px(1.0));
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -6018,13 +6028,20 @@ fn adr0246_press(
 }
 
 /// Middle of the edge from the input to `n-a`.
-fn adr0246_middle_of_edge(vcx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
-    let from = adr0235_bounds(vcx, "graph-node-n-in");
-    let to = adr0235_bounds(vcx, "graph-node-n-a");
-    point(
-        px((f32::from(from.right()) + f32::from(to.left())) / 2.0),
-        from.top() + px(42.0),
-    )
+fn adr0246_middle_of_edge(
+    window: &Adr0239Window,
+    vcx: &mut gpui::VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let origin = adr0235_bounds(vcx, "node-editor-canvas").origin;
+    let segments = window
+        .update(vcx, |app, _, _| {
+            let cache = app.node_editor().last_render_cache_for_test().unwrap();
+            cache.routed_edges[&(adr0246_port("n-in", "out"), adr0246_port("n-a", "in"))].clone()
+        })
+        .unwrap();
+    let middle = segments[segments.len() / 2];
+    let (x, y) = eval_cubic_bezier(middle.0, middle.1, middle.2, middle.3, 0.5);
+    point(origin.x + px(x), origin.y + px(y))
 }
 
 fn adr0246_on_node(vcx: &mut gpui::VisualTestContext, node_id: &str) -> gpui::Point<gpui::Pixels> {
@@ -6108,8 +6125,8 @@ fn adr0246_i4_a1_selection_after_each_graph_operation(cx: &mut gpui::TestAppCont
         (
             "left click an edge",
             &["n-a", "n-b"],
-            |_, vcx| {
-                let pos = adr0246_middle_of_edge(vcx);
+            |window, vcx| {
+                let pos = adr0246_middle_of_edge(window, vcx);
                 adr0246_press(vcx, pos, MouseButton::Left);
             },
             edge("n-in", "n-a"),
@@ -6117,8 +6134,8 @@ fn adr0246_i4_a1_selection_after_each_graph_operation(cx: &mut gpui::TestAppCont
         (
             "right click an edge",
             &["n-a", "n-b"],
-            |_, vcx| {
-                let pos = adr0246_middle_of_edge(vcx);
+            |window, vcx| {
+                let pos = adr0246_middle_of_edge(window, vcx);
                 adr0246_press(vcx, pos, MouseButton::Right);
             },
             edge("n-in", "n-a"),
@@ -6202,8 +6219,8 @@ fn adr0246_i4_a1_selection_after_each_graph_operation(cx: &mut gpui::TestAppCont
         (
             "close the panel of an edge",
             &["n-a"],
-            |_, vcx| {
-                let pos = adr0246_middle_of_edge(vcx);
+            |window, vcx| {
+                let pos = adr0246_middle_of_edge(window, vcx);
                 adr0246_press(vcx, pos, MouseButton::Right);
                 vcx.simulate_keystrokes("escape");
                 vcx.run_until_parked();
@@ -6369,4 +6386,147 @@ fn adr0246_i4_inspector_is_not_empty_while_inspecting(cx: &mut gpui::TestAppCont
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0273_i1_i4_a1_projected_frames_keep_adjacent_cards_disjoint() {
+    let node = make_intermediate_node(GraphNodeKind::Limiter, 1, NodePosition { x: 10.0, y: 90.0 });
+    let group = NodeGroupConfig {
+        id: "group".into(),
+        name: "Group".into(),
+        node_ids: vec![node.id.clone()],
+        enabled: true,
+        bypass: false,
+        position: NodePosition { x: 0.0, y: 0.0 },
+    };
+    for text in [1.0, 2.0] {
+        let full_view = GraphView::new((0.0, 0.0), 1.0, text);
+        let full = node_card_layout(&node, true, full_view);
+        let group_bounds = compute_group_bounds(&group, std::slice::from_ref(&node)).unwrap();
+        let full_group = group_frame_rect_px(group_bounds, full_view);
+        let mut neighbor = node.clone();
+        neighbor.position.y = (full_group.1 + full_group.3) / text;
+        for zoom in [0.5, 0.75, 1.0] {
+            let view = GraphView::new((0.0, 0.0), zoom, text);
+            let member = node_card_layout(&node, true, view).rect;
+            let frame = group_frame_rect_px(group_bounds, view);
+            let next = node_card_layout(&neighbor, false, view).rect;
+            assert!(frame.1 <= member.1 && frame.1 + frame.3 + 0.01 >= member.1 + member.3);
+            assert!(frame.1 + frame.3 <= next.1 + 0.01);
+            assert!((member.3 - full.rect.3 * zoom).abs() < 0.01);
+        }
+    }
+}
+
+#[gpui::test]
+fn adr0273_i2_i3_i5_a2_a3_zoomed_render_select_and_restore_controls(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0273_setup_with(cx, "adr0273-zoomed", |graph| {
+        for group in &mut graph.node_groups {
+            group.name = format!("Zoom {}", group.id);
+        }
+        graph.nodes.extend([
+            test_node_with_kind("split", GraphNodeKind::Splitter, 280.0, 360.0),
+            test_node_with_kind("mix", GraphNodeKind::Mixer, 280.0, 510.0),
+        ]);
+        graph.edges.extend([
+            test_edge("split", "out_a", "mix", "in_a"),
+            test_edge("split", "out_b", "mix", "in_b"),
+        ]);
+    });
+    let before = adr0239_graph(&window, &mut vcx);
+    let bounds = |vcx: &mut gpui::VisualTestContext| {
+        [
+            "node-group-frame-grp-s",
+            "graph-node-split",
+            "graph-node-mix",
+        ]
+        .map(|id| adr0235_bounds(vcx, id))
+    };
+    for zoom in [1.0, 0.5] {
+        adr0235_set_view(&window, &mut vcx, zoom, 1.0, None);
+        let [group, split, mix] = bounds(&mut vcx);
+        assert!(group.bottom() <= split.top() && split.bottom() <= mix.top());
+        let member = adr0235_bounds(&mut vcx, "graph-node-n-m2");
+        assert!(member.bottom() <= group.bottom());
+        let edges = window
+            .update(&mut vcx, |app, _, _| {
+                app.node_editor()
+                    .last_render_cache_for_test()
+                    .unwrap()
+                    .routed_edges
+                    .clone()
+            })
+            .unwrap();
+        let origin = adr0235_bounds(&mut vcx, "node-editor-canvas").origin;
+        let mut outgoing_y = Vec::new();
+        for (out, input) in [("out_a", "in_a"), ("out_b", "in_b")] {
+            let from = GraphPortRef {
+                node_id: "split".into(),
+                port: out.into(),
+            };
+            let to = GraphPortRef {
+                node_id: "mix".into(),
+                port: input.into(),
+            };
+            let segments = &edges[&(from, to)];
+            let start = segments[0].0;
+            let end = segments.last().unwrap().3;
+            outgoing_y.push(start.1);
+            for (anchor, id) in [
+                (start, format!("port-out-split-{out}")),
+                (end, format!("port-in-mix-{input}")),
+            ] {
+                let center = adr0235_bounds(&mut vcx, &id).center();
+                assert!((origin.x + px(anchor.0) - center.x).abs() <= px(1.0));
+                assert!((origin.y + px(anchor.1) - center.y).abs() <= px(1.0));
+            }
+        }
+        assert!(outgoing_y[0] < outgoing_y[1]);
+        assert_eq!(before, adr0239_graph(&window, &mut vcx));
+    }
+
+    assert!(vcx.debug_bounds("card-en-split").is_none());
+    let compact_split = bounds(&mut vcx)[1];
+    let canvas_rect_before_selection = adr0239_card_rect(&mut vcx, "split");
+    let click = point(compact_split.center().x, compact_split.top() + px(6.0));
+    assert!(adr0235_bounds(&mut vcx, "node-editor-canvas").contains(&click));
+    let modifiers = gpui::Modifiers::default();
+    vcx.simulate_mouse_move(click, None, modifiers);
+    vcx.simulate_mouse_down(click, MouseButton::Left, modifiers);
+    let on_down = window
+        .update(&mut vcx, |app, _, _| {
+            (
+                app.node_editor().selection().clone(),
+                app.is_dragging_endpoint(),
+                app.active_overlay_kind(),
+            )
+        })
+        .unwrap();
+    vcx.simulate_mouse_up(click, MouseButton::Left, modifiers);
+    vcx.run_until_parked();
+    let (selection, selected_split) = window
+        .update(&mut vcx, |app, _, _| {
+            (
+                app.node_editor().selection().clone(),
+                app.node_editor().selected_nodes().contains("split"),
+            )
+        })
+        .unwrap();
+    assert!(
+        selected_split,
+        "click {click:?}, card {compact_split:?}, mouse down {on_down:?}, mouse up {selection:?}"
+    );
+
+    assert!(vcx.debug_bounds("node-selected-badge-split").is_none());
+    assert_eq!(
+        adr0239_card_rect(&mut vcx, "split"),
+        canvas_rect_before_selection
+    );
+
+    adr0235_set_view(&window, &mut vcx, 1.0, 1.0, Some("grp-s"));
+    assert!(vcx.debug_bounds("card-en-split").is_some());
+    assert_eq!(before, adr0239_graph(&window, &mut vcx));
+    assert_eq!(endpoint_frame_border(None, true, true).color, ACCENT_AMBER);
+    assert_eq!(endpoint_frame_border(None, true, true).width_px, 2.0);
+    let _ = std::fs::remove_dir_all(dir);
 }
