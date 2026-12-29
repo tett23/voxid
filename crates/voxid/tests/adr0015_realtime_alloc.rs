@@ -100,6 +100,7 @@ fn adr0015_i7_a3_audio_thread_io_and_file_playback_zero_alloc_and_free() {
     }
 
     let track = |id: &str| AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path: format!("{id}.wav"),

@@ -94,6 +94,7 @@ fn track(
     path: impl Into<String>,
 ) -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.into(),
         name: name.into(),
         path: path.into(),
