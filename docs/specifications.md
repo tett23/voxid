@@ -926,6 +926,11 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 返っていない差し替えが 32 件あるときと、指令のキューが満杯のときは、設定を変えずに `EngineError::CommandQueueFull` を返す。
 差し替えは通し番号を持ち、グラフの作り直しより前に積まれたものは、作り直した後のグラフでは使わずに返す。
 
+`SendCommand` で届いた OFF とミュートは、設定に入らないが、設定からグラフかスナップショットを作り直しても残る（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
+ランタイムは、入力の OFF、グループの OFF、入力、出力、グループのミュートを、`SendCommand` の `ApplySnapshot` に含まれる値も合わせて、設定の `id` ごとに控える（`CommandOnlyStops`）。`reload_config` は、設定に控えを重ねてからグラフかスナップショットを作るので、最初のブロックから無音になる。`GetConfig` が返す設定と版番号は変わらない。
+控えは項目ごとに、逆向きの指令を受け付けたとき、設定の変更でその項目が変わったとき、対象が設定から消えたときに捨てる。指令の列が満ちるなどして断った指令では、控えは変わらない。
+同じ ADR の、音声グラフを失った後の作り直しは、まだ実装していない。
+
 下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
 解除操作は `EngineReconciler` 経由のライブ更新と単一ステップ Undo に対応する。
 
