@@ -26,7 +26,7 @@ use super::{
 #[cfg(unix)]
 pub use transport::read_peer_credentials;
 use transport::{AcceptedStream, ClientStream, ConnWaitKey, Listener};
-pub use transport::{IpcEndpoint, WakeupFd, WakeupPipe, engine_endpoint};
+pub use transport::{IpcEndpoint, WakeupFd, WakeupPipe, engine_endpoint, player_endpoint};
 
 /// Maximum concurrent persistent client connections accepted by [`IpcServer`].
 pub const MAX_IPC_CONNECTIONS: usize = 16;

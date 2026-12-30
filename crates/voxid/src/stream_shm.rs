@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod mapping;
 pub mod protocol;
-pub use mapping::{INPUT_ID_BYTES, StreamRegion};
+pub use mapping::{DeckTable, INPUT_ID_BYTES, StreamKind, StreamRegion};
 
 pub const FACE_FRAMES: usize = 96_000;
 pub const MAX_STREAMS: usize = 32;
 pub const STREAM_SHM_MAGIC: u32 = 0x5658_5354; // VXST
-pub const STREAM_SHM_VERSION: u32 = 2;
+pub const STREAM_SHM_VERSION: u32 = 3;
 
 /// Shared control words. The switch word packs face in bit 63 and position below it.
 #[repr(C)]
@@ -128,37 +128,42 @@ mod tests {
     fn input_id_table_batch_is_seen_as_one_generation() {
         let region = std::sync::Arc::new(StreamRegion::create().unwrap());
         let reader = StreamRegion::open(region.name(), region.epoch()).unwrap();
-        let mut old = [None; MAX_STREAMS];
-        old[0] = Some("old-a");
-        old[1] = Some("old-b");
-        let mut new = [None; MAX_STREAMS];
-        new[0] = Some("new-a");
-        new[1] = Some("new-b");
-        region.replace_input_ids(&old).unwrap();
+        let table = |tag: &str, kind, block_frames| {
+            let mut table = DeckTable {
+                streams: std::array::from_fn(|_| None),
+                active_profile: Some(format!("{tag}-profile")),
+                block_frames,
+                sample_rate_hz: 48_000,
+            };
+            table.streams[0] = Some((format!("{tag}-a"), kind));
+            table.streams[MAX_STREAMS - 1] = Some((format!("{tag}-b"), StreamKind::SeQueue));
+            table
+        };
+        let old = table("old", StreamKind::BgmDeck, 128);
+        let new = table("new", StreamKind::FoleyLoops, 512);
+        region.replace_table(&old).unwrap();
         let writer = std::sync::Arc::clone(&region);
+        let both = [old, new];
+        let written = both.clone();
         let worker = std::thread::spawn(move || {
             for i in 0..500 {
-                writer
-                    .replace_input_ids(if i & 1 == 0 { &new } else { &old })
-                    .unwrap();
+                writer.replace_table(&written[1 - i % 2]).unwrap();
             }
         });
         for _ in 0..1000 {
-            if let Some(snapshot) = reader.input_ids_snapshot() {
-                assert!(
-                    (snapshot[0] == "old-a" && snapshot[1] == "old-b")
-                        || (snapshot[0] == "new-a" && snapshot[1] == "new-b")
-                );
+            if let Some((_, table)) = reader.table() {
+                assert!(both.contains(&table), "{table:?}");
             }
         }
         worker.join().unwrap();
-        let before = region.input_ids_snapshot().unwrap();
-        let too_long = "x".repeat(mapping::INPUT_ID_BYTES + 1);
-        let mut invalid = [None; MAX_STREAMS];
-        invalid[0] = Some("changed");
-        invalid[1] = Some(&too_long);
-        assert!(region.replace_input_ids(&invalid).is_err());
-        assert_eq!(region.input_ids_snapshot().unwrap(), before);
+        let before = region.table().unwrap();
+        let mut invalid = both[0].clone();
+        invalid.active_profile = Some("x".repeat(mapping::INPUT_ID_BYTES + 1));
+        assert!(region.replace_table(&invalid).is_err());
+        assert_eq!(region.table().unwrap(), before);
+        invalid.active_profile = None;
+        region.replace_table(&invalid).unwrap();
+        assert_eq!(region.table().unwrap().1, invalid);
     }
 
     #[cfg(unix)]

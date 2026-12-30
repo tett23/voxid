@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{FACE_FRAMES, MAX_STREAMS, STREAM_SHM_MAGIC, STREAM_SHM_VERSION, Stream, StreamHeader};
@@ -30,7 +30,42 @@ struct StreamStorage {
 struct InputIdEntry {
     generation: AtomicU64,
     len: AtomicU16,
+    /// [`StreamKind`] as a number, or 0 when the entry is empty.
+    kind: AtomicU8,
     bytes: [AtomicU8; INPUT_ID_BYTES],
+}
+
+/// What a stream carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StreamKind {
+    BgmDeck,
+    FoleyLoops,
+    SeQueue,
+}
+
+impl StreamKind {
+    const ALL: [Self; 3] = [Self::BgmDeck, Self::FoleyLoops, Self::SeQueue];
+
+    fn to_number(kind: Option<Self>) -> u8 {
+        let index = Self::ALL.iter().position(|known| Some(*known) == kind);
+        index.map_or(0, |index| index as u8 + 1)
+    }
+
+    fn from_number(number: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(number).checked_sub(1)?).copied()
+    }
+}
+
+/// What the daemon tells the player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckTable {
+    /// ID of the mixer input and its kind for each stream.
+    pub streams: [Option<(String, StreamKind)>; MAX_STREAMS],
+    /// Configuration profile in use (root ADR 0262).
+    pub active_profile: Option<String>,
+    /// Length of an output block, by which the daemon may read at once.
+    pub block_frames: u32,
+    pub sample_rate_hz: u32,
 }
 
 #[repr(C)]
@@ -38,6 +73,9 @@ struct RegionLayout {
     meta: RegionMeta,
     table_generation: AtomicU64,
     input_ids: [InputIdEntry; MAX_STREAMS],
+    active_profile: InputIdEntry,
+    block_frames: AtomicU32,
+    sample_rate_hz: AtomicU32,
     streams: [StreamStorage; MAX_STREAMS],
 }
 
@@ -212,36 +250,93 @@ impl StreamRegion {
         let result = if slot_generation & 1 != 0 || slot_generation > u64::MAX - 2 {
             Err(io::Error::from(io::ErrorKind::WouldBlock))
         } else {
-            Self::write_input_id(entry, slot_generation, id);
+            Self::write_input_id(entry, slot_generation, id, None);
             Ok(())
         };
         self.end_table_update(table_generation);
         result
     }
 
-    /// Replace all IDs as one table generation. `None` leaves a stream unassigned.
-    /// Validation finishes before the first shared byte changes.
-    pub fn replace_input_ids(&self, ids: &[Option<&str>; MAX_STREAMS]) -> io::Result<()> {
-        if ids
+    /// Replaces everything as one table generation. Validation finishes before the first shared byte
+    /// changes.
+    pub fn replace_table(&self, table: &DeckTable) -> io::Result<()> {
+        let layout = self.layout();
+        let owners = table.streams.iter().map(|owner| {
+            let owner = owner.as_ref();
+            (
+                owner.map_or("", |(id, _)| id.as_str()),
+                owner.map(|(_, kind)| *kind),
+            )
+        });
+        let profile = table.active_profile.as_deref().unwrap_or("");
+        let entries: Vec<_> = layout
+            .input_ids
             .iter()
-            .any(|id| id.is_some_and(|id| id.len() > INPUT_ID_BYTES))
-        {
+            .zip(owners)
+            .chain([(&layout.active_profile, (profile, None))])
+            .collect();
+        if entries.iter().any(|(_, (id, _))| id.len() > INPUT_ID_BYTES) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let table_generation = self.begin_table_update()?;
-        let entries = &self.layout().input_ids;
-        let generations = std::array::from_fn::<_, MAX_STREAMS, _>(|i| {
-            entries[i].generation.load(Ordering::SeqCst)
-        });
+        let generations: Vec<u64> = entries
+            .iter()
+            .map(|(entry, _)| entry.generation.load(Ordering::SeqCst))
+            .collect();
         if generations.iter().any(|g| g & 1 != 0 || *g > u64::MAX - 2) {
             self.end_table_update(table_generation);
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
-        for (i, entry) in entries.iter().enumerate() {
-            Self::write_input_id(entry, generations[i], ids[i].unwrap_or(""));
+        for ((entry, (id, kind)), generation) in entries.into_iter().zip(generations) {
+            Self::write_input_id(entry, generation, id, kind);
         }
+        layout
+            .block_frames
+            .store(table.block_frames, Ordering::SeqCst);
+        layout
+            .sample_rate_hz
+            .store(table.sample_rate_hz, Ordering::SeqCst);
         self.end_table_update(table_generation);
         Ok(())
+    }
+
+    /// Changes whenever the table does.
+    #[must_use]
+    pub fn table_generation(&self) -> u64 {
+        self.layout().table_generation.load(Ordering::SeqCst)
+    }
+
+    /// Reads the table with its generation. `None` while the daemon keeps changing it.
+    #[must_use]
+    pub fn table(&self) -> Option<(u64, DeckTable)> {
+        let layout = self.layout();
+        for _ in 0..32 {
+            let before = self.table_generation();
+            if before & 1 != 0 {
+                continue;
+            }
+            let read = || {
+                let mut streams = std::array::from_fn(|_| None);
+                for (stream, entry) in streams.iter_mut().zip(&layout.input_ids) {
+                    let (id, kind) = Self::read_entry(entry)?;
+                    *stream = kind.map(|kind| (id, kind));
+                }
+                let (profile, _) = Self::read_entry(&layout.active_profile)?;
+                Some(DeckTable {
+                    streams,
+                    active_profile: (!profile.is_empty()).then_some(profile),
+                    block_frames: layout.block_frames.load(Ordering::SeqCst),
+                    sample_rate_hz: layout.sample_rate_hz.load(Ordering::SeqCst),
+                })
+            };
+            let table = read();
+            if self.table_generation() == before
+                && let Some(table) = table
+            {
+                return Some((before, table));
+            }
+        }
+        None
     }
 
     /// Read the entire table between two matching even generations.
@@ -292,7 +387,7 @@ impl StreamRegion {
             .store(previous + 2, Ordering::SeqCst);
     }
 
-    fn write_input_id(entry: &InputIdEntry, generation: u64, id: &str) {
+    fn write_input_id(entry: &InputIdEntry, generation: u64, id: &str, kind: Option<StreamKind>) {
         entry.generation.store(generation + 1, Ordering::SeqCst);
         for (slot, byte) in entry
             .bytes
@@ -302,6 +397,9 @@ impl StreamRegion {
             slot.store(byte, Ordering::SeqCst);
         }
         entry.len.store(id.len() as u16, Ordering::SeqCst);
+        entry
+            .kind
+            .store(StreamKind::to_number(kind), Ordering::SeqCst);
         entry.generation.store(generation + 2, Ordering::SeqCst);
     }
 
@@ -309,6 +407,10 @@ impl StreamRegion {
     #[must_use]
     pub fn input_id(&self, index: usize) -> Option<String> {
         let entry = self.layout().input_ids.get(index)?;
+        Self::read_entry(entry).map(|(id, _)| id)
+    }
+
+    fn read_entry(entry: &InputIdEntry) -> Option<(String, Option<StreamKind>)> {
         for _ in 0..32 {
             let before = entry.generation.load(Ordering::SeqCst);
             if before & 1 != 0 {
@@ -322,9 +424,10 @@ impl StreamRegion {
                 .iter()
                 .map(|byte| byte.load(Ordering::SeqCst))
                 .collect();
+            let kind = StreamKind::from_number(entry.kind.load(Ordering::SeqCst));
             let after = entry.generation.load(Ordering::SeqCst);
             if before == after {
-                return String::from_utf8(bytes).ok();
+                return String::from_utf8(bytes).ok().map(|id| (id, kind));
             }
         }
         None

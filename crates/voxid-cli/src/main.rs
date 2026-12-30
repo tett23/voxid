@@ -10,6 +10,8 @@ mod install_cmd;
 mod mixer_cmd;
 mod obs_cmd;
 mod perf_cmd;
+#[cfg(any(unix, windows))]
+mod player_cmd;
 mod profile_cmd;
 mod record_repair_cmd;
 
@@ -58,6 +60,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Not offered yet: nothing sends its requests to the player (root ADR 0262).
+    #[cfg(any(unix, windows))]
+    #[command(hide = true, about = "Run the player of audio files")]
+    Player {
+        #[command(subcommand)]
+        command: player_cmd::PlayerCommand,
+    },
     #[command(about = "Show current configuration and device status")]
     Status,
     #[command(about = "Manage input and output devices")]
@@ -547,6 +556,8 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         } => engine_cmd::run_daemon(path, foreground, allow_missing_config, false),
         Command::Daemon { .. } => unreachable!("daemon command is handled with ExitCode"),
         Command::Perf { command } => perf_cmd::run_perf(command),
+        #[cfg(any(unix, windows))]
+        Command::Player { command } => player_cmd::run(path, &command),
         Command::Record { command } => run_record(path, command),
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
         Command::Bgm { command } => run_bgm(path, command),

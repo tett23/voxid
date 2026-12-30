@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::engine::ipc::{HelloFailure, IpcWaitOutcome, MAX_IPC_CONNECTIONS};
-use crate::engine::lock::{current_euid, ensure_private_dir, socket_file_path};
+use crate::engine::lock::{
+    current_euid, ensure_private_dir, player_socket_file_path, socket_file_path,
+};
 use crate::engine::{EngineError, PeerCredentials, PeerUserId};
 
 /// Address of the engine IPC endpoint: the `engine.sock` path on Unix.
@@ -60,6 +62,12 @@ impl From<&IpcEndpoint> for IpcEndpoint {
 #[must_use]
 pub fn engine_endpoint(runtime_dir: &Path) -> IpcEndpoint {
     IpcEndpoint(socket_file_path(runtime_dir))
+}
+
+/// Returns the endpoint of the player for `runtime_dir`: `<runtime_dir>/player.sock`.
+#[must_use]
+pub fn player_endpoint(runtime_dir: &Path) -> IpcEndpoint {
+    IpcEndpoint(player_socket_file_path(runtime_dir))
 }
 
 /// Server side of an accepted connection.

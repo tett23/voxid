@@ -1010,6 +1010,12 @@ impl BgmDeckProcessor {
         self.active_track_idx
     }
 
+    /// Tracks that play or fade, the outgoing one first.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub(crate) const fn track_indices(&self) -> [Option<usize>; 2] {
+        [self.active_track_idx, self.next_track_idx]
+    }
+
     /// Returns `true` when audio is currently playing or fading out.
     #[must_use]
     pub const fn is_playing(&self) -> bool {
@@ -1293,6 +1299,12 @@ impl SeQueueSlot {
     #[must_use]
     pub const fn queued_count(&self) -> usize {
         self.len
+    }
+
+    /// Sounds that wait already stay when there are more of them.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub(crate) fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity.clamp(1, MAX_SE_QUEUE_CAPACITY);
     }
 
     /// Enqueues a clip index without allocating; starts immediately if idle.
