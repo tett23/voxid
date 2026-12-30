@@ -626,6 +626,7 @@ fn adr0241_i7_edits_made_while_the_daemon_restarts_are_kept_and_sent() {
     assert_eq!(config.ui_layout.graph_zoom, 1.5);
     assert_eq!(input(config, "mic-1").gain_db, -6.0);
     assert_eq!(input(config, "mic-2").gain_db, -3.0);
+    gui.bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(
         gui.daemon().monitor_device.as_deref(),
         Some("Headphones"),
@@ -633,9 +634,7 @@ fn adr0241_i7_edits_made_while_the_daemon_restarts_are_kept_and_sent() {
     );
     gui.assert_daemon_agrees();
 
-    // The save is due at the time that the last edit set.
-    assert!(gui.bridge.pending_save());
-    gui.bridge.flush_debounced_save().unwrap();
+    // The change of a device is saved as soon as the daemon has it (root ADR 0278).
     assert!(!gui.bridge.pending_save());
     assert_eq!(gui.file(), gui.bridge.config().normalized());
 }

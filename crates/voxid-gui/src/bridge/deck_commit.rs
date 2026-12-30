@@ -679,6 +679,11 @@ impl GuiEngineBridge {
         next: &VoxidConfig,
         reasons: BackgroundReasons,
     ) -> Result<(), EngineError> {
+        let is_restarting =
+            self.daemon_lifecycle_state == crate::tray::DaemonLifecycleState::Restarting;
+        if is_restarting && !reasons.audio_files {
+            return self.keep_until_restarted(next, reasons);
+        }
         self.ensure_daemon_attached()?;
         let next = EngineReconciler::sync_endpoints(&self.config, next)?;
         if self.is_background_commit_pending() {
@@ -697,6 +702,24 @@ impl GuiEngineBridge {
         if !is_unknown {
             self.send_next_step();
         }
+        Ok(())
+    }
+
+    /// Keeps a change of the devices that is made while the daemon restarts. The new daemon gets it
+    /// after the restart, and the old one when the restart fails.
+    fn keep_until_restarted(
+        &mut self,
+        next: &VoxidConfig,
+        reasons: BackgroundReasons,
+    ) -> Result<(), EngineError> {
+        let next = EngineReconciler::sync_endpoints(&self.config, next)?;
+        if self.set_aside.is_none() {
+            self.start_background_commit(reasons);
+            let commit = self.background_commit.take();
+            self.set_aside = commit.zip(self.loading_over.take());
+        }
+        self.config = next;
+        self.mark_dirty();
         Ok(())
     }
 

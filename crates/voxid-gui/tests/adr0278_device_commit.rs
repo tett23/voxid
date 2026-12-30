@@ -7,6 +7,7 @@ mod fake_daemon;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ use voxid::engine::FaultedDeviceDirection;
 use voxid::ui_state::IoDirection;
 use voxid_gui::app::quit_controller::finalize_app_exit;
 use voxid_gui::app::{DegradedRecoveryFeedback, PickerKind, VoxidApp};
+use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError};
 use voxid_gui::degraded::DegradedAction;
 use voxid_gui::quit_guard::{
     QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
@@ -413,6 +415,37 @@ fn root_adr0278_i8_a_configuration_that_changes_while_it_is_read_is_not_used(
         assert!(input(&cfg, "mic-a").unwrap().enabled);
         assert!((cfg.outputs[0].gain_db - (gain - 1.0)).abs() < 1e-6);
         assert_eq!(count(driver, "conflict"), 0);
+    });
+}
+
+struct FailedRestart;
+
+impl DaemonRestartController for FailedRestart {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
+        Err("refused by the test".to_string().into())
+    }
+}
+
+/// The old daemon goes on after a restart that failed, so it still has to turn the device off.
+#[gpui::test]
+fn root_adr0278_i7_changes_during_a_failed_restart_are_sent(cx: &mut TestAppContext) {
+    with_app_of(cx, &device_config(), |driver, dir| {
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
+        bridge.set_daemon_restart_controller_for_test(FailedRestart);
+        assert!(bridge.begin_daemon_restart().unwrap());
+        turn(driver.app, "mic-b", false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !driver.app.poll_daemon_restart() {
+            assert!(Instant::now() < deadline, "the restart never ends");
+            sleep(Duration::from_millis(5));
+        }
+        let cfg = driver.settle(dir);
+        assert!(!input(&cfg, "mic-b").unwrap().enabled);
     });
 }
 
