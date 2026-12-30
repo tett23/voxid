@@ -598,3 +598,59 @@ fn adr0106_i6_do_io_operation_zero_alloc_and_no_mutex() {
     drop(backend);
     let _ = ShmArena::unlink(&shm_name);
 }
+
+#[test]
+fn adr0293_i4_a3_counted_operations_do_not_allocate_after_a_reattach() {
+    let shm_name = format!("/voxid-hal-t293-{}", std::process::id());
+    let _ = ShmArena::unlink(&shm_name);
+    let mut backend = MacOsShmAudioBackend::open_named(&shm_name).unwrap();
+    backend
+        .add_device(VirtualDeviceSpec {
+            id: DeviceId(0),
+            name: "RT Output".to_string(),
+            direction: DeviceDirection::Output,
+            format: AudioFormat::stereo_48khz(128),
+            enabled: true,
+        })
+        .unwrap();
+    let inst = create_plugin_instance();
+    let vtable = unsafe {
+        &*(inst
+            .cast::<*const AudioServerPlugInDriverInterface>()
+            .read())
+    };
+    unsafe { set_monitored_shm_name(inst, "/voxid-hal-t293-none") };
+    let mut samples = [0.25_f32; 128 * 2];
+
+    // Without a mapping, with the first one, and with the one after a reattach.
+    for attaches in 0..3 {
+        if attaches > 0 {
+            unsafe { attach_shm_monitor(inst, &shm_name) }.unwrap();
+        }
+        const NO_SLOT: AudioObjectID = 9_999;
+        for device in [K_VOXID_OUTPUT_DEVICE_ID_BASE, NO_SLOT] {
+            ALLOC_COUNT.with(|c| c.set(0));
+            ALLOC_TRACKING_ENABLED.with(|e| e.set(true));
+            let rc = unsafe {
+                (vtable.do_io_operation)(
+                    inst,
+                    device,
+                    K_VOXID_OUTPUT_STREAM_ID_BASE,
+                    1,
+                    K_AUDIO_SERVER_PLUGIN_IO_OPERATION_READ_INPUT,
+                    128,
+                    core::ptr::null(),
+                    samples.as_mut_ptr().cast(),
+                    core::ptr::null_mut(),
+                )
+            };
+            ALLOC_TRACKING_ENABLED.with(|e| e.set(false));
+            assert_eq!(rc, K_AUDIO_HARDWARE_NO_ERROR);
+            assert_eq!(ALLOC_COUNT.with(Cell::get), 0, "device {device}");
+        }
+    }
+
+    let _ = unsafe { (vtable.release)(inst) };
+    drop(backend);
+    let _ = ShmArena::unlink(&shm_name);
+}
