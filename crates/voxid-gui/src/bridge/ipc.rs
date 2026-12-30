@@ -515,8 +515,8 @@ impl GuiEngineBridge {
             {
                 return Ok(false);
             }
-            if self.is_deck_commit_pending() {
-                self.save_and_set_aside_deck_commit()?;
+            if self.is_background_commit_pending() {
+                self.save_and_set_aside_background_commit()?;
             } else {
                 self.flush_pending_save()?;
             }
@@ -568,7 +568,7 @@ impl GuiEngineBridge {
     fn fail_restart(&mut self, message: String) {
         self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Error { message };
         // The old daemon may go on.
-        self.resume_deck_commit();
+        self.resume_background_commit();
     }
 
     /// Polls for completion of an in-flight daemon restart without blocking (ADR 0174).
@@ -605,6 +605,7 @@ impl GuiEngineBridge {
                 DaemonRestartOutcome::Restarted(info) => {
                     // The new daemon has read the file, and nothing of the old one goes on.
                     self.set_aside = None;
+                    self.unsettled = None;
                     if let Some(client) = completion.client {
                         self.attached_ipc_client = Some(std::sync::Mutex::new(client));
                     }
@@ -870,7 +871,7 @@ impl GuiEngineBridge {
     /// if the daemon reports a newer revision (ADR 0162).
     #[cfg(not(target_family = "wasm"))]
     pub fn sync_remote_config_if_stale(&mut self) -> Result<bool, EngineError> {
-        if self.mode != RuntimeMode::AttachedClient || self.is_deck_commit_pending() {
+        if self.mode != RuntimeMode::AttachedClient || self.is_background_commit_pending() {
             return Ok(false);
         }
         let status = match self.send_attached_request(&IpcRequest::Status) {

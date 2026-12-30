@@ -300,7 +300,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
             let shown = [OLD[0], "/new/2.wav"];
             assert!(
                 tick_until(app, &mut now_ms, |app| {
-                    !app.is_loading_audio_files()
+                    !app.is_applying_changes()
                         && app.last_error.is_none()
                         && paths(app.bridge_for_test().unwrap().config(), kind) == shown
                 }),
@@ -312,7 +312,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
 
             choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
             assert!(tick_until(app, &mut now_ms, |app| {
-                !app.is_loading_audio_files()
+                !app.is_applying_changes()
             }));
             let chosen = ["/new/1.wav", "/new/2.wav"];
             assert_eq!(daemon.paths(kind), chosen);
@@ -347,10 +347,10 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         }));
         daemon.answer_after(LONGER_THAN_A_REQUEST);
         choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
-        assert!(app.is_loading_audio_files());
+        assert!(app.is_applying_changes());
         choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
         assert!(tick_until(app, &mut now_ms, |app| {
-            !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+            !app.is_applying_changes() && !app.bridge_for_test().unwrap().has_pending_save()
         }));
 
         let chosen = ["/new/1.wav", "/new/2.wav"];
@@ -363,12 +363,13 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
     });
 }
 
-/// A setting that reopens the audio devices can take longer than the GUI waits.
+/// A setting that reopens the audio devices can take longer than other requests may, and shows no
+/// timeout (root ADR 0278).
 #[gpui::test]
-fn late_device_settings_are_kept_and_the_timeout_disappears(cx: &mut TestAppContext) {
+fn late_device_settings_are_kept_without_a_timeout(cx: &mut TestAppContext) {
     let changes: [fn(&mut VoxidApp); 2] = [
         |app| {
-            assert!(!app.dispatch_action(StateAction::SetCaptureBlockPolicy {
+            assert!(app.dispatch_action(StateAction::SetCaptureBlockPolicy {
                 policy: CaptureBlockPolicy::Decoupled128,
             }));
         },
@@ -385,13 +386,10 @@ fn late_device_settings_are_kept_and_the_timeout_disappears(cx: &mut TestAppCont
         for change in changes {
             daemon.answer_after(LONGER_THAN_A_REQUEST);
             change(app);
-            let failure = app.last_error.clone().unwrap();
-            assert!(failure.contains("timed out waiting"), "{failure}");
-            assert!(
-                tick_until(app, &mut now_ms, |app| app.last_error.is_none()),
-                "{:?}",
-                app.last_error
-            );
+            assert!(tick_until(app, &mut now_ms, |app| {
+                assert_eq!(app.last_error, None);
+                !app.is_applying_changes()
+            }));
         }
         let shown = app.bridge_for_test().unwrap().config().audio.clone();
         let file = voxid::fs::load_config(&dir.0.join("config.toml"))
@@ -432,6 +430,15 @@ fn assert_deck_stays_hidden(app: &mut VoxidApp, now_ms: &mut u64, dir: &TempDir)
     assert!(!file.unwrap().unwrap().ui_layout.show_bottom_deck);
 }
 
+/// Changes something that opens no device, so the GUI waits for the answer.
+fn rename_mic(app: &mut VoxidApp, name: &str) -> Result<(), voxid::engine::EngineError> {
+    let bridge = app.bridge_mut_for_test().unwrap();
+    let mut next = bridge.config().clone();
+    let mic = next.inputs.iter_mut().find(|input| input.id == "mic");
+    mic.unwrap().name = name.to_string();
+    bridge.commit(next)
+}
+
 /// The operation after a timeout reads the configuration of the daemon, and then fails too.
 #[gpui::test]
 fn unsaved_layout_survives_a_failure_after_a_timeout(cx: &mut TestAppContext) {
@@ -444,17 +451,16 @@ fn unsaved_layout_survives_a_failure_after_a_timeout(cx: &mut TestAppContext) {
             app.audio_status_state_label() != "STOPPED"
         }));
         daemon.answer_after(LONGER_THAN_A_REQUEST);
-        let bridge = app.bridge_mut_for_test().unwrap();
-        assert!(bridge.set_buffer_frames(1024).is_err());
+        assert!(rename_mic(app, "Late").is_err());
         hide_bottom_deck(app);
-        let bridge = app.bridge_mut_for_test().unwrap();
         daemon.shared.refuse.store(true, Ordering::Relaxed);
-        let err = bridge.set_buffer_frames(2048).unwrap_err().to_string();
+        let err = rename_mic(app, "Refused").unwrap_err().to_string();
         assert!(err.contains("refused by the test"), "{err}");
         assert_deck_stays_hidden(app, &mut now_ms, &dir);
         // The change that the daemon carried out late is there too.
-        let bridge = app.bridge_for_test().unwrap();
-        assert_eq!(bridge.config().audio.buffer_frames, 1024);
+        let cfg = app.bridge_for_test().unwrap().config();
+        let mic = cfg.inputs.iter().find(|input| input.id == "mic");
+        assert_eq!(mic.unwrap().name, "Late");
     });
 }
 

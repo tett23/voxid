@@ -70,6 +70,8 @@ use voxid::ui_state::{WaveformConsumer, WaveformProducer, WaveformRing};
 
 mod assets;
 mod audio_io;
+#[cfg(not(target_family = "wasm"))]
+mod commit_steps;
 mod config_store;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod daemon_poll;
@@ -190,13 +192,21 @@ pub struct GuiEngineBridge {
     poll: daemon_poll::DaemonPoll,
     /// Set while `config` is ahead of the daemon (root ADR 0263).
     #[cfg(not(target_family = "wasm"))]
-    deck_commit: Option<deck_commit::DeckCommit>,
-    /// `deck_commit` and `loading_over` during a restart of the daemon, until it succeeds.
+    background_commit: Option<deck_commit::BackgroundCommit>,
+    /// `background_commit` and `loading_over` during a restart of the daemon, until it succeeds.
     #[cfg(not(target_family = "wasm"))]
-    set_aside: Option<(deck_commit::DeckCommit, VoxidConfig)>,
-    /// Configuration before the audio files that are loading, until their state is read back.
+    set_aside: Option<(deck_commit::BackgroundCommit, VoxidConfig)>,
+    /// Configuration before the changes that the daemon carries out in the background, until it has
+    /// reported on them.
     #[cfg(not(target_family = "wasm"))]
     loading_over: Option<VoxidConfig>,
+    /// What those changes are about.
+    #[cfg(not(target_family = "wasm"))]
+    background_reasons: deck_commit::BackgroundReasons,
+    /// Configuration of the daemon while it has not taken every mute and every device that was
+    /// turned off, although no commit is pending (root ADR 0278).
+    #[cfg(not(target_family = "wasm"))]
+    unsettled: Option<VoxidConfig>,
     #[cfg(not(target_family = "wasm"))]
     stops_ended: Vec<deck_commit::StopOutcome>,
     #[cfg(not(target_family = "wasm"))]
@@ -694,7 +704,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
             // The daemon stops with the deck contents that it has. The file gets the others.
-            self.drop_deck_commit();
+            self.drop_background_commit();
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
             // The final save must not wait for an answer of the stopping daemon.
             self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
@@ -719,8 +729,9 @@ impl GuiEngineBridge {
             self.config_watch_rx.take();
             self.pending_config_reload_at = None;
             // The daemon cannot answer while it decodes audio files. It reads the file afterwards.
-            let is_daemon_busy = self.is_deck_commit_pending();
-            self.drop_deck_commit();
+            // It has everything but the silences that it refused.
+            let is_daemon_busy = self.is_background_commit_pending() || self.unsettled.is_some();
+            self.drop_background_commit();
             if self.pending_save && !is_daemon_busy {
                 let cfg = self.config.clone();
                 let _ = self.send_unsent_edits_of_save(&cfg);
@@ -805,13 +816,13 @@ impl GuiEngineBridge {
     /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
     ///
-    /// A change of the deck contents of an attached daemon returns before the daemon has it
-    /// (root ADR 0263).
+    /// A change of the deck contents or the devices of an attached daemon returns before the
+    /// daemon has it (root ADRs 0263, 0278).
     pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        if self.changes_deck_of_daemon(&desired) {
+        if let Some(reasons) = self.background_reasons_of(&desired, false)? {
             self.count_reconciliation(&desired)?;
-            return self.commit_in_background(desired.normalized());
+            return self.commit_in_background(&desired, reasons);
         }
         self.commit_now(desired)
     }
@@ -953,9 +964,8 @@ impl GuiEngineBridge {
         _persist_to_disk: bool,
     ) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        if self.changes_deck_of_daemon(&next) {
-            voxid::engine::EngineReconciler::diff(&self.config, &next)?;
-            return self.commit_in_background(next.normalized());
+        if let Some(reasons) = self.background_reasons_of(&next, !_persist_to_disk)? {
+            return self.commit_in_background(&next, reasons);
         }
         // The file is written before the request is sent.
         #[cfg(not(target_family = "wasm"))]
@@ -1077,7 +1087,7 @@ impl GuiEngineBridge {
                 EngineCommand::SetMasterBypass(_) | EngineCommand::ResetHowlingGuard
             );
             // The caller has already changed `config`, which is sent as a whole later.
-            if is_setting && self.is_deck_commit_pending() {
+            if is_setting && self.is_background_commit_pending() {
                 return self.ensure_daemon_responds();
             }
             match self.send_attached_request(&IpcRequest::SendCommand(cmd))? {
@@ -1100,7 +1110,7 @@ impl GuiEngineBridge {
 #[cfg(target_family = "wasm")]
 impl GuiEngineBridge {
     #[must_use]
-    pub const fn is_deck_commit_pending(&self) -> bool {
+    pub const fn is_background_commit_pending(&self) -> bool {
         false
     }
 

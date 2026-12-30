@@ -104,6 +104,7 @@ fn adr0013_i7_a2_picker_selection_updates_config_and_preserves_state_on_error() 
     bridge
         .set_monitor_device(Some("BuiltInSpeakerDevice".to_string()))
         .unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     bridge.flush_debounced_save().unwrap();
 
     assert_eq!(bridge.config().inputs.len(), 3);

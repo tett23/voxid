@@ -838,6 +838,7 @@ fn adr0192_i7_a4_recovery_actions_prevent_double_trigger_and_clear_on_success(
             target_frames: SAFE_BUFFER_FRAMES,
         });
         assert!(ran);
+        this.finish_loading_audio_for_test();
         assert_eq!(this.degraded_diagnosis_modal.active_action, None);
         assert!(matches!(
             this.degraded_diagnosis_modal.feedback,

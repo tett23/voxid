@@ -199,6 +199,8 @@ fn adr0156_a4_i4_attached_client_forwards_node_enabled_and_bypass_via_ipc() {
 /// then checks that the daemon config equals the bridge config. The daemon replaces the
 /// in-process runtime that this test compared before root ADR 0226.
 fn assert_daemon_converged(bridge: &mut GuiEngineBridge) {
+    // The change of a device goes out in the background (root ADR 0278).
+    bridge.finish_background_commit_for_test().unwrap();
     bridge.flush_pending_save().unwrap();
     assert!(matches!(
         bridge.send_ipc_request_for_test(IpcRequest::ReloadConfig),

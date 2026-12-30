@@ -463,16 +463,19 @@ fn adr0088_i2_a2_live_operations_keep_waveform_flowing(cx: &mut gpui::TestAppCon
             "live non-structural operations must not increment structural_graph_swap_count()"
         );
 
-        // 5. Monitor device switch (non-blocking)
+        assert_eq!(this.config_save_count(), saves_before);
+        assert!(this.bridge_mut().unwrap().pending_save());
+
+        // 5. Monitor device switch (non-blocking), saved once the daemon has it (root ADR 0278)
         this.bridge_mut()
             .unwrap()
             .set_monitor_device(Some("Built-in Output".to_string()))
             .unwrap();
         let len_after_mon = push_and_tick(this);
         assert!(len_after_mon > len);
-
-        assert_eq!(this.config_save_count(), saves_before);
-        assert!(this.bridge_mut().unwrap().pending_save());
+        this.finish_loading_audio_for_test();
+        assert_eq!(this.config_save_count(), saves_before + 1);
+        assert!(!this.bridge_mut().unwrap().pending_save());
     });
 
     let _ = fs::remove_dir_all(&dir);

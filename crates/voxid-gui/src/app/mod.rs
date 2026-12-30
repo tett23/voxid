@@ -1702,7 +1702,7 @@ impl VoxidApp {
         {
             dirty |= self.poll_audio_file_choice();
             dirty |= self.poll_deck_add();
-            dirty |= self.poll_deck_commit();
+            dirty |= self.poll_background_commit();
             dirty |= self.poll_missing_files();
         }
         dirty |= self.poll_driver_install();
@@ -1747,7 +1747,7 @@ impl VoxidApp {
             {
                 let _ = self.poll_audio_file_choice();
                 let _ = self.poll_deck_add();
-                let _ = self.poll_deck_commit();
+                let _ = self.poll_background_commit();
                 let _ = self.poll_missing_files();
             }
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);

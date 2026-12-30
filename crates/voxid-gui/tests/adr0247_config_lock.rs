@@ -245,8 +245,19 @@ fn adr0247_i1_immediate_saves_read_the_file_after_they_get_the_lock() {
     assert_save_waits_for_the_other_writer("wait-shutdown", |b| b.shutdown().is_ok());
     assert_save_waits_for_the_other_writer("wait-structural", |b| {
         let mut next = b.config().clone();
-        next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+        next.inputs[0].name = "Renamed".to_string();
         b.apply_structural_config_for_test(next).is_ok()
+    });
+    // This one is saved after the daemon has taken it (root ADR 0278).
+    assert_save_waits_for_the_other_writer("wait-device", |b| {
+        if b.config().inputs.len() == 2 {
+            let mut next = b.config().clone();
+            next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+            b.apply_structural_config_for_test(next).unwrap();
+        }
+        b.finish_background_commit_for_test().unwrap();
+        b.flush_debounced_save().unwrap();
+        !b.pending_save()
     });
 }
 
@@ -362,7 +373,7 @@ fn adr0247_i4_i6_immediate_saves_give_up_and_keep_the_edits() {
     // An operation fails and leaves the configuration of the GUI as it was.
     let config = bridge.config().clone();
     let mut next = config.clone();
-    next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
+    next.inputs[0].name = "Renamed".to_string();
     assert!(bridge.apply_structural_config_for_test(next).is_err());
     assert_eq!(bridge.config(), &config);
     assert!(bridge.pending_save());

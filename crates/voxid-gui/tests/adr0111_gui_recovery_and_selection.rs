@@ -37,6 +37,13 @@ fn missing_output_config(uid: &str) -> VoxidConfig {
     cfg
 }
 
+/// Waits for the daemon, which reports on its devices after it has answered (root ADR 0278).
+#[cfg(target_os = "macos")]
+fn finish_change(bridge: &mut GuiEngineBridge) {
+    bridge.finish_background_commit_for_test().unwrap();
+    let _ = bridge.refresh_io_diagnostics();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
@@ -81,6 +88,7 @@ fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
     bridge
         .set_buffer_frames(128)
         .expect("set_buffer_frames must succeed via fallback");
+    finish_change(&mut bridge);
     assert!(bridge.is_timer_fallback_active());
     let update_warnings = bridge.take_warnings();
     assert!(
@@ -92,6 +100,7 @@ fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
     bridge
         .set_monitor_device(Some("nonexistent-voxid-output-uid-adr0111-2".to_string()))
         .expect("set_monitor_device");
+    finish_change(&mut bridge);
     let deadline = Instant::now() + Duration::from_secs(5);
     while bridge.is_monitor_device_switch_in_progress() && Instant::now() < deadline {
         if bridge.poll_monitor_device_switch() {
@@ -114,6 +123,7 @@ fn adr0111_i1_bridge_driver_start_failure_recovers_graph_and_records_warning() {
     bridge
         .add_input_from_source("in-2", "Virtual In 2", InputSourceKind::Virtual, None, None)
         .expect("add_input_from_source -> apply_structural_config_impl");
+    finish_change(&mut bridge);
     assert!(bridge.is_timer_fallback_active());
     let reload_warnings = bridge.take_warnings();
     assert!(

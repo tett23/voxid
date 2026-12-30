@@ -351,6 +351,8 @@ fn assert_save_keeps_external_change(label: &str, save: impl FnOnce(&mut GuiEngi
     });
 
     save(&mut gui.bridge);
+    // The change of a device is saved once the daemon has it (root ADR 0278).
+    gui.bridge.finish_background_commit_for_test().unwrap();
 
     let file = gui.file();
     assert_eq!(input(&file, "mic-1").gain_db, -6.0);
@@ -577,6 +579,7 @@ fn adr0241_i6_structural_save_replaces_the_value_that_the_daemon_had_unsaved() {
     input_mut(&mut next, "mic-1").gain_db = -9.0;
     next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
     gui.bridge.apply_structural_config_for_test(next).unwrap();
+    gui.bridge.finish_background_commit_for_test().unwrap();
 
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(input(&gui.daemon(), "mic-1").gain_db, -9.0);
@@ -626,6 +629,7 @@ fn adr0241_i7_edits_made_while_the_daemon_restarts_are_kept_and_sent() {
     assert_eq!(config.ui_layout.graph_zoom, 1.5);
     assert_eq!(input(config, "mic-1").gain_db, -6.0);
     assert_eq!(input(config, "mic-2").gain_db, -3.0);
+    gui.bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(
         gui.daemon().monitor_device.as_deref(),
         Some("Headphones"),
@@ -633,9 +637,7 @@ fn adr0241_i7_edits_made_while_the_daemon_restarts_are_kept_and_sent() {
     );
     gui.assert_daemon_agrees();
 
-    // The save is due at the time that the last edit set.
-    assert!(gui.bridge.pending_save());
-    gui.bridge.flush_debounced_save().unwrap();
+    // The change of a device is saved as soon as the daemon has it (root ADR 0278).
     assert!(!gui.bridge.pending_save());
     assert_eq!(gui.file(), gui.bridge.config().normalized());
 }

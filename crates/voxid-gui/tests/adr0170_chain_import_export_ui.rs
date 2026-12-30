@@ -347,6 +347,8 @@ async fn adr0170_i5_a3_gui_export_import_preview_mapping_and_single_undo(
             );
             assert!(app.chain_toast.is_none());
 
+            // A profile is not switched while the daemon still applies the undo (root ADR 0278).
+            app.finish_loading_audio_for_test();
             // Also verify "Save as new Configuration Profile" path preserves machine-local settings.
             app.stage_portable_chain_import_str(&copied_toml).unwrap();
             app.set_chain_import_apply_mode(ChainApplyMode::ReplaceGraph, true);
