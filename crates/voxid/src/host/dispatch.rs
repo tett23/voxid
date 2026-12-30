@@ -16,7 +16,7 @@ use super::io_health::{
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
-use super::{DaemonLogger, read_merged_file, reload_from_disk};
+use super::{DaemonLogger, file_applied, read_merged_file, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct DaemonTelemetryContext<'a> {
@@ -485,31 +485,33 @@ fn refuse_client_edit(
 fn reload_for_client(
     config_path: &Path,
     runtime: &mut AudioEngineRuntime,
-    mut io_driver: Option<&mut PlatformAudioIoDriver>,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
     edits: &mut UnsavedEdits,
     now: Instant,
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
 ) -> IpcResponse {
-    let reloaded = reload_from_disk(
-        config_path,
-        runtime,
-        io_driver.as_deref_mut(),
-        edits,
-        now,
-        recent_io_warnings,
-        logger,
-    );
-    let Err(err) = reloaded else {
-        return IpcResponse::Ok;
+    let (file, merged) = match read_merged_file(config_path, runtime.config(), edits, now) {
+        Ok(read) => read,
+        Err(err) => return error_response("reload_failed", err.to_string()),
     };
-    if matches!(err.downcast_ref(), Some(EngineError::CommandQueueFull))
-        && let Ok((_, merged)) = read_merged_file(config_path, runtime.config(), edits, now)
-        && let Err(err) = crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)
-    {
-        return refuse_client_edit(err, runtime, edits, now, logger);
+    match crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver) {
+        Ok(_) => {
+            file_applied(
+                file,
+                &merged.dropped_keys,
+                runtime,
+                edits,
+                recent_io_warnings,
+                logger,
+            );
+            IpcResponse::Ok
+        }
+        Err(err @ (EngineError::OnlyStopsApplied(_) | EngineError::CommandQueueFull)) => {
+            refuse_client_edit(err, runtime, edits, now, logger)
+        }
+        Err(err) => error_response("reload_failed", err.to_string()),
     }
-    error_response("reload_failed", err.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

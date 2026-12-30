@@ -21,12 +21,13 @@ pub(super) trait SwitchableIo {
     fn set_input_enabled(&mut self, index: usize, enabled: bool) -> Result<(), EngineError>;
     fn set_output_enabled(&mut self, index: usize, enabled: bool) -> Result<(), EngineError>;
     /// Closes all streams and opens those that are ON in `next`. `faults` belong to devices that
-    /// `next` leaves OFF, and stay reported. Returns the graph when nothing could start.
+    /// `next` leaves OFF, and stay reported. Returns the graph when nothing could start, and an
+    /// error when the streams gave no graph back to start with.
     fn restart_with(
         &mut self,
         next: &VoxidConfig,
         faults: &[FaultedDeviceEntry],
-    ) -> Option<AudioGraph>;
+    ) -> Result<Option<AudioGraph>, EngineError>;
 }
 
 impl SwitchableIo for PlatformAudioIoDriver {
@@ -63,14 +64,12 @@ impl SwitchableIo for PlatformAudioIoDriver {
         &mut self,
         next: &VoxidConfig,
         faults: &[FaultedDeviceEntry],
-    ) -> Option<AudioGraph> {
-        let Ok(Some(graph)) = self.stop() else {
-            return None;
-        };
+    ) -> Result<Option<AudioGraph>, EngineError> {
+        let graph = self.stop()?.ok_or(EngineError::NotRunning)?;
         let outcome = self.start_with_config_and_fallback(graph, next, "audio driver resync");
         self.restore_faulted_devices(faults);
         self.record_warnings(outcome.warnings);
-        outcome.unrecovered_graph
+        Ok(outcome.unrecovered_graph)
     }
 }
 
@@ -85,13 +84,18 @@ struct Switch {
 /// What a resync did.
 #[derive(Default)]
 pub(super) struct Resync {
+    /// The devices that are as configured now.
     done: Vec<Switch>,
+    /// Whether any stream was opened, closed, or tried to open.
+    has_touched_devices: bool,
+    /// Why the restart of all streams did not begin.
+    error: Option<EngineError>,
     /// The graph, when a restart of all streams failed.
     unrecovered_graph: Option<AudioGraph>,
 }
 
 impl Resync {
-    /// The line for `daemon.log`, or `None` when the devices were as configured.
+    /// The line for `daemon.log`, or `None` when no device switched.
     fn log_line(&self) -> Option<String> {
         if self.done.is_empty() {
             return None;
@@ -198,8 +202,15 @@ pub(super) fn resync_switches(io: &mut impl SwitchableIo, wanted: &VoxidConfig) 
         for fault in &faults {
             turn_off(&mut next, fault);
         }
-        resync.unrecovered_graph = io.restart_with(&next, &faults);
-        resync.done = switches;
+        match io.restart_with(&next, &faults) {
+            Ok(unrecovered_graph) => {
+                resync.has_touched_devices = true;
+                resync.unrecovered_graph = unrecovered_graph;
+                resync.done = switches;
+                resync.done.retain(|switch| has_switched(io, switch));
+            }
+            Err(err) => resync.error = Some(err),
+        }
         return resync;
     }
     for enabled in [false, true] {
@@ -215,10 +226,30 @@ pub(super) fn resync_switches(io: &mut impl SwitchableIo, wanted: &VoxidConfig) 
                 FaultedSourceKind::Input => io.set_input_enabled(switch.index, enabled),
                 _ => io.set_output_enabled(switch.index, enabled),
             };
-            resync.done.push(switch);
+            resync.has_touched_devices = true;
+            if has_switched(io, &switch) {
+                resync.done.push(switch);
+            }
         }
     }
     resync
+}
+
+/// Whether the driver has the device of `switch` ON or OFF as it should be, and open if ON.
+fn has_switched(io: &impl SwitchableIo, switch: &Switch) -> bool {
+    let Some(running) = io.running_config() else {
+        return false;
+    };
+    let mut faults = io.faulted_devices().iter();
+    let is_faulted =
+        faults.any(|fault| fault.source_kind == switch.kind && fault.device_id == switch.id);
+    let enabled = if switch.kind == FaultedSourceKind::Input {
+        running.inputs.get(switch.index).map(|input| input.enabled)
+    } else {
+        let output = running.outputs.get(switch.index);
+        output.map(|output| output.enabled)
+    };
+    enabled == Some(switch.enabled) && !(switch.enabled && is_faulted)
 }
 
 fn is_on(config: &VoxidConfig, fault: &FaultedDeviceEntry) -> bool {
@@ -243,7 +274,8 @@ fn turn_off(config: &mut VoxidConfig, fault: &FaultedDeviceEntry) {
     }
 }
 
-/// Resyncs `driver` with the configuration of `runtime`. Returns whether it touched a device.
+/// Resyncs `driver` with the configuration of `runtime`. Returns whether it touched a device, even
+/// if none switched.
 pub(super) fn resync_driver(
     driver: &mut PlatformAudioIoDriver,
     runtime: &mut AudioEngineRuntime,
@@ -253,11 +285,13 @@ pub(super) fn resync_driver(
     if let Some(graph) = resync.unrecovered_graph.take() {
         runtime.restore_graph(graph);
     }
-    let line = resync.log_line();
-    if let Some(line) = &line {
-        logger.info("io_recovery", line);
+    if let Some(line) = resync.log_line() {
+        logger.info("io_recovery", &line);
     }
-    line.is_some()
+    if let Some(err) = resync.error {
+        logger.warn("io_recovery", &format!("resync did not start: {err}"));
+    }
+    resync.has_touched_devices
 }
 
 #[cfg(test)]
@@ -358,9 +392,9 @@ mod tests {
             &mut self,
             next: &VoxidConfig,
             faults: &[FaultedDeviceEntry],
-        ) -> Option<AudioGraph> {
+        ) -> Result<Option<AudioGraph>, EngineError> {
             if self.has_no_graph {
-                return None;
+                return Err(EngineError::NotRunning);
             }
             self.calls.push("restart".to_string());
             self.config = next.clone();
@@ -370,7 +404,7 @@ mod tests {
                     self.fault(id, FaultedSourceKind::Input);
                 }
             }
-            None
+            Ok(None)
         }
     }
 

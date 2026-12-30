@@ -691,7 +691,7 @@ OFF とミュートの音は、当て直しを待たず、指令のキューを�
 - 時計の計画が変わるときは、一つずつ開け閉めせず、差をすべて当てた設定で全体を一度だけ開き直す。
 - 開けなかった機器は、当て直しでは試さず、上の「開き直す」に任せる。その機器が OFF になっていれば、待つのをやめる。
 - 待つ間: 開いているストリームの喪失の印が一つでも真なら、ON/OFF の変更も当て直しも、機器に触れない。印は、機器を開け閉めする直前に毎回見る。
-- 記録: 機器に触れたときだけ、`io_recovery` の行に `resynced inputs_off=mic inputs_on=line outputs_off= outputs_on=` のように書く。
+- 記録: 切り替わった機器だけを、`io_recovery` の行に `resynced inputs_off=mic inputs_on=line outputs_off= outputs_on=` のように書く。
 
 開き直す間に届いた、入力の追加のような構造の変更は、グラフには入るが、機器には届かない。空きの不足で断られた OBS の場面は、OFF とミュートのほかは失われる。どちらも、[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に直す。
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。

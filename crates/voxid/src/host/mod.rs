@@ -889,8 +889,28 @@ fn reload_from_disk(
 ) -> HostResult<()> {
     let (file, merged) = read_merged_file(path, runtime.config(), edits, now)?;
     crate::engine::commit_whole_config_on_runtime(runtime, &merged.config, io_driver)?;
+    file_applied(
+        file,
+        &merged.dropped_keys,
+        runtime,
+        edits,
+        recent_io_warnings,
+        logger,
+    );
+    Ok(())
+}
+
+/// Records that the engine runs `file` now.
+fn file_applied(
+    file: VoxidConfig,
+    dropped_keys: &[String],
+    runtime: &mut AudioEngineRuntime,
+    edits: &mut UnsavedEdits,
+    recent_io_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
     edits.file_taken_in(file);
-    log_dropped_edits(logger, &merged.dropped_keys);
+    log_dropped_edits(logger, dropped_keys);
     logger.sync_from_config(runtime.config());
     // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too
     // (ADR 0111, root ADR 0226).
@@ -898,7 +918,6 @@ fn reload_from_disk(
         logger.warn("backend", &warning);
         crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
     }
-    Ok(())
 }
 
 /// Writes one line to `daemon.log` when the locked clips changed since the last line
