@@ -999,6 +999,25 @@ impl crate::app::VoxidApp {
         })
     }
 
+    /// Toggles effective bypass for a group with both an input and an output.
+    pub(crate) fn toggle_series_group_bypass_with_undo(&mut self, group_id: &str) -> bool {
+        self.apply_graph_mutation_with_undo(|graph| {
+            let group = graph
+                .node_groups
+                .iter_mut()
+                .find(|group| group.id == group_id)
+                .ok_or_else(|| format!("node group `{group_id}` not found"))?;
+            let (inputs, outputs) = derive_group_kind(group, &graph.nodes).ports();
+            if inputs.is_empty() || outputs.is_empty() {
+                return Err(format!("node group `{group_id}` does not have both ports"));
+            }
+
+            group.bypass = group.enabled && !group.bypass;
+            group.enabled = true;
+            Ok(())
+        })
+    }
+
     pub fn rename_node_group_with_undo(&mut self, group_id: &str, new_name: &str) -> bool {
         let gid = group_id.to_string();
         let trimmed = new_name.trim().to_string();

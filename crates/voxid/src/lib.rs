@@ -42,6 +42,8 @@ pub mod mixer;
 pub mod profiler;
 pub mod recording;
 pub mod rt_workgroup;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod stream_shm;
 pub mod telemetry;
 pub mod ui_layout;
 pub mod ui_state;
