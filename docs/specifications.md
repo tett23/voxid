@@ -290,7 +290,7 @@ macOS の HAL ドライバーは、共有メモリをつなぎ直すとき、音
 次のつなぎ直しは、直前の対応づけが外れるまで、監視 20 回（1 秒）を限りに待つ。外すのを待つ対応づけは 8 個までで、8 個のときは、一つ外れるまで今の対応づけを使い続け、記録を一度だけ残す。
 
 `AudioEngineRuntime::sync_virtual_device_names_to_backend` は、`attach_virtual_backend` で接続されたバックエンドに対して仮想入出力の追加、削除、名前変更（[ADR 0050](adr/0050-sync-virtual-device-name-to-os.md)）を実行し、失敗時は `backend_warnings` に警告を記録してエンジン動作を継続する（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。
-仮想機器の ON/OFF は、`AudioEngineRuntime::sync_virtual_toggles` が `set_device_enabled` でバックエンドの有効の印に反映する（[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）。ON は設定を変えたときにすぐ、OFF は 1 秒後もまだ OFF なら反映する。バスのフェードを切らないためである。デーモンはホストのループで、GUI の中で動くランタイムは GUI のポーリングで、時間が来た OFF を調べる。失敗したら警告を記録し、設定の変更は取り消さない。OFF にしても、OS から見た機器、名前、スロット、UID は変わらない。
+仮想機器の ON/OFF は、`AudioEngineRuntime::sync_virtual_toggles` が `set_device_enabled` でバックエンドの有効の印に反映する（[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）。ON は設定を変えたときにすぐ、OFF は 1 秒後もまだ OFF なら反映する。バスのフェードを切らないためである。デーモンはホストのループで、GUI の中で動くランタイムは GUI のポーリングで、時間が来た OFF を調べる。失敗したら、警告を一度だけ記録し、設定の変更は取り消さずに、5 秒おきに試し直す。OFF にしても、OS から見た機器、名前、スロット、UID は変わらない。
 
 macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス文字列（`$TMPDIR` や `/tmp` 配下であること）による SHM 隔離判定を行わず、常に `MacOsShmAudioBackend::open_default()` でシステム既定の POSIX `/voxid-shm-v1` を開く（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 ファイルベースの隔離 SHM は、`cfg!(test)`、テスト専用コンストラクタ（`GuiEngineBridge::startup_for_test` / `VoxidApp::new_with_config_and_runtime_dir_for_test`）、または環境変数 `VOXID_TEST_SHM_FILE` が明示指定された場合のみ使用する。
