@@ -149,6 +149,7 @@ mod missing_files_adapter;
 mod os_output_mute;
 mod os_output_mute_adapter;
 mod overlay_state;
+mod picker_catalog;
 mod regions;
 mod resident_window;
 #[cfg(test)]
@@ -360,7 +361,10 @@ pub struct VoxidApp {
     pub root_focus: gpui::FocusHandle,
     pub sidebar_scroll_handle: gpui::ScrollHandle,
     pub picker_scroll_handle: gpui::ScrollHandle,
+    /// Devices and applications to choose from. Does not change while a device picker is open.
     pub catalog_snapshot: CatalogSnapshot,
+    /// What the daemon has listed since the open picker opened (root ADR 0278).
+    picker_update: Option<picker_catalog::PickerUpdate>,
     driver: DriverSetup,
     pub voice_calibration_op_id: Option<OperationId>,
     pub voice_calibration_node_id: Option<String>,
@@ -1332,6 +1336,7 @@ impl VoxidApp {
             sidebar_scroll_handle: gpui::ScrollHandle::new(),
             picker_scroll_handle: gpui::ScrollHandle::new(),
             catalog_snapshot,
+            picker_update: None,
             driver,
             voice_calibration_op_id: None,
             voice_calibration_node_id: None,
@@ -1633,6 +1638,7 @@ impl VoxidApp {
         if let Some(b) = &mut self.bridge
             && let Ok(snap) = b.initial_catalog()
         {
+            self.picker_update = None;
             self.catalog_snapshot = snap;
         }
 
@@ -1801,8 +1807,10 @@ impl VoxidApp {
         dirty |= self.poll_attached_io_diagnostics(now_ms);
         #[cfg(not(target_family = "wasm"))]
         if let Some(snap) = self.bridge.as_mut().and_then(GuiEngineBridge::poll_catalog) {
-            dirty |= self.catalog_snapshot != snap;
-            self.catalog_snapshot = snap;
+            dirty |= self.take_in_catalog(snap);
+        }
+        if self.ui.picker().is_none() {
+            dirty |= self.end_picker_update();
         }
         if let Some(pct) = self.cpu_sampler.sample(now_ms) {
             let prev_tenths = cpu_pct_tenths(self.state.cpu_usage_pct);

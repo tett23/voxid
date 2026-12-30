@@ -551,7 +551,8 @@ impl VoxidApp {
         }
     }
 
-    /// Opens the picker of `kind`. A channel that the open picker replaces stays the target.
+    /// Opens the picker of `kind` with the devices that are known, and has the daemon list them
+    /// again (root ADR 0278). A channel that the open picker replaces stays the target.
     pub fn open_picker(&mut self, kind: PickerKind) {
         self.open_device_picker(DevicePicker {
             kind,
@@ -560,8 +561,9 @@ impl VoxidApp {
     }
 
     pub(super) fn open_device_picker(&mut self, picker: DevicePicker) {
+        self.end_picker_update();
         if let Some(bridge) = &mut self.bridge
-            && let Ok(snap) = bridge.refresh_catalog()
+            && let Ok(snap) = bridge.catalog_for_picker()
         {
             self.catalog_snapshot = snap;
         }
