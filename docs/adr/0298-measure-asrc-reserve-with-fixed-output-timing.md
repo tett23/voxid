@@ -1,6 +1,6 @@
 # ADR 0298: 出力周期と入力周期を固定して ASRC の余裕を比較する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

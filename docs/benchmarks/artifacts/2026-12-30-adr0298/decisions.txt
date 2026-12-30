@@ -1,0 +1,1 @@
+64-frame pair passed; 48-frame ABBA not required.
