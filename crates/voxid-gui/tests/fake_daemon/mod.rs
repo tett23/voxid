@@ -1,4 +1,5 @@
-//! A daemon whose answers the test holds, refuses, or loses, and a GUI that is attached to it.
+//! A daemon and a player whose answers the test holds, refuses, or loses, and a GUI that is
+//! attached to them.
 //! The root of the test has `mod deck_support;`.
 
 #![allow(dead_code)]
@@ -17,17 +18,20 @@ use voxid::catalog::CatalogSnapshot;
 use voxid::config::{InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig};
 use voxid::edit::TrackDeck;
 use voxid::engine::{
-    AckPayload, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot,
+    AckPayload, FaultedSourceKind, IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer,
     RevisionMismatchPayload, RuntimeLock, config_after_live_commit, engine_endpoint,
     negotiate_hello_response,
 };
+use voxid::player::config::DeckSet;
 use voxid::telemetry::IoClockMode;
 use voxid::ui_state::{AudioEngineStatus, ChannelId, DeviceLatencyMetrics};
 use voxid_gui::app::{DegradedRecoveryFeedback, VoxidApp};
 use voxid_gui::state_actions::StateAction;
 
 use crate::deck_support;
+
+mod player;
+pub use player::*;
 
 pub const BGM: FaultedSourceKind = FaultedSourceKind::BgmTrack;
 pub const FOLEY: FaultedSourceKind = FaultedSourceKind::FoleyTrack;
@@ -211,25 +215,6 @@ impl Shared {
         }
     }
 
-    /// Every file under `/bad` and `/old` is missing.
-    pub fn faults(&self) -> Vec<FaultedDeviceEntry> {
-        let cfg = self.config();
-        [BGM, FOLEY, SE]
-            .into_iter()
-            .flat_map(|kind| items(&cfg, kind).into_iter().map(move |item| (kind, item)))
-            .filter(|(_, (_, path))| path.starts_with("/old") || path.starts_with("/bad"))
-            .map(|(source_kind, (id, path))| FaultedDeviceEntry {
-                device_id: id.clone(),
-                display_name: id,
-                source_kind,
-                direction: None,
-                driver_device: Some(path.clone()),
-                reason_kind: FaultReasonKind::FileMissing,
-                raw_error: format!("{path}: no such file"),
-            })
-            .collect()
-    }
-
     pub fn answer(&self, req: IpcRequest) -> IpcResponse {
         self.wait_while(&self.silent);
         match req {
@@ -290,22 +275,9 @@ impl Shared {
                 *self.recording_start_path.lock().unwrap() = None;
                 IpcResponse::Status(self.status())
             }
-            IpcRequest::BgmStop { .. } => self.done("stop bgm"),
-            IpcRequest::FoleyPlay { track_id, playing } => {
-                self.done(format!("foley {track_id} {playing}"))
+            IpcRequest::IoDiagnostics => {
+                IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot::default())
             }
-            IpcRequest::SeClearQueue { queue_id } => self.done(format!("clear {queue_id}")),
-            IpcRequest::PlaybackStatus => IpcResponse::Playback(PlaybackSnapshot {
-                settled: true,
-                bgm_phase: BgmPlaybackPhase::Playing,
-                bgm_track_id: Some("1".to_string()),
-                foley_playing: vec!["1".to_string()],
-            }),
-            IpcRequest::SeQueueStatus { .. } => IpcResponse::SeQueueStatus(Vec::new()),
-            IpcRequest::IoDiagnostics => IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
-                faulted_devices: self.faults(),
-                ..IoDiagnosticsSnapshot::default()
-            }),
             IpcRequest::PollTelemetry { .. } => IpcResponse::Ok,
             IpcRequest::ReloadConfig => {
                 let path = self.dir.lock().unwrap().join("config.toml");
@@ -315,6 +287,7 @@ impl Shared {
                 self.done("reload")
             }
             other => {
+                assert!(!other.is_playback(), "the daemon gets {other:?}");
                 let name = format!("{other:?}");
                 self.done(name.split([' ', '(']).next().unwrap())
             }
@@ -380,7 +353,7 @@ impl FakeDaemon {
     /// Same as [`Self::start`], after `prepare` has set what the daemon answers.
     pub fn start_with(dir: &Path, cfg: VoxidConfig, prepare: impl FnOnce(&Shared)) -> Self {
         let shared = Arc::new(Shared::default());
-        *shared.config.lock().unwrap() = cfg;
+        *shared.config.lock().unwrap() = cfg.without_items().normalized();
         *shared.dir.lock().unwrap() = dir.to_path_buf();
         prepare(&shared);
         let lock = RuntimeLock::acquire(dir).unwrap();
@@ -470,6 +443,13 @@ pub fn items(cfg: &VoxidConfig, kind: FaultedSourceKind) -> Vec<(String, String)
         .collect()
 }
 
+pub fn outputs(cfg: &VoxidConfig) -> Vec<&str> {
+    cfg.outputs
+        .iter()
+        .map(|output| output.id.as_str())
+        .collect()
+}
+
 pub fn paths(cfg: &VoxidConfig, kind: FaultedSourceKind) -> Vec<String> {
     items(cfg, kind).into_iter().map(|(_, path)| path).collect()
 }
@@ -492,6 +472,7 @@ pub fn open_app<'a>(
 pub struct Driver<'a> {
     pub app: &'a mut VoxidApp,
     pub daemon: &'a FakeDaemon,
+    pub player: &'a FakePlayer,
     pub now_ms: u64,
 }
 
@@ -517,10 +498,11 @@ impl Driver<'_> {
             }
             assert!(
                 Instant::now() < deadline,
-                "{what} never happens; error {:?}, feedback {:?}, received {:?}",
+                "{what} never happens; error {:?}, feedback {:?}, received {:?} and {:?}",
                 self.app.last_error,
                 self.app.degraded_diagnosis_modal.feedback,
-                self.daemon.shared.received()
+                self.daemon.shared.received(),
+                self.player.shared.received()
             );
             // Slower than the test clock, so that many waits fit into the 60 s of the daemon.
             sleep(Duration::from_millis(20));
@@ -562,8 +544,22 @@ impl Driver<'_> {
         self.tick_until("the commit arrives", |_, daemon| daemon.is_holding_commit());
     }
 
-    /// Ticks to the end of the wait, and returns the configuration that the GUI, the daemon, and
-    /// `config.toml` share.
+    pub fn wait_for_held_change(&mut self) {
+        let player = self.player;
+        self.tick_until("the change arrives", |_, _| player.is_holding_change());
+    }
+
+    /// Adds an output, which makes the daemon open a device.
+    pub fn add_output(&mut self, id: &str) {
+        let mut next = self.app.desired_config.clone();
+        next.outputs.push(OutputDevice::new(id, id));
+        let bridge = self.app.bridge_mut_for_test().unwrap();
+        bridge.commit(next).unwrap();
+        self.app.sync_desired_from_bridge();
+    }
+
+    /// Ticks to the end of the wait, and returns the configuration of the GUI, of which the daemon
+    /// with `config.toml` and the player each have a part.
     pub fn settle(&mut self, dir: &TempDir) -> VoxidConfig {
         self.tick_until("the wait ends", |app, _| {
             !app.is_applying_changes() && !app.bridge_for_test().unwrap().has_pending_save()
@@ -572,8 +568,14 @@ impl Driver<'_> {
         self.tick();
         let shown = self.app.desired_config.normalized();
         assert_eq!(self.app.bridge_for_test().unwrap().config(), &shown);
-        assert_eq!(self.daemon.shared.config(), shown);
-        assert_eq!(dir.saved(), shown);
+        let rest = shown.clone().without_items().normalized();
+        assert_eq!(self.daemon.shared.config(), rest);
+        assert_eq!(dir.saved(), rest);
+        let items = self.player.shared.config();
+        assert_eq!(
+            items.decks_of(shown.active_config_profile.as_deref()),
+            Some(&DeckSet::from_config(&shown))
+        );
         shown
     }
 
@@ -618,6 +620,7 @@ pub fn with_app_of(
 ) {
     let dir = TempDir::new(cfg);
     let daemon = FakeDaemon::start(&dir.0, cfg.clone());
+    let player = FakePlayer::start(&dir.0, player_config(cfg));
     daemon
         .shared
         .catalog
@@ -631,6 +634,7 @@ pub fn with_app_of(
         let mut driver = Driver {
             app,
             daemon: &daemon,
+            player: &player,
             now_ms: 10_000,
         };
         driver.tick_until("the GUI is attached", |app, _| {
@@ -640,6 +644,7 @@ pub fn with_app_of(
                 && app.deck_playback().is_bgm_playing()
         });
         daemon.shared.received().clear();
+        player.shared.received.lock().unwrap().clear();
         test(&mut driver, &dir);
     });
 }
