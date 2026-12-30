@@ -1,6 +1,7 @@
 //! Lock-free SPSC audio recording ring buffer and background WAV writer (ADR 0026),
 //! with periodic header updates and header repair (root ADR 0233), and waveform buckets of
-//! the written samples (root ADR 0237).
+//! the written samples (root ADR 0237). Long recordings roll over to a new WAV
+//! before reaching 4 GiB (root ADR 0270).
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
@@ -304,8 +305,8 @@ mod fs_writer {
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -315,17 +316,22 @@ mod fs_writer {
     use crate::telemetry::{RECORDING_CHANNEL_ID, WaveformProducer};
 
     use super::{
-        BYTES_PER_FRAME, HEADER_UPDATE_INTERVAL_FRAMES, MAX_WAV_DATA_BYTES, RecordingConsumer,
-        SLOW_SYNC_THRESHOLD, SYNC_INTERVAL_FRAMES, WAV_HEADER_SIZE, wav_data_bytes_for_frames,
-        write_wav_header_bytes,
+        BYTES_PER_FRAME, HEADER_UPDATE_INTERVAL_FRAMES, RecordingConsumer, SLOW_SYNC_THRESHOLD,
+        SYNC_INTERVAL_FRAMES, WAV_HEADER_SIZE, wav_data_bytes_for_frames, write_wav_header_bytes,
     };
 
     const WRITER_CHUNK_FRAMES: usize = 4096;
+    /// Complete stereo frames that fit in a WAV strictly smaller than 4 GiB.
+    const MAX_RECORDING_SEGMENT_FRAMES: u64 =
+        ((1_u64 << 32) - 1 - WAV_HEADER_SIZE as u64) / BYTES_PER_FRAME;
 
     /// Summary returned after stopping a [`RecordingWriter`].
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct RecordingSummary {
+        /// The first WAV path, which identifies the recording session.
         pub path: PathBuf,
+        /// The most recently written WAV path.
+        pub last_path: PathBuf,
         pub frames_written: u64,
         pub dropped_frames: u64,
         /// Periodic header updates and syncs that failed while recording (root ADR 0233).
@@ -396,7 +402,6 @@ mod fs_writer {
         /// `frames_written` at the last periodic sync attempt.
         last_sync_frames: u64,
         periodic_sync: bool,
-        size_limit_warned: bool,
         checkpoint_failures: u64,
         waveform: Option<WaveformTap>,
     }
@@ -419,17 +424,13 @@ mod fs_writer {
                 last_update_frames: 0,
                 last_sync_frames: 0,
                 periodic_sync: true,
-                size_limit_warned: false,
                 checkpoint_failures: 0,
                 waveform,
             }
         }
 
         fn error(&self, action: &str, err: &io::Error) -> EngineError {
-            EngineError::InvalidConfig(format!(
-                "failed to {action} `{}`: {err}",
-                self.path.display()
-            ))
+            recording_file_error(action, &self.path, err)
         }
 
         /// Appends `frames` and updates the header when an interval has passed.
@@ -449,7 +450,6 @@ mod fs_writer {
             if let Some(waveform) = &mut self.waveform {
                 waveform.push(frames);
             }
-            self.warn_at_size_limit();
             if self.frames_written - self.last_update_frames >= HEADER_UPDATE_INTERVAL_FRAMES {
                 self.update_header()?;
             }
@@ -484,9 +484,17 @@ mod fs_writer {
             self.sink
                 .seek(SeekFrom::Start(0))
                 .map_err(|e| self.error("seek WAV header", &e))?;
-            self.sink
-                .write_all(&self.header())
-                .map_err(|e| self.error("patch WAV header", &e))?;
+            if let Err(err) = self.sink.write_all(&self.header()) {
+                // A short write can leave the RIFF and data sizes inconsistent. Restore the
+                // previous header if possible so the repair command can recognize the file.
+                let previous =
+                    write_wav_header_bytes(wav_data_bytes_for_frames(self.header_frames));
+                let _ = self
+                    .sink
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| self.sink.write_all(&previous));
+                return Err(self.error("patch WAV header", &err));
+            }
             self.sink
                 .sync_all()
                 .map_err(|e| self.error("sync WAV file", &e))
@@ -538,25 +546,139 @@ mod fs_writer {
             }
             self.checkpoint_failures += 1;
         }
+    }
 
-        fn warn_at_size_limit(&mut self) {
-            let limit = u64::from(MAX_WAV_DATA_BYTES) / BYTES_PER_FRAME;
-            if !self.size_limit_warned && self.frames_written >= limit {
-                self.size_limit_warned = true;
-                eprintln!(
-                    "voxid: warning: recording `{}` reached the 4 GiB WAV size limit; \
-                     later audio is still written, but most software cannot read it",
-                    self.path.display()
-                );
+    /// Session-wide state around the WAV stream that is currently open.
+    struct RecordingSession<S> {
+        /// Empty only while switching files or after a fatal rollover failure.
+        stream: Option<WavStream<S>>,
+        first_path: PathBuf,
+        current_path: Arc<Mutex<PathBuf>>,
+        create_part: fn(&Path) -> io::Result<S>,
+        max_frames_per_part: u64,
+        next_part: u64,
+        finished_frames: u64,
+    }
+
+    impl<S: RecordingSink> RecordingSession<S> {
+        fn new(
+            stream: WavStream<S>,
+            max_frames_per_part: u64,
+            create_part: fn(&Path) -> io::Result<S>,
+        ) -> Self {
+            assert!((1..=MAX_RECORDING_SEGMENT_FRAMES).contains(&max_frames_per_part));
+            let first_path = stream.path.clone();
+            let current_path = Arc::new(Mutex::new(first_path.clone()));
+            Self {
+                stream: Some(stream),
+                first_path,
+                current_path,
+                create_part,
+                max_frames_per_part,
+                next_part: 2,
+                finished_frames: 0,
             }
         }
+
+        fn stream_mut(&mut self) -> &mut WavStream<S> {
+            self.stream.as_mut().expect("recording has an open WAV")
+        }
+
+        fn write_frames(&mut self, mut frames: &[StereoFrame]) -> Result<(), EngineError> {
+            while !frames.is_empty() {
+                if self.stream_mut().frames_written == self.max_frames_per_part {
+                    self.roll_over()?;
+                }
+                let available = self.max_frames_per_part - self.stream_mut().frames_written;
+                let len = frames.len().min(available as usize);
+                let (part, remaining) = frames.split_at(len);
+                self.stream_mut().write_frames(part)?;
+                frames = remaining;
+            }
+            Ok(())
+        }
+
+        fn roll_over(&mut self) -> Result<(), EngineError> {
+            let mut previous = self.stream.take().expect("recording has an open WAV");
+            previous.finish()?;
+            self.finished_frames += previous.frames_written;
+
+            // Close the finalized file before opening the next. The meter moves with the
+            // session, including the samples of the bucket that is still being accumulated.
+            let WavStream {
+                sink,
+                clock,
+                waveform,
+                periodic_sync,
+                checkpoint_failures,
+                ..
+            } = previous;
+            drop(sink);
+
+            let (path, file) = self.open_next_part()?;
+            let mut next = WavStream::new(file, path.clone(), clock, waveform);
+            // A slow sync disables subsequent periodic syncs for this session (ADR 0233).
+            next.periodic_sync = periodic_sync;
+            next.checkpoint_failures = checkpoint_failures;
+            self.stream = Some(next);
+            *self.current_path.lock().unwrap() = path;
+            Ok(())
+        }
+
+        fn open_next_part(&mut self) -> Result<(PathBuf, S), EngineError> {
+            let stem = self.first_path.file_stem().expect("initial WAV filename");
+            loop {
+                let mut name = stem.to_os_string();
+                name.push(format!("-part-{:04}.wav", self.next_part));
+                let path = self.first_path.with_file_name(name);
+                self.next_part = self.next_part.checked_add(1).ok_or_else(|| {
+                    EngineError::InvalidConfig(format!(
+                        "failed to allocate the next recording part for `{}`",
+                        self.first_path.display()
+                    ))
+                })?;
+                match (self.create_part)(&path) {
+                    Ok(mut file) => {
+                        write_empty_wav_header(&mut file, &path)?;
+                        return Ok((path, file));
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        return Err(recording_file_error("create recording file", &path, &err));
+                    }
+                }
+            }
+        }
+
+        fn finish(&mut self, dropped_frames: u64) -> Result<RecordingSummary, EngineError> {
+            let stream = self.stream_mut();
+            stream.finish()?;
+            let last_path = stream.path.clone();
+            let last_frames = stream.frames_written;
+            let checkpoint_failures = stream.checkpoint_failures;
+            Ok(RecordingSummary {
+                path: self.first_path.clone(),
+                last_path,
+                frames_written: self.finished_frames + last_frames,
+                dropped_frames,
+                checkpoint_failures,
+            })
+        }
     }
+
+    type WriterResult = (RecordingConsumer, Result<RecordingSummary, EngineError>);
+    type RecoveredWriterResult = (
+        RecordingConsumer,
+        PathBuf,
+        Result<RecordingSummary, EngineError>,
+    );
 
     /// Background thread WAV writer draining a [`RecordingConsumer`].
     pub struct RecordingWriter {
         path: PathBuf,
+        current_path: Arc<Mutex<PathBuf>>,
         stop_flag: Arc<AtomicBool>,
-        handle: Option<JoinHandle<Result<(RecordingConsumer, RecordingSummary), EngineError>>>,
+        handle: Option<JoinHandle<WriterResult>>,
     }
 
     impl RecordingWriter {
@@ -564,7 +686,7 @@ mod fs_writer {
         /// writes the initial 44-byte 32-bit IEEE float WAV header, and spawns the
         /// background writer thread.
         pub fn start(consumer: RecordingConsumer, output_dir: &Path) -> Result<Self, EngineError> {
-            Self::spawn(consumer, output_dir, None)
+            Self::spawn(consumer, output_dir, None, MAX_RECORDING_SEGMENT_FRAMES)
         }
 
         /// Records like [`Self::start`] and also pushes a waveform bucket for every 96
@@ -575,13 +697,34 @@ mod fs_writer {
             output_dir: &Path,
             waveform: WaveformProducer,
         ) -> Result<Self, EngineError> {
-            Self::spawn(consumer, output_dir, Some(WaveformTap::new(waveform)))
+            Self::spawn(
+                consumer,
+                output_dir,
+                Some(WaveformTap::new(waveform)),
+                MAX_RECORDING_SEGMENT_FRAMES,
+            )
+        }
+
+        #[cfg(test)]
+        pub(crate) fn start_with_waveform_and_limit(
+            consumer: RecordingConsumer,
+            output_dir: &Path,
+            waveform: WaveformProducer,
+            max_frames_per_part: u64,
+        ) -> Result<Self, EngineError> {
+            Self::spawn(
+                consumer,
+                output_dir,
+                Some(WaveformTap::new(waveform)),
+                max_frames_per_part,
+            )
         }
 
         fn spawn(
             mut consumer: RecordingConsumer,
             output_dir: &Path,
             waveform: Option<WaveformTap>,
+            max_frames_per_part: u64,
         ) -> Result<Self, EngineError> {
             fs::create_dir_all(output_dir).map_err(|e| {
                 EngineError::InvalidConfig(format!(
@@ -594,24 +737,22 @@ mod fs_writer {
             consumer.clear();
 
             let (path, mut file) = create_unique_wav_file(output_dir)?;
-            let header = write_wav_header_bytes(0);
-            file.write_all(&header).map_err(|e| {
-                EngineError::InvalidConfig(format!(
-                    "failed to write WAV header to `{}`: {e}",
-                    path.display()
-                ))
-            })?;
+            write_empty_wav_header(&mut file, &path)?;
 
+            let mut session = RecordingSession::new(
+                WavStream::new(file, path.clone(), Box::new(Instant::now), waveform),
+                max_frames_per_part,
+                open_new_recording_file,
+            );
+            let current_path = Arc::clone(&session.current_path);
             let stop_flag = Arc::new(AtomicBool::new(false));
             let stop_clone = Arc::clone(&stop_flag);
-            let thread_path = path.clone();
 
             let handle = thread::Builder::new()
                 .name("voxid-rec-writer".to_string())
                 .spawn(move || {
-                    let mut stream =
-                        WavStream::new(file, thread_path, Box::new(Instant::now), waveform);
-                    writer_loop(consumer, &mut stream, &stop_clone)
+                    let result = writer_loop(&mut consumer, &mut session, &stop_clone);
+                    (consumer, result)
                 })
                 .map_err(|e| {
                     EngineError::InvalidConfig(format!("failed to spawn recording writer: {e}"))
@@ -619,28 +760,49 @@ mod fs_writer {
 
             Ok(Self {
                 path,
+                current_path,
                 stop_flag,
                 handle: Some(handle),
             })
         }
 
-        /// Returns the path of the WAV file being written.
+        /// Returns the first WAV path, which stays stable across rollovers.
         #[must_use]
         pub fn path(&self) -> &Path {
             &self.path
         }
 
-        /// Signals the writer thread to drain remaining frames, patches RIFF/data sizes,
-        /// syncs the file, and returns the [`RecordingConsumer`] and [`RecordingSummary`].
-        pub fn stop(mut self) -> Result<(RecordingConsumer, RecordingSummary), EngineError> {
+        /// Returns the path of the latest WAV file opened successfully.
+        #[must_use]
+        pub fn current_path(&self) -> PathBuf {
+            self.current_path.lock().unwrap().clone()
+        }
+
+        /// Returns whether the writer thread has exited.
+        #[must_use]
+        pub fn is_finished(&self) -> bool {
+            self.handle.as_ref().is_none_or(JoinHandle::is_finished)
+        }
+
+        /// Stops the writer, finalizes the last WAV, and returns the consumer and summary.
+        pub fn stop(self) -> Result<(RecordingConsumer, RecordingSummary), EngineError> {
+            let (consumer, _, summary) = self.stop_recovering_consumer()?;
+            Ok((consumer, summary?))
+        }
+
+        /// Stops the writer and returns the consumer and latest path even if WAV writing failed.
+        pub(crate) fn stop_recovering_consumer(
+            mut self,
+        ) -> Result<RecoveredWriterResult, EngineError> {
             self.stop_flag.store(true, Ordering::Release);
             let handle = self
                 .handle
                 .take()
                 .ok_or_else(|| EngineError::InvalidConfig("writer already stopped".to_string()))?;
-            handle.join().map_err(|_| {
+            let (consumer, summary) = handle.join().map_err(|_| {
                 EngineError::InvalidConfig("recording writer thread panicked".to_string())
-            })?
+            })?;
+            Ok((consumer, self.current_path(), summary))
         }
     }
 
@@ -654,16 +816,16 @@ mod fs_writer {
     }
 
     fn writer_loop<S: RecordingSink>(
-        mut consumer: RecordingConsumer,
-        stream: &mut WavStream<S>,
+        consumer: &mut RecordingConsumer,
+        session: &mut RecordingSession<S>,
         stop_flag: &AtomicBool,
-    ) -> Result<(RecordingConsumer, RecordingSummary), EngineError> {
+    ) -> Result<RecordingSummary, EngineError> {
         let mut frame_buf = vec![[0.0f32; 2]; WRITER_CHUNK_FRAMES];
 
         loop {
             let count = consumer.pop_chunk(&mut frame_buf);
             if count > 0 {
-                stream.write_frames(&frame_buf[..count])?;
+                session.write_frames(&frame_buf[..count])?;
                 continue;
             }
 
@@ -680,27 +842,29 @@ mod fs_writer {
                     if tail == 0 {
                         break;
                     }
-                    stream.write_frames(&frame_buf[..tail])?;
+                    session.write_frames(&frame_buf[..tail])?;
                 }
                 break;
             }
 
-            stream.sync_if_due()?;
+            session.stream_mut().sync_if_due()?;
             thread::sleep(Duration::from_millis(5));
         }
 
-        stream.finish()?;
+        session.finish(consumer.telemetry().dropped_frames())
+    }
 
-        let dropped_frames = consumer.telemetry().dropped_frames();
-        Ok((
-            consumer,
-            RecordingSummary {
-                path: stream.path.clone(),
-                frames_written: stream.frames_written,
-                dropped_frames,
-                checkpoint_failures: stream.checkpoint_failures,
-            },
-        ))
+    fn open_new_recording_file(path: &Path) -> io::Result<File> {
+        OpenOptions::new().write(true).create_new(true).open(path)
+    }
+
+    fn recording_file_error(action: &str, path: &Path, err: &io::Error) -> EngineError {
+        EngineError::InvalidConfig(format!("failed to {action} `{}`: {err}", path.display()))
+    }
+
+    fn write_empty_wav_header(file: &mut impl Write, path: &Path) -> Result<(), EngineError> {
+        file.write_all(&write_wav_header_bytes(0))
+            .map_err(|err| recording_file_error("write WAV header to", path, &err))
     }
 
     fn create_unique_wav_file(output_dir: &Path) -> Result<(PathBuf, File), EngineError> {
@@ -712,18 +876,15 @@ mod fs_writer {
                 format!("{stem}-{idx}.wav")
             };
             let candidate = output_dir.join(name);
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
+            match open_new_recording_file(&candidate) {
                 Ok(file) => return Ok((candidate, file)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
-                    return Err(EngineError::InvalidConfig(format!(
-                        "failed to create recording file `{}`: {e}",
-                        candidate.display()
-                    )));
+                    return Err(recording_file_error(
+                        "create recording file",
+                        &candidate,
+                        &e,
+                    ));
                 }
             }
         }
@@ -763,7 +924,9 @@ mod fs_writer {
         use std::io::Cursor;
         use std::sync::atomic::AtomicU64;
 
-        use super::super::{RECORDING_WAVEFORM_RING_BUCKETS, RecordingProducer, RecordingRing};
+        use super::super::{
+            MAX_WAV_DATA_BYTES, RECORDING_WAVEFORM_RING_BUCKETS, RecordingProducer, RecordingRing,
+        };
         use super::*;
         use crate::telemetry::{WaveformBucket, WaveformConsumer, WaveformRing};
 
@@ -783,6 +946,7 @@ mod fs_writer {
             check: fn(&[u8]),
             header_writes_to_fail: u32,
             syncs_to_fail: u32,
+            fail_sync_all: bool,
             fail_return_to_end: bool,
             /// File length at which sample writes start to fail.
             capacity: usize,
@@ -802,6 +966,7 @@ mod fs_writer {
                     check: |_| {},
                     header_writes_to_fail: 0,
                     syncs_to_fail: 0,
+                    fail_sync_all: false,
                     fail_return_to_end: false,
                     capacity: usize::MAX,
                     sync_takes_ms: 0,
@@ -879,6 +1044,9 @@ mod fs_writer {
 
             fn sync_all(&mut self) -> io::Result<()> {
                 self.ops.push(Op::SyncAll);
+                if self.fail_sync_all {
+                    return Err(io::Error::other("injected final sync failure"));
+                }
                 Ok(())
             }
         }
@@ -898,6 +1066,12 @@ mod fs_writer {
                 Box::new(move || base + Duration::from_millis(clock_ms.load(Ordering::Relaxed))),
                 None,
             )
+        }
+
+        fn single_file_session<S: RecordingSink>(stream: WavStream<S>) -> RecordingSession<S> {
+            RecordingSession::new(stream, MAX_RECORDING_SEGMENT_FRAMES, |_| {
+                panic!("single-file test must not roll over")
+            })
         }
 
         fn ramp(frames: usize) -> Vec<StereoFrame> {
@@ -925,6 +1099,200 @@ mod fs_writer {
             (producer, consumer)
         }
 
+        struct TestDirectory(PathBuf);
+
+        impl TestDirectory {
+            fn new() -> Self {
+                static SERIAL: AtomicU64 = AtomicU64::new(0);
+                loop {
+                    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+                    let path = std::env::temp_dir()
+                        .join(format!("voxid-adr0270-{}-{serial}", std::process::id()));
+                    match fs::create_dir(&path) {
+                        Ok(()) => return Self(path),
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(err) => panic!("create test directory: {err}"),
+                    }
+                }
+            }
+        }
+
+        impl Drop for TestDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn disk_session(directory: &Path, limit: u64) -> RecordingSession<File> {
+            let path = directory.join("test-1.wav");
+            let mut file = open_new_recording_file(&path).unwrap();
+            write_empty_wav_header(&mut file, &path).unwrap();
+            RecordingSession::new(
+                WavStream::new(file, path, Box::new(Instant::now), None),
+                limit,
+                open_new_recording_file,
+            )
+        }
+
+        fn assert_wav_contents(path: &Path, samples: &[StereoFrame]) {
+            use crate::file_source::WavFileDecoder;
+
+            let bytes = fs::read(path).unwrap();
+            let data = (samples.len() * 8) as u32;
+            assert_eq!(bytes.len(), WAV_HEADER_SIZE + data as usize);
+            assert_eq!(header_sizes(&bytes), (data + 36, data));
+            assert_eq!(&bytes[WAV_HEADER_SIZE..], sample_bytes(samples));
+            if !samples.is_empty() {
+                let decoded = WavFileDecoder.decode_bytes(&bytes).unwrap();
+                let expected: Vec<_> = samples
+                    .iter()
+                    .map(|frame| frame.map(|v| if v.is_finite() { v } else { 0.0 }))
+                    .collect();
+                assert_eq!(decoded.frames.as_ref(), expected);
+            }
+        }
+
+        #[test]
+        fn root_adr0270_i1_i2_i3_a1_rollover_boundary_and_collision() {
+            const LIMIT: u64 = 5;
+            let length = WAV_HEADER_SIZE as u64 + MAX_RECORDING_SEGMENT_FRAMES * BYTES_PER_FRAME;
+            assert_eq!(MAX_RECORDING_SEGMENT_FRAMES, 536_870_906);
+            assert_eq!(length, 4_294_967_292);
+            assert!(length < 1_u64 << 32 && length + BYTES_PER_FRAME >= 1_u64 << 32);
+
+            for frame_count in [0, 4, 5, 6, 16] {
+                let dir = TestDirectory::new();
+                let mut session = disk_session(&dir.0, LIMIT);
+                session.stream_mut().checkpoint_failures = 1;
+                let occupied = dir.0.join("test-1-part-0002.wav");
+                fs::write(&occupied, b"existing recording").unwrap();
+                let input = ramp(frame_count);
+                let (mut producer, mut consumer) = ring_with(&input);
+                if frame_count != 0 {
+                    assert_eq!(producer.push_frames(&[[0.0; 2]; 2]), 0);
+                }
+                let summary =
+                    writer_loop(&mut consumer, &mut session, &AtomicBool::new(true)).unwrap();
+
+                assert_eq!(summary.frames_written, frame_count as u64);
+                assert_eq!(summary.checkpoint_failures, 1);
+                assert_eq!(summary.dropped_frames, if frame_count == 0 { 0 } else { 2 });
+                assert_eq!(
+                    summary.frames_written,
+                    consumer.telemetry().recorded_frames()
+                );
+                assert_eq!(summary.path, dir.0.join("test-1.wav"));
+                assert_eq!(fs::read(&occupied).unwrap(), b"existing recording");
+                assert_wav_contents(&summary.path, &input[..frame_count.min(LIMIT as usize)]);
+                let tail = &input[frame_count.min(LIMIT as usize)..];
+                let mut last = summary.path.clone();
+                for (index, part) in tail.chunks(LIMIT as usize).enumerate() {
+                    last = dir.0.join(format!("test-1-part-{:04}.wav", index + 3));
+                    assert_wav_contents(&last, part);
+                }
+                assert_eq!(summary.last_path, last);
+                assert_eq!(
+                    fs::read_dir(&dir.0).unwrap().count(),
+                    2 + tail.len().div_ceil(LIMIT as usize)
+                );
+            }
+        }
+
+        #[test]
+        fn root_adr0270_i4_a2_rollover_preserves_waveform_and_current_file_is_repairable() {
+            use super::super::{WavRepairDiagnosis, diagnose_wav_header, repair_wav_header};
+
+            let directory = TestDirectory::new();
+            let mut session = disk_session(&directory.0, 143);
+            let first = directory.0.join("test-1.wav");
+            let second = directory.0.join("test-1-part-0002.wav");
+            let input = signal(192);
+            let (tx, rx) = WaveformRing::new(2);
+            session.stream_mut().waveform = Some(WaveformTap::new(tx));
+            session.write_frames(&input).unwrap();
+            assert_eq!(*session.current_path.lock().unwrap(), second);
+            assert_buckets_match_wav(
+                &drain(rx),
+                &[
+                    write_wav_header_bytes((input.len() * 8) as u32).as_slice(),
+                    &sample_bytes(&input),
+                ]
+                .concat(),
+            );
+
+            // Drop the current file without finalizing it, just as after a process crash.
+            drop(session);
+            assert_wav_contents(&first, &input[..143]);
+            assert_eq!(
+                diagnose_wav_header(&first).unwrap(),
+                WavRepairDiagnosis::Intact
+            );
+            let diagnosis = WavRepairDiagnosis::Repairable {
+                header_data_bytes: 0,
+                actual_data_bytes: 49 * 8,
+            };
+            assert_eq!(diagnose_wav_header(&second).unwrap(), diagnosis);
+            assert_eq!(repair_wav_header(&second).unwrap(), diagnosis);
+            assert_wav_contents(&second, &input[143..]);
+            assert_eq!(
+                diagnose_wav_header(&second).unwrap(),
+                WavRepairDiagnosis::Intact
+            );
+        }
+
+        #[test]
+        fn root_adr0270_i5_rollover_finalize_create_and_header_errors() {
+            fn unexpected_create(_path: &Path) -> io::Result<TestSink> {
+                panic!("must finish and sync before allocating another file");
+            }
+            fn fail_to_create(_path: &Path) -> io::Result<File> {
+                Err(io::Error::other("injected create failure"))
+            }
+            fn fail_to_write_header(_path: &Path) -> io::Result<TestSink> {
+                let mut sink = TestSink::new();
+                sink.file.set_position(0);
+                sink.header_writes_to_fail = 1;
+                Ok(sink)
+            }
+
+            let input = signal(3);
+            let mut sink = TestSink::new();
+            sink.header_writes_to_fail = 1;
+            let mut session = RecordingSession::new(stream(sink), 2, unexpected_create);
+            let error = session.write_frames(&input).unwrap_err().to_string();
+            assert!(error.contains("patch WAV header `test.wav`"), "{error}");
+            assert!(error.contains("injected header failure"), "{error}");
+
+            let mut sink = TestSink::new();
+            sink.fail_sync_all = true;
+            let mut session = RecordingSession::new(stream(sink), 2, unexpected_create);
+            let error = session.write_frames(&input).unwrap_err().to_string();
+            assert!(error.contains("sync WAV file `test.wav`"), "{error}");
+
+            let dir = TestDirectory::new();
+            let mut session = disk_session(&dir.0, 2);
+            session.create_part = fail_to_create;
+            let error = session.write_frames(&input).unwrap_err().to_string();
+            assert!(error.contains("create recording file"), "{error}");
+            assert!(error.contains("test-1-part-0002.wav"), "{error}");
+            assert!(error.contains("injected create failure"), "{error}");
+            assert_wav_contents(&dir.0.join("test-1.wav"), &input[..2]);
+            assert_eq!(
+                *session.current_path.lock().unwrap(),
+                dir.0.join("test-1.wav")
+            );
+
+            let mut session =
+                RecordingSession::new(stream(TestSink::new()), 2, fail_to_write_header);
+            let error = session.write_frames(&input).unwrap_err().to_string();
+            assert!(
+                error.contains("write WAV header to `test-part-0002.wav`"),
+                "{error}"
+            );
+            assert!(error.contains("injected header failure"), "{error}");
+            assert_eq!(*session.current_path.lock().unwrap(), Path::new("test.wav"));
+        }
+
         #[test]
         fn adr0233_i1_i2_i3_header_never_exceeds_written_data() {
             for (frames, in_header) in [(47_999, 0), (48_000, 48_000), (100_000, 98_304)] {
@@ -947,13 +1315,14 @@ mod fs_writer {
 
         #[test]
         fn adr0233_i1_i2_zero_frames_stop_keeps_an_empty_wav() {
-            let (_producer, consumer, _) = RecordingRing::new(1);
+            let (_producer, mut consumer, _) = RecordingRing::new(1);
             let path =
                 std::env::temp_dir().join(format!("voxid-adr0233-zero-{}.wav", std::process::id()));
             let mut file = File::create(&path).unwrap();
             file.write_all(&write_wav_header_bytes(0)).unwrap();
-            let mut stream = WavStream::new(file, path.clone(), Box::new(Instant::now), None);
-            let (_, summary) = writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
+            let stream = WavStream::new(file, path.clone(), Box::new(Instant::now), None);
+            let mut session = single_file_session(stream);
+            let summary = writer_loop(&mut consumer, &mut session, &AtomicBool::new(true)).unwrap();
             assert_eq!(summary.frames_written, 0);
             assert_eq!(fs::read(&path).unwrap(), write_wav_header_bytes(0));
             let _ = fs::remove_file(&path);
@@ -961,15 +1330,15 @@ mod fs_writer {
 
         #[test]
         fn adr0233_i4_sync_follows_header() {
-            let (_producer, consumer) = ring_with(&ramp(480_000));
+            let (_producer, mut consumer) = ring_with(&ramp(480_000));
             let stop = Arc::new(AtomicBool::new(false));
             let mut sink = TestSink::new();
             let stop_on_sync = Arc::clone(&stop);
             sink.on_sync = Box::new(move || stop_on_sync.store(true, Ordering::Release));
-            let mut stream = stream(sink);
-            writer_loop(consumer, &mut stream, &stop).unwrap();
+            let mut session = single_file_session(stream(sink));
+            writer_loop(&mut consumer, &mut session, &stop).unwrap();
 
-            let ops = &stream.sink.ops;
+            let ops = &session.stream_mut().sink.ops;
             let sync = ops.iter().position(|op| *op == Op::SyncData).unwrap();
             let full = Op::Header { frames: 480_000 };
             assert_eq!(ops[sync - 2..=sync], [Op::Samples, full, Op::SyncData]);
@@ -1000,29 +1369,21 @@ mod fs_writer {
         #[test]
         fn adr0233_i5_lost_write_position_ends_the_recording() {
             let input = ramp(100_000);
-            let (_producer, consumer) = ring_with(&input);
+            let (_producer, mut consumer) = ring_with(&input);
             let mut sink = TestSink::new();
             sink.fail_return_to_end = true;
-            let err = writer_loop(consumer, &mut stream(sink), &AtomicBool::new(true))
-                .err()
-                .expect("recording must end with an error");
+            let mut session = single_file_session(stream(sink));
+            let err = writer_loop(&mut consumer, &mut session, &AtomicBool::new(true))
+                .expect_err("recording must end with an error");
             assert!(err.to_string().contains("injected seek failure"), "{err}");
         }
 
         #[test]
-        fn adr0233_i6_header_stops_at_the_size_limit() {
-            let limit = u64::from(MAX_WAV_DATA_BYTES) / 8;
-            let mut stream = stream(TestSink::new());
-            stream.frames_written = limit - 1;
-            stream.last_update_frames = limit - 1;
-            stream.write_frames(&ramp(1)).unwrap();
-            assert!(stream.size_limit_warned);
-            stream.write_frames(&ramp(1)).unwrap();
-            assert_eq!(stream.frames_written, limit + 1);
-            assert_eq!(
-                header_sizes(&stream.header()),
-                (4_294_967_292, 4_294_967_256)
-            );
+        fn adr0233_i6_legacy_header_stops_at_the_size_limit() {
+            let limit = u64::from(MAX_WAV_DATA_BYTES) / BYTES_PER_FRAME;
+            assert_eq!(wav_data_bytes_for_frames(limit - 1), MAX_WAV_DATA_BYTES - 8);
+            assert_eq!(wav_data_bytes_for_frames(limit), MAX_WAV_DATA_BYTES);
+            assert_eq!(wav_data_bytes_for_frames(limit + 1), MAX_WAV_DATA_BYTES);
         }
 
         #[test]
@@ -1106,14 +1467,14 @@ mod fs_writer {
         #[test]
         fn root_adr0237_i1_buckets_match_written_frames() {
             for (frames, expected) in [(0, 0), (95, 0), (96, 1), (97, 1), (4_097, 42)] {
-                let (_producer, consumer) = ring_with(&signal(frames));
+                let (_producer, mut consumer) = ring_with(&signal(frames));
                 let (tx, rx) = WaveformRing::new(RECORDING_WAVEFORM_RING_BUCKETS);
-                let mut stream = stream(TestSink::new());
-                stream.waveform = Some(WaveformTap::new(tx));
-                writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
+                let mut session = single_file_session(stream(TestSink::new()));
+                session.stream_mut().waveform = Some(WaveformTap::new(tx));
+                writer_loop(&mut consumer, &mut session, &AtomicBool::new(true)).unwrap();
                 let buckets = drain(rx);
                 assert_eq!(buckets.len(), expected, "{frames} frames");
-                assert_buckets_match_wav(&buckets, stream.sink.bytes());
+                assert_buckets_match_wav(&buckets, session.stream_mut().sink.bytes());
             }
 
             // The bucket boundaries do not depend on how the samples were split into writes.
@@ -1143,11 +1504,11 @@ mod fs_writer {
             let frames = (RECORDING_WAVEFORM_RING_BUCKETS + 1) * 96;
             let input = signal(frames);
             let record = |waveform: Option<WaveformProducer>| {
-                let (_producer, consumer) = ring_with(&input);
-                let mut stream = stream(TestSink::new());
-                stream.waveform = waveform.map(WaveformTap::new);
-                writer_loop(consumer, &mut stream, &AtomicBool::new(true)).unwrap();
-                stream.sink.file.into_inner()
+                let (_producer, mut consumer) = ring_with(&input);
+                let mut session = single_file_session(stream(TestSink::new()));
+                session.stream_mut().waveform = waveform.map(WaveformTap::new);
+                writer_loop(&mut consumer, &mut session, &AtomicBool::new(true)).unwrap();
+                session.stream.take().unwrap().sink.file.into_inner()
             };
             let without = record(None);
             assert_eq!(without.len(), WAV_HEADER_SIZE + frames * 8);

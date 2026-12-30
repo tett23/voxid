@@ -629,6 +629,9 @@ pub fn run_headless_daemon_with(
         // After both request sources, so a `PreviewStatus` that waited behind a long pause of
         // this loop renews the lease before it is checked (root ADR 0230).
         preview.tick(&mut runtime, Instant::now());
+        if let Some(err) = runtime.poll_recording_failure() {
+            logger.warn("recording", &err.to_string());
+        }
         if let Some(ref client) = obs_client {
             let mut events = Vec::new();
             client.poll(|ev| events.push(ev));

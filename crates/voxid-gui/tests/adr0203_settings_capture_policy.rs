@@ -181,6 +181,8 @@ fn adr0203_degraded_diagnosis_excludes_short_cycle_policy_hint_from_main_mismatc
         recording_elapsed_ms: 0,
         recording_dropped_frames: 0,
         recording_output_path: None,
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 0,
     };
     let preflight = PreflightReport {
