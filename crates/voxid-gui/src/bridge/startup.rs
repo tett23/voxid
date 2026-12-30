@@ -811,7 +811,9 @@ impl GuiEngineBridge {
             background_commit: None,
             #[cfg(not(target_family = "wasm"))]
             loading_over: None,
+            #[cfg(not(target_family = "wasm"))]
             background_reasons: deck_commit::BackgroundReasons::default(),
+            #[cfg(not(target_family = "wasm"))]
             unsettled: None,
             #[cfg(not(target_family = "wasm"))]
             set_aside: None,

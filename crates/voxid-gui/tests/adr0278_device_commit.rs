@@ -133,12 +133,14 @@ fn config_with_one_off() -> VoxidConfig {
     cfg
 }
 
+type Operation = fn(&mut VoxidApp);
+
 /// Every operation and tick returns while the daemon holds its first answer.
 #[gpui::test]
 fn root_adr0278_i1_a1_device_changes_return_before_the_answer(cx: &mut TestAppContext) {
     with_app_of(cx, &device_config(), |driver, dir| {
         driver.daemon.hold();
-        let operations: [(&str, fn(&mut VoxidApp)); 9] = [
+        let operations: [(&str, Operation); 9] = [
             ("add", |app| add(app, "added-uid")),
             ("turn off in the mixer", |app| turn(app, "mic-a", false)),
             ("turn on in the mixer", |app| turn(app, "mic-a", true)),

@@ -535,7 +535,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 `Assets` タブでは `VoxidConfig::assets`（`asset_dirs` および `manual_assets`）に基づき `Bgm`、`Sfx`、`Recorded` の 3 カテゴリの対応オーディオアセット（`SUPPORTED_AUDIO_EXTENSIONS`: `wav`、`flac`、`mp3`、`ogg`、`m4a`、`aac`、録音自動登録 `from_recorded_path` は `.wav`）を重複排除して一覧表示し、`AudioAssetCatalog::scan_from_config_dir` により `config.toml` の親ディレクトリ基準で相対 `asset_dirs` を解決しつつ、未指定の既定ダウンロードフォルダは `AssetScanOptions::shallow_recorded_dirs` で直下（深さ 1）のみを非再帰走査する。`Recorded` カテゴリは最新テイクが先頭に並ぶよう名前降順で整列し、バックグラウンドスキャン時は [ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md) の `LoadingTracker`（500 ms しきい値）で非ブロッキング表示を行い、0 件時は `AssetBrowserEmptyState` に従って [ADR 0016](adr/0016-ui-empty-state-design-principle.md) 準拠の Empty State を表示する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[ADR 0070](adr/0070-register-recorded-audio-into-assets.md)、[ADR 0126](adr/0126-major-audio-format-support.md)）。
 アセット行からは試聴再生・停止（`start_asset_preview` / `stop_foley_preview` がアセットの絶対パスを `PreviewPlay` でデーモンに送り、デーモンが設定非永続の `preview_slot` で鳴らす。`config.inputs`・左サイドバー・波形一覧・`config.toml` を変更せず、`FoleyEditor` のプレビューと相互排他とし、終わると `Play` の表示に戻る、[root ADR 0205](adr/0205-waveform-excludes-removed-graph-nodes-and-nonpersistent-preview.md)、[root ADR 0230](adr/0230-daemon-asset-preview-over-ipc.md)）、ワンクリック追加、および `DraggedAsset` による下部 BGM デッキ（`bgm-deck-card`）、フォーリーループカード（`foley-loops-card`）、ならびに SE キュー領域（`se-queues-card`、有効な `se-queue-pill-{qid}`）へのドラッグ＆ドロップ追加ができる。どの経路もファイルの音源の入力を作らず、対応するデッキの入力が無いときだけそれを 1 件足し、再生は始めない。ワンクリック追加（`asset-add-{id}`、`add_asset_to_default_deck`）は、`Bgm` を BGM デッキ、`Recorded` をフォーリーループ、`Sfx` を SE パッドへ足す。サイドバーの入力の領域とグループ、およびノードエディタはアセットのドロップを受け付けない（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）（関連: [ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[root ADR 0209](adr/0209-asset-drag-drop-to-bgm-and-se-decks.md)、[root ADR 0211](adr/0211-recorded-foley-default-loop-playback.md)、[root ADR 0213](adr/0213-separate-foley-loops-from-bgm-deck.md)）。
 
-デッキへのアセットの追加は、BGM デッキ、フォーリーループ、SE パッドのどれでも `VoxidApp::start_add_asset(entry, target)` を通り、ファイルの確かめと確定の二段で進む（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。確かめでは、`DeckState` がファイルを最後まで展開できるかを別のスレッドで調べる。`start_add_asset` は確かめの終わりを待たずに戻り、その時点では設定を変えない。確かめが 500 ms を超えると `Adding audio...` を表示し、その間もほかの操作を使える。確定では、`poll_deck_add` がその時点の設定に一件を足して保存し、デーモンに送り、取り消しの記録を一つ積む。確定の送信と保存は、UI スレッドの外で待つ（[デッキの変更の送信](#デッキの変更の送信)、[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。`wasm32` では、確かめずにその場で確定する。
+デッキへのアセットの追加は、BGM デッキ、フォーリーループ、SE パッドのどれでも `VoxidApp::start_add_asset(entry, target)` を通り、ファイルの確かめと確定の二段で進む（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。確かめでは、`DeckState` がファイルを最後まで展開できるかを別のスレッドで調べる。`start_add_asset` は確かめの終わりを待たずに戻り、その時点では設定を変えない。確かめが 500 ms を超えると `Adding audio...` を表示し、その間もほかの操作を使える。確定では、`poll_deck_add` がその時点の設定に一件を足して保存し、デーモンに送り、取り消しの記録を一つ積む。確定の送信と保存は、UI スレッドの外で待つ（[デッキの変更の送信](#デッキと機器の変更の送信)、[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。`wasm32` では、確かめずにその場で確定する。
 
 確かめの間に起きたことは、次のように扱う（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。
 
@@ -581,7 +581,7 @@ BGM デッキは `bgm_deck.tracks` を `BgmDeck` 入力から、フォーリー�
 SE Queues は常にキュー状態とボタンを表示し、旧設定の `se_panel_collapsed` は表示に使わない（[root ADR 0271](adr/0271-foley-playback-mode-and-bottom-deck-layout.md)）。
 
 下部デッキは、`center-toolbar` の `BGM / SE`（`toggle-bottom-deck`）で開閉する（[root ADR 0232](adr/0232-toggle-bottom-deck-from-center-toolbar.md)）。閉じている間、`ReflowMode::ThreePane` は `bottom-bgm-se-deck` と `deck-height-divider` のどちらも描かず、空いた高さを上の行に渡す。`deck_height_px` は変わらないので、開き直すと元の高さに戻る。開閉は表示だけを変え、BGM、フォーリーループ、SE キューの再生は続き、SE のショートカットも使える。閉じるときは、SE の検索の入力（`se_search_focused`）とコンテキストメニューを終える。閉じている間に鳴っているものがあれば、`center-toolbar` の右端に、押せない表示 `deck-playing-status`（`Role::Status`）を `Playing: BGM, Foley, SE` の形で出し、鳴っているものだけを並べる。BGM は `FADING OUT` の間も鳴っているものに含める。BGM のトラック、フォーリーのトラック、SE のパッドを足すか、デッキの `+ Add SE Queue` でキューを足して成功すると、デッキを開いて保存する。失敗したときと、入力ピッカーから足したときは、開閉を変えない。`ReflowMode::SinglePane` では、開閉の状態に依らず `narrow-tab-deck` でデッキを表示し、`toggle-bottom-deck` と `deck-playing-status` を出さない。
-`Assets` タブの `Sfx` および `Recorded` アセット行（`asset-add-se-{id}`）からも `start_add_asset` で SE パッドを足せる。確定では、`GuiEngineBridge::add_se_button_from_asset` が対象キュー解決（未接続キュー接続または新規既定キュー生成を含む）、一意ボタン ID 採番、設定保存、および `SeLoadClip` プリロードを行い、[返事待ち](#デッキの変更の送信)が終わると `se-pad-{id}` または `trigger_se_button` で再生できる（[ADR 0076](adr/0076-input-picker-foley-se-queue-and-deck-visibility.md)、[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。
+`Assets` タブの `Sfx` および `Recorded` アセット行（`asset-add-se-{id}`）からも `start_add_asset` で SE パッドを足せる。確定では、`GuiEngineBridge::add_se_button_from_asset` が対象キュー解決（未接続キュー接続または新規既定キュー生成を含む）、一意ボタン ID 採番、設定保存、および `SeLoadClip` プリロードを行い、[返事待ち](#デッキと機器の変更の送信)が終わると `se-pad-{id}` または `trigger_se_button` で再生できる（[ADR 0076](adr/0076-input-picker-foley-se-queue-and-deck-visibility.md)、[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。
 `InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`、`SeQueue`、`BgmDeck`、`FoleyLoops`、および古い設定の読み込みだけに使う `LoopAudio` と `OneShotAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とし、`BgmDeck` と `FoleyLoops` の入力はそれぞれ 1 件までとする（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
 実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了・音源ファイル読み込み失敗時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告し、アンダーラン時は不足フレームを無音で補完して `xrun_count` を加算する。macOS の `SystemAudio` 入力は Voxid 自身を除外してシステム全体をタップし（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)、[ADR 0132](adr/0132-os-output-mute-and-system-audio-tap-mute.md)）、自プロセスの CoreAudio プロセスオブジェクトを 50 ms 間隔で最大 20 回問い合わせても特定できないときは、除外なしでは開かずエラーを返して該当入力だけを `Faulted` にする。
 異種クロック入力間のクロックドリフトによる遅延肥大化と xrun を防ぐため、非ダイレクト入力キャプチャの既定ブロック長は `CaptureBlockPolicy::MatchOutput`（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）により `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` の範囲で出力ブロック長に合わせ、`build_asrc_slot_configs_for_policy` が `DEFAULT_MAX_TARGET_FILL_FRAMES` 上限を掛けない `AsrcConfig::for_matched_io_block_frames` を選択する（`config.toml` または GUI `Settings -> Audio` で `capture_block_policy = "decoupled128"` を明示指定した場合のみ `DEFAULT_CAPTURE_BLOCK_FRAMES = 128` へ分離する、[ADR 0188](adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md)）。`CaptureProducer` はリング充填残量の目標値 `target_fill_frames`（`Decoupled128` 時は `input_block_frames.min(256)`、`MatchOutput` 時は `input_block_frames`、高水位 `high_watermark_frames >= (target_fill_frames + output_block_frames.max(input_block_frames) + input_block_frames * 2).min(ring_capacity_frames)`、倍率およびフレーム数上書きは上限なし）に鋸歯状消費補償 `sawtooth_offset_frames` を加えた参照値に対する誤差を EMA 平滑化と PI 制御で `rate_adjust`（`±0.05%` = `±500 ppm` 上限）へ反映して 48,000 Hz 入力を含む全入力を適応リサンプリングし、`CaptureBridgePool` は初回読み出し時および高水位 `high_watermark_frames` 超過時に過剰滞留を除去して読み出し後残量が `target_fill_frames` になるよう目標充填レベルへ復帰させる（[ADR 0025](adr/0025-adaptive-asrc-for-async-inputs.md)、[ADR 0108](adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md)、[ADR 0112](adr/0112-cap-asrc-target-fill-and-vc-burst-optimization.md)、[ADR 0123](adr/0123-fix-buf-512-crackling-and-low-latency.md)）。また、`CaptureBridgePool` は `SeQueue` / `BgmDeck` / `FoleyLoops`（`uses_capture_ring == false`）、動的 `enabled_flag == false` の無効スロット、および一度も供給を受けていない未供給アイドルスロット（`!has_streamed && !active && avail == 0`）を空読みせず無音出力とし、xrun を増加させない（未供給スキップは `inactive_skips` に計上）。あわせて、実機出力開始前の過剰蓄積を防ぐため、`PlatformAudioIoDriver` は `CaptureBridgePool::enable_startup_gate()` により初回 `consume_slots` 到達まで `CaptureProducer` の書き込みを待機させる（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
@@ -820,7 +820,7 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 ボタンを押すと、裏のスレッド（`voxid-found-files`）で、元のファイルがまだ無いこと、候補がまだ在ること、候補をほかの音源が使っていないことを確かめ直す。確かめる間のボタンは `Checking files...` になる。
 合わなくなった音源は外す。残りが無ければ、何も変えずに、探し直すように案内する。
 残りがあれば、`StateAction::RelinkAudioFiles` が、今のパスが探したときと同じ音源だけのパスを、一つの変更と一つの取り消しの記録で書き換える。
-この変更と、`Remove from Deck` と `Remove Pad` による登録の削除は、[デッキの変更](#デッキの変更の送信)として専用のスレッドがデーモンへ送り、デーモンが受けた後に保存する（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。削除は確認を出さず、ファイルは消さず、`Cmd+Z` で戻せる。
+この変更と、`Remove from Deck` と `Remove Pad` による登録の削除は、[デッキの変更](#デッキと機器の変更の送信)として専用のスレッドがデーモンへ送り、デーモンが受けた後に保存する（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。削除は確認を出さず、ファイルは消さず、`Cmd+Z` で戻せる。
 
 ### 宣言的状態同期、セキュリティ強化、レガシー EQ 可視化、重複出力抑止
 
@@ -964,28 +964,35 @@ GUI は、操作が無くても、[問い合わせのスレッド](#デーモン
 - 止まったときの表示: `audio-status-label` は `STOPPED`、トレイは `DISCONNECTED` と `Daemon: Disconnected`、診断の理由は `DaemonDisconnected`、BGM Deck とフォーリーループは不明になる。録音中の表示は消える。保存を待っている編集は、`config.toml` へすぐに書く。GUI はデーモンを自分では起動せず、診断の `Reconnect Audio Service` とトレイの `Restart Daemon` を案内する。
 - 止まっている間の編集: 受け取るデーモンが無いので失敗として `last_error` に出し、値は変えない。
 - 戻ったとき: 次の問い合わせに応答があると、`GetConfig` と `Status` を問い合わせのスレッドから読み、テレメトリを開き直し、`engine.lock` の PID で `Running { pid }` に戻す。表示する設定は、戻ったデーモンのものに置き換える。`last_error` は、内容が `NotRunning` のときだけ消す。
-- デッキの変更でない要求の応答が時間切れになったとき: デーモンは、GUI が待つのをやめた後でも要求を適用することがある。GUI は操作を失敗として `desired_config` を戻し、`last_error` に `timed out waiting for the audio service to answer; it may be busy` と出す。次の問い合わせに応答があると、戻ったときと同じ同期でデーモンの設定を読み直し、適用されていた変更を取り込んで保存し、時間切れの文を `last_error` と診断モーダルから消す。読み直すまでは、`config.toml` への 5 秒後の保存をしない。読み直す前に次の変更をしたときは、先にデーモンの設定を読み、その上に変更を重ねて送る。保存を待っている編集は、読み直した設定の上に重ね、その次の変更が失敗しても残す（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
+- デッキと機器の変更でない要求の応答が時間切れになったとき: デーモンは、GUI が待つのをやめた後でも要求を適用することがある。GUI は操作を失敗として `desired_config` を戻し、`last_error` に `timed out waiting for the audio service to answer; it may be busy` と出す。次の問い合わせに応答があると、戻ったときと同じ同期でデーモンの設定を読み直し、適用されていた変更を取り込んで保存し、時間切れの文を `last_error` と診断モーダルから消す。読み直すまでは、`config.toml` への 5 秒後の保存をしない。読み直す前に次の変更をしたときは、先にデーモンの設定を読み、その上に変更を重ねて送る。保存を待っている編集は、読み直した設定の上に重ね、その次の変更が失敗しても残す（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
 - 問い合わせの合間に別のデーモンへ替わったとき: 止まったとは表示せず、接続のやり直しの回数（問い合わせのスレッドの `PersistentIpcClient::reconnect_count`）が変わったことで気づき、戻ったときと同じ同期をする。保存を待っている編集があれば、先に `config.toml` へ書いて `ReloadConfig` を送る。
 - GUI が頼んだ再起動: `Restarting` の間は `Status` を問い合わせず、止まったと扱わない。再起動が失敗したときは `STOPPED` にし、診断モーダルを開いていなければ理由を `last_error` に出す。
 録音中の再起動要求（`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照）は即座に停止せず `TrayDispatchOutcome::ConfirmRestartWhileRecording` と専用の `RestartConfirmationState` 確認モーダルへ遷移し、明示確認時（`confirm_restart_daemon()`）にのみ再起動を実行する。
 `request_daemon_restart` は評価の初めに `cancel_gui_restart` で開いている GUI の再起動の確認を閉じる（[root ADR 0227](adr/0227-tray-restart-gui.md)）。
 CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features system-tray` も検査する。
 
-#### デッキの変更の送信
+#### デッキと機器の変更の送信
 
-デーモンは、変わった音声ファイルを展開し終えるまで返事をしない。
-そこで、デーモンにつないだ GUI は、デッキの変更を UI スレッドの外で送り、結果をティックで受け取る（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。
-デッキの変更とは、曲やパッドの `id`、並び、パスか、デッキの入力の有無と有効・無効が変わる設定の変更である。差し替え、追加、削除、デッキの間の移動と、それらの取り消しを含む。構成プロファイルの切り替えと、外で変わった `config.toml` の取り込みは含まない。
-`crates/voxid-gui/src/bridge/deck_commit.rs` のスレッド（`voxid-deck-commit`）が、確定ごとに新しい接続で `CommitConfig` と `Status` を送り、返事を 60 秒まで待つ。一度に送る確定は一つだけである。
+デーモンは、変わった音声ファイルを展開し終えるか、機器のストリームを開き直すまで返事をしない。
+そこで、デーモンにつないだ GUI は、次の二つの変更を UI スレッドの外で送り、結果をティックで受け取る。
+
+- デッキの変更（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）: 曲やパッドの `id`、並び、パスか、デッキの入力の有無と有効・無効が変わるもの。差し替え、追加、削除、デッキの間の移動を含む。
+- 機器の変更（[root ADR 0278](adr/0278-apply-device-changes-off-ui-thread.md)）: デーモンに機器のストリームを開くか閉じさせるもの。入力と出力の追加、削除、差し替え、並べ替え、ON/OFF、モニター機器、サンプルレート、バッファサイズ、SE キューの構成を含む。`ReconcilePlan::opens_or_closes_devices` が判定する。
+
+どちらも、取り消しとやり直しを含み、構成プロファイルの切り替えと、外で変わった `config.toml` の取り込みを含まない。
+`crates/voxid-gui/src/bridge/deck_commit.rs` のスレッド（`voxid-deck-commit`）が、両方を合わせて一度に一つだけ送り、返事を 60 秒まで待つ。
+`LiveCommit` で表せる変更は `LiveCommit` で送り、ほかは `Status` で版番号を確かめてから、別の新しい接続の `CommitConfig` で送る。
 
 変更を送ってから、結果が決まり、その間に溜めた変更と停止も送り終えるまでの間を「返事待ち」と呼ぶ。
 返事待ちの間、GUI は次のように動く。
 
-- 設定の変更: 画面にすぐ示し、返事の後に一つにまとめて送る。デッキの変更でないものも同じである。
+- 設定の変更: 画面にすぐ示して溜め、返事の後に、ミュート、OFF、残りの順に分けて送る。デッキや機器の変更でないものも溜める。同じ値に戻った変更は送らない。
 - 保存: `config.toml` への保存と、外で変わった `config.toml` の取り込みは、返事待ちが終わるまで延ばす。
 - 停止: 録音、BGM、フォーリーのループ、SE のキューの待ちの消去は、対象ごとに一つ溜め、返事の後、次の確定より先に送る。録音の停止を最初に送る。止まるまでは、ボタンを `Stopping...`（SE は `Clearing...`、録音は `Stopping recording...`）として無効にし、録音の時間を進める。
-- ほかの要求: 再生や録音の開始、構成プロファイルの切り替えなどは断り、`Audio files are still loading. Try again in a moment.` と示す。
-- 表示: 差し替えた曲の故障のカードを `Loading...` に替える。500 ms を超えると `LoadingTracker` に `Loading audio...` を出す。
+- ほかの要求: 再生や録音の開始、構成プロファイルの切り替えなどは断る。機器の変更を待つ間は `Audio devices are still being changed. Try again in a moment.`、音声ファイルだけを待つ間は `Audio files are still loading. Try again in a moment.` と示す。
+- 音声ファイルの表示: 差し替えた曲の故障のカードを `Loading...` に替える。500 ms を超えると `LoadingTracker` に `Loading audio...` を出す。
+- 機器の表示: 500 ms を超えると、まだ音に入っていない機器のチャンネルとノードに、`Applying...`、OFF は `Turning off...`、ミュートは `Mute pending` と示し、入ったものから消す。`LoadingTracker` には `Applying audio device changes... Other changes take effect after this.` を、削除した機器には `Removing <機器の名前>...` を出す。
+- 診断モーダルの結果: `Turned off ...` などの文は、返事待ちが終わってから示す。
 
 結果は、次のように扱う。つまみやフェーダーのドラッグ中は、離すまで当てない。
 
@@ -993,18 +1000,27 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 | --- | --- |
 | 認められた | 返事待ちの間の変更が残っていれば、まとめて送る |
 | 断られた | 送った分だけを戻し、理由を示して、取り消しとやり直しの記録を消す。後の変更は残して送る |
+| 版番号か、デーモンの PID が違う | 適用されていないので、デーモンの設定を読み、変更を重ねて送り直す。3 回送り直しても違えば、断られたときと同じに扱う |
 | 分からない（時間切れ、切断） | 失敗とは示さない。ほかの要求に応答が届いてからデーモンの設定を読み、足りない変更があれば一度だけ送り直す。送り直しても適用されなければ、断られたときと同じに扱う |
+
+OFF とミュートは、断られても、結果が分からなくても、画面と `config.toml` の値を戻さない。
+3 回送り直しても適用されなければ、その機器に `Not applied` と示して返事待ちを終え、次の変更の前にもう一度送る。
 
 変更をすべて送り終えると、一度だけ `config.toml` に保存し、`IoDiagnostics` を尋ねる。
 録音の停止は、録音が止まるか、デーモンが終わるまで、送り直して失わない。
-その間に GUI を終了しようとすると、止まったことを確かめてから終わる。`NOT RESPONDING` のときと、デーモンにつながらないか再起動しているまま 3 秒たったときは、録音を止めずに終わるかを終了の確認で選ぶ。
+録音を止めている間に GUI を終了しようとすると、止まったことを確かめてから終わる。`NOT RESPONDING` のときと、デーモンにつながらないか再起動しているまま 3 秒たったときは、録音を止めずに終わるかを終了の確認で選ぶ。
 Dock やログアウトから GUI が直接終わるときは、録音の停止をデーモンに送り、返事を最長 1 秒待って終わる。デーモンは、読み込みを終えてから録音を止める。
+
+OFF、ミュート、機器の削除を溜めている間に GUI を終了しようとすると、`Turning off inputs and outputs before quitting...` と示し、デーモンに認められてから終わる。待つ間は、`Quit Anyway` と `Cancel` を選べる。
+`Quit Anyway` と、確認を出せない終了では、設定を保存し、対象を無音にする要求（`SetInputEnabled`、`SetBusMute`、`SetGroupMute`）を送って、返事を待たずに終わる。送るのにかける時間は、全部で 1 秒までである。
+
 `Restart Daemon` と GUI だけの終了は、デーモンに尋ねずに画面の設定を保存してから進む。再起動に失敗すると、溜めた停止と変更を戻し、動き続けているデーモンに送る。
 
 診断モーダルの `Choose Audio File` は、OS のファイル選択の画面を裏のスレッドで開き、選んだパスをティックで受け取る。
 開いている間は、すべての `Choose Audio File` を無効にして `Choosing audio file...` と示し、ほかの操作は使える。
 選んだパスは、受け取った時点の設定に当て、取り消しの記録を一つ積む。対象の曲やパッドが無くなっているか、構成プロファイルが替わっていれば、何も変えずに `The audio item is no longer there, so nothing was changed.` と示す。
 macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ（`A4`）が残っているので、[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md) のステータスは `accepted-pending` のままである。
+実機で入力の追加と ON/OFF をしても画面が動き続けることの確かめ（`A4`）が残っているので、[root ADR 0278](adr/0278-apply-device-changes-off-ui-thread.md) のステータスも `accepted-pending` のままである。
 
 #### デーモンへの問い合わせのスレッド
 
@@ -1020,7 +1036,7 @@ macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ�
 - 終わり: GUI が終わるとき、デーモンの再起動を頼んだとき、`GuiEngineBridge` を作り直したときに、待たずに終わらせる。応答を待っている途中なら、その応答か時間切れ（最長 10 秒）の後に終わる。
 
 送った要求に 3 秒応答が無いと、GUI は「応答が無い」状態（`NotResponding { pid }`）になる。
-[デッキの変更](#デッキの変更の送信)の結果を待つ間だけは、変更を送ってから 60 秒たち、ほかの要求にも 3 秒応答が無いときに、この状態になる（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。
+[デッキと機器の変更](#デッキと機器の変更の送信)の結果を待つ間だけは、変更を送ってから 60 秒たち、ほかの要求にも 3 秒応答が無いときに、この状態になる（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。
 
 - 表示: `audio-status-label` は `NOT RESPONDING`、トレイの行は `Daemon: Not responding`、トレイのアイコンは切断のものになる。診断の理由は `DaemonNotResponding` で、`Restart Daemon` と、止まらないときの[強制終了](#止まらないデーモンの強制終了)を案内する。
 - 操作: 送らずに断り、理由を `last_error` に出し、値を変えない。`Restart Daemon` は使える。
@@ -1033,7 +1049,7 @@ macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ�
 起動を終えてから 3 秒応答が無ければ、`NotResponding` に変わる。
 まだつながっていない GUI の再接続が `AlreadyRunning` で失敗したときも、デーモンが起動中なら、診断と同じ文を理由として示す。
 
-デッキの変更のほかの操作は、今も UI スレッドで送って応答を待つ。
+デッキと機器の変更のほかの操作は、今も UI スレッドで送って応答を待つ。
 応答が無くなってから 3 秒たつ前の操作、終了、診断モーダルを開く操作は、最長 10 秒待つことがある。
 
 macOS ビルド（`#[cfg(all(target_os = "macos", feature = "native-window"))]`）では、`QuitVoxid` アクションを `cx.bind_keys` で `cmd-q` に割り当て、`cx.set_menus` でネイティブアプリケーションメニュー `voxid > Quit voxid` を登録するとともに、`crates/voxid-gui/src/quit_guard.rs` の純粋関数 `is_quit_shortcut` で `on_key_down`（ルートおよび Settings モーダル、テキスト入力フォーカス中を含む）からも終了要求を受け付ける（[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md)）。
@@ -1042,7 +1058,7 @@ macOS ビルド（`#[cfg(all(target_os = "macos", feature = "native-window"))]`�
 終了前ガードは拡張可能な `#[non_exhaustive]` 列挙型 `QuitGuardReason` と述語関数 `QuitGuardPredicate`（`evaluate_quit_guards`、既定では `RecordingActive { elapsed_ms }`）で表し、`bridge.is_recording_active_for_quit(&self.state.audio_status)` で `AttachedClient` のライブ `IpcRequest::Status` を優先参照する。
 録音中などのガードが有効なときは無確認終了を阻止して専用の `quit_confirmation` モーダル（`render_quit_confirmation_modal`、`.occlude()` 付き）を表示し、`DetachKeepDaemon` では 3 択（`Cancel`、`Quit GUI (Keep Recording)`、`Stop Recording & Quit`）、`StopEngine` では 2 択（`Cancel`、`Stop Recording & Quit`）を提示する（複数ガード時は各理由を列挙し、`Quit GUI (Keep Running)` / `Stop All & Quit` へ切り替える）。
 確認ダイアログ表示中の再 `request_quit` は既存ダイアログを維持し、`Escape` は他のピッカーやメニューより優先して確認ダイアログを閉じる。
-終了確定時は `execute_quit` が必要に応じて `stop_active_guards`（録音中なら `bridge.stop_recording()`。失敗時は終了を中止し、ダイアログを閉じて `last_error` に記録する。[デッキの変更](#デッキの変更の送信)の結果を待つ間は、録音が止まったことを確かめてから終わる）と `bridge.flush_pending_save()` を実行し、OS 出力ミュート復元（`restore_os_output_mute_on_exit`）は `execute_quit`、`on_app_quit`、`Drop` のいずれでも `stop_engine_on_exit` のときだけに制限する。
+終了確定時は `execute_quit` が必要に応じて `stop_active_guards`（録音中なら `bridge.stop_recording()`。失敗時は終了を中止し、ダイアログを閉じて `last_error` に記録する。[デッキと機器の変更](#デッキと機器の変更の送信)の結果を待つ間は、録音が止まったことを確かめてから終わる）と `bridge.flush_pending_save()` を実行し、OS 出力ミュート復元（`restore_os_output_mute_on_exit`）は `execute_quit`、`on_app_quit`、`Drop` のいずれでも `stop_engine_on_exit` のときだけに制限する。
 macOS 実機でのメニューバー操作および `Cmd+Q` 動作確認（`A5`）は未完了のため、[ADR 0175](adr/0175-macos-cmd-q-and-quit-confirmation.md) のステータスは `accepted-pending` のまま維持している。
 
 `system-tray` が稼働中かつ `RuntimeMode::AttachedClient` で常駐デーモンに接続している場合、`DetachKeepDaemon` の着地はプロセス終了ではなくトレイ常駐モード（ウィンドウ非表示、低 CPU 待機）になる（[ADR 0185](adr/0185-keep-tray-visible-on-gui-close-while-daemon-running.md)）。
