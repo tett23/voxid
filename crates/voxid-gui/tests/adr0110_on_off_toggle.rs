@@ -101,6 +101,7 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
     cfg.outputs.push(OutputDevice::new("out-1", "Stream"));
     let mut grp = ChannelGroup::new("grp-1", "Sidebar Group", GroupKind::Output);
     grp.enabled = false;
+    grp.member_ids.push("out-1".to_string());
     cfg.groups.push(grp);
     cfg.graph = Some(AudioGraphConfig {
         nodes: vec![
@@ -111,15 +112,15 @@ fn adr0110_i4_a1_a2_sidebar_and_node_editor_on_off_toggles_switch_to_active_on_c
                 GraphNodeKind::Output,
                 Some("out-1"),
                 true,
-                460.0,
-                40.0,
+                70.0,
+                211.0,
             ),
         ],
         edges: Vec::new(),
         node_groups: vec![NodeGroupConfig {
             id: "grp-1".to_string(),
             name: "Sidebar Group".to_string(),
-            node_ids: Vec::new(),
+            node_ids: vec!["n-out".to_string()],
             enabled: false,
             bypass: false,
             position: NodePosition { x: 40.0, y: 140.0 },

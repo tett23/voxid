@@ -45,6 +45,8 @@ use crate::telemetry::{AudioEngineStatus, WaveformBucket};
 
 /// Explicit IPC wire protocol version negotiated during `IpcRequest::Hello` (ADR 0162).
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
+/// Opt-in local Hello for discovering the stream mapping (root ADR 0262).
+pub const STREAM_HELLO_PROTOCOL_VERSION: u32 = 2;
 
 /// OS identity of an IPC peer: the effective UID on Unix, the user SID string
 /// on Windows (ADR 0162, root ADR 0226 section 4).
@@ -85,6 +87,30 @@ pub fn negotiate_hello_response(
         shm_protocol_version: crate::driver::SHM_PROTOCOL_VERSION,
         telemetry_shm_name,
         config_revision,
+    }
+}
+
+/// Answers an opt-in stream discovery Hello without changing the version 1 reply.
+#[must_use]
+pub fn negotiate_stream_hello_response(
+    protocol_version: u32,
+    telemetry_shm_name: Option<String>,
+    config_revision: u64,
+    stream_shm: Option<(&str, u64)>,
+) -> IpcResponse {
+    if protocol_version != STREAM_HELLO_PROTOCOL_VERSION {
+        return negotiate_hello_response(protocol_version, telemetry_shm_name, config_revision);
+    }
+
+    match stream_shm {
+        Some((name, epoch)) => IpcResponse::StreamHello {
+            name: name.to_owned(),
+            epoch,
+        },
+        None => IpcResponse::Error {
+            code: "stream_shm_unavailable".to_string(),
+            message: "Audio stream shared memory is unavailable.".to_string(),
+        },
     }
 }
 
@@ -790,6 +816,11 @@ pub enum IpcResponse {
         shm_protocol_version: u32,
         telemetry_shm_name: Option<String>,
         config_revision: u64,
+    },
+    /// Name and daemon generation for an opt-in local stream connection.
+    StreamHello {
+        name: String,
+        epoch: u64,
     },
     TelemetryBatch {
         epoch: u64,

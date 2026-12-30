@@ -52,7 +52,45 @@ To reduce CPU load when running alongside OBS or other capture software (`root A
 While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
 To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
 
+For local player integrations, the daemon offers an opt-in shared-memory stream interface. Desktop playback uses the daemon’s existing decks. [Stream transport design](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)
+
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
+
+In the node editor, groups with both `in` and `out` use `BYP` to pass audio through the group without processing it.
+Groups with a port on only one side use `ON` and `OFF`.
+A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
+[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+
+### Linux real-time scheduling with RTKit
+
+For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.
+Install RTKit through your distribution and check that its Polkit policy allows real-time requests from the account and session that run the daemon.
+If the request fails, the daemon continues through its scheduling fallbacks. Check `voxid daemon logs --bootstrap` for the startup diagnostic.
+
+Check the service's maximum and your inherited limits before configuring the daemon.
+
+```sh
+busctl --system get-property org.freedesktop.RealtimeKit1 /org/freedesktop/RealtimeKit1 org.freedesktop.RealtimeKit1 RTTimeUSecMax
+prlimit --pid "$$" --rttime
+systemctl --user show voxid-engine.service -p LimitRTTIME -p LimitRTTIMESoft
+```
+
+Use a positive soft limit and a finite hard limit no greater than `RTTimeUSecMax`. Preserve any tighter inherited limits.
+For example, if both the service and your inherited limits allow 100,000 µs, run `systemctl --user edit voxid-engine.service` and add this drop-in.
+
+```ini
+[Service]
+LimitRTTIME=100000:100000
+```
+
+Apply the drop-in with `systemctl --user restart voxid-engine.service`.
+For a standalone foreground daemon, start it as your usual user from a shell with the same limits.
+
+```sh
+prlimit --rttime=100000:100000 -- voxid --config config.toml run --foreground
+```
+
+Both settings are in microseconds. See [the Linux RTKit design](docs/adr/0268-linux-rtkit-system-bus.md) for details.
 
 ## Development Setup
 
