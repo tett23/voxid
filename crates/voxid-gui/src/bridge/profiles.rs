@@ -831,6 +831,8 @@ impl GuiEngineBridge {
         name_override: Option<&str>,
         force: bool,
     ) -> Result<ConfigProfile, EngineError> {
+        // It may replace a profile whose items have not moved yet (root ADR 0262).
+        drop(self.lock_config()?);
         let imported = vfs::import_config_profile(
             &self.config_path,
             SAVE_LOCK_WAIT,

@@ -570,7 +570,9 @@ impl GuiEngineBridge {
         self.poll.reattach_after_timeout |= self.poll.answer_lost.swap(false, Ordering::Relaxed);
         // After a timeout, a save would undo the edit that the daemon may have carried out, so the
         // unsaved edits are laid over the answer instead.
-        let saved_config = (self.pending_save && self.poll.reattach_after_timeout)
+        // The same goes for edits that cannot be saved yet (root ADR 0262).
+        let is_moved = || voxid::player::migrate::is_moved(&self.config_path).unwrap_or(true);
+        let saved_config = (self.pending_save && (self.poll.reattach_after_timeout || !is_moved()))
             .then(|| self.last_written_config())
             .flatten();
         // An edit that only the previous daemon knew must reach the new one before it is read back.

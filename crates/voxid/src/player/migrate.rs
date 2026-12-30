@@ -19,6 +19,8 @@ use crate::fs::{ConfigLock, FsError, base_dir, load_config_profile, save_config_
 
 /// Added to the names of `config.toml` and `config-profiles` for the copies from before the move.
 const BACKUP_SUFFIX: &str = ".pre-adr0262.bak";
+/// Added to the name of a file whose items an older version wrote after the move.
+const OLDER_VERSION_SUFFIX: &str = ".older-version.bak";
 const PROFILES_DIR: &str = "config-profiles";
 
 /// What a run of [`migrate`] did.
@@ -66,7 +68,8 @@ impl PlayerMigration {
         for path in &self.discarded_from {
             notices.push(format!(
                 "removed the audio files of the decks that an older version had written to {}; \
-                 player.toml has the current ones",
+                 player.toml has the current ones, and a copy of the file ends in \
+                 .older-version.bak, or in .pre-adr0262.bak when it is as before the move",
                 path.display()
             ));
         }
@@ -110,6 +113,18 @@ pub fn migrate_files(config_path: &Path, wait: Duration) -> Result<PlayerMigrati
     }
 }
 
+/// Whether `config.toml` and the profiles hold no items any more, so that writing them loses none.
+/// A profile that cannot be read does not count. Changes nothing, and needs no lock.
+pub fn is_moved(config_path: &Path) -> Result<bool, FsError> {
+    let has_items = crate::fs::load_config(config_path)?.is_some_and(|config| {
+        DeckSet::from_config(&config) != DeckSet::default()
+            || config.assets != AudioAssetLibraryConfig::default()
+    });
+    let (profiles, _) = read_profiles(config_path)?;
+    let mut decks = profiles.iter().map(DeckSet::from_config_profile);
+    Ok(!has_items && decks.all(|decks| decks == DeckSet::default()))
+}
+
 /// `after` runs after each step, and an error from it ends the migration.
 fn migrate_until(
     lock: &ConfigLock,
@@ -127,7 +142,7 @@ fn migrate_until(
     let mut player = match existing {
         Some(player) => player,
         None => {
-            back_up_file(config_path)?;
+            back_up_file(config_path, BACKUP_SUFFIX)?;
             after(Step::ConfigBackedUp)?;
             back_up_dir(&profiles_dir(config_path))?;
             after(Step::ProfilesBackedUp)?;
@@ -168,6 +183,9 @@ fn migrate_until(
             let moved = player.decks_of(config.active_config_profile.as_deref());
             if moved != Some(&decks) || player.assets != assets {
                 discarded_from.push(config_path.to_path_buf());
+                if !is_first {
+                    keep_older_version(config_path, &backup_path(config_path))?;
+                }
             }
             has_moved = true;
             lock.save_config(&config.without_items())?;
@@ -180,7 +198,12 @@ fn migrate_until(
             continue;
         }
         if player.decks_of(Some(&profile.id)) != Some(&decks) {
-            discarded_from.push(crate::fs::config_profile_path(config_path, &profile.id)?);
+            let path = crate::fs::config_profile_path(config_path, &profile.id)?;
+            if !is_first {
+                let copies = backup_path(&profiles_dir(config_path));
+                keep_older_version(&path, &copies.join(format!("{}.toml", profile.id)))?;
+            }
+            discarded_from.push(path);
         }
         has_moved = true;
         save_config_profile(lock, &DeckSet::default().put_into(profile))?;
@@ -296,8 +319,17 @@ fn set_older_backup_aside(backup: &Path) -> io::Result<()> {
     }
 }
 
-fn back_up_file(path: &Path) -> Result<(), FsError> {
-    let backup = backup_path(path);
+/// Copies a file whose items are about to go, unless `first_copy` from before the move is the same.
+fn keep_older_version(path: &Path, first_copy: &Path) -> Result<(), FsError> {
+    let is_same = fs::read(first_copy).is_ok_and(|first| fs::read(path).is_ok_and(|t| t == first));
+    if is_same {
+        return Ok(());
+    }
+    back_up_file(path, OLDER_VERSION_SUFFIX)
+}
+
+fn back_up_file(path: &Path, suffix: &str) -> Result<(), FsError> {
+    let backup = with_suffix(path, suffix);
     let copy = || -> io::Result<()> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,

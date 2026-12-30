@@ -433,11 +433,20 @@ impl LoadedConfigFile {
         let (config, migration) = loaded.unwrap_or_default();
         let config = config.normalized();
         config.validate().map_err(|e| invalid(e.to_string()))?;
-        let items = items.unwrap_or_else(|| voxid::player::config::PlayerConfig {
+        let mut items = items.unwrap_or_else(|| voxid::player::config::PlayerConfig {
             decks: voxid::player::config::DeckSet::from_config(&config),
             assets: config.assets.clone(),
             ..Default::default()
         });
+        // After a failed move, the profile in use may be missing.
+        if let Some(id) = &config.active_config_profile
+            && items.decks_of(Some(id)).is_none()
+        {
+            items.profiles.push(voxid::player::config::PlayerProfile {
+                id: id.clone(),
+                decks: voxid::player::config::DeckSet::from_config(&config),
+            });
+        }
         Ok(Self {
             text,
             exists,

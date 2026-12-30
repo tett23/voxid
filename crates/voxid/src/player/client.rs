@@ -247,7 +247,8 @@ impl PlayerClient {
         ours.is_some() && status.build.is_some() && ours != status.build
     }
 
-    /// Puts a player of this build in the place of another one that plays nothing.
+    /// Puts a player of this build in the place of another one that plays nothing. The service
+    /// manager may start the other build again, so the next status tells which one runs.
     pub fn replace_outdated(&self, wait: Duration) -> Result<Replacement, EngineError> {
         if !self.is_outdated(&self.status(wait)?) {
             return Ok(Replacement::Current);
@@ -255,7 +256,8 @@ impl PlayerClient {
         if self.is_playing(wait)? {
             return Ok(Replacement::Playing);
         }
-        self.ask(&IpcRequest::Shutdown, wait)?;
+        // From here on the answer is `Replaced`, so that a player is not ended again and again.
+        let _ = self.ask(&IpcRequest::Shutdown, wait);
         let deadline = Instant::now() + START_WAIT;
         while self.is_running() && Instant::now() < deadline {
             std::thread::sleep(RETRY_INTERVAL);
@@ -265,7 +267,8 @@ impl PlayerClient {
         while !self.is_running() && Instant::now() < has_service {
             std::thread::sleep(RETRY_INTERVAL);
         }
-        self.start()?;
+        // The next status shows when this has failed.
+        let _ = self.start();
         Ok(Replacement::Replaced)
     }
 

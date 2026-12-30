@@ -245,6 +245,9 @@ pub(in crate::bridge) struct PlayerDesk {
     wanted: PlayerConfig,
     /// Changes of whole profiles, which `wanted` already has.
     profile_ops: VecDeque<Change>,
+    /// Those that the player did not take, although the files of the profiles have changed. They
+    /// are sent before the next change, or when the player is back.
+    put_off: VecDeque<Change>,
     /// The change that has no answer yet.
     sent: Option<Change>,
     /// Take out the tracks and queues whose inputs the daemon may not have taken yet.
@@ -272,6 +275,11 @@ pub(in crate::bridge) struct PlayerDesk {
     /// The next look at a player of another build. `None` while it is being replaced.
     next_replace_at: Option<Instant>,
     has_told_of_other_build: bool,
+    /// Build of the player that was asked to end last.
+    ended_build: Option<String>,
+    /// The build that came back after that, which its service starts. It is not replaced again.
+    kept_build: Option<String>,
+    has_told_of_service: bool,
     news: PlayerNews,
 }
 
@@ -284,6 +292,7 @@ impl PlayerDesk {
             wanted: known.clone(),
             known,
             profile_ops: VecDeque::new(),
+            put_off: VecDeque::new(),
             sent: None,
             removals_of_added: Vec::new(),
             is_known_old: false,
@@ -303,6 +312,9 @@ impl PlayerDesk {
             queues: None,
             next_replace_at: Some(now),
             has_told_of_other_build: false,
+            ended_build: None,
+            kept_build: None,
+            has_told_of_service: false,
             news: PlayerNews::default(),
         }
     }
@@ -350,6 +362,7 @@ impl PlayerDesk {
         profile: Option<&str>,
         edits: impl IntoIterator<Item = &'a PlayerEdit>,
     ) {
+        self.resume_profile_ops();
         for edit in edits {
             self.removals_of_added.extend(removal_of_added(edit));
             let change = Change::of(profile)(edit.clone());
@@ -359,9 +372,17 @@ impl PlayerDesk {
 
     /// Has a whole profile changed, after its file has been.
     pub(in crate::bridge) fn change_profile(&mut self, active: Option<&str>, edit: PlayerEdit) {
+        self.resume_profile_ops();
         let change = Change::of(active)(edit);
         self.wanted = change.on(std::mem::take(&mut self.wanted));
         self.profile_ops.push_back(change);
+    }
+
+    fn resume_profile_ops(&mut self) {
+        for change in std::mem::take(&mut self.put_off) {
+            self.wanted = change.on(std::mem::take(&mut self.wanted));
+            self.profile_ops.push_back(change);
+        }
     }
 
     /// Makes a profile with `decks`, or gives them to the one that there is.
@@ -638,6 +659,9 @@ impl PlayerDesk {
             JobResult::Replaced(answer) => {
                 self.next_status_at = Instant::now();
                 self.next_replace_at = Some(Instant::now() + REPLACE_INTERVAL);
+                if matches!(answer, Ok(Replacement::Replaced)) {
+                    self.kept_build = self.ended_build.take();
+                }
                 let is_playing = matches!(answer, Ok(Replacement::Playing));
                 if is_playing && !std::mem::replace(&mut self.has_told_of_other_build, true) {
                     self.news.notice = Some(
@@ -713,7 +737,25 @@ impl PlayerDesk {
     /// Nobody takes changes, so the screen goes back to what the player had.
     fn refuse_all(&mut self, message: String) {
         self.wanted.clone_from(&self.known);
-        self.profile_ops.clear();
+        // The files of the profiles have changed already. To save one anew is up to the user, since
+        // the items may be others by then.
+        let mut config = self.known.clone();
+        for change in std::mem::take(&mut self.profile_ops) {
+            let saves = matches!(
+                change.edit,
+                PlayerEdit::Profile {
+                    op: ProfileOp::Save,
+                    ..
+                }
+            );
+            if saves {
+                continue;
+            }
+            if let Ok(next) = change.edit.apply(&config, change.profile.as_deref()) {
+                config = next;
+                self.put_off.push_back(change);
+            }
+        }
         self.removals_of_added.clear();
         self.news.refused = Some(message);
         self.news.changed = true;
@@ -755,12 +797,10 @@ impl PlayerDesk {
                     self.is_known_old = true;
                 }
                 self.state = PlayerState::Running;
-                if self.next_replace_at.is_some_and(|due| now >= due)
-                    && self.client.is_outdated(&status)
-                    && self.send(Job::Replace)
-                {
-                    self.next_replace_at = None;
+                if was.0 != PlayerState::Running {
+                    self.resume_profile_ops();
                 }
+                self.look_at_build(&status);
                 self.status = Some(status);
             }
             Err(EngineError::NotRunning) if !self.client.is_running() => self.stopped(),
@@ -774,6 +814,29 @@ impl PlayerDesk {
             status.as_ref().map(parts)
         };
         self.news.changed |= was.0 != self.state || shown(&was.1) != shown(&self.status);
+    }
+
+    /// Replaces a player of another build, unless its service has just brought that build back.
+    fn look_at_build(&mut self, status: &PlayerStatus) {
+        if !self.client.is_outdated(status) {
+            return;
+        }
+        if status.build == self.kept_build {
+            if !std::mem::replace(&mut self.has_told_of_service, true) {
+                self.news.notice = Some(
+                    "The service of the audio player starts another version. Run \
+                     `voxid player install` to have it start this one."
+                        .to_string(),
+                );
+            }
+        } else if self
+            .next_replace_at
+            .is_some_and(|due| Instant::now() >= due)
+            && self.send(Job::Replace)
+        {
+            self.next_replace_at = None;
+            self.ended_build.clone_from(&status.build);
+        }
     }
 
     fn stopped(&mut self) {

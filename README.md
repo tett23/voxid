@@ -71,12 +71,14 @@ To go back to an earlier version:
 
 1. Quit the GUI, and run `voxid daemon stop`, which stops the player too.
 2. Run `voxid player uninstall` if the services are installed. The earlier version does not know the service of the player.
-3. Copy `config.toml.pre-adr0262.bak` over `config.toml`, and each `*.pre-adr0262.bak` in `config-profiles/` over the profile of the same name.
+3. Copy `config.toml.pre-adr0262.bak` over `config.toml`, and every file in `config-profiles.pre-adr0262.bak/`, if there is one, over the one of the same name in `config-profiles/`.
 4. Rename `player.toml`, so that a later update moves the files again.
 5. Install the earlier version, and run its `voxid daemon install` if you use the service.
 
 Changes made after the update are not in the copies.
-When the files were moved more than once, the copy without a number is the newest, and `config.toml.pre-adr0262.bak.1` is the oldest.
+When the files were moved more than once, the copies without a number are the newest, and `config.toml.pre-adr0262.bak.1` and `config-profiles.pre-adr0262.bak.1/` are the oldest.
+If `player.toml` was removed without the other steps, the files were copied again after their audio files had left them. The copies without a number then have no audio files; use the ones with the highest number that do.
+A file that an earlier version writes after the move is copied with `.older-version.bak` added to its name before its audio files are removed.
 
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 

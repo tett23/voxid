@@ -114,7 +114,7 @@ pub use self::config_store::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::config_store::{
-    SAVE_LOCK_WAIT, SHUTDOWN_LOCK_WAIT, plan_save, save_plan_and_record_parts,
+    SAVE_LOCK_WAIT, lock_for_last_save, plan_save, save_plan_and_record_parts,
     start_config_watcher, write_save_plan,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -765,11 +765,8 @@ impl GuiEngineBridge {
                 })
                 .with_flush_hook(|core| {
                     if core.pending_save {
-                        let lock = vfs::ConfigLock::acquire_or_unlocked(
-                            &core.config_path,
-                            SHUTDOWN_LOCK_WAIT,
-                        )
-                        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                        let lock =
+                            lock_for_last_save(&core.config_path, &mut core.last_written_toml)?;
                         let plan = plan_save(
                             &core.config_path,
                             &core.config,

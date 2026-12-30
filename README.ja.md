@@ -60,12 +60,14 @@ HTTP での再生は、デーモンの口ではなく、プレーヤーの口（
 
 1. GUI を終了し、`voxid daemon stop` を実行する。プレーヤーも止まる。
 2. サービスを登録しているなら、`voxid player uninstall` を実行する。前の版は、プレーヤーのサービスを知らない。
-3. `config.toml.pre-adr0262.bak` を `config.toml` に、`config-profiles/` の `*.pre-adr0262.bak` を同じ名前の構成プロファイルに上書きする。
+3. `config.toml.pre-adr0262.bak` を `config.toml` に上書きする。`config-profiles.pre-adr0262.bak/` があれば、中のファイルをすべて `config-profiles/` の同じ名前のファイルに上書きする。
 4. `player.toml` の名前を変える。後で新しい版に戻したときに、もう一度移すためである。
 5. 前の版を入れる。サービスを使うなら、その版の `voxid daemon install` を実行する。
 
 新しい版にした後の変更は、控えには無い。
-二度以上移したときは、番号の無い控えが一番新しく、`config.toml.pre-adr0262.bak.1` が一番古い。
+二度以上移したときは、番号の無い控えが一番新しく、`config.toml.pre-adr0262.bak.1` と `config-profiles.pre-adr0262.bak.1/` が一番古い。
+ほかの手順を行わずに `player.toml` だけを消すと、音声ファイルの一覧が抜けた後のファイルの控えをもう一度作る。このとき番号の無い控えには一覧が無いので、一覧のある控えのうち、番号が一番大きいものを使う。
+移した後に前の版が書いたファイルは、一覧を消す前に、`.older-version.bak` を足した名前で控えを残す。
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。
 

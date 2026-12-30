@@ -161,8 +161,20 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
             Ok(())
         }
         ConfigProfileCommand::Rename { id, new_id, name } => {
-            let (profile, updated_cfg) =
-                vfs::rename_config_profile(&lock_config(path)?, &id, &new_id, name.as_deref())?;
+            let lock = lock_config(path)?;
+            let renamed = vfs::rename_config_profile(&lock, &id, &new_id, name.as_deref());
+            let (profile, is_config_changed) = match renamed {
+                Ok((profile, config)) => (profile, config.is_some()),
+                #[cfg(any(unix, windows))]
+                Err(error) => match profile_renamed_before(path, &id, &new_id) {
+                    // The daemon may not have heard of it either.
+                    Some(profile) => (profile, true),
+                    None => return Err(error.into()),
+                },
+                #[cfg(not(any(unix, windows)))]
+                Err(error) => return Err(error.into()),
+            };
+            drop(lock);
             #[cfg(any(unix, windows))]
             {
                 // Another program may have taken in the new id without items meanwhile, so this
@@ -171,7 +183,7 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
                 change_items(path, None, &new_id, ProfileOp::CopyOf { from })?;
                 change_items(path, None, &id, ProfileOp::Remove)?;
             }
-            if updated_cfg.is_some() {
+            if is_config_changed {
                 notify_live_engine(IpcRequest::ReloadConfig)?;
             }
             println!("renamed configuration profile `{id}` to `{}`", profile.id);
@@ -214,6 +226,9 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
             name,
             force,
         } => {
+            // It may replace a profile whose items have not moved yet.
+            #[cfg(any(unix, windows))]
+            drop(lock_config(path)?);
             let profile = vfs::import_config_profile(
                 path,
                 vfs::CONFIG_LOCK_WAIT,
@@ -233,8 +248,23 @@ pub fn run_config_profile(path: &Path, command: ConfigProfileCommand) -> CliResu
     }
 }
 
-/// Changes the items of `id` after its file has been changed. When this fails, the same command
-/// does the rest.
+/// The profile `new_id` when an earlier command renamed its file from `id`, but not its items. A
+/// profile that has other items is not one.
+#[cfg(any(unix, windows))]
+fn profile_renamed_before(path: &Path, id: &str, new_id: &str) -> Option<ConfigProfile> {
+    if id == new_id || vfs::config_profile_path(path, id).ok()?.exists() {
+        return None;
+    }
+    let profile = vfs::load_config_profile(path, new_id).ok()?;
+    let player = load_player_config(path).ok()??;
+    let left = player.decks_of(Some(id))?;
+    let has_other_items = player
+        .decks_of(Some(new_id))
+        .is_some_and(|decks| decks != left && *decks != DeckSet::default());
+    (!has_other_items).then_some(profile)
+}
+
+/// Changes the items of `id` after its file has been changed.
 #[cfg(any(unix, windows))]
 fn change_items(path: &Path, active: Option<&str>, id: &str, op: ProfileOp) -> CliResult<()> {
     let id = id.to_string();
