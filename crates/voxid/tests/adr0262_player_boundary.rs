@@ -7,10 +7,12 @@
 use std::path::{Path, PathBuf};
 
 /// Files outside `src/player` that may name the player.
-const ALLOWED: [&str; 3] = [
+const ALLOWED: [&str; 5] = [
     "voxid/src/lib.rs",
     "voxid/src/engine/mod.rs",
+    "voxid/src/daemon.rs",
     "voxid-cli/src/player_cmd.rs",
+    "voxid-cli/src/daemon_cmd.rs",
 ];
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {

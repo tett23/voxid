@@ -22,6 +22,84 @@ pub const WINDOWS_TASK_NAME: &str = "VoxidEngine";
 /// Registry Run key used as fallback when Task Scheduler registration fails.
 pub const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
+/// Program that a service definition starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceRole {
+    Daemon,
+    /// The player of audio files (root ADR 0262).
+    Player,
+}
+
+impl ServiceRole {
+    pub const ALL: [Self; 2] = [Self::Daemon, Self::Player];
+
+    /// Reverse-DNS label of the macOS `LaunchAgent`.
+    #[must_use]
+    pub const fn launch_agent_label(self) -> &'static str {
+        match self {
+            Self::Daemon => MACOS_LAUNCH_AGENT_LABEL,
+            Self::Player => "com.voxid.player",
+        }
+    }
+
+    /// Filename of the `systemd --user` unit.
+    #[must_use]
+    pub const fn systemd_unit(self) -> &'static str {
+        match self {
+            Self::Daemon => LINUX_DAEMON_UNIT_FILENAME,
+            Self::Player => "voxid-player.service",
+        }
+    }
+
+    /// Name of the Windows task and of the value of the Run key.
+    #[must_use]
+    pub const fn windows_task(self) -> &'static str {
+        match self {
+            Self::Daemon => WINDOWS_TASK_NAME,
+            Self::Player => "VoxidPlayer",
+        }
+    }
+
+    /// Arguments after `--config <path>`. A service waits while another process of its role runs
+    /// (root ADR 0242).
+    const fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Daemon => &["run", "--foreground", "--wait-for-lock"],
+            Self::Player => &["player", "run", "--wait"],
+        }
+    }
+
+    /// File without which the program ends at once, so that the system must not start it.
+    #[must_use]
+    pub fn required_file(self, config_path: &Path) -> PathBuf {
+        match self {
+            Self::Daemon => config_path.to_path_buf(),
+            Self::Player => config_path.with_file_name("player.toml"),
+        }
+    }
+
+    const fn log_filename(self) -> &'static str {
+        match self {
+            Self::Daemon => crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME,
+            Self::Player => "player.log",
+        }
+    }
+
+    const fn systemd_description(self) -> &'static str {
+        match self {
+            Self::Daemon => "voxid resident audio engine daemon",
+            Self::Player => "voxid player of audio files",
+        }
+    }
+
+    const fn windows_description(self) -> &'static str {
+        match self {
+            Self::Daemon => "voxid unprivileged user-level audio daemon",
+            Self::Player => "voxid player of audio files",
+        }
+    }
+}
+
 /// OS-specific user-level background service mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,12 +178,16 @@ pub fn xml_escape(input: &str) -> String {
 /// Resolves `~/Library/LaunchAgents/com.voxid.engine.plist` on macOS.
 #[must_use]
 pub fn macos_launch_agent_path(home: Option<&str>) -> Option<PathBuf> {
+    launch_agent_path(ServiceRole::Daemon, home)
+}
+
+fn launch_agent_path(role: ServiceRole, home: Option<&str>) -> Option<PathBuf> {
     let home = home.filter(|h| !h.is_empty())?;
     Some(
         PathBuf::from(home)
             .join("Library")
             .join("LaunchAgents")
-            .join(MACOS_LAUNCH_AGENT_FILENAME),
+            .join(format!("{}.plist", role.launch_agent_label())),
     )
 }
 
@@ -143,6 +225,31 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
 ) -> String {
+    launch_agent_plist(
+        ServiceRole::Daemon,
+        voxid_bin,
+        config_path,
+        runtime_dir,
+        env_log_dir,
+        bootstrap_log_dir,
+    )
+}
+
+fn launch_agent_plist(
+    role: ServiceRole,
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    log_dir: Option<&Path>,
+) -> String {
+    let label = role.launch_agent_label();
+    let required = xml_escape(&role.required_file(config_path).display().to_string());
+    let arguments: String = role
+        .arguments()
+        .iter()
+        .map(|argument| format!("    <string>{argument}</string>\n"))
+        .collect();
     let bin = xml_escape(&voxid_bin.display().to_string());
     let cfg = xml_escape(&config_path.display().to_string());
     let mut env_entries = String::new();
@@ -163,13 +270,9 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
     } else {
         format!("  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n")
     };
-    let stdio_section = match bootstrap_log_dir {
+    let stdio_section = match log_dir {
         Some(dir) => {
-            let log_esc = xml_escape(
-                &dir.join(crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME)
-                    .display()
-                    .to_string(),
-            );
+            let log_esc = xml_escape(&dir.join(role.log_filename()).display().to_string());
             format!(
                 "  <key>StandardOutPath</key>\n  <string>{log_esc}</string>\n  <key>StandardErrorPath</key>\n  <string>{log_esc}</string>\n"
             )
@@ -182,15 +285,13 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
 <plist version=\"1.0\">\n\
 <dict>\n\
   <key>Label</key>\n\
-  <string>{MACOS_LAUNCH_AGENT_LABEL}</string>\n\
+  <string>{label}</string>\n\
   <key>ProgramArguments</key>\n\
   <array>\n\
     <string>{bin}</string>\n\
     <string>--config</string>\n\
     <string>{cfg}</string>\n\
-    <string>run</string>\n\
-    <string>--foreground</string>\n\
-    <string>--wait-for-lock</string>\n\
+{arguments}\
   </array>\n\
 {env_section}\
 {stdio_section}\
@@ -198,7 +299,7 @@ pub fn render_macos_launch_agent_plist_with_log_dir(
   <dict>\n\
     <key>PathState</key>\n\
     <dict>\n\
-      <key>{cfg}</key>\n\
+      <key>{required}</key>\n\
       <true/>\n\
     </dict>\n\
   </dict>\n\
@@ -213,15 +314,19 @@ pub fn linux_daemon_unit_path(
     xdg_config_home: Option<&str>,
     home: Option<&str>,
 ) -> Option<PathBuf> {
+    systemd_unit_path(ServiceRole::Daemon, xdg_config_home, home)
+}
+
+fn systemd_unit_path(
+    role: ServiceRole,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
     let base = match xdg_config_home {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".config"),
     };
-    Some(
-        base.join("systemd")
-            .join("user")
-            .join(LINUX_DAEMON_UNIT_FILENAME),
-    )
+    Some(base.join("systemd").join("user").join(role.systemd_unit()))
 }
 
 /// Renders the Linux `systemd --user` unit (`voxid-engine.service`).
@@ -244,6 +349,24 @@ pub fn render_linux_systemd_daemon_unit_with_log_dir(
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
 ) -> String {
+    systemd_unit(
+        ServiceRole::Daemon,
+        voxid_bin,
+        config_path,
+        runtime_dir,
+        env_log_dir,
+        bootstrap_log_dir,
+    )
+}
+
+fn systemd_unit(
+    role: ServiceRole,
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    log_dir: Option<&Path>,
+) -> String {
     let mut env_lines = String::new();
     if let Some(d) = runtime_dir {
         env_lines.push_str(&format!(
@@ -254,9 +377,9 @@ pub fn render_linux_systemd_daemon_unit_with_log_dir(
     if let Some(d) = env_log_dir {
         env_lines.push_str(&format!("Environment=\"VOXID_LOG_DIR={}\"\n", d.display()));
     }
-    let stdio_lines = match bootstrap_log_dir {
+    let stdio_lines = match log_dir {
         Some(dir) => {
-            let log_path = dir.join(crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME);
+            let log_path = dir.join(role.log_filename());
             format!(
                 "StandardOutput=append:{}\nStandardError=append:{}\n",
                 log_path.display(),
@@ -267,21 +390,28 @@ pub fn render_linux_systemd_daemon_unit_with_log_dir(
     };
     format!(
         "[Unit]\n\
-Description=voxid resident audio engine daemon\n\
-ConditionPathExists={cfg}\n\
-Wants=pipewire.service\n\
-After=pipewire.service\n\
+Description={description}\n\
+ConditionPathExists={required}\n\
+{dependencies}\
 \n\
 [Service]\n\
 Type=simple\n\
 {env_lines}\
 {stdio_lines}\
-ExecStart={bin} --config {cfg} run --foreground --wait-for-lock\n\
+ExecStart={bin} --config {cfg} {arguments}\n\
 Restart=on-failure\n\
 RestartSec=2\n\
 \n\
 [Install]\n\
 WantedBy=default.target\n",
+        description = role.systemd_description(),
+        required = role.required_file(config_path).display(),
+        dependencies = match role {
+            ServiceRole::Daemon => "Wants=pipewire.service\nAfter=pipewire.service\n",
+            // It finds the daemon by itself, whichever starts first.
+            ServiceRole::Player => "",
+        },
+        arguments = role.arguments().join(" "),
         bin = voxid_bin.display(),
         cfg = config_path.display()
     )
@@ -307,29 +437,42 @@ pub fn check_legacy_linux_service_warning(
 /// Resolves the Windows Task Scheduler XML staging path under `%APPDATA%\voxid\VoxidEngine.xml`.
 #[must_use]
 pub fn windows_task_xml_path(appdata: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    task_xml_path(ServiceRole::Daemon, appdata, home)
+}
+
+fn task_xml_path(role: ServiceRole, appdata: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     let base = match appdata {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(home.filter(|h| !h.is_empty())?)
             .join("AppData")
             .join("Roaming"),
     };
-    Some(base.join("voxid").join(format!("{WINDOWS_TASK_NAME}.xml")))
+    Some(
+        base.join("voxid")
+            .join(format!("{}.xml", role.windows_task())),
+    )
 }
 
 /// Renders a non-elevated Windows Task Scheduler XML definition (`LeastPrivilege`)
 /// for user logon autostart and automatic restart on abnormal exit.
 #[must_use]
 pub fn render_windows_user_task_xml(voxid_bin: &Path, config_path: &Path) -> String {
+    task_xml(ServiceRole::Daemon, voxid_bin, config_path)
+}
+
+fn task_xml(role: ServiceRole, voxid_bin: &Path, config_path: &Path) -> String {
+    let description = role.windows_description();
     let bin = xml_escape(&voxid_bin.display().to_string());
     let args = xml_escape(&format!(
-        "--config \"{}\" run --foreground --wait-for-lock",
-        config_path.display()
+        "--config \"{}\" {}",
+        config_path.display(),
+        role.arguments().join(" ")
     ));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo>\n\
-    <Description>voxid unprivileged user-level audio daemon</Description>\n\
+    <Description>{description}</Description>\n\
   </RegistrationInfo>\n\
   <Triggers>\n\
     <LogonTrigger>\n\
@@ -365,10 +508,16 @@ pub fn render_windows_user_task_xml(voxid_bin: &Path, config_path: &Path) -> Str
 /// Returns `schtasks.exe` arguments to create/update the non-elevated `VoxidEngine` task.
 #[must_use]
 pub fn windows_schtasks_create_args(xml_path: &Path) -> Vec<String> {
+    schtasks_create_args(ServiceRole::Daemon, xml_path)
+}
+
+/// Same as [`windows_schtasks_create_args`] for `role`.
+#[must_use]
+pub fn schtasks_create_args(role: ServiceRole, xml_path: &Path) -> Vec<String> {
     vec![
         "/Create".to_string(),
         "/TN".to_string(),
-        WINDOWS_TASK_NAME.to_string(),
+        role.windows_task().to_string(),
         "/XML".to_string(),
         xml_path.display().to_string(),
         "/F".to_string(),
@@ -378,16 +527,23 @@ pub fn windows_schtasks_create_args(xml_path: &Path) -> Vec<String> {
 /// Returns `reg.exe` fallback arguments adding `VoxidEngine` under `HKCU\...\Run`.
 #[must_use]
 pub fn windows_hkcu_run_fallback_args(voxid_bin: &Path, config_path: &Path) -> Vec<String> {
+    run_key_args(ServiceRole::Daemon, voxid_bin, config_path)
+}
+
+/// Same as [`windows_hkcu_run_fallback_args`] for `role`.
+#[must_use]
+pub fn run_key_args(role: ServiceRole, voxid_bin: &Path, config_path: &Path) -> Vec<String> {
     let cmd = format!(
-        "\"{}\" --config \"{}\" run --foreground --wait-for-lock",
+        "\"{}\" --config \"{}\" {}",
         voxid_bin.display(),
-        config_path.display()
+        config_path.display(),
+        role.arguments().join(" ")
     );
     vec![
         "add".to_string(),
         WINDOWS_RUN_KEY.to_string(),
         "/v".to_string(),
-        WINDOWS_TASK_NAME.to_string(),
+        role.windows_task().to_string(),
         "/t".to_string(),
         "REG_SZ".to_string(),
         "/d".to_string(),
@@ -404,10 +560,22 @@ pub fn daemon_service_path(
     home: Option<&str>,
     appdata: Option<&str>,
 ) -> Option<PathBuf> {
+    service_path(ServiceRole::Daemon, kind, xdg_config_home, home, appdata)
+}
+
+/// Same as [`daemon_service_path`] for `role`.
+#[must_use]
+pub fn service_path(
+    role: ServiceRole,
+    kind: DaemonServiceKind,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    appdata: Option<&str>,
+) -> Option<PathBuf> {
     match kind {
-        DaemonServiceKind::MacOsLaunchAgent => macos_launch_agent_path(home),
-        DaemonServiceKind::LinuxSystemdUser => linux_daemon_unit_path(xdg_config_home, home),
-        DaemonServiceKind::WindowsUserTask => windows_task_xml_path(appdata, home),
+        DaemonServiceKind::MacOsLaunchAgent => launch_agent_path(role, home),
+        DaemonServiceKind::LinuxSystemdUser => systemd_unit_path(role, xdg_config_home, home),
+        DaemonServiceKind::WindowsUserTask => task_xml_path(role, appdata, home),
     }
 }
 
@@ -433,26 +601,41 @@ pub fn render_service_definition_with_log_dir(
     env_log_dir: Option<&Path>,
     bootstrap_log_dir: Option<&Path>,
 ) -> String {
-    match kind {
-        DaemonServiceKind::MacOsLaunchAgent => render_macos_launch_agent_plist_with_log_dir(
-            voxid_bin,
-            config_path,
-            runtime_dir,
-            env_log_dir,
-            bootstrap_log_dir,
-        ),
-        DaemonServiceKind::LinuxSystemdUser => render_linux_systemd_daemon_unit_with_log_dir(
-            voxid_bin,
-            config_path,
-            runtime_dir,
-            env_log_dir,
-            bootstrap_log_dir,
-        ),
-        DaemonServiceKind::WindowsUserTask => {
-            let _ = (env_log_dir, bootstrap_log_dir);
-            render_windows_user_task_xml(voxid_bin, config_path)
-        }
-    }
+    render_service(
+        ServiceRole::Daemon,
+        kind,
+        voxid_bin,
+        config_path,
+        runtime_dir,
+        env_log_dir,
+        bootstrap_log_dir,
+    )
+}
+
+/// Same as [`render_service_definition_with_log_dir`] for `role`.
+#[must_use]
+pub fn render_service(
+    role: ServiceRole,
+    kind: DaemonServiceKind,
+    voxid_bin: &Path,
+    config_path: &Path,
+    runtime_dir: Option<&Path>,
+    env_log_dir: Option<&Path>,
+    log_dir: Option<&Path>,
+) -> String {
+    let render = match kind {
+        DaemonServiceKind::MacOsLaunchAgent => launch_agent_plist,
+        DaemonServiceKind::LinuxSystemdUser => systemd_unit,
+        DaemonServiceKind::WindowsUserTask => return task_xml(role, voxid_bin, config_path),
+    };
+    render(
+        role,
+        voxid_bin,
+        config_path,
+        runtime_dir,
+        env_log_dir,
+        log_dir,
+    )
 }
 
 /// A single platform-independent step in a graceful daemon restart plan (ADR 0174).

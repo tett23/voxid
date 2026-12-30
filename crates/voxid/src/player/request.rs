@@ -36,12 +36,22 @@ pub enum PlayerLink {
     Connected,
 }
 
+/// Port for playback over HTTP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HttpState {
+    Off,
+    /// Address of the port.
+    Listening(String),
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerStatus {
     /// Version of the program that runs the player.
     pub version: String,
     pub pid: u32,
     pub link: PlayerLink,
+    pub http: HttpState,
     /// Configuration profile in use, as the daemon says.
     pub active_profile: Option<String>,
     /// Paths of the files that are being read.

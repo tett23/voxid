@@ -510,6 +510,8 @@ fn main() -> ExitCode {
         None => help_cmd::run_root_human_help(&mut Cli::command()),
         Some(Command::Help(args)) => help_cmd::run_help(&mut Cli::command(), args),
         Some(Command::Daemon { command }) => daemon_cmd::run_daemon_cli(&path, command),
+        #[cfg(any(unix, windows))]
+        Some(Command::Player { command }) => player_cmd::run(&path, &command),
         Some(Command::Driver { command }) => driver_cmd::run_driver(command),
         Some(Command::Install { command }) => install_cmd::run_install(&path, command),
         Some(Command::Uninstall(args)) => install_cmd::run_uninstall(&path, args),
@@ -557,7 +559,7 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
         Command::Daemon { .. } => unreachable!("daemon command is handled with ExitCode"),
         Command::Perf { command } => perf_cmd::run_perf(command),
         #[cfg(any(unix, windows))]
-        Command::Player { command } => player_cmd::run(path, &command),
+        Command::Player { .. } => unreachable!("player command is handled with ExitCode"),
         Command::Record { command } => run_record(path, command),
         Command::Ducking { command } => mixer_cmd::run_ducking(path, command),
         Command::Bgm { command } => run_bgm(path, command),

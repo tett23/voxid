@@ -9,10 +9,9 @@ use voxid::daemon::ExpectedDaemon;
 
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::daemon::{
-    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep,
-    check_daemon_privilege, check_legacy_linux_service_warning, daemon_service_path,
-    format_daemon_status_text, plan_daemon_restart, plan_daemon_stop,
-    render_service_definition_with_log_dir, with_force_stop,
+    DaemonRestartStep, DaemonServiceKind, DaemonStatusReport, DaemonStopStep, ServiceRole,
+    check_daemon_privilege, check_legacy_linux_service_warning, format_daemon_status_text,
+    plan_daemon_restart, plan_daemon_stop, render_service, service_path, with_force_stop,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use voxid::diagnostics::{
@@ -180,28 +179,30 @@ pub fn run_daemon_command(
         return ExitCode::from(code);
     }
 
-    let (env_log_dir, bootstrap_log_dir) = resolve_daemon_log_dirs(config_path);
-
-    let kind = DaemonServiceKind::current();
-    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let home = std::env::var("HOME").ok();
-    let appdata = std::env::var("APPDATA").ok();
-    let Some(service_path) =
-        daemon_service_path(kind, xdg.as_deref(), home.as_deref(), appdata.as_deref())
-    else {
-        eprintln!(
-            "error: could not determine user service directory (HOME / XDG_CONFIG_HOME / APPDATA unset)"
-        );
-        return ExitCode::from(EXIT_IOERR);
+    let place = match ServicePlace::resolve(ServiceRole::Daemon, config_path) {
+        Ok(place) => place,
+        Err(code) => return code,
     };
-
-    let exe = current_exe_abs();
-    let abs_cfg = abs_path(config_path);
-    let runtime_dir = std::env::var_os("VOXID_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from);
+    let player = match ServicePlace::resolve(ServiceRole::Player, config_path) {
+        Ok(player) => player,
+        Err(code) => return code,
+    };
+    let ServicePlace {
+        kind,
+        ref service_path,
+        ref exe,
+        config_path: ref abs_cfg,
+        ref runtime_dir,
+        ref env_log_dir,
+        log_dir: ref bootstrap_log_dir,
+        ..
+    } = place;
     let legacy_warning = if kind == DaemonServiceKind::LinuxSystemdUser {
-        check_legacy_linux_service_warning(xdg.as_deref(), home.as_deref())
+        let variable = |name| std::env::var(name).ok();
+        check_legacy_linux_service_warning(
+            variable("XDG_CONFIG_HOME").as_deref(),
+            variable("HOME").as_deref(),
+        )
     } else {
         None
     };
@@ -214,83 +215,25 @@ pub fn run_daemon_command(
             if let Some(warn) = &legacy_warning {
                 eprintln!("warning: {warn}");
             }
-            let content = render_service_definition_with_log_dir(
-                kind,
-                &exe,
-                &abs_cfg,
-                runtime_dir.as_deref(),
-                env_log_dir.as_deref(),
-                bootstrap_log_dir.as_deref(),
-            );
-            if dry_run {
-                println!("# {}\n{content}", service_path.display());
-                return ExitCode::SUCCESS;
-            }
-            #[cfg(unix)]
-            if let Some(ref log_dir) = bootstrap_log_dir
-                && let Err(err) = ensure_private_log_dir(log_dir)
-            {
-                eprintln!(
-                    "error: failed to create log dir {}: {err}",
-                    log_dir.display()
-                );
-                return ExitCode::from(EXIT_IOERR);
-            }
-            if let Some(parent) = service_path.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                eprintln!("error: failed to create {}: {err}", parent.display());
-                return ExitCode::from(EXIT_IOERR);
-            }
-            if let Err(err) = std::fs::write(&service_path, &content) {
-                eprintln!("error: failed to write {}: {err}", service_path.display());
-                return ExitCode::from(EXIT_IOERR);
-            }
-            if service_manager_applies(kind, &service_path) {
-                if let Err(code) = register_service(
-                    mode,
-                    kind,
-                    &service_path,
-                    &exe,
-                    &abs_cfg,
-                    !no_start && abs_cfg.exists(),
-                ) {
-                    return code;
-                }
-            } else {
-                warn_foreign_launch_agent(&service_path);
-            }
-            println!("installed {}", service_path.display());
-            ExitCode::SUCCESS
+            place.install(mode, dry_run, !no_start)
         }
         DaemonCommand::Uninstall { dry_run } => {
-            if dry_run {
-                println!("remove {}", service_path.display());
-                return ExitCode::SUCCESS;
-            }
-            if service_manager_applies(kind, &service_path) {
-                if let Err(code) = unregister_service(mode, kind, &service_path) {
+            // The player is of no use without the daemon (root ADR 0262).
+            if player.service_path.exists() {
+                let code = player.uninstall(mode, dry_run);
+                if code != ExitCode::SUCCESS {
                     return code;
                 }
-            } else {
-                warn_foreign_launch_agent(&service_path);
             }
-            if service_path.exists()
-                && let Err(err) = std::fs::remove_file(&service_path)
-            {
-                eprintln!("error: failed to remove {}: {err}", service_path.display());
-                return ExitCode::from(EXIT_IOERR);
-            }
-            println!("removed {}", service_path.display());
-            ExitCode::SUCCESS
+            place.uninstall(mode, dry_run)
         }
         DaemonCommand::Start => {
             if !abs_cfg.exists() {
                 eprintln!("error: config file {} does not exist", abs_cfg.display());
                 return ExitCode::from(EXIT_IOERR);
             }
-            if service_path.exists() && service_manager_applies(kind, &service_path) {
-                match start_installed_service(mode, kind, &service_path) {
+            if service_path.exists() && service_manager_applies(kind, service_path) {
+                match start_installed_service(mode, ServiceRole::Daemon, kind, service_path) {
                     Ok(true) => {
                         println!("started {}", service_path.display());
                         return ExitCode::SUCCESS;
@@ -300,8 +243,8 @@ pub fn run_daemon_command(
                 }
             }
             match spawn_detached_daemon(
-                &exe,
-                &abs_cfg,
+                exe,
+                abs_cfg,
                 false,
                 runtime_dir.as_deref(),
                 env_log_dir.as_deref(),
@@ -319,17 +262,23 @@ pub fn run_daemon_command(
         }
         DaemonCommand::Stop => {
             let service_installed =
-                service_path.exists() && service_manager_applies(kind, &service_path);
+                service_path.exists() && service_manager_applies(kind, service_path);
             let mut stopped = service_installed;
             for step in plan_daemon_stop(kind, service_installed) {
                 match step {
                     DaemonStopStep::SendIpcShutdown => stopped |= shut_engine_down(kind),
                     DaemonStopStep::StopService => {
-                        if let Err(code) = stop_installed_service(mode, kind, &service_path) {
+                        if let Err(code) =
+                            stop_installed_service(mode, ServiceRole::Daemon, kind, service_path)
+                        {
                             return code;
                         }
                     }
                 }
+            }
+            match player.stop(mode) {
+                Ok(is_player_stopped) => stopped |= is_player_stopped,
+                Err(code) => return code,
             }
             if stopped {
                 println!("stopped");
@@ -360,13 +309,13 @@ pub fn run_daemon_command(
                 return ExitCode::from(EXIT_IOERR);
             }
             let service_installed =
-                service_path.exists() && service_manager_applies(kind, &service_path);
+                service_path.exists() && service_manager_applies(kind, service_path);
             let steps = plan_daemon_restart(
                 kind,
                 service_installed,
-                &service_path,
-                &exe,
-                &abs_cfg,
+                service_path,
+                exe,
+                abs_cfg,
                 config_missing,
             );
             let steps = if force { with_force_stop(steps) } else { steps };
@@ -381,7 +330,7 @@ pub fn run_daemon_command(
             )
         }
         DaemonCommand::Status { format } => {
-            let report = collect_daemon_status(kind, &service_path, legacy_warning);
+            let report = collect_daemon_status(kind, service_path, legacy_warning);
             match format {
                 DaemonOutputFormat::Text => print!("{}", format_daemon_status_text(&report)),
                 DaemonOutputFormat::Json => match serde_json::to_string_pretty(&report) {
@@ -395,6 +344,150 @@ pub fn run_daemon_command(
             ExitCode::SUCCESS
         }
         DaemonCommand::Logs { .. } => unreachable!("handled before service path resolution"),
+    }
+}
+
+/// Where the service of a role is, and what it starts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ServicePlace {
+    role: ServiceRole,
+    kind: DaemonServiceKind,
+    service_path: std::path::PathBuf,
+    exe: std::path::PathBuf,
+    config_path: std::path::PathBuf,
+    runtime_dir: Option<std::path::PathBuf>,
+    env_log_dir: Option<std::path::PathBuf>,
+    log_dir: Option<std::path::PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ServicePlace {
+    pub(crate) fn resolve(role: ServiceRole, config_path: &Path) -> Result<Self, ExitCode> {
+        let kind = DaemonServiceKind::current();
+        let variable = |name| std::env::var(name).ok();
+        let Some(service_path) = service_path(
+            role,
+            kind,
+            variable("XDG_CONFIG_HOME").as_deref(),
+            variable("HOME").as_deref(),
+            variable("APPDATA").as_deref(),
+        ) else {
+            eprintln!(
+                "error: could not determine user service directory (HOME / XDG_CONFIG_HOME / APPDATA unset)"
+            );
+            return Err(ExitCode::from(EXIT_IOERR));
+        };
+        let (env_log_dir, log_dir) = resolve_daemon_log_dirs(config_path);
+        Ok(Self {
+            role,
+            kind,
+            service_path,
+            exe: current_exe_abs(),
+            config_path: abs_path(config_path),
+            runtime_dir: std::env::var_os("VOXID_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            env_log_dir,
+            log_dir,
+        })
+    }
+
+    /// Writes the definition and registers it. The program starts now only when it has its file.
+    pub(crate) fn install(
+        &self,
+        mode: ServiceCommandMode<'_>,
+        dry_run: bool,
+        start_now: bool,
+    ) -> ExitCode {
+        let path = &self.service_path;
+        let content = render_service(
+            self.role,
+            self.kind,
+            &self.exe,
+            &self.config_path,
+            self.runtime_dir.as_deref(),
+            self.env_log_dir.as_deref(),
+            self.log_dir.as_deref(),
+        );
+        if dry_run {
+            println!("# {}\n{content}", path.display());
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(unix)]
+        if let Some(log_dir) = &self.log_dir
+            && let Err(err) = ensure_private_log_dir(log_dir)
+        {
+            eprintln!(
+                "error: failed to create log dir {}: {err}",
+                log_dir.display()
+            );
+            return ExitCode::from(EXIT_IOERR);
+        }
+        if let Some(parent) = path.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("error: failed to create {}: {err}", parent.display());
+            return ExitCode::from(EXIT_IOERR);
+        }
+        if let Err(err) = std::fs::write(path, &content) {
+            eprintln!("error: failed to write {}: {err}", path.display());
+            return ExitCode::from(EXIT_IOERR);
+        }
+        if service_manager_applies(self.kind, path) {
+            let has_file = self.role.required_file(&self.config_path).exists();
+            if let Err(code) = register_service(
+                mode,
+                self.role,
+                self.kind,
+                path,
+                &self.exe,
+                &self.config_path,
+                start_now && has_file,
+            ) {
+                return code;
+            }
+        } else {
+            warn_foreign_launch_agent(path);
+        }
+        println!("installed {}", path.display());
+        ExitCode::SUCCESS
+    }
+
+    pub(crate) fn uninstall(&self, mode: ServiceCommandMode<'_>, dry_run: bool) -> ExitCode {
+        let path = &self.service_path;
+        if dry_run {
+            println!("remove {}", path.display());
+            return ExitCode::SUCCESS;
+        }
+        if service_manager_applies(self.kind, path) {
+            if let Err(code) = unregister_service(mode, self.role, self.kind, path) {
+                return code;
+            }
+        } else {
+            warn_foreign_launch_agent(path);
+        }
+        if path.exists()
+            && let Err(err) = std::fs::remove_file(path)
+        {
+            eprintln!("error: failed to remove {}: {err}", path.display());
+            return ExitCode::from(EXIT_IOERR);
+        }
+        println!("removed {}", path.display());
+        ExitCode::SUCCESS
+    }
+
+    /// Stops the player, whether a service started it or not. Returns whether there was one.
+    pub(crate) fn stop(&self, mode: ServiceCommandMode<'_>) -> Result<bool, ExitCode> {
+        let runtime_dir = voxid::engine::default_runtime_dir();
+        let is_running = voxid::player::service::is_running(&runtime_dir);
+        // The service manager first, so that it does not start the player again.
+        let is_installed =
+            self.service_path.exists() && service_manager_applies(self.kind, &self.service_path);
+        if is_installed {
+            stop_installed_service(mode, self.role, self.kind, &self.service_path)?;
+        }
+        voxid::player::service::end_running(&runtime_dir);
+        Ok(is_running)
     }
 }
 
@@ -983,6 +1076,7 @@ fn launchd_domain() -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn register_service(
     mode: ServiceCommandMode<'_>,
+    role: ServiceRole,
     kind: DaemonServiceKind,
     service_path: &Path,
     voxid_bin: &Path,
@@ -1003,7 +1097,7 @@ fn register_service(
         }
         DaemonServiceKind::LinuxSystemdUser => {
             service_command_ok(mode, "systemctl", &["--user", "daemon-reload"])?;
-            let unit = voxid::daemon::LINUX_DAEMON_UNIT_FILENAME;
+            let unit = role.systemd_unit();
             let args: &[&str] = if start_now {
                 &["--user", "enable", "--now", unit]
             } else {
@@ -1012,10 +1106,9 @@ fn register_service(
             service_command_ok(mode, "systemctl", args)?;
         }
         DaemonServiceKind::WindowsUserTask => {
-            let create_args = voxid::daemon::windows_schtasks_create_args(service_path);
+            let create_args = voxid::daemon::schtasks_create_args(role, service_path);
             if !service_command_ok(mode, "schtasks", &create_args)? {
-                let run_args =
-                    voxid::daemon::windows_hkcu_run_fallback_args(voxid_bin, config_path);
+                let run_args = voxid::daemon::run_key_args(role, voxid_bin, config_path);
                 service_command_ok(mode, "reg", &run_args)?;
             }
         }
@@ -1026,20 +1119,21 @@ fn register_service(
 #[cfg(not(target_arch = "wasm32"))]
 fn unregister_service(
     mode: ServiceCommandMode<'_>,
+    role: ServiceRole,
     kind: DaemonServiceKind,
     service_path: &Path,
 ) -> Result<(), ExitCode> {
     match kind {
         DaemonServiceKind::MacOsLaunchAgent => {
-            stop_installed_service(mode, kind, service_path)?;
+            stop_installed_service(mode, role, kind, service_path)?;
         }
         DaemonServiceKind::LinuxSystemdUser => {
-            let unit = voxid::daemon::LINUX_DAEMON_UNIT_FILENAME;
+            let unit = role.systemd_unit();
             service_command_ok(mode, "systemctl", &["--user", "disable", "--now", unit])?;
             service_command_ok(mode, "systemctl", &["--user", "daemon-reload"])?;
         }
         DaemonServiceKind::WindowsUserTask => {
-            let task = voxid::daemon::WINDOWS_TASK_NAME;
+            let task = role.windows_task();
             service_command_ok(mode, "schtasks", &["/Delete", "/TN", task, "/F"])?;
         }
     }
@@ -1049,6 +1143,7 @@ fn unregister_service(
 #[cfg(not(target_arch = "wasm32"))]
 fn start_installed_service(
     mode: ServiceCommandMode<'_>,
+    role: ServiceRole,
     kind: DaemonServiceKind,
     service_path: &Path,
 ) -> Result<bool, ExitCode> {
@@ -1057,7 +1152,7 @@ fn start_installed_service(
             #[cfg(target_os = "macos")]
             {
                 let domain = launchd_domain();
-                let target = format!("{domain}/{}", voxid::daemon::MACOS_LAUNCH_AGENT_LABEL);
+                let target = format!("{domain}/{}", role.launch_agent_label());
                 if service_command_ok(mode, "launchctl", &["kickstart", "-k", &target])? {
                     return Ok(true);
                 }
@@ -1070,22 +1165,19 @@ fn start_installed_service(
                 Ok(false)
             }
         }
-        DaemonServiceKind::LinuxSystemdUser => service_command_ok(
-            mode,
-            "systemctl",
-            &["--user", "start", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME],
-        ),
-        DaemonServiceKind::WindowsUserTask => service_command_ok(
-            mode,
-            "schtasks",
-            &["/Run", "/TN", voxid::daemon::WINDOWS_TASK_NAME],
-        ),
+        DaemonServiceKind::LinuxSystemdUser => {
+            service_command_ok(mode, "systemctl", &["--user", "start", role.systemd_unit()])
+        }
+        DaemonServiceKind::WindowsUserTask => {
+            service_command_ok(mode, "schtasks", &["/Run", "/TN", role.windows_task()])
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn stop_installed_service(
     mode: ServiceCommandMode<'_>,
+    role: ServiceRole,
     kind: DaemonServiceKind,
     service_path: &Path,
 ) -> Result<bool, ExitCode> {
@@ -1102,16 +1194,12 @@ fn stop_installed_service(
                 Ok(false)
             }
         }
-        DaemonServiceKind::LinuxSystemdUser => service_command_ok(
-            mode,
-            "systemctl",
-            &["--user", "stop", voxid::daemon::LINUX_DAEMON_UNIT_FILENAME],
-        ),
-        DaemonServiceKind::WindowsUserTask => service_command_ok(
-            mode,
-            "schtasks",
-            &["/End", "/TN", voxid::daemon::WINDOWS_TASK_NAME],
-        ),
+        DaemonServiceKind::LinuxSystemdUser => {
+            service_command_ok(mode, "systemctl", &["--user", "stop", role.systemd_unit()])
+        }
+        DaemonServiceKind::WindowsUserTask => {
+            service_command_ok(mode, "schtasks", &["/End", "/TN", role.windows_task()])
+        }
     }
 }
 

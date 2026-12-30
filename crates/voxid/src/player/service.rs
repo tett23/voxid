@@ -10,14 +10,14 @@ use super::edit::PlayerEdit;
 use super::library::{FileState, Library};
 use super::link::{Link, LinkEvent};
 use super::render::{RenderStatus, Renderer};
-use super::request::{PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
+use super::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use super::sound::{ItemKey, SoundOp, SoundStatus, TrackItem};
 use crate::clip_lock::{ClipLockCandidate, ClipLocks};
 use crate::config::{AudioTrackConfig, BgmDeckConfig, BgmTransitionMode};
 use crate::engine::{
     BgmPlaybackPhase, EngineError, FaultedDeviceEntry, FaultedSourceKind, IpcRequest, IpcResponse,
-    IpcServer, PlaybackSnapshot, RuntimeLock, SeQueueStatusEntry, classify_fault_reason,
-    negotiate_hello_response, player_endpoint,
+    IpcServer, LocalBridgeServer, PlaybackSnapshot, RuntimeLock, SeQueueStatusEntry,
+    classify_fault_reason, negotiate_hello_response, player_endpoint,
 };
 use crate::file_source::AudioFileDecoder;
 use crate::fs::{CONFIG_LOCK_WAIT, ConfigLock};
@@ -82,7 +82,10 @@ pub fn run(options: PlayerOptions, stop: &AtomicBool) -> Result<(), EngineError>
         region: None,
         link: PlayerLink::NotRunning,
         is_stopping: false,
+        http: HttpState::Off,
     };
+    // Playback through the other ways goes on when the port is taken.
+    let http = service.start_http();
     let link = Link::spawn(&runtime_dir)?;
     service.want_files();
     while !stop.load(Ordering::SeqCst) && !service.is_stopping {
@@ -94,7 +97,10 @@ pub fn run(options: PlayerOptions, stop: &AtomicBool) -> Result<(), EngineError>
             service.send_lists();
             service.lock_clips();
         }
-        let interval = if service.region.is_some() {
+        if let Some(http) = &http {
+            http.poll(|request| service.answer_http(&request));
+        }
+        let interval = if service.region.is_some() || http.is_some() {
             TABLE_INTERVAL
         } else {
             IDLE_INTERVAL
@@ -139,6 +145,7 @@ struct Service {
     region: Option<Arc<StreamRegion>>,
     link: PlayerLink,
     is_stopping: bool,
+    http: HttpState,
 }
 
 type Answer<T> = Result<T, String>;
@@ -295,6 +302,46 @@ impl Service {
             }
         });
         self.library.lock(candidates.collect());
+    }
+
+    /// Opens the port for playback, with the checks and limits of the port of the daemon.
+    fn start_http(&mut self) -> Option<LocalBridgeServer> {
+        let config = &self.config.http;
+        if !config.enabled {
+            return None;
+        }
+        match LocalBridgeServer::start_with_token(config.port, config.auth_token.as_deref()) {
+            Ok(server) => {
+                self.http = HttpState::Listening(server.local_addr().to_string());
+                Some(server)
+            }
+            Err(err) => {
+                eprintln!("voxid: player: {err}");
+                self.http = HttpState::Failed(err.to_string());
+                None
+            }
+        }
+    }
+
+    /// Answers playback only. Changes of the files and the end of the player need the socket, which
+    /// only this user can open.
+    fn answer_http(&mut self, request: &IpcRequest) -> IpcResponse {
+        match request {
+            IpcRequest::Status => self.answer(&IpcRequest::PlaybackStatus),
+            IpcRequest::BgmPlay { .. }
+            | IpcRequest::BgmStop { .. }
+            | IpcRequest::BgmSwitch { .. }
+            | IpcRequest::BgmSetFade { .. }
+            | IpcRequest::FoleyPlay { .. }
+            | IpcRequest::SeEnqueue { .. }
+            | IpcRequest::SeClearQueue { .. }
+            | IpcRequest::SeQueueStatus { .. }
+            | IpcRequest::PlaybackStatus => self.answer(request),
+            _ => IpcResponse::Error {
+                code: "not_playback".to_string(),
+                message: "this port answers playback requests only".to_string(),
+            },
+        }
     }
 
     fn answer(&mut self, request: &IpcRequest) -> IpcResponse {
@@ -615,6 +662,7 @@ impl Service {
             version: crate::VERSION.to_string(),
             pid: std::process::id(),
             link: self.link.clone(),
+            http: self.http.clone(),
             active_profile: self.active_profile().map(str::to_string),
             loading,
             faults,
@@ -649,4 +697,12 @@ fn set_pads(decks: &DeckSet, queue_id: &str) -> SoundOp {
 #[must_use]
 pub fn is_running(runtime_dir: &Path) -> bool {
     crate::engine::is_lock_file_held(&crate::engine::player_lock_file_path(runtime_dir))
+}
+
+/// Asks a running player to end. Does nothing when there is none.
+pub fn end_running(runtime_dir: &Path) {
+    if is_running(runtime_dir) {
+        let _ =
+            crate::engine::send_ipc_request(player_endpoint(runtime_dir), &IpcRequest::Shutdown);
+    }
 }

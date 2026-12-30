@@ -112,6 +112,8 @@ impl UninstallExecutor for HostUninstallExecutor {
             use voxid::engine::IpcRequest;
             let _ = crate::engine_cmd::notify_live_engine(IpcRequest::Shutdown);
         }
+        #[cfg(any(unix, windows))]
+        crate::player_cmd::end_running_player();
         Ok(())
     }
 
