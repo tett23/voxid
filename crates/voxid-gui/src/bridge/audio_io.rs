@@ -497,13 +497,15 @@ impl GuiEngineBridge {
         };
         let stats = voxid::io::AudioIoDriver::stats(driver);
         let generation = current_coreaudio_restart_generation();
+        let now = Instant::now();
         if self.io_stall_monitor.evaluate(
             stats.clock_mode,
             stats.callbacks_processed,
             generation,
-            Instant::now(),
+            now,
             false,
-        ) {
+        ) || driver.output_timing_changed(now)
+        {
             self.restart_io_driver_async();
         }
     }
