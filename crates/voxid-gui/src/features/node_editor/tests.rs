@@ -3736,13 +3736,7 @@ fn adr0194_i6_a3_evaluate_drop_target_and_border_color() {
         endpoint_frame_border(None, true, g_byp.enabled).width_px,
         2.0
     );
-    assert_eq!(
-        group_frame_state_badge(None, &g_byp),
-        Some(super::layout::GroupStateBadge {
-            label: "BYP",
-            tone: crate::ui::primitives::BadgeTone::Warning,
-        })
-    );
+    assert_eq!(group_frame_state_badge(None, &g_byp), None);
     let mut g_off = g_in.clone();
     g_off.enabled = false;
     assert_eq!(group_frame_state_badge(None, &g_off), None);
@@ -4308,10 +4302,9 @@ fn adr0231_i3_a1_group_badge_never_says_off() {
             for bypass in [false, true] {
                 let label = group_frame_state_badge(eval.as_ref(), &adr0231_group(enabled, bypass))
                     .map(|b| b.label);
-                let expected = match (i, enabled, bypass) {
-                    (1, ..) => Some("DROP OK"),
-                    (2, ..) => Some("INCOMPATIBLE"),
-                    (_, true, true) => Some("BYP"),
+                let expected = match i {
+                    1 => Some("DROP OK"),
+                    2 => Some("INCOMPATIBLE"),
                     _ => None,
                 };
                 assert_eq!(
@@ -4321,6 +4314,23 @@ fn adr0231_i3_a1_group_badge_never_says_off() {
                 assert_ne!(label, Some("OFF"));
             }
         }
+    }
+}
+
+/// Selection is no input of the badge any more (root ADR 0273).
+#[test]
+fn adr0281_i1_i2_a1_group_badge_ignores_enabled_and_bypass() {
+    for eval in &adr0231_drop_evals() {
+        let badges = [(false, false), (false, true), (true, false), (true, true)].map(
+            |(enabled, bypass)| {
+                group_frame_state_badge(eval.as_ref(), &adr0231_group(enabled, bypass))
+            },
+        );
+        assert!(
+            badges.iter().all(|badge| *badge == badges[0]),
+            "{eval:?}: {badges:?}"
+        );
+        assert_ne!(badges[0].map(|badge| badge.label), Some("BYP"), "{eval:?}");
     }
 }
 

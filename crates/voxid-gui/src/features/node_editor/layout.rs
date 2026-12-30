@@ -808,7 +808,8 @@ pub(crate) struct GroupStateBadge {
 
 /// Returns the non-color status badge for a node group frame (root ADR 0198).
 ///
-/// An OFF group gets no badge: its header toggle already reads `OFF` (root ADR 0231).
+/// OFF and bypassed groups get no badge: the header toggles show both (root ADR 0231,
+/// root ADR 0281).
 #[must_use]
 pub(crate) fn group_frame_state_badge(
     drop_eval: Option<&DropTargetEvaluation>,
@@ -831,14 +832,7 @@ pub(crate) fn group_frame_state_badge(
             _ => {}
         }
     }
-    if group.enabled && group.bypass {
-        Some(GroupStateBadge {
-            label: "BYP",
-            tone: BadgeTone::Warning,
-        })
-    } else {
-        None
-    }
+    None
 }
 
 /// Drop feedback for the frame currently under a dragged node (root ADR 0231).
