@@ -1,6 +1,6 @@
 # ADR 0140: 無効入力の非オープン化、FullDuplex 異レート修正、低遅延 VC 配線、および [ADR 0134](0134-startup-master-and-bus-fade-in-ramp.md) と既存音声不変条件の整合
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること / 1. 無効入力の非オープン化と `SetInputEnabled` による動的開閉（枠を起動時に確保する決定）","by":["docs/adr/0279-add-inputs-without-stopping-other-streams.md"],"kind":"supplement","note":"動いている間に足した入力の枠は、差し替えの前に制御スレッドで確保する。"}]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0125: HAL ドライバのプロパティ適合性修正と仮想オーディオ I/O 接続
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること / 5. エンジンと `Voxid.driver` 間の仮想オーディオ PCM 経路接続（対応スロットの決め方）","by":["docs/adr/0288-pin-virtual-device-shared-memory-slots.md"],"kind":"supplement","note":"公開と同じ割り当てから、機器の id で引く。"},{"part":"実装すること / 5. エンジンと `Voxid.driver` 間の仮想オーディオ PCM 経路接続（リングに残る古い音）","by":["docs/adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md"],"kind":"supplement","note":"残りの数は変えずに、古い音を無音に替える。"},{"part":"実装すること / 5. エンジンと `Voxid.driver` 間の仮想オーディオ PCM 経路接続（仮想出力に書く数と、仮想入力から読む数）","by":["docs/adr/0291-compensate-virtual-device-clock-drift.md"],"kind":"supplement","note":"実機の計測が条件を満たしたときだけ、残りを見て数を変え、時計の差を補正する。"},{"part":"不変条件 / I8","by":["docs/adr/0292-keep-ring-positions-across-daemon-starts.md"],"kind":"supplement","note":"作り直した共有メモリへのつなぎ直しを、異常終了の後にも使う。"},{"part":"不変条件 / I8","by":["docs/adr/0293-wait-for-audio-before-unmapping-shared-memory.md"],"kind":"supplement","note":"つなぎ直しでは、使っている音声の処理が無いと分かってから、古い対応づけを外す。"}]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0117: macOS POSIX 共有メモリの umask 権限修正と旧セグメント再作成
 
-Status: accepted
+Status: superseded {"changes":[{"part":"不変条件 / I4","by":["docs/adr/0292-keep-ring-positions-across-daemon-starts.md"],"kind":"supplement","note":"決まりは変えない。使えない共有メモリは、その後にバックエンドが消して作り直す。"}]}
 
 ## 文脈
 

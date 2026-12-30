@@ -1,6 +1,6 @@
 # ADR 0252: 曲の一覧を、音声機器を開き直さずに差し替える
 
-Status: superseded-pending {"changes":[{"part":"デーモンの中での曲の一覧の差し替え","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で使わなくなる。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
+Status: superseded-pending {"changes":[{"part":"デーモンの中での曲の一覧の差し替え","by":["docs/adr/0262-move-audio-file-playback-out-of-daemon.md"],"kind":"replace","note":"段階 2 で使わなくなる。"},{"part":"実装すること / 5. デッキの入力と SE（途中に入力が増える変更を差し替えで扱わない決定）","by":["docs/adr/0279-add-inputs-without-stopping-other-streams.md"],"kind":"supplement","note":"機器の入力の追加、削除、選び直しに限り、番号の対応を渡して差し替えで扱う。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0210-incremental-file-source-load-and-nonblocking-se-pad-add.md","docs/adr/0223-bgm-and-se-assets-play-through-deck-inputs.md","docs/adr/0238-gui-reflects-daemon-playback-state.md"]}
 
 ## 文脈
 
