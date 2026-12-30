@@ -26,6 +26,9 @@ use crate::ui::tokens::{
     BORDER_SUBTLE, CONTROL_HEIGHT_BASE_PX, TEXT_MUTED, WCAG_TARGET_MIN_PX,
 };
 
+#[cfg(test)]
+mod edge_lane_tests;
+mod edge_lanes;
 mod geometry;
 mod layout;
 mod params;
