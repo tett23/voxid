@@ -9,11 +9,16 @@ use crate::backend::DeviceDirection;
 /// The bus fades out for up to 500 ms, and the driver returns silence at once.
 const OFF_DELAY: Duration = Duration::from_secs(1);
 
+/// The pause before a switch that failed is tried again.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+
 #[derive(Debug)]
 struct Toggle {
-    /// What the backend has been told.
+    /// What the backend has.
     is_on: bool,
     off_since: Option<Instant>,
+    /// The last try, if the switch that is wanted now has failed so far.
+    failed_at: Option<Instant>,
 }
 
 /// The devices that the backend publishes.
@@ -33,6 +38,7 @@ impl VirtualToggles {
         let toggle = Toggle {
             is_on,
             off_since: None,
+            failed_at: None,
         };
         self.0.insert(device, toggle);
     }
@@ -41,8 +47,8 @@ impl VirtualToggles {
         self.0.remove(device);
     }
 
-    /// Whether the backend must be told now that `device` is `wants_on`. It counts as told then,
-    /// so a failure is reported once.
+    /// Whether to switch `device` to `wants_on` now. Report the outcome to [`Self::switched`] or
+    /// [`Self::failed`].
     pub(super) fn is_due(
         &mut self,
         device: &(DeviceDirection, String),
@@ -54,6 +60,7 @@ impl VirtualToggles {
         };
         if toggle.is_on == wants_on {
             toggle.off_since = None;
+            toggle.failed_at = None;
             return false;
         }
         if !wants_on {
@@ -62,8 +69,19 @@ impl VirtualToggles {
                 return false;
             }
         }
-        toggle.is_on = wants_on;
-        toggle.off_since = None;
-        true
+        toggle
+            .failed_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= RETRY_DELAY)
+    }
+
+    pub(super) fn switched(&mut self, device: &(DeviceDirection, String), is_on: bool) {
+        self.add(device.clone(), is_on);
+    }
+
+    /// Returns whether it is the first failure of this switch.
+    pub(super) fn failed(&mut self, device: &(DeviceDirection, String), now: Instant) -> bool {
+        self.0
+            .get_mut(device)
+            .is_some_and(|toggle| toggle.failed_at.replace(now).is_none())
     }
 }
