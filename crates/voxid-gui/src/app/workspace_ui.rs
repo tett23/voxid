@@ -11,7 +11,7 @@ use super::state::{
 use crate::chain_ui::ChainImportPreviewState;
 use crate::foley_editor::WaveformEditorSession;
 use crate::quit_guard::{GuiRestartConfirmationPlan, QuitConfirmationState};
-use crate::tray::RestartConfirmationState;
+use crate::tray::{ForceRestartConfirmationState, RestartConfirmationState};
 
 /// Open device picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +91,14 @@ impl WorkspaceUiState {
     pub const fn restart_confirmation(&self) -> Option<RestartConfirmationState> {
         match self.overlay {
             OverlayState::RestartConfirmation(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn force_restart_confirmation(&self) -> Option<ForceRestartConfirmationState> {
+        match self.overlay {
+            OverlayState::ForceRestartConfirmation(state) => Some(state),
             _ => None,
         }
     }

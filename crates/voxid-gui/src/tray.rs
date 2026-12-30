@@ -2,6 +2,7 @@
 //! for the cross-platform OS menu bar / system tray (ADR 0164).
 
 use crate::ui::tokens::{ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, TEXT_MUTED};
+use voxid::daemon::ProcessIdentity;
 use voxid::engine::RuntimeMode;
 use voxid::ui_state::AudioEngineStatus;
 
@@ -50,6 +51,10 @@ pub enum DaemonLifecycleState {
     Error {
         message: String,
     },
+    /// Holds the lock but does not answer yet (root ADR 0260).
+    Starting {
+        pid: Option<u32>,
+    },
     /// Connected, but without an answer for 3 seconds (root ADR 0243).
     NotResponding {
         pid: Option<u32>,
@@ -61,7 +66,10 @@ impl DaemonLifecycleState {
     pub const fn is_connected(&self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::Embedded | Self::NotResponding { .. }
+            Self::Running { .. }
+                | Self::Embedded
+                | Self::NotResponding { .. }
+                | Self::Starting { .. }
         )
     }
 
@@ -82,6 +90,7 @@ pub fn format_daemon_status_row(state: &DaemonLifecycleState) -> String {
         DaemonLifecycleState::Embedded => "Daemon: Embedded".to_string(),
         DaemonLifecycleState::Disconnected => "Daemon: Disconnected".to_string(),
         DaemonLifecycleState::NotResponding { .. } => "Daemon: Not responding".to_string(),
+        DaemonLifecycleState::Starting { .. } => "Daemon: Starting...".to_string(),
         DaemonLifecycleState::Error { message } => {
             let single_line = sanitize_single_line(message);
             if single_line.is_empty() {
@@ -151,7 +160,7 @@ impl TrayIconState {
         if !inputs.daemon_connected
             || matches!(
                 inputs.daemon_lifecycle,
-                DaemonLifecycleState::NotResponding { .. }
+                DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
             )
         {
             return Self::Disconnected;
@@ -247,6 +256,21 @@ pub struct TrayStatusInputs<'a> {
     pub cpu_usage_pct: Option<f32>,
 }
 
+impl<'a> TrayStatusInputs<'a> {
+    pub(crate) fn live_audio_status(self) -> Option<&'a AudioEngineStatus> {
+        if self.daemon_connected
+            && matches!(
+                self.daemon_lifecycle,
+                DaemonLifecycleState::Running { .. } | DaemonLifecycleState::Embedded
+            )
+        {
+            self.status
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ToggleMasterBypass,
@@ -283,10 +307,67 @@ pub struct RestartConfirmationState {
     pub recording_elapsed_ms: u64,
 }
 
+/// Recording of a daemon that does not answer any more, as far as the GUI knows (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastSeenRecording {
+    Active {
+        elapsed_ms: u64,
+    },
+    Inactive,
+    /// The GUI has never received a `Status`.
+    Unknown,
+}
+
+/// A daemon that did not exit, or does not answer (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemainingDaemon {
+    pub pid: Option<u32>,
+    /// `None` when `engine.state` does not describe it.
+    pub identity: Option<ProcessIdentity>,
+}
+
+/// Prompt to end a daemon that did not exit when it was asked to (root ADR 0255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceRestartConfirmationState {
+    pub daemon: RemainingDaemon,
+    pub recording: LastSeenRecording,
+}
+
+impl ForceRestartConfirmationState {
+    pub const TITLE: &'static str = "Force Restart Daemon?";
+    pub const CANCEL_LABEL: &'static str = "Cancel";
+    pub const PROCEED_LABEL: &'static str = "Force Restart";
+
+    #[must_use]
+    pub fn message(&self) -> String {
+        let daemon = self.daemon.pid.map_or_else(
+            || "The daemon".to_string(),
+            |pid| format!("The daemon (PID {pid})"),
+        );
+        match self.recording {
+            LastSeenRecording::Active { elapsed_ms } => {
+                let seconds = elapsed_ms / 1000;
+                format!(
+                    "{daemon} did not stop. It was recording ({:02}:{:02}) when it last answered. Force Restart ends the daemon and the recording now. The file is kept, but up to about 5 seconds at its end can be missing. voxid record repair can recover part of them.",
+                    seconds / 60,
+                    seconds % 60
+                )
+            }
+            LastSeenRecording::Inactive => format!(
+                "{daemon} did not stop. Force Restart ends it now, and audio stops until the new daemon starts. If a recording started after the last answer, up to about 5 seconds at its end can be missing."
+            ),
+            LastSeenRecording::Unknown => format!(
+                "{daemon} is running but does not answer. Force Restart ends it now. If it is recording, up to about 5 seconds at the end of the file can be missing."
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuSnapshot {
     pub icon_state: TrayIconState,
     pub header_label: String,
+    pub latency_details: Option<[String; 8]>,
     pub daemon_status_label: String,
     pub master_bypass_checked: bool,
     pub os_mute_checked: bool,
@@ -308,8 +389,21 @@ pub trait TrayBackend {
 /// Pure projection from engine/UI state to the tray menu snapshot.
 #[must_use]
 pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapshot {
+    build_tray_menu_snapshot_with_latency(inputs, inputs.live_audio_status())
+}
+
+pub(crate) fn build_tray_menu_snapshot_with_latency(
+    inputs: TrayStatusInputs<'_>,
+    latency_status: Option<&AudioEngineStatus>,
+) -> TrayMenuSnapshot {
     let icon_state = TrayIconState::from_inputs(inputs);
-    let header_label = format_tray_header(icon_state, inputs.status, inputs.cpu_usage_pct);
+    let header_label = format_tray_header_with_latency(
+        icon_state,
+        inputs.status,
+        latency_status,
+        inputs.cpu_usage_pct,
+    );
+    let latency_details = crate::cpu_usage::audio_latency_detail_rows(latency_status);
     let daemon_status_label = format_daemon_status_row(inputs.daemon_lifecycle);
     let window_toggle_label = if inputs.window_visible {
         TRAY_LABEL_HIDE_WINDOW
@@ -333,6 +427,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
     TrayMenuSnapshot {
         icon_state,
         header_label,
+        latency_details,
         daemon_status_label,
         master_bypass_checked: inputs.master_bypass,
         os_mute_checked: inputs.os_muted,
@@ -345,23 +440,33 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
     }
 }
 
-/// Formats the single-line menu header (e.g. `ACTIVE | 48 kHz | 64f | 3.2 ms | CPU 2.5%`).
+/// Formats the single-line menu header with the daemon-estimated latency.
 #[must_use]
 pub fn format_tray_header(
     icon_state: TrayIconState,
     status: Option<&AudioEngineStatus>,
     cpu_usage_pct: Option<f32>,
 ) -> String {
+    let latency_status = if icon_state == TrayIconState::Disconnected {
+        None
+    } else {
+        status
+    };
+    format_tray_header_with_latency(icon_state, status, latency_status, cpu_usage_pct)
+}
+
+fn format_tray_header_with_latency(
+    icon_state: TrayIconState,
+    status: Option<&AudioEngineStatus>,
+    latency_status: Option<&AudioEngineStatus>,
+    cpu_usage_pct: Option<f32>,
+) -> String {
     let word = icon_state.status_word();
+    let latency = crate::cpu_usage::format_estimated_latency(latency_status);
     let base = match status {
-        None => format!("{word} | -- kHz | --f | -- ms"),
+        None => format!("{word} | -- kHz | --f | {latency}"),
         Some(st) => {
             let sr = format_sample_rate_khz(st.sample_rate_hz);
-            let latency = if st.estimated_latency_ms.is_finite() {
-                format!("{:.1} ms", st.estimated_latency_ms)
-            } else {
-                "-- ms".to_string()
-            };
             format!("{word} | {sr} | {}f | {latency}", st.block_size_frames)
         }
     };

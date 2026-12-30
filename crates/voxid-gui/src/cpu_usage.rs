@@ -116,7 +116,7 @@ pub fn compute_cpu_usage_pct(
 pub struct CompactAudioStatus {
     /// State and sample rate.
     pub lead: String,
-    pub latency_ms: String,
+    pub latency_ms: Option<String>,
     /// `None` while no finite value is known.
     pub cpu_pct: Option<String>,
 }
@@ -124,20 +124,71 @@ pub struct CompactAudioStatus {
 impl CompactAudioStatus {
     #[must_use]
     pub fn new(state_label: &str, status: &AudioEngineStatus, cpu_usage_pct: Option<f32>) -> Self {
+        let latency_status = (!matches!(
+            state_label,
+            "STOPPED" | "NOT RESPONDING" | "STARTING" | "DISCONNECTED" | "RESTARTING"
+        ))
+        .then_some(status);
+        Self::with_latency_status(state_label, status, latency_status, cpu_usage_pct)
+    }
+
+    pub(crate) fn with_latency_status(
+        state_label: &str,
+        status: &AudioEngineStatus,
+        latency_status: Option<&AudioEngineStatus>,
+        cpu_usage_pct: Option<f32>,
+    ) -> Self {
         let sr_khz = if status.sample_rate_hz.is_multiple_of(1000) {
             format!("{} kHz", status.sample_rate_hz / 1000)
         } else {
             format!("{:.1} kHz", f64::from(status.sample_rate_hz) / 1000.0)
         };
-        let latency_ms = status.estimated_latency_ms.round().max(0.0);
         Self {
             lead: format!("{state_label} | {sr_khz}"),
-            latency_ms: format!("{latency_ms:.0}"),
+            latency_ms: format_estimated_latency_ms(latency_status),
             cpu_pct: cpu_usage_pct
                 .filter(|pct| pct.is_finite())
                 .map(|pct| format!("{pct:.1}")),
         }
     }
+
+    #[must_use]
+    pub fn label(&self) -> String {
+        let cpu = self
+            .cpu_pct
+            .as_ref()
+            .map_or_else(String::new, |pct| format!(" | CPU: {pct}%"));
+        let latency = format_estimated_latency_label(self.latency_ms.as_deref());
+        format!("{} | {latency}{cpu}", self.lead)
+    }
+}
+
+pub(crate) const ESTIMATED_LATENCY_LABEL: &str = "Est. latency";
+
+fn valid_latency_status(status: Option<&AudioEngineStatus>) -> Option<&AudioEngineStatus> {
+    status.filter(|status| {
+        status.running
+            && status.sample_rate_hz > 0
+            && status.block_size_frames > 0
+            && status.estimated_latency_ms.is_finite()
+            && status.estimated_latency_ms >= 0.0
+    })
+}
+
+pub(crate) fn format_estimated_latency_ms(status: Option<&AudioEngineStatus>) -> Option<String> {
+    valid_latency_status(status)
+        .map(|status| format!("{:.1}", status.estimated_latency_ms.max(0.0)))
+}
+
+fn format_estimated_latency_label(value: Option<&str>) -> String {
+    match value {
+        Some(value) => format!("{ESTIMATED_LATENCY_LABEL} {value} ms"),
+        None => format!("{ESTIMATED_LATENCY_LABEL} —"),
+    }
+}
+
+pub(crate) fn format_estimated_latency(status: Option<&AudioEngineStatus>) -> String {
+    format_estimated_latency_label(format_estimated_latency_ms(status).as_deref())
 }
 
 /// Formats the compact top-bar audio status string without internal latency abbreviations
@@ -148,32 +199,37 @@ pub fn format_compact_audio_status_label(
     status: &AudioEngineStatus,
     cpu_usage_pct: Option<f32>,
 ) -> String {
-    let CompactAudioStatus {
-        lead,
-        latency_ms,
-        cpu_pct,
-    } = CompactAudioStatus::new(state_label, status, cpu_usage_pct);
-    let cpu = cpu_pct.map_or_else(String::new, |pct| format!(" | CPU: {pct}%"));
-    format!("{lead} | {latency_ms} ms{cpu}")
+    CompactAudioStatus::new(state_label, status, cpu_usage_pct).label()
 }
 
-/// Formats the detailed internal latency breakdown for hover tooltips and `Details / Advanced`
-/// disclosure panels (root ADR 0180, root ADR 0201).
+pub(crate) fn audio_latency_detail_rows(status: Option<&AudioEngineStatus>) -> Option<[String; 8]> {
+    let status = valid_latency_status(status)?;
+    let metrics = status.latency_metrics;
+    let row = |label, frames| {
+        let ms = f64::from(frames) * 1000.0 / f64::from(status.sample_rate_hz);
+        format!("{label}: {frames} frames ({ms:.1} ms)")
+    };
+    Some([
+        row("Output buffer", metrics.actual_buffer_frames),
+        row("Output device", metrics.device_latency_frames),
+        row("Safety offset", metrics.safety_offset_frames),
+        row("Graph", metrics.graph_latency_frames),
+        row("Input device", metrics.input_device_latency_frames),
+        row("ASRC buffer target", metrics.asrc_buffer_frames),
+        "Estimated sum of the daemon-reported components.".into(),
+        "Input device and ASRC target use the maximum across applicable inputs.".into(),
+    ])
+}
+
+/// Formats the latency breakdown for hover tooltips and the Details / Advanced panel.
 #[must_use]
 pub fn format_audio_status_details(status: &AudioEngineStatus) -> String {
-    let lm = status.latency_metrics;
-    format!(
-        "{} Hz | {} frames | {:.1} ms (buf:{} dev:{} safe:{} graph:{} in_dev:{} asrc:{})",
-        status.sample_rate_hz,
-        status.block_size_frames,
-        status.estimated_latency_ms,
-        lm.actual_buffer_frames,
-        lm.device_latency_frames,
-        lm.safety_offset_frames,
-        lm.graph_latency_frames,
-        lm.input_device_latency_frames,
-        lm.asrc_buffer_frames,
-    )
+    format_live_audio_status_details(Some(status))
+}
+
+pub(crate) fn format_live_audio_status_details(status: Option<&AudioEngineStatus>) -> String {
+    audio_latency_detail_rows(status)
+        .map_or_else(|| format_estimated_latency(None), |rows| rows.join("\n"))
 }
 
 /// Formats the top-bar audio status string using [`format_compact_audio_status_label`] (ADR 0201).
@@ -348,13 +404,24 @@ mod tests {
         assert_eq!(compute_cpu_usage_pct(&prev, &curr, 0), Some(50.0));
     }
 
+    /// The values of the last answer do not describe a daemon that is starting.
+    #[test]
+    fn adr0260_starting_daemon_has_no_estimated_latency() {
+        for state in ["STARTING", "NOT RESPONDING"] {
+            assert_eq!(
+                format_compact_audio_status_label(state, &sample_status(), None),
+                format!("{state} | 48 kHz | Est. latency —")
+            );
+        }
+    }
+
     #[test]
     fn adr0141_i4_format_audio_status_label_formats_and_omits_cpu() {
         let status = sample_status();
 
         let without_cpu = format_compact_audio_status_label("ACTIVE", &status, None);
         assert!(!without_cpu.contains("CPU:"));
-        assert_eq!(without_cpu, "ACTIVE | 48 kHz | 11 ms");
+        assert_eq!(without_cpu, "ACTIVE | 48 kHz | Est. latency 10.7 ms");
         for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
             assert!(
                 !without_cpu.contains(abbr),
@@ -363,10 +430,8 @@ mod tests {
         }
 
         let details = format_audio_status_details(&status);
-        assert_eq!(
-            details,
-            "48000 Hz | 512 frames | 10.7 ms (buf:0 dev:0 safe:0 graph:0 in_dev:0 asrc:0)"
-        );
+        assert!(details.contains("Output buffer: 0 frames (0.0 ms)"));
+        assert!(details.contains("ASRC buffer target: 0 frames (0.0 ms)"));
 
         let with_nan = format_audio_status_label("ACTIVE", &status, Some(f32::NAN));
         assert!(!with_nan.contains("CPU:"));
@@ -376,6 +441,61 @@ mod tests {
 
         let with_cpu = format_audio_status_label("ACTIVE", &status, Some(3.24));
         assert!(with_cpu.ends_with(" | CPU: 3.2%"));
+    }
+
+    #[test]
+    fn adr0275_rejects_unavailable_estimates_in_both_surfaces() {
+        use crate::tray::{TrayIconState, format_tray_header};
+
+        let status = AudioEngineStatus {
+            estimated_latency_ms: 23.291_666,
+            ..sample_status()
+        };
+        let top =
+            |status: &AudioEngineStatus| format_compact_audio_status_label("ACTIVE", status, None);
+        let tray = |status: &AudioEngineStatus| {
+            format_tray_header(TrayIconState::Active, Some(status), None)
+        };
+        assert!(top(&status).contains("Est. latency 23.3 ms"));
+        assert!(tray(&status).contains("Est. latency 23.3 ms"));
+        for (estimate, expected) in [(23.249, "23.2"), (23.251, "23.3"), (0.0, "0.0")] {
+            let boundary = AudioEngineStatus {
+                estimated_latency_ms: estimate,
+                ..status.clone()
+            };
+            let expected = format!("Est. latency {expected} ms");
+            assert!(top(&boundary).contains(&expected));
+            assert!(tray(&boundary).contains(&expected));
+        }
+        for unavailable in [
+            AudioEngineStatus {
+                running: false,
+                ..status.clone()
+            },
+            AudioEngineStatus {
+                sample_rate_hz: 0,
+                ..status.clone()
+            },
+            AudioEngineStatus {
+                block_size_frames: 0,
+                ..status.clone()
+            },
+            AudioEngineStatus {
+                estimated_latency_ms: f32::NAN,
+                ..status.clone()
+            },
+            AudioEngineStatus {
+                estimated_latency_ms: f32::INFINITY,
+                ..status.clone()
+            },
+            AudioEngineStatus {
+                estimated_latency_ms: -1.0,
+                ..status.clone()
+            },
+        ] {
+            assert!(top(&unavailable).contains("Est. latency —"));
+            assert!(tray(&unavailable).contains("Est. latency —"));
+        }
     }
 
     #[test]

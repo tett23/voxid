@@ -42,12 +42,12 @@ Updating with the macOS `.pkg` briefly interrupts all audio on the Mac only when
 
 Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HOME/voxid/` (or `~/.local/state/voxid/`) on Linux, and `%LOCALAPPDATA%\voxid\logs\` on Windows.
 You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
-In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, `STOPPED`, or `NOT RESPONDING`) meets the 24 px minimum target height and adds a warning icon with a `Fix >` cue when attention is needed. Clicking it opens a plain-language diagnosis and recovery modal with per-device actions (`Turn Off`, `Choose Another Device`, `Choose Audio File`, `Use Safer Buffer (512)` when below 512 frames, and OS-aware permission actions), plus a collapsible `Details / Advanced` section containing redacted technical diagnostics, driver settings, logs, and summary copy.
+In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, `STOPPED`, `NOT RESPONDING`, or `STARTING`) meets the 24 px minimum target height and adds a warning icon with a `Fix >` cue when attention is needed. Clicking it opens a plain-language diagnosis and recovery modal with per-device actions (`Turn Off`, `Choose Another Device`, `Choose Audio File`, `Use Safer Buffer (512)` when below 512 frames, and OS-aware permission actions), plus a collapsible `Details / Advanced` section containing redacted technical diagnostics, driver settings, logs, and summary copy.
 For accessibility (`root ADR 0199`, `root ADR 0200`), UI text scaling (`100%`–`200%`, persisted as `[ui_layout].ui_text_scale`) is available in `Settings -> Appearance` and via `Cmd/Ctrl + =/+`, `Cmd/Ctrl + -`, and `Cmd/Ctrl + 0`. Viewports narrower than `640 px` automatically reflow into a single-pane tabbed shell (`Channels`, `Workspace`, `Voice`, `BGM / SE`), and modals/toasts clamp and scroll inside the viewport. The GUI exposes window titles (`"Voxid"` / `"Voxid UI Catalog"`) and AccessKit roles/labels, supports `Tab`/`Shift+Tab` focus traversal with modal focus trapping and nested restoration, renders chain toasts inline so focused controls are never obscured, and provides single-pointer/keyboard alternatives for Foley selection ranges, pane splitters (`View` menu + arrow keys), channel ordering/grouping, and node editor panning/moving/grouping (context menus, `View` menu, and the single inline inspector).
 The `BGM Deck` and `Foley Loops` panels show what the daemon is playing, including playback started with `voxid bgm play` (`root ADR 0238`). They show `UNKNOWN` when the daemon is too old to report it; restart the daemon from the tray menu to update it.
 Each Foley track can play once (`One Shot`) or repeat (`Loop`).
 The bottom deck keeps long lists within their cards, and SE Queues opens with its controls and pads visible.
-When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). While it loads audio files that you chose, added, or removed, the GUI keeps running and waits up to 60 seconds before showing `NOT RESPONDING`; other changes and stops made meanwhile take effect when loading ends (`root ADR 0263`). If it does not recover, use `Restart Daemon` in the tray menu.
+When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). While it loads audio files that you chose, added, or removed, the GUI keeps running and waits up to 60 seconds before showing `NOT RESPONDING`; other changes and stops made meanwhile take effect when loading ends (`root ADR 0263`). If it does not recover, use `Restart Daemon` in the tray menu. When the daemon does not stop within a few seconds, the GUI asks whether to force the restart, which ends the daemon at once; a running recording can lose up to about 5 seconds at its end, and `voxid record repair` can recover part of them. On a server without a screen, run `voxid daemon restart --force` as the user of the daemon, with the same `VOXID_RUNTIME_DIR` (`root ADR 0255`). While the daemon is still starting, which can take a minute on a busy computer, the pill shows `STARTING` instead; wait for it to finish. `Restart Daemon` and `voxid daemon restart` then wait too, and do not stop it (`root ADR 0260`).
 When the GUI starts before the daemon answers, it connects by itself once the daemon does (`root ADR 0253`). Changes made in the GUI before that are not kept.
 To reduce CPU load when running alongside OBS or other capture software (`root ADR 0222`), waveform-only updates redraw just the waveform tracks, and `Settings -> Appearance -> Waveform refresh rate` lowers the waveform redraw rate from the default `30 fps` to `15 fps` or `10 fps` (persisted as `[ui_layout].waveform_refresh_rate`).
 
@@ -63,8 +63,16 @@ The full list of commands and the configuration format are in [docs/specificatio
 
 In the node editor, groups with both `in` and `out` use `BYP` to pass audio through the group without processing it.
 Groups with a port on only one side use `ON` and `OFF`.
-A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
-[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+A divider separates the group header from its ports. Gray edges show connections that the current routing cannot feed from an enabled audio source.
+[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md) · [Routing colors](docs/adr/0274-gray-unreachable-downstream-audio-edges.md)
+
+The top bar and menu bar label estimated audio latency and show the calculation in their details.
+[Latency display](docs/adr/0275-label-estimated-audio-latency.md)
+
+Zooming out preserves the spacing of node and group outlines.
+At low zoom levels, the node editor uses a compact view when the full controls no longer fit.
+An orange outline shows which node or group is selected.
+[Node editor zoom](docs/adr/0273-keep-node-editor-cards-disjoint-when-zoomed-out.md)
 
 ### macOS Match Output
 

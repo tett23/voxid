@@ -478,17 +478,25 @@ async fn adr0201_i3_a3_status_label_hides_internal_metrics_until_expanded(
     };
 
     for state_label in ["ACTIVE", "DEGRADED", "STOPPED"] {
+        let latency = if state_label == "STOPPED" {
+            "—"
+        } else {
+            "14.0 ms"
+        };
         let with_cpu = format_compact_audio_status_label(state_label, &status, Some(1.6));
         assert_eq!(
             with_cpu,
-            format!("{state_label} | 48 kHz | 14 ms | CPU: 1.6%")
+            format!("{state_label} | 48 kHz | Est. latency {latency} | CPU: 1.6%")
         );
         for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
             assert!(!with_cpu.contains(abbr));
         }
 
         let without_cpu = format_compact_audio_status_label(state_label, &status, None);
-        assert_eq!(without_cpu, format!("{state_label} | 48 kHz | 14 ms"));
+        assert_eq!(
+            without_cpu,
+            format!("{state_label} | 48 kHz | Est. latency {latency}")
+        );
         assert!(!without_cpu.contains("CPU:"));
 
         let with_nan = format_compact_audio_status_label(state_label, &status, Some(f32::NAN));
@@ -496,12 +504,12 @@ async fn adr0201_i3_a3_status_label_hides_internal_metrics_until_expanded(
     }
 
     let details = format_audio_status_details(&status);
-    assert!(details.contains("buf:256"));
-    assert!(details.contains("dev:48"));
-    assert!(details.contains("safe:16"));
-    assert!(details.contains("graph:128"));
-    assert!(details.contains("in_dev:32"));
-    assert!(details.contains("asrc:128"));
+    assert!(details.contains("Output buffer: 256 frames (5.3 ms)"));
+    assert!(details.contains("Output device: 48 frames (1.0 ms)"));
+    assert!(details.contains("Safety offset: 16 frames (0.3 ms)"));
+    assert!(details.contains("Graph: 128 frames (2.7 ms)"));
+    assert!(details.contains("Input device: 32 frames (0.7 ms)"));
+    assert!(details.contains("ASRC buffer target: 128 frames (2.7 ms)"));
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())

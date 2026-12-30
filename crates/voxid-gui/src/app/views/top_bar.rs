@@ -292,9 +292,14 @@ fn render_compact_audio_status(texts: CompactAudioStatus) -> gpui::Div {
         .child(
             field()
                 .child("|")
-                .child(fixed_width_number(texts.latency_ms, "888"))
-                .child("ms"),
+                .child(crate::cpu_usage::ESTIMATED_LATENCY_LABEL),
         )
+        .child(match texts.latency_ms {
+            Some(value) => field()
+                .child(fixed_width_number(value, "888.8"))
+                .child("ms"),
+            None => field().child("—"),
+        })
         .when_some(texts.cpu_pct, |row, pct| {
             row.child(
                 field().child("| CPU:").child(
@@ -308,6 +313,17 @@ fn render_compact_audio_status(texts: CompactAudioStatus) -> gpui::Div {
 }
 
 impl VoxidApp {
+    /// Projects the current engine status into the text and numbers shown in the top bar.
+    #[must_use]
+    pub fn compact_audio_status(&self) -> CompactAudioStatus {
+        CompactAudioStatus::with_latency_status(
+            self.audio_status_state_label(),
+            &self.state.audio_status,
+            self.live_latency_status(),
+            self.state.cpu_usage_pct,
+        )
+    }
+
     pub(in crate::app) fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot_label = format!("Snapshot: {}", self.state.active_snapshot.0);
         let profile_label = format!(
@@ -323,15 +339,10 @@ impl VoxidApp {
         let lm = status.latency_metrics;
         let is_degraded = self.is_top_bar_degraded();
         let (os_mute_label, os_mute_active) = self.os_output_mute_presentation();
-        let status_state_label = self.audio_status_state_label();
-        let status_label = crate::cpu_usage::format_compact_audio_status_label(
-            status_state_label,
-            status,
-            self.state.cpu_usage_pct,
-        );
-        let status_texts =
-            CompactAudioStatus::new(status_state_label, status, self.state.cpu_usage_pct);
-        let status_details = crate::cpu_usage::format_audio_status_details(status);
+        let latency_status = self.live_latency_status();
+        let status_texts = self.compact_audio_status();
+        let status_label = status_texts.label();
+        let status_details = crate::cpu_usage::format_live_audio_status_details(latency_status);
         let high_latency_warning = if lm.is_high_output_device_latency(status.sample_rate_hz) {
             let dev_ms = f64::from(lm.device_latency_frames) * 1000.0
                 / f64::from(status.sample_rate_hz.max(1));

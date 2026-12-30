@@ -65,11 +65,12 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         false,
         501,
     );
-    assert_eq!(mac_installed.len(), 4);
-    assert_eq!(mac_installed[0], DaemonRestartStep::SendIpcShutdown);
-    assert_eq!(mac_installed[1], DaemonRestartStep::WaitForExit);
+    assert_eq!(mac_installed.len(), 5);
+    assert_eq!(mac_installed[0], DaemonRestartStep::WaitForStartup);
+    assert_eq!(mac_installed[1], DaemonRestartStep::SendIpcShutdown);
+    assert_eq!(mac_installed[2], DaemonRestartStep::WaitForExit);
     assert_eq!(
-        mac_installed[2],
+        mac_installed[3],
         DaemonRestartStep::RunCommand {
             program: "launchctl".to_string(),
             args: vec![
@@ -87,7 +88,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
             )),
         }
     );
-    assert_eq!(mac_installed[3], DaemonRestartStep::WaitForHello);
+    assert_eq!(mac_installed[4], DaemonRestartStep::WaitForHello);
 
     // macOS without LaunchAgent: detached spawn.
     let mac_detached = plan_daemon_restart_for_uid(
@@ -102,6 +103,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
     assert_eq!(
         mac_detached,
         vec![
+            DaemonRestartStep::WaitForStartup,
             DaemonRestartStep::SendIpcShutdown,
             DaemonRestartStep::WaitForExit,
             DaemonRestartStep::SpawnDetached {
@@ -127,6 +129,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
     assert_eq!(
         linux_installed,
         vec![
+            DaemonRestartStep::WaitForStartup,
             DaemonRestartStep::SendIpcShutdown,
             DaemonRestartStep::WaitForExit,
             DaemonRestartStep::RunCommand {
@@ -153,7 +156,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         1000,
     );
     assert_eq!(
-        linux_detached[2],
+        linux_detached[3],
         DaemonRestartStep::SpawnDetached {
             voxid_bin: bin.to_path_buf(),
             config_path: cfg.to_path_buf(),
@@ -175,6 +178,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
     assert_eq!(
         win_installed,
         vec![
+            DaemonRestartStep::WaitForStartup,
             DaemonRestartStep::SendIpcShutdown,
             DaemonRestartStep::WaitForExit,
             DaemonRestartStep::RunCommand {
@@ -210,7 +214,7 @@ fn adr0174_a3_plan_daemon_restart_cross_platform() {
         0,
     );
     assert_eq!(
-        win_detached[2],
+        win_detached[3],
         DaemonRestartStep::SpawnDetached {
             voxid_bin: bin.to_path_buf(),
             config_path: cfg.to_path_buf(),
