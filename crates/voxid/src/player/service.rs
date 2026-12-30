@@ -494,7 +494,7 @@ impl Service {
         match self.library.state(path) {
             FileState::Ready(clip) => Ok(clip),
             FileState::Loading => Err(format!("`{id}` is still being read; try again soon")),
-            FileState::Failed(error) => Err(format!("`{id}` cannot be read: {error}")),
+            FileState::Failed(error) => Err(format!("could not start `{id}`: {error}")),
         }
     }
 

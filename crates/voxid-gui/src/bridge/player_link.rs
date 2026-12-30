@@ -27,7 +27,7 @@ pub(super) fn starting_client(config_path: &Path, runtime_dir: &Path) -> PlayerC
 }
 
 /// Whether `config` has the mixer input of the queue `id`.
-fn has_queue_input(config: &VoxidConfig, id: &str) -> bool {
+pub(super) fn has_queue_input(config: &VoxidConfig, id: &str) -> bool {
     let mut inputs = config.inputs.iter();
     inputs.any(|input| input.source_kind == InputSourceKind::SeQueue && input.id == id)
 }
@@ -145,15 +145,13 @@ impl GuiEngineBridge {
         self.player.as_ref().is_some_and(PlayerDesk::adds_queue)
     }
 
-    /// Follows a refusal of the daemon, which leaves `config`, with the queues whose inputs are not
+    /// Follows a refusal of the daemon, which leaves `config`, with the items whose inputs are not
     /// as wanted.
-    pub(super) fn undo_queues_of_refused_inputs(&mut self, config: &VoxidConfig) {
+    pub(super) fn undo_items_of_refused_inputs(&mut self, config: &VoxidConfig) {
         let Some(player) = &mut self.player else {
             return;
         };
-        player.follow_refusal(config.active_config_profile.as_deref(), |id| {
-            has_queue_input(config, id)
-        });
+        player.follow_refusal(config.active_config_profile.as_deref(), config);
         self.config.set_items(player.items().clone());
     }
 

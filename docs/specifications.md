@@ -658,9 +658,9 @@ BGM Deck と Foley Loops は、プレーヤーの再生状態を、`DeckState` �
 プレーヤーが戻っても、自動では鳴らさない。
 有効な入力が無いデッキは、見出しを `STOPPED` とし、操作できない `Play` と理由を出す。
 
-- 読む時点: `poll_playback_state` が、`PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` をプレーヤーに送る。起動のときも含めて、プレーヤーと話すスレッドから送り、届いた応答をティックの中で表示に入れる。最初の応答までは「不明」を示す。GUI の再生の操作の後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
+- 読む時点: `poll_playback_state` が、`PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` をプレーヤーに送る。プレーヤーと話すスレッドから送り、届いた応答をティックの中で表示に入れる。起動のときだけは、最初の描画の前に尋ねて応答を待つ（最長 2 秒）。GUI の再生の操作の後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
 - 描き直し: 表示の中身が変わったときだけ `app_dirty` を真にする。描画の中では要求を送らない。
-- 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、デーモンの状態に合わせる。
+- 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、プレーヤーの状態に合わせる。プレーヤーが再生を断ったときは、その理由（``could not start `<ID>`: <読めない理由>`` など）を出す。
 - 選択: BGM が別のトラックの `Playing` に変わると、BGM Deck で選ばれているトラック（`DeckState` の `selected_bgm_track()`）をそのトラックに合わせる。設定には書かない。
 - 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. The audio player does not answer.` を出す。
 
@@ -1051,8 +1051,10 @@ OFF、ミュート、機器の削除を溜めている間に GUI を終了しよ
 音声ファイルの項目の変更は、`crates/voxid-gui/src/bridge/player_desk.rs` が送る（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
 
 - 送り方: 画面の項目と、プレーヤーから最後に受け取った項目の差を `PlayerEdit` にして、スレッド `voxid-player-client` から一つずつ送る。送る前に戻った変更は送らない。ほかのプログラムの変更が来ると、画面の変更をその上に重ねる。
+- 尋ねかた: `Status`、`SeQueueStatus`、`PlaybackStatus` も同じスレッドから送る。操作の前に尋ねた再生の状態は、操作の後に届いても使わない。
 - 音声ファイルの表示: プレーヤーが展開を終えるまで、差し替えた項目の故障のカードを `Loading...` に替え、500 ms を超えると `LoadingTracker` に `Loading audio...` を出す。展開中の項目の再生は `The audio file is still loading. Try again in a moment.` と断る。
-- 断られたとき: 送っていない変更も含まれうるデーモンの分は残し、断られた変更だけを戻し、理由を示して、取り消しとやり直しの記録を消す。
+- 断られたとき: 断られた変更だけを戻し、理由を示して、取り消しとやり直しの記録を消す。後から加えた変更と、デーモンに送る変更は残す。構成プロファイルの操作が断られたときと、プレーヤーを起動できないときは、送っていない変更もすべて戻す。
+- デーモンがミキサーの入力の追加を断ったとき: その入力を使うトラックと SE キューの追加も、プレーヤーから戻す。
 - 結果が分からないとき: プレーヤーの項目を読み直し、足りない変更を送る。同じ変更が二度届いても結果は同じである。
 - SE キュー: 足すときは、プレーヤーにキューを足してから、デーモンに入力を足す。消すときは逆に行う。片方が断られると、もう片方を戻す。
 - 構成プロファイル: 保存、複製、名前の変更、削除は、`config-profiles/` の後に `player.toml` を変える。
@@ -1069,7 +1071,7 @@ macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ�
 デーモンが応答しなくても画面が固まらないように、デーモンにつないだ GUI は、定期の要求を UI スレッドの外で送る（[root ADR 0243](adr/0243-poll-daemon-off-ui-thread.md)）。
 `crates/voxid-gui/src/bridge/daemon_poll.rs` のスレッド（`voxid-daemon-poll`）が、操作の送信とは別の接続を一つ持つ。
 
-- 送る要求: `Status`、`SeQueueStatus`、`PlaybackStatus`、`IoDiagnostics`、機器の接続が変わったかもしれないときの `CatalogList`（[root ADR 0254](adr/0254-show-monitor-device-by-name.md)）、試聴中の `PreviewStatus`、共有メモリのテレメトリを開けないときの `PollTelemetry`、つなぎ直すときの `GetConfig`・`Status`・`ReloadConfig`。間隔は、UI スレッドから送っていたときと同じである。
+- 送る要求: `Status`、`IoDiagnostics`、機器の接続が変わったかもしれないときの `CatalogList`（[root ADR 0254](adr/0254-show-monitor-device-by-name.md)）、試聴中の `PreviewStatus`、共有メモリのテレメトリを開けないときの `PollTelemetry`、つなぎ直すときの `GetConfig`・`Status`・`ReloadConfig`。間隔は、UI スレッドから送っていたときと同じである。
 - 送る順序: 一つずつ送り、前の要求の応答を待つ間は次を送らない。応答を待っている種類の要求は、重ねて頼まない。
 - 受け取り: UI スレッドは、ティックの初めに、届いている応答だけを受け取る。ウィンドウが見えない間は、トレイの処理が受け取る。
 - 操作との順序: GUI の操作が成功するたびに番号を進め、番号が今より古い応答は捨てる。`PollTelemetry`、`PreviewStatus`、`CatalogList` の応答は、操作で古くならないので捨てない。試聴を始めるか止めたときは、その前の `PreviewStatus` の応答を捨てる。

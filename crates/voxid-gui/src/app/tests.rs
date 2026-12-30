@@ -1167,6 +1167,9 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
     let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
     let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).unwrap();
+    // The player answers for the queues (root ADR 0262).
+    let _player_lock = RuntimeLock::acquire_player(&rt_dir).unwrap();
+    let player = IpcServer::bind(voxid::engine::player_endpoint(&rt_dir)).unwrap();
     let runtime =
         AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
     let status = runtime.status();
@@ -1189,7 +1192,7 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
 
     let srv_handle = std::thread::spawn(move || {
         while !stop_srv.load(Ordering::Relaxed) {
-            let _ = server.poll(|req| {
+            let answer = |req: IpcRequest| {
                 recorded_srv.lock().unwrap().push(req.clone());
                 match req {
                     IpcRequest::Status => IpcResponse::Status(status.clone()),
@@ -1199,7 +1202,9 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                     }
                     _ => IpcResponse::Ok,
                 }
-            });
+            };
+            let _ = server.poll(answer);
+            let _ = player.poll(answer);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     });
@@ -1216,7 +1221,15 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                 app.bridge_for_test().unwrap().mode(),
                 RuntimeMode::AttachedClient
             );
-            assert_eq!(app.deck.cached_se_queue_statuses(), entries);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while app.deck.cached_se_queue_statuses() != entries {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the counts never arrive"
+                );
+                app.tick_ui_outcome();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = false);
             app.layout_mut_for_test()

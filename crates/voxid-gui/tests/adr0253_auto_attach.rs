@@ -3,6 +3,8 @@
 
 #![cfg(not(target_family = "wasm"))]
 
+mod deck_support;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,7 +64,7 @@ impl TempDir {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let dir = Self(dir);
-        dir.write_config(&toml::to_string(&daemon_config("Daemon Queue")).unwrap());
+        deck_support::save_files(&dir.config_path(), &daemon_config("Daemon Queue"));
         dir
     }
 

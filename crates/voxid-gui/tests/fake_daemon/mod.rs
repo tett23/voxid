@@ -498,7 +498,10 @@ impl Driver<'_> {
             }
             assert!(
                 Instant::now() < deadline,
-                "{what} never happens; error {:?}, feedback {:?}, received {:?} and {:?}",
+                "{what} never happens; applying {}, unsaved {}, error {:?}, feedback {:?}, \
+                 received {:?} and {:?}",
+                self.app.is_applying_changes(),
+                self.app.has_pending_save(),
                 self.app.last_error,
                 self.app.degraded_diagnosis_modal.feedback,
                 self.daemon.shared.received(),

@@ -270,7 +270,8 @@ fn adr0263_i10_quit_without_stopping_is_offered_when_not_responding(cx: &mut Tes
             QuitRequestOutcome::Ignored
         );
         driver.tick_at(sent_at + 60_000);
-        driver.tick();
+        // The question of that tick has no answer either.
+        driver.tick_at(sent_at + 64_000);
         assert_eq!(driver.app.audio_status_state_label(), "NOT RESPONDING");
         assert!(matches!(
             driver.app.take_quit_outcome(),
@@ -560,7 +561,8 @@ fn adr0263_i10_quit_that_keeps_the_recording_sends_no_stop(cx: &mut TestAppConte
         driver.wait_for_held_commit();
         driver.app.toggle_recording();
         driver.tick_at(sent_at + 60_000);
-        driver.tick();
+        // The question of that tick has no answer either.
+        driver.tick_at(sent_at + 64_000);
         assert!(matches!(
             driver.app.request_quit(QuitRequestSource::CmdQ),
             QuitRequestOutcome::ShowConfirmation(_)

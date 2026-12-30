@@ -5,11 +5,13 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use super::player_link::has_queue_input;
+use voxid::config::{InputSourceKind, VoxidConfig};
 use voxid::engine::{EngineError, IpcRequest, IpcResponse, SeQueueStatusEntry};
 use voxid::player::client::{PlayerClient, Replacement};
 use voxid::player::config::{DeckSet, PlayerConfig};
 use voxid::player::diff::{asset_edits, deck_edits};
-use voxid::player::edit::{ItemOp, PlayerEdit, ProfileOp};
+use voxid::player::edit::{EditDeck, ItemOp, PlayerEdit, ProfileOp};
 use voxid::player::request::{PlayerRequest, PlayerResponse, PlayerStatus};
 
 /// Longest wait of the thread for one answer to a change or to a playback request.
@@ -74,6 +76,29 @@ fn changes(from: &PlayerConfig, to: &PlayerConfig) -> Vec<Change> {
         }
     }
     changes
+}
+
+/// Takes out the track or queue that `edit` adds.
+fn removal_of_added(edit: &PlayerEdit) -> Option<PlayerEdit> {
+    match edit {
+        PlayerEdit::Track {
+            deck,
+            id,
+            op: ItemOp::Add(_),
+        } => Some(PlayerEdit::Track {
+            deck: *deck,
+            id: id.clone(),
+            op: ItemOp::Remove,
+        }),
+        PlayerEdit::SeQueue {
+            id,
+            op: ItemOp::Add(_),
+        } => Some(PlayerEdit::SeQueue {
+            id: id.clone(),
+            op: ItemOp::Remove,
+        }),
+        _ => None,
+    }
 }
 
 /// Lays the difference between `base` and `ours` over `theirs`.
@@ -229,8 +254,8 @@ pub(in crate::bridge) struct PlayerDesk {
     profile_ops: VecDeque<Change>,
     /// The change that has no answer yet.
     sent: Option<Change>,
-    /// Queues whose inputs the daemon has not taken yet.
-    added_queues: Vec<String>,
+    /// Take out the tracks and queues whose inputs the daemon may not have taken yet.
+    removals_of_added: Vec<PlayerEdit>,
     /// `known` may be old, so nothing is sent before it has been read.
     is_known_old: bool,
     is_config_asked: bool,
@@ -263,7 +288,7 @@ impl PlayerDesk {
             known,
             profile_ops: VecDeque::new(),
             sent: None,
-            added_queues: Vec::new(),
+            removals_of_added: Vec::new(),
             is_known_old: false,
             is_config_asked: false,
             state: PlayerState::NotStarted,
@@ -327,13 +352,7 @@ impl PlayerDesk {
         edits: impl IntoIterator<Item = &'a PlayerEdit>,
     ) {
         for edit in edits {
-            if let PlayerEdit::SeQueue {
-                id,
-                op: ItemOp::Add(_),
-            } = edit
-            {
-                self.added_queues.push(id.clone());
-            }
+            self.removals_of_added.extend(removal_of_added(edit));
             let change = Change::of(profile)(edit.clone());
             self.wanted = change.on(std::mem::take(&mut self.wanted));
         }
@@ -362,7 +381,7 @@ impl PlayerDesk {
     /// Goes back to `items`, which [`Self::items`] gave before a change that failed elsewhere.
     pub(in crate::bridge) fn go_back_to(&mut self, items: PlayerConfig) {
         self.wanted = items;
-        self.added_queues.clear();
+        self.removals_of_added.clear();
     }
 
     /// Plays or stops something without waiting. A failure comes with the news.
@@ -434,26 +453,31 @@ impl PlayerDesk {
         })
     }
 
-    /// The daemon has taken the inputs of all queues.
-    pub(in crate::bridge) fn keep_added_queues(&mut self) {
-        self.added_queues.clear();
+    /// The daemon has taken the inputs of all items.
+    pub(in crate::bridge) fn keep_added_items(&mut self) {
+        self.removals_of_added.clear();
     }
 
-    /// Undoes what depends on inputs that the daemon has refused to add or remove. `has_input`
-    /// tells which queues it has inputs for.
+    /// Undoes what depends on inputs that the daemon has refused to add or remove, after which it
+    /// has those of `config`.
     pub(in crate::bridge) fn follow_refusal(
         &mut self,
         profile: Option<&str>,
-        has_input: impl Fn(&str) -> bool,
+        config: &VoxidConfig,
     ) {
-        let added = std::mem::take(&mut self.added_queues);
-        let lost = added.into_iter().filter(|id| !has_input(id));
-        let mut edits: Vec<_> = lost
-            .map(|id| PlayerEdit::SeQueue {
-                id,
-                op: ItemOp::Remove,
-            })
-            .collect();
+        let has_input = |id: &str| has_queue_input(config, id);
+        let mut edits = std::mem::take(&mut self.removals_of_added);
+        edits.retain(|edit| match edit {
+            PlayerEdit::Track { deck, .. } => {
+                let kind = match deck {
+                    EditDeck::Bgm => InputSourceKind::BgmDeck,
+                    EditDeck::Foley => InputSourceKind::FoleyLoops,
+                };
+                config.inputs.iter().all(|input| input.source_kind != kind)
+            }
+            PlayerEdit::SeQueue { id, .. } => !has_input(id),
+            _ => false,
+        });
         if let (Some(known), Some(wanted)) =
             (self.known.decks_of(profile), self.wanted.decks_of(profile))
         {
@@ -476,7 +500,7 @@ impl PlayerDesk {
             }
         }
         self.change(profile, &edits);
-        self.added_queues.clear();
+        self.removals_of_added.clear();
     }
 
     /// Takes answers, and sends what is due. `has_input` tells for which queues the daemon has an
@@ -491,6 +515,18 @@ impl PlayerDesk {
         std::mem::take(&mut self.news)
     }
 
+    /// Queue of the pad `id`, when the screen has removed that queue too.
+    fn queue_removed_with_pad(&self, profile: Option<&str>, id: &str) -> Option<&str> {
+        let known = self.known.decks_of(profile)?;
+        let wanted = self.wanted.decks_of(profile)?;
+        let pad = known.se_buttons.iter().find(|pad| pad.id == id)?;
+        let is_kept = wanted
+            .se_queues
+            .iter()
+            .any(|queue| queue.id == pad.queue_id);
+        (!is_kept).then_some(pad.queue_id.as_str())
+    }
+
     fn send_next_change(&mut self, has_input: impl Fn(&str) -> bool) {
         if self.sent.is_some() || self.is_config_asked {
             return;
@@ -502,15 +538,24 @@ impl PlayerDesk {
             }
             return;
         }
-        let must_wait = |change: &Change| matches!(&change.edit, PlayerEdit::SeQueue { id, op: ItemOp::Remove } if has_input(id));
+        let must_wait = |change: &Change| match &change.edit {
+            PlayerEdit::SeQueue {
+                id,
+                op: ItemOp::Remove,
+            } => has_input(id),
+            // The pads of a queue go with it, and stay when it does.
+            PlayerEdit::SeButton {
+                id,
+                op: ItemOp::Remove,
+            } => self
+                .queue_removed_with_pad(change.profile.as_deref(), id)
+                .is_some_and(&has_input),
+            _ => false,
+        };
         let next = changes(&self.known, &self.wanted)
             .into_iter()
             .find(|change| !must_wait(change))
             .or_else(|| self.profile_ops.front().cloned());
-        if next.is_none() && self.known != self.wanted {
-            eprintln!("DBG known {:?}\nDBG wanted {:?}", self.known, self.wanted);
-            panic!("DBG");
-        }
         let Some(change) = next else {
             return;
         };
@@ -645,8 +690,8 @@ impl PlayerDesk {
         }
         let with_change = change.on(self.known.clone());
         self.wanted = lay_over(&with_change, &self.wanted, &self.known);
-        if let PlayerEdit::SeQueue { id, .. } = &change.edit {
-            self.added_queues.retain(|added| added != id);
+        if let Some(removal) = removal_of_added(&change.edit) {
+            self.removals_of_added.retain(|other| *other != removal);
         }
         self.news.refused = Some(message);
         self.news.changed = true;
@@ -656,7 +701,7 @@ impl PlayerDesk {
     fn refuse_all(&mut self, message: String) {
         self.wanted.clone_from(&self.known);
         self.profile_ops.clear();
-        self.added_queues.clear();
+        self.removals_of_added.clear();
         self.news.refused = Some(message);
         self.news.changed = true;
     }
@@ -711,7 +756,14 @@ impl PlayerDesk {
             Err(EngineError::NotRunning) if !self.client.is_running() => self.stopped(),
             Err(_) => self.state = PlayerState::NotResponding,
         }
-        self.news.changed |= was != (self.state, self.status.clone());
+        let shown = |status: &Option<PlayerStatus>| {
+            let parts = |status: &PlayerStatus| {
+                let link = status.link.clone();
+                (link, status.loading.clone(), status.faults.clone())
+            };
+            status.as_ref().map(parts)
+        };
+        self.news.changed |= was.0 != self.state || shown(&was.1) != shown(&self.status);
     }
 
     fn stopped(&mut self) {

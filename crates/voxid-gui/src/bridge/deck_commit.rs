@@ -1192,8 +1192,8 @@ impl GuiEngineBridge {
     ) {
         let ours = self.config.normalized();
         let (next, _) = lay_over(sent, &ours, &daemon, &daemon);
-        // Before the wait may end, which is when the added queues are there to stay.
-        self.undo_queues_of_refused_inputs(&next);
+        // Before the wait may end, which is when the added items are there to stay.
+        self.undo_items_of_refused_inputs(&next);
         self.go_on_with(next, daemon, news);
     }
 
@@ -1237,7 +1237,7 @@ impl GuiEngineBridge {
         let daemon = self.background_commit.take().map(|commit| commit.settled);
         // Only silences that the daemon refused are left.
         if let Some(player) = &mut self.player {
-            player.keep_added_queues();
+            player.keep_added_items();
         }
         self.unsettled = daemon.filter(|daemon| *daemon != self.config.normalized());
         self.poll.forget(PollKind::IoDiagnostics);

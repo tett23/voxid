@@ -622,11 +622,14 @@ fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
         app.last_error = None;
         app.bgm_set_transition_mode(BgmTransitionMode::Instant);
         let mut now_ms = 10_000;
-        let mut tick_until_error = |app: &mut VoxidApp, name: &str| {
-            let expected =
-                format!("Could not start `{name}`. Its audio file may be missing or unreadable.");
+        let mut tick_until_error = |app: &mut VoxidApp, id: &str| {
+            let expected = format!("could not start `{id}`: ");
             let deadline = Instant::now() + Duration::from_secs(20);
-            while app.last_error.as_deref() != Some(&expected) {
+            let is_shown = |error: &Option<String>| {
+                let error = error.as_ref();
+                error.is_some_and(|error| error.starts_with(&expected))
+            };
+            while !is_shown(&app.last_error) {
                 assert!(Instant::now() < deadline, "{:?}", app.last_error);
                 sleep(Duration::from_millis(5));
                 now_ms += PLAYBACK_POLL_INTERVAL_MS;
@@ -636,18 +639,18 @@ fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
 
         app.bgm_switch_track("b");
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
-        tick_until_error(app, "Name b");
+        tick_until_error(app, "b");
         assert_labels(app, "STOPPED", "Play", "STOPPED");
 
         app.toggle_foley_loop("f2");
         assert_labels(app, "STOPPED", "Play", "1 PLAYING");
-        tick_until_error(app, "Name f2");
+        tick_until_error(app, "f2");
         assert_labels(app, "STOPPED", "Play", "STOPPED");
 
         // The deck keeps the track that was already playing, and names it.
         app.bgm_switch_track("a");
         app.bgm_switch_track("b");
-        tick_until_error(app, "Name b");
+        tick_until_error(app, "b");
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
         assert_eq!(app.deck().selected_bgm_track(), Some("a"));
     });

@@ -189,7 +189,10 @@ fn daemon_part(cfg: &VoxidConfig) -> VoxidConfig {
 fn adr0241_i3_closed_panel_stays_closed_when_cli_changes_the_bgm_track() {
     let mut gui = Gui::start("panel");
     gui.set_deck_open(false);
-    gui.external_edit(|c| select_track(c, "bgm-2"));
+    gui.external_edit(|c| {
+        select_track(c, "bgm-2");
+        input_mut(c, "mic-2").gain_db = -3.0;
+    });
 
     let outcome = gui.take_in();
 
@@ -359,7 +362,8 @@ fn assert_save_keeps_external_change(label: &str, save: impl FnOnce(&mut GuiEngi
     let file = gui.file();
     assert_eq!(input(&file, "mic-1").gain_db, -6.0);
     assert!(!file.ui_layout.show_bottom_deck);
-    assert_eq!(file.bgm_deck.active_track_id.as_deref(), Some("bgm-2"));
+    let active = file.bgm_deck.active_track_id.as_deref();
+    assert_eq!(active, Some("bgm-2"), "{label}");
     assert_eq!(input(&file, "mic-2").gain_db, -3.0);
     gui
 }
@@ -404,7 +408,7 @@ fn adr0241_i4_every_immediate_save_keeps_the_external_change() {
 fn adr0241_i4_save_does_not_rewrite_a_file_that_already_says_the_same() {
     let mut gui = Gui::start("i4-same");
     gui.set_gain("mic-1", -6.0);
-    let mut external = gui.file();
+    let mut external = daemon_part(&gui.file());
     input_mut(&mut external, "mic-1").gain_db = -6.0;
     let text = format!("# by hand\n{}", external.to_toml_string().unwrap());
     fs::write(&gui.path, &text).unwrap();

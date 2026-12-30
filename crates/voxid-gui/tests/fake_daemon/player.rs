@@ -41,6 +41,10 @@ pub struct PlayerShared {
     pub is_held: AtomicBool,
     /// The daemon gives the player no streams.
     pub is_refused: AtomicBool,
+    /// Missing are the files that do not exist.
+    pub checks_files: AtomicBool,
+    /// Applies the next change, but answers after this time.
+    pub answer_after: Mutex<Option<Duration>>,
     /// Other than to apply and answer, in the order of the changes.
     pub changes: Mutex<VecDeque<Commit>>,
     pub config: Mutex<PlayerConfig>,
@@ -108,7 +112,7 @@ impl PlayerShared {
         }
     }
 
-    /// Every file under `/bad` and `/old` is missing.
+    /// Every file under `/bad` and `/old` is missing, or those that do not exist.
     fn faults(&self) -> Vec<FaultedDeviceEntry> {
         let config = with_items(&VoxidConfig::default(), &self.config());
         [BGM, FOLEY, SE]
@@ -118,13 +122,19 @@ impl PlayerShared {
                     .into_iter()
                     .map(move |item| (kind, item))
             })
-            .filter(|(_, (_, path))| path.starts_with("/old") || path.starts_with("/bad"))
+            .filter(|(_, (_, path))| {
+                if self.checks_files.load(Ordering::Relaxed) {
+                    !Path::new(path).exists()
+                } else {
+                    path.starts_with("/old") || path.starts_with("/bad")
+                }
+            })
             .map(|(source_kind, (id, path))| FaultedDeviceEntry {
                 device_id: id.clone(),
                 display_name: id,
                 source_kind,
                 direction: None,
-                driver_device: None,
+                driver_device: Some(path.clone()),
                 reason_kind: FaultReasonKind::FileMissing,
                 raw_error: format!("{path}: no such file"),
             })
@@ -156,6 +166,8 @@ impl PlayerShared {
         if plan == Some(Commit::ApplyThenCut) {
             Shared::cut();
         }
+        let delay = self.answer_after.lock().unwrap().take();
+        sleep(delay.unwrap_or_default());
         IpcResponse::Player(PlayerResponse::Config(Box::new(next)))
     }
 
@@ -282,6 +294,10 @@ impl FakePlayer {
             shared,
             thread: Some(thread),
         }
+    }
+
+    pub fn answer_after(&self, delay: Duration) {
+        *self.shared.answer_after.lock().unwrap() = Some(delay);
     }
 
     /// Has the player say that it plays this BGM track and nothing else.

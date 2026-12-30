@@ -100,9 +100,10 @@ impl Library {
                                 let clip = decoder.decode_stereo_48khz(Path::new(&path));
                                 Done::Read {
                                     path,
-                                    result: clip
-                                        .map(|clip| (key, clip))
-                                        .map_err(|err| err.to_string()),
+                                    result: clip.map(|clip| (key, clip)).map_err(|err| match err {
+                                        EngineError::InvalidConfig(message) => message,
+                                        other => other.to_string(),
+                                    }),
                                 }
                             }
                         }

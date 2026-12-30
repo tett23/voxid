@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_arch = "wasm32")))]
 
 mod deck_support;
+mod fake_daemon;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use fake_daemon::{FakePlayer, player_config};
 use gpui::{
     Bounds, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
     TouchPhase, VisualTestContext, point, px, size,
@@ -25,6 +27,7 @@ use voxid::engine::{
     IpcServer, RevisionMismatchPayload, RuntimeLock, RuntimeMode, commit_config_on_runtime,
     engine_endpoint, negotiate_hello_response,
 };
+use voxid::player::diff::with_items;
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::{AudioFilePicker, VoxidApp};
 use voxid_gui::degraded::DegradedAction;
@@ -51,7 +54,7 @@ impl TempDir {
         let dir = PathBuf::from("/tmp").join(format!("vxdiag-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.toml"), toml::to_string(cfg).unwrap()).unwrap();
+        deck_support::save_files(&dir.join("config.toml"), cfg);
         Self(dir)
     }
 }
@@ -100,21 +103,23 @@ struct Shared {
     config: Mutex<VoxidConfig>,
 }
 
-/// Daemon with a real runtime and no audio devices.
+/// Daemon with a real runtime and no audio devices, and a player.
 struct FakeDaemon {
+    player: FakePlayer,
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeDaemon {
     fn start(dir: &TempDir, cfg: VoxidConfig) -> Self {
+        let player = FakePlayer::start(&dir.0, player_config(&cfg));
+        let cfg = cfg.without_items();
         let shared = Arc::new(Shared::default());
         *shared.config.lock().unwrap() = cfg.clone();
         let lock = RuntimeLock::acquire(&dir.0).unwrap();
         let server = IpcServer::bind(engine_endpoint(&dir.0)).unwrap();
         let mut runtime =
             AudioEngineRuntime::new_in_process(cfg, RuntimeMode::HeadlessDaemon).unwrap();
-        runtime.load_file_sources(&voxid::file_source::SymphoniaAudioDecoder);
         let thread = std::thread::spawn({
             let shared = Arc::clone(&shared);
             move || {
@@ -126,6 +131,7 @@ impl FakeDaemon {
             }
         });
         Self {
+            player,
             shared,
             thread: Some(thread),
         }
@@ -136,7 +142,8 @@ impl FakeDaemon {
     }
 
     fn paths(&self, kind: FaultedSourceKind) -> Vec<String> {
-        paths(&self.shared.config.lock().unwrap(), kind)
+        let items = self.player.shared.config();
+        paths(&with_items(&VoxidConfig::default(), &items), kind)
     }
 }
 
@@ -273,7 +280,7 @@ fn chosen_se_file_survives_a_late_answer_and_the_next_choice(cx: &mut TestAppCon
     choose_two_files(cx, FaultedSourceKind::SeButton);
 }
 
-/// The daemon carries out the change long before it answers.
+/// The player carries out the change long before it answers.
 fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
     for unsaved_edit in [false, true] {
         let dir = TempDir::new(&config());
@@ -293,7 +300,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
                 app.sync_desired_from_bridge();
             }
 
-            daemon.answer_after(SLOW_DECODE);
+            daemon.player.answer_after(SLOW_DECODE);
             choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
             assert_eq!(app.last_error, None);
 
@@ -320,9 +327,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
                 .unwrap()
                 .flush_pending_save()
                 .unwrap();
-            let file = voxid::fs::load_config(&dir.0.join("config.toml"))
-                .unwrap()
-                .unwrap();
+            let file = deck_support::saved_files(&dir.0.join("config.toml"));
             assert_eq!(paths(&file, kind), chosen);
             if unsaved_edit {
                 let mic = file.inputs.iter().find(|input| input.id == "mic").unwrap();
@@ -345,7 +350,7 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         assert!(tick_until(app, &mut now_ms, |app| {
             app.audio_status_state_label() != "STOPPED"
         }));
-        daemon.answer_after(LONGER_THAN_A_REQUEST);
+        daemon.player.answer_after(LONGER_THAN_A_REQUEST);
         choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
         assert!(app.is_applying_changes());
         choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
@@ -356,9 +361,7 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         let chosen = ["/new/1.wav", "/new/2.wav"];
         assert_eq!(daemon.paths(kind), chosen);
         assert_eq!(paths(app.bridge_for_test().unwrap().config(), kind), chosen);
-        let file = voxid::fs::load_config(&dir.0.join("config.toml"))
-            .unwrap()
-            .unwrap();
+        let file = deck_support::saved_files(&dir.0.join("config.toml"));
         assert_eq!(paths(&file, kind), chosen);
     });
 }

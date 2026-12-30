@@ -474,6 +474,7 @@ fn adr0246_i7_a1_refused_fade_leaves_the_deck_on_the_settings(cx: &mut TestAppCo
 
         // The refused value does not come back with the next operation.
         app.last_error = None;
+        dir.1.set_playing(Some("a"));
         app.bgm_play();
         dir.1.wait_for("play bgm");
         settle_at(app, 10_066);
