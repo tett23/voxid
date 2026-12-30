@@ -89,6 +89,8 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 
 デッキの流れを受ける段階 1 では、ネイティブのローカル IPC で `Hello` の版 2 を明示したクライアントに限り、デーモンが流れ用の共有メモリを初回に作る。応答 `StreamHello` は共有メモリ名とデーモンの起動番号を返す。 異常終了で残った名前は、同じ実行時ディレクトリのロックを取得した後継デーモンが回収する。後継は別の起動番号と別の領域を公開する。版 1 の `Hello` は従来の応答を返す。共有メモリを作れないときは、版 2 に `stream_shm_unavailable` を返す。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
+共有メモリを作った後のデーモンは、有効なデッキの入力の `id` を対応表に載せ、その番号の流れを音声グラフの同じ `id` の入力に足す。設定が変わるたびに両方を合わせ、機器のストリームは開き直さない。音声グラフへの受け渡しは指令の列で行い、音声スレッドはヒープの確保も解放もしない。入力の番号は、無効にして戻しても変わらない。番号を別の入力に使い回すのは、使ったことのない番号が無くなった後の、空きの流れに限る。前の入力の読み残しを鳴らさないためである。流れを書くプレーヤーはまだ無いので、すべての流れは空きのままで、出力は変わらない。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
+
 流れは最大 32 本で、各流れには 96,000 ステレオフレームの面が二つある。古い面の再利用は、読み手が `ack_switch` で切り替え値の読了を知らせ、`read_pos` が切り替え位置に達してから行う。現在の面は未読のスロットを上書きせず、空いた位置の範囲で補充する。書き込み位置と読了位置は Release と Acquire で公開し、値を受け取った側だけが対応する範囲を扱う。共有メモリの固定が不足した場合は、固定できたバイト数と未固定ページがあることをデーモンのログに記録する。既定のデッキ再生はデーモン内の経路を使う。[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md) [root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。

@@ -4,9 +4,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-mod stream_input;
+pub(super) mod stream_input;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-use stream_input::GraphStreamInput;
+use stream_input::{GraphStreamInput, StreamBindings};
 
 use crate::config::{
     AudioTrackConfig, FoleyPlaybackMode, HowlingGuardConfig, InputChannelMode, InputSourceKind,
@@ -596,6 +596,8 @@ pub struct AudioGraph {
     compiled_graph: Option<Box<CompiledAudioGraph>>,
     graph_return_tx: Option<GraphReturnProducer>,
     track_list_return_tx: Option<GraphReturnProducer<Box<TrackListState>>>,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_return_tx: Option<GraphReturnProducer<Box<StreamBindings>>>,
     /// Swaps up to this serial number were queued before the last rebuild (root ADR 0252).
     stale_track_list_seq: u64,
     file_return_tx: Option<FileClipReturnProducer>,
@@ -875,6 +877,8 @@ impl AudioGraph {
             compiled_graph: None,
             graph_return_tx: None,
             track_list_return_tx: None,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_return_tx: None,
             stale_track_list_seq: 0,
             file_return_tx: None,
             recording_tx: None,
@@ -937,6 +941,8 @@ impl AudioGraph {
             &mut self.track_list_return_tx,
             &mut rebuilt.track_list_return_tx,
         );
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        std::mem::swap(&mut self.stream_return_tx, &mut rebuilt.stream_return_tx);
         std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
         std::mem::swap(&mut self.preview_slot, &mut rebuilt.preview_slot);
         std::mem::swap(
@@ -1037,6 +1043,16 @@ impl AudioGraph {
     /// back to the control thread for deallocation.
     pub fn set_graph_return_producer(&mut self, tx: GraphReturnProducer) {
         self.graph_return_tx = Some(tx);
+    }
+
+    /// Installs the queue that brings replaced stream bindings back to the control thread
+    /// (root ADR 0262).
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub(super) fn set_stream_return_producer(
+        &mut self,
+        tx: GraphReturnProducer<Box<StreamBindings>>,
+    ) {
+        self.stream_return_tx = Some(tx);
     }
 
     /// Installs the SPSC return producer used to send replaced track lists
@@ -2005,6 +2021,14 @@ impl AudioGraph {
                     if let Some(tx) = &mut self.track_list_return_tx {
                         // Never full: the control thread limits the swaps on the way.
                         let _ = tx.push(lists);
+                    }
+                }
+                #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+                EngineCommand::SwapStreamInputs(mut bindings) => {
+                    bindings.swap_into(self);
+                    if let Some(tx) = &mut self.stream_return_tx {
+                        // Never full: the control thread limits the swaps on the way.
+                        let _ = tx.push(bindings);
                     }
                 }
                 EngineCommand::SetGraphNodeEnabled {

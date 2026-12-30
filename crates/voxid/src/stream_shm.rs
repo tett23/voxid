@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod mapping;
 pub mod protocol;
-pub use mapping::StreamRegion;
+pub use mapping::{INPUT_ID_BYTES, StreamRegion};
 
 pub const FACE_FRAMES: usize = 96_000;
 pub const MAX_STREAMS: usize = 32;

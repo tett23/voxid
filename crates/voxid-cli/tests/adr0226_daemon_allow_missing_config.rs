@@ -216,6 +216,29 @@ fn adr0262_stream_discovery_is_opt_in_and_uses_a_fresh_epoch_after_a_crash() {
             .load(std::sync::atomic::Ordering::Acquire)
     );
     assert_eq!(discover(), response);
+
+    // The table follows the deck inputs of the running configuration.
+    assert_eq!(mapped.input_id(0), Some(String::new()));
+    let mut cfg = voxid::config::VoxidConfig::default();
+    let mut input = voxid::config::InputDevice::new("bgm", "BGM");
+    input.source_kind = voxid::config::InputSourceKind::BgmDeck;
+    cfg.inputs.push(input);
+    let request = IpcRequest::CommitConfig {
+        config: Box::new(cfg),
+    };
+    let committed = voxid::engine::send_ipc_request(&endpoint, &request).unwrap();
+    assert!(
+        !matches!(committed, IpcResponse::Error { .. }),
+        "{committed:?}"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while mapped.input_id(0).as_deref() != Some("bgm") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the table never changes"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(wait_for_hello(&rt, &mut daemon.child));
 
     daemon.child.kill().unwrap();
