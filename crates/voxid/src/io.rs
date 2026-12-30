@@ -4058,14 +4058,15 @@ mod tests {
             .expect("start_with_config_recoverable");
 
         let mut timer_nonzero = false;
-        for _ in 0..50 {
+        // The first use of CoreAudio in a process stops the timer thread after its first block, for
+        // 0.1 to over 0.7 s on a busy machine. The limit is far above that and only ends a test that
+        // would fail anyway.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !timer_nonzero && std::time::Instant::now() < deadline {
             let _ = in_slot.write_frames(&in_samples);
             std::thread::sleep(std::time::Duration::from_millis(5));
             let _ = out_slot.read_frames_or_silence(&mut out_samples);
-            if out_samples.iter().any(|&s| s.abs() > 1e-4) {
-                timer_nonzero = true;
-                break;
-            }
+            timer_nonzero = out_samples.iter().any(|&s| s.abs() > 1e-4);
         }
         let _ = driver.stop();
         assert!(
