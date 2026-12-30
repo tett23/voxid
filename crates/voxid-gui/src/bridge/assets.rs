@@ -994,7 +994,7 @@ impl GuiEngineBridge {
 
         #[cfg(not(target_family = "wasm"))]
         if self.is_background_commit_pending() {
-            return self.commit(next);
+            return self.commit_daemon(next);
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -1014,7 +1014,7 @@ impl GuiEngineBridge {
                 let _ = self.refresh_io_diagnostics();
             }
         }
-        self.config = next;
+        self.config.set(next);
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]
         {

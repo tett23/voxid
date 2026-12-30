@@ -49,9 +49,15 @@ pub enum HttpState {
 pub struct PlayerStatus {
     /// Version of the program that runs the player.
     pub version: String,
+    /// Tells builds of the same version apart; see [`super::service::build_of`].
+    pub build: Option<String>,
     pub pid: u32,
+    /// Goes up with every change of the items, also by another client.
+    pub config_revision: u64,
     pub link: PlayerLink,
     pub http: HttpState,
+    /// Token of that port. Only this user can ask for it.
+    pub http_token: Option<String>,
     /// Configuration profile in use, as the daemon says.
     pub active_profile: Option<String>,
     /// Paths of the files that are being read.

@@ -217,6 +217,7 @@ fn adopt_equivalent_file(
     let Some(file) = fs::read_to_string(path)
         .ok()
         .and_then(|text| VoxidConfig::from_toml_str(&text).ok())
+        .map(VoxidConfig::without_items)
     else {
         return false;
     };

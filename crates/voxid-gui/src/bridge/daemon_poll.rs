@@ -631,10 +631,10 @@ impl GuiEngineBridge {
         };
         // The daemon carried out an edit that the GUI took for failed, so it is in no file yet.
         let regained =
-            std::mem::take(&mut self.poll.reattach_after_timeout) && self.config != merged;
-        self.config = merged;
+            std::mem::take(&mut self.poll.reattach_after_timeout) && *self.config != merged;
+        self.config.set(merged);
         // An edit that is already in the file still has to reach the daemon, which a save does.
-        if regained || (self.config != daemon_config && !self.pending_save) {
+        if regained || (*self.config != daemon_config && !self.pending_save) {
             self.mark_dirty();
         }
         self.adopt_daemon(status);
@@ -698,11 +698,11 @@ impl GuiEngineBridge {
         let kept = merge_unsaved(base, &self.config, &remote)
             .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
             .config;
-        self.config = remote;
+        self.config.set(remote);
         self.config_revision = revision;
         let result = send(self);
         if result.is_err() {
-            self.config = kept;
+            self.config.set(kept);
         }
         result
     }
@@ -740,14 +740,14 @@ impl GuiEngineBridge {
             .merge_edits_since_reattach(&daemon_config)
             .unwrap_or_else(|| self.config.clone());
         if target == daemon_config {
-            self.config = daemon_config;
+            self.config.set(daemon_config);
             return;
         }
         let dirty_at = self.last_dirty_at.filter(|_| self.pending_save);
-        self.config = daemon_config;
-        if self.commit(target.clone()).is_err() {
+        self.config.set(daemon_config);
+        if self.commit_daemon(target.clone()).is_err() {
             // The save sends the edits again.
-            self.config = target;
+            self.config.set(target);
             self.mark_dirty();
         }
         if dirty_at.is_some() {

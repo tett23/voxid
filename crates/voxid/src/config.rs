@@ -3561,6 +3561,28 @@ impl VoxidConfig {
         config
     }
 
+    /// Without the tracks, queues, pads, and assets, which `player.toml` holds (root ADR 0262). The
+    /// inputs of the decks stay.
+    #[must_use]
+    pub fn without_items(self) -> Self {
+        let Self {
+            bgm_deck,
+            foley_loops,
+            se_queues,
+            se_buttons,
+            assets,
+            ..
+        } = Self::default();
+        Self {
+            bgm_deck,
+            foley_loops,
+            se_queues,
+            se_buttons,
+            assets,
+            ..self
+        }
+    }
+
     /// Returns `true` if an enabled `BgmDeck` input is configured (ADR 0058, ADR 0223).
     #[must_use]
     pub fn has_enabled_bgm_deck_input(&self) -> bool {

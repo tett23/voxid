@@ -134,7 +134,8 @@ pub fn run_headless_daemon(path: &Path, hooks: HeadlessDaemonHooks) -> HostResul
 /// `allow_missing_config` is set (root ADR 0226 section 2).
 fn load_daemon_config(path: &Path, allow_missing_config: bool) -> HostResult<VoxidConfig> {
     match crate::fs::load_config(path)? {
-        Some(config) => Ok(config),
+        // The player has the items, and an older version may have left some (root ADR 0262).
+        Some(config) => Ok(config.without_items()),
         None if allow_missing_config => Ok(VoxidConfig::for_first_run().normalized()),
         None => Err(format!("config file {} does not exist", path.display()).into()),
     }
@@ -893,7 +894,8 @@ fn reload_from_disk(
 ) -> HostResult<()> {
     let text = fs::read_to_string(path)?;
     let file = VoxidConfig::from_toml_str(&text)
-        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
+        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?
+        .without_items();
     let merged = edits.merge_into(&file, runtime.config(), now)?;
     crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)?;
     edits.file_taken_in(file);
@@ -1054,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn adr0226_reload_from_disk_records_rebuild_warnings_for_io_diagnostics() {
+    fn adr0262_i1_a_reload_opens_no_files_of_the_decks() {
         use crate::config::{InputDevice, OutputDevice};
         use crate::edit::TrackDeck;
 
@@ -1070,7 +1072,7 @@ mod tests {
             AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
         let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
 
-        // Adding an input rebuilds the I/O; the missing file yields a backend warning.
+        // Opening the missing file of the track would yield a backend warning.
         let missing = dir.join("missing.wav").display().to_string();
         let next = crate::edit::add_track(&cfg, TrackDeck::Bgm, "BGM", &missing)
             .unwrap()
@@ -1089,15 +1091,14 @@ mod tests {
             &mut logger,
         )
         .unwrap();
-        assert!(
-            recent
-                .iter()
-                .any(|w| crate::diagnostics::is_file_source_warning(w)),
-            "rebuild warnings must reach recent_io_warnings: {recent:?}"
-        );
+        assert_eq!(recent, VecDeque::new());
+        let config = runtime.config();
+        assert_eq!(config.inputs.len(), 2, "the input of the deck stays");
+        assert!(config.bgm_deck.tracks.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Of the engine, whose decks only the web version uses (root ADR 0262).
     #[test]
     fn adr0192_file_warnings_list_each_current_failure_once() {
         use crate::config::{InputDevice, OutputDevice};
@@ -1107,7 +1108,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vx192-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
         let mut cfg = VoxidConfig::default();
         cfg.inputs.push(InputDevice::new("mic", "Mic"));
         cfg.outputs.push(OutputDevice::new("out", "Out"));
@@ -1120,25 +1120,15 @@ mod tests {
         }
         let mut runtime =
             AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
-        let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
-        let mut edits = UnsavedEdits::new(cfg.clone());
         let mut recent = VecDeque::from(["another warning".to_string()]);
         let mut reload = |runtime: &mut AudioEngineRuntime, n: u32| {
             // A new input rebuilds the graph, which loads the files again.
             let id = format!("mic{n}");
             cfg.inputs.push(InputDevice::new(&id, &id));
-            crate::fs::save_config(&path, &cfg).unwrap();
-            let now = Instant::now();
-            reload_from_disk(
-                &path,
-                runtime,
-                None,
-                &mut edits,
-                now,
-                &mut recent,
-                &mut logger,
-            )
-            .unwrap();
+            crate::engine::commit_config_on_runtime(runtime, cfg.clone(), None).unwrap();
+            for warning in runtime.take_backend_warnings() {
+                crate::diagnostics::push_recent_io_warning(&mut recent, warning);
+            }
             build_io_diagnostics_snapshot(runtime, None, &[], &recent).recent_warnings
         };
 

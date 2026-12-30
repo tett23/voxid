@@ -227,7 +227,7 @@ impl GuiEngineBridge {
 
         #[cfg(not(target_family = "wasm"))]
         if self.mode == RuntimeMode::AttachedClient {
-            self.commit(next)?;
+            self.commit_daemon(next)?;
             return Ok(self.status());
         }
 
@@ -607,7 +607,7 @@ impl GuiEngineBridge {
             let mut next = self.config.clone();
             next.monitor_device = device;
             next.last_monitor_device = memo.or(next.last_monitor_device);
-            self.commit(next)?;
+            self.commit_daemon(next)?;
             return Ok(());
         }
         self.config.monitor_device = device.clone();

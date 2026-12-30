@@ -769,7 +769,7 @@ impl GuiEngineBridge {
             config: Box::new(norm.clone()),
         })? {
             IpcResponse::Config(committed) => {
-                self.config = committed;
+                self.config.set(committed);
                 if let Ok(IpcResponse::Status(st)) = self.send_attached_request(&IpcRequest::Status)
                 {
                     self.config_revision = st.config_revision;
@@ -779,14 +779,14 @@ impl GuiEngineBridge {
                 Ok(())
             }
             IpcResponse::Ok => {
-                self.config = norm;
+                self.config.set(norm);
                 self.mark_dirty();
                 let _ = self.refresh_io_diagnostics();
                 Ok(())
             }
             IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
             _ => {
-                self.config = norm;
+                self.config.set(norm);
                 Ok(())
             }
         }
@@ -824,8 +824,8 @@ impl GuiEngineBridge {
         let norm = desired.normalized();
         match &retry_plan {
             voxid::engine::ReconcilePlan::NoOp => {
-                if self.config != norm {
-                    self.config = norm;
+                if *self.config != norm {
+                    self.config.set(norm);
                     self.mark_dirty();
                 }
                 Ok(())
@@ -845,7 +845,7 @@ impl GuiEngineBridge {
                 ) {
                     match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
                         IpcResponse::Ack(ack) => {
-                            self.config = norm;
+                            self.config.set(norm);
                             self.config_revision = ack.config_revision;
                             self.mark_dirty();
                             Ok(())
@@ -886,7 +886,7 @@ impl GuiEngineBridge {
             return Ok(false);
         }
         if let IpcResponse::Config(remote) = self.send_attached_request(&IpcRequest::GetConfig)? {
-            self.config = remote.normalized();
+            self.config.set(remote.normalized());
             self.config_revision = status.config_revision;
             return Ok(true);
         }

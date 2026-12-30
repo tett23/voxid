@@ -573,7 +573,7 @@ impl GuiEngineBridge {
                 ));
             }
         } else if current != target {
-            self.config = target;
+            self.config.set(target);
             self.sync_runtime_config();
         }
 
@@ -607,7 +607,7 @@ impl GuiEngineBridge {
             let unsettled = self.unsettled.clone();
             let result = self.reload_daemon_and_commit(has_unsaved.then_some(target));
             if result.is_err() {
-                self.config = config;
+                self.config.set(config);
                 // The next live edit then finds the newer revision of the daemon and resyncs.
                 self.config_revision = revision;
                 self.pending_save = pending_save;
@@ -825,11 +825,11 @@ impl GuiEngineBridge {
         let norm = next.normalized();
         #[cfg(not(target_family = "wasm"))]
         if self.is_background_commit_pending() {
-            return Ok(self.commit(norm)?);
+            return Ok(self.commit_daemon(norm)?);
         }
         #[cfg(not(target_family = "wasm"))]
         self.save_edits(&norm)?;
-        self.config = norm;
+        self.config.set(norm);
         self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]

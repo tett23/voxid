@@ -661,7 +661,7 @@ impl GuiEngineBridge {
                 crate::tray::DaemonLifecycleState::Stopped,
             ),
             config_path: std::mem::take(&mut self.config_path),
-            config: std::mem::take(&mut self.config),
+            config: self.config.take(),
             pending_save: self.pending_save,
             config_save_count: self.config_save_count,
             last_written_toml: self.last_written_toml.take(),
@@ -687,7 +687,7 @@ impl GuiEngineBridge {
         self.mode = mode;
         self.daemon_lifecycle_state = daemon_lifecycle_state;
         self.config_path = config_path;
-        self.config = config;
+        self.config.set(config);
         self.pending_save = pending_save;
         self.config_save_count = config_save_count;
         self.last_written_toml = last_written_toml;
@@ -863,8 +863,8 @@ impl GuiEngineBridge {
         let plan = self.count_reconciliation(&desired)?;
         let norm = desired.normalized();
         if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
-            if self.config != norm {
-                self.config = norm;
+            if *self.config != norm {
+                self.config.set(norm);
                 self.sync_runtime_config();
                 self.mark_dirty();
             }
@@ -890,7 +890,7 @@ impl GuiEngineBridge {
             #[cfg(target_family = "wasm")]
             voxid::engine::commit_config_on_runtime(rt, norm.clone())?;
             self.backend_warnings.extend(rt.take_backend_warnings());
-            self.config = rt.config().clone();
+            self.config.set(rt.config().clone());
             self.mark_dirty();
             return Ok(());
         }
@@ -919,7 +919,7 @@ impl GuiEngineBridge {
                     || !payload.output_driver_toggles.is_empty();
                 match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
                     IpcResponse::Ack(ack) => {
-                        self.config = norm;
+                        self.config.set(norm);
                         self.config_revision = ack.config_revision;
                         self.mark_dirty();
                         if toggles_drivers {
@@ -931,7 +931,7 @@ impl GuiEngineBridge {
                         return self.resync_and_retry_commit(norm);
                     }
                     IpcResponse::Ok => {
-                        self.config = norm;
+                        self.config.set(norm);
                         self.mark_dirty();
                         return Ok(());
                     }
@@ -949,7 +949,7 @@ impl GuiEngineBridge {
             return self.send_full_config_commit(norm);
         }
 
-        self.config = norm;
+        self.config.set(norm);
         self.mark_dirty();
         Ok(())
     }
@@ -1020,7 +1020,7 @@ impl GuiEngineBridge {
                     self.commit_saved_config(in_file)?;
                 }
             }
-            self.config = norm;
+            self.config.set(norm);
             self.pending_save = false;
             return Ok(());
         }
@@ -1066,7 +1066,7 @@ impl GuiEngineBridge {
             }
         }
 
-        self.config = norm;
+        self.config.set(norm);
         self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]

@@ -41,8 +41,14 @@ pub(super) fn handle_ipc_request(
     faults_before_restart: &[crate::engine::FaultedDeviceEntry],
     preview: &mut PreviewHost,
 ) -> IpcResponse {
-    if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
-        return resp;
+    if req.is_playback() {
+        return IpcResponse::Error {
+            code: "moved_to_player".to_string(),
+            message: format!(
+                "the voxid player plays the decks, not the daemon; over HTTP it answers at {}",
+                crate::fs::player_http_address(config_path)
+            ),
+        };
     }
     if let Some(refusal) = refuse_invalid_value(&req) {
         return refusal;
@@ -140,7 +146,7 @@ pub(super) fn handle_ipc_request(
         IpcRequest::CommitConfig { config } => {
             match crate::engine::commit_config_on_runtime(
                 runtime,
-                *config,
+                config.without_items(),
                 io_driver.as_deref_mut(),
             ) {
                 Ok(_plan) => {
@@ -615,7 +621,7 @@ fn commit_scene(
     let before = runtime.config().clone();
     crate::engine::commit_config_on_runtime_with_crossfade(
         runtime,
-        desired,
+        desired.without_items(),
         io_driver,
         Some(crossfade_ms),
     )?;

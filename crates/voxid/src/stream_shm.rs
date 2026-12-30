@@ -9,7 +9,7 @@ pub use mapping::{DeckTable, INPUT_ID_BYTES, StreamKind, StreamRegion};
 pub const FACE_FRAMES: usize = 96_000;
 pub const MAX_STREAMS: usize = 32;
 pub const STREAM_SHM_MAGIC: u32 = 0x5658_5354; // VXST
-pub const STREAM_SHM_VERSION: u32 = 3;
+pub const STREAM_SHM_VERSION: u32 = 4;
 
 /// Shared control words. The switch word packs face in bit 63 and position below it.
 #[repr(C)]

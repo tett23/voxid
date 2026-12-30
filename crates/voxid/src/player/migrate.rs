@@ -27,6 +27,8 @@ pub struct PlayerMigration {
     pub player: PlayerConfig,
     /// There was no `player.toml` before.
     pub is_first: bool,
+    /// Items have left `config.toml` or a profile.
+    pub has_moved: bool,
     /// Profiles taken in although `player.toml` existed. An older version made them.
     pub added_profiles: Vec<String>,
     /// Files from which items were removed that differ from those of `player.toml`. An older
@@ -34,6 +36,34 @@ pub struct PlayerMigration {
     pub discarded_from: Vec<PathBuf>,
     /// Profiles that cannot be read. They are left as they are and tried again by the next run.
     pub unread_profiles: Vec<FsError>,
+}
+
+impl PlayerMigration {
+    /// What the user should know, once.
+    #[must_use]
+    pub fn notices(&self) -> Vec<String> {
+        let mut notices = Vec::new();
+        if self.is_first && self.has_moved {
+            notices.push(
+                "the audio files of the decks have moved from config.toml to player.toml; \
+                 copies of the old files end in .pre-adr0262.bak"
+                    .to_string(),
+            );
+        }
+        for path in &self.discarded_from {
+            notices.push(format!(
+                "removed the audio files of the decks that an older version had written to {}; \
+                 player.toml has the current ones",
+                path.display()
+            ));
+        }
+        for error in &self.unread_profiles {
+            notices.push(format!(
+                "a configuration profile was left out of the move to player.toml: {error}"
+            ));
+        }
+        notices
+    }
 }
 
 /// Steps after which a test stops the migration.
@@ -101,6 +131,7 @@ fn migrate_until(
     }
 
     let mut discarded_from = Vec::new();
+    let mut has_moved = false;
     if let Some(mut config) = config {
         let decks = DeckSet::from_config(&config);
         let assets = std::mem::take(&mut config.assets);
@@ -109,8 +140,8 @@ fn migrate_until(
             if moved != Some(&decks) || player.assets != assets {
                 discarded_from.push(config_path.to_path_buf());
             }
-            clear_config(&mut config);
-            lock.save_config(&config)?;
+            has_moved = true;
+            lock.save_config(&config.without_items())?;
             after(Step::ConfigStripped)?;
         }
     }
@@ -122,6 +153,7 @@ fn migrate_until(
         if player.decks_of(Some(&profile.id)) != Some(&decks) {
             discarded_from.push(crate::fs::config_profile_path(config_path, &profile.id)?);
         }
+        has_moved = true;
         clear_config_profile(&mut profile);
         save_config_profile(lock, &profile)?;
         after(Step::ProfileStripped)?;
@@ -134,6 +166,7 @@ fn migrate_until(
     Ok(PlayerMigration {
         player,
         is_first,
+        has_moved,
         added_profiles,
         discarded_from,
         unread_profiles,
@@ -156,20 +189,6 @@ fn new_player_config(config: &VoxidConfig) -> PlayerConfig {
         },
         ..PlayerConfig::default()
     }
-}
-
-fn clear_config(config: &mut VoxidConfig) {
-    let DeckSet {
-        bgm_deck,
-        foley_loops,
-        se_queues,
-        se_buttons,
-    } = DeckSet::default();
-    config.bgm_deck = bgm_deck;
-    config.foley_loops = foley_loops;
-    config.se_queues = se_queues;
-    config.se_buttons = se_buttons;
-    config.assets = AudioAssetLibraryConfig::default();
 }
 
 fn clear_config_profile(profile: &mut ConfigProfile) {

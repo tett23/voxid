@@ -645,6 +645,38 @@ pub enum IpcRequest {
 }
 
 impl IpcRequest {
+    /// Whether the request is about playing the decks, which only the player does
+    /// (root ADR 0262).
+    #[must_use]
+    pub const fn is_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::BgmPlay { .. }
+                | Self::BgmStop { .. }
+                | Self::BgmSwitch { .. }
+                | Self::BgmSetFade { .. }
+                | Self::FoleyPlay { .. }
+                | Self::SeEnqueue { .. }
+                | Self::SeClearQueue { .. }
+                | Self::SeQueueStatus { .. }
+                | Self::PlaybackStatus
+        )
+    }
+
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    const fn is_player_question(&self) -> bool {
+        use crate::player::request::PlayerRequest;
+        matches!(
+            self,
+            Self::Player(PlayerRequest::GetConfig | PlayerRequest::Status)
+        )
+    }
+
+    #[cfg(not(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32"))))]
+    const fn is_player_question(&self) -> bool {
+        false
+    }
+
     /// Whether the request only asks for something, so that the engine stays as it is
     /// (root ADR 0243).
     #[must_use]
@@ -664,7 +696,7 @@ impl IpcRequest {
                 | Self::PlaybackStatus
                 | Self::IoDiagnostics
                 | Self::PreviewStatus { .. }
-        )
+        ) || self.is_player_question()
     }
 }
 

@@ -994,6 +994,20 @@ fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsErr
     Ok(base_dir(config_path).join(dir).join(format!("{id}.toml")))
 }
 
+/// Address of the HTTP interface of the player, whose file lies next to `config_path`. The daemon
+/// only names it to those who ask the daemon for playback (root ADR 0262).
+#[must_use]
+pub fn player_http_address(config_path: &Path) -> String {
+    let port = || {
+        let text = fs::read_to_string(config_path.with_file_name("player.toml")).ok()?;
+        let table: toml::Table = text.parse().ok()?;
+        let port = table.get("http")?.get("port")?.as_integer()?;
+        u16::try_from(port).ok()
+    };
+    let port = port().unwrap_or(crate::config::DEFAULT_LOCAL_BRIDGE_PORT + 1);
+    format!("http://127.0.0.1:{port}")
+}
+
 pub fn base_dir(config_path: &Path) -> &Path {
     match config_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,

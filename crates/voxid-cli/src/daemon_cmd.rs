@@ -1521,53 +1521,9 @@ fn spawn_detached_daemon(
     if let Some(dir) = env_log_dir {
         cmd.env("VOXID_LOG_DIR", dir);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe extern "C" {
-            fn setsid() -> i32;
-        }
-        // SAFETY: `setsid` is async-signal-safe and detaches the child daemon from the terminal.
-        unsafe {
-            cmd.pre_exec(|| {
-                let _ = setsid();
-                Ok(())
-            });
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
-        keep_std_handles_from_children();
-    }
+    voxid::detached::detach(&mut cmd);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     Ok(child.id())
-}
-
-/// Stops children from inheriting the standard handles of this process.
-///
-/// `CreateProcessW` passes on every inheritable handle, not only the ones chosen for the child.
-/// A detached daemon would keep the output pipe of this process open, and a caller that reads
-/// it to the end, as the GUI does, would wait until the daemon exits.
-#[cfg(target_os = "windows")]
-fn keep_std_handles_from_children() {
-    use std::os::windows::io::{AsRawHandle, RawHandle};
-    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetHandleInformation(object: RawHandle, mask: u32, flags: u32) -> i32;
-    }
-    for handle in [
-        std::io::stdin().as_raw_handle(),
-        std::io::stdout().as_raw_handle(),
-        std::io::stderr().as_raw_handle(),
-    ] {
-        // SAFETY: The call only clears a flag; a missing or console handle makes it fail harmlessly.
-        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

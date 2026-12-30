@@ -9,6 +9,7 @@ use super::config::{DeckSet, PlayerConfig, load_player_config, save_player_confi
 use super::edit::PlayerEdit;
 use super::library::{FileState, Library};
 use super::link::{Link, LinkEvent};
+use super::migrate::migrate;
 use super::render::{RenderStatus, Renderer};
 use super::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use super::sound::{ItemKey, SoundOp, SoundStatus, TrackItem};
@@ -62,19 +63,18 @@ pub fn run(options: PlayerOptions, stop: &AtomicBool) -> Result<(), EngineError>
             err => err,
         })?
     };
-    // A file made here would keep a later migration from moving the items (root ADR 0262).
-    let config = load_player_config(&config_path)
-        .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
-        .ok_or_else(|| {
-            EngineError::InvalidConfig(format!(
-                "{} does not exist",
-                super::config::player_config_path(&config_path).display()
-            ))
-        })?;
+    let moved = ConfigLock::acquire(&config_path, CONFIG_LOCK_WAIT)
+        .and_then(|lock| migrate(&lock))
+        .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
+    for notice in moved.notices() {
+        eprintln!("voxid: {notice}");
+    }
+    let config = moved.player;
     let server = IpcServer::bind(player_endpoint(&runtime_dir))?;
     let mut service = Service {
         config_path,
         config,
+        config_revision: 0,
         table: None,
         bgm: None,
         library: Library::spawn(decoder, clip_locks)?,
@@ -83,6 +83,8 @@ pub fn run(options: PlayerOptions, stop: &AtomicBool) -> Result<(), EngineError>
         link: PlayerLink::NotRunning,
         is_stopping: false,
         http: HttpState::Off,
+        http_token: None,
+        build: running_build(),
     };
     // Playback through the other ways goes on when the port is taken.
     let http = service.start_http();
@@ -137,6 +139,7 @@ impl BgmDefaults {
 struct Service {
     config_path: PathBuf,
     config: PlayerConfig,
+    config_revision: u64,
     /// What the daemon said last, with the generation of the table.
     table: Option<(u64, DeckTable)>,
     bgm: Option<BgmDefaults>,
@@ -146,6 +149,8 @@ struct Service {
     link: PlayerLink,
     is_stopping: bool,
     http: HttpState,
+    http_token: Option<String>,
+    build: Option<String>,
 }
 
 type Answer<T> = Result<T, String>;
@@ -206,6 +211,9 @@ impl Service {
             table.sample_rate_hz,
         );
         self.table = Some((generation, table));
+        if self.decks().is_none() {
+            self.reload();
+        }
         if known.is_none() || self.active_profile() != old.as_deref() {
             self.bgm = None;
             self.want_files();
@@ -313,6 +321,7 @@ impl Service {
         match LocalBridgeServer::start_with_token(config.port, config.auth_token.as_deref()) {
             Ok(server) => {
                 self.http = HttpState::Listening(server.local_addr().to_string());
+                self.http_token = Some(server.auth_token().to_string());
                 Some(server)
             }
             Err(err) => {
@@ -328,15 +337,7 @@ impl Service {
     fn answer_http(&mut self, request: &IpcRequest) -> IpcResponse {
         match request {
             IpcRequest::Status => self.answer(&IpcRequest::PlaybackStatus),
-            IpcRequest::BgmPlay { .. }
-            | IpcRequest::BgmStop { .. }
-            | IpcRequest::BgmSwitch { .. }
-            | IpcRequest::BgmSetFade { .. }
-            | IpcRequest::FoleyPlay { .. }
-            | IpcRequest::SeEnqueue { .. }
-            | IpcRequest::SeClearQueue { .. }
-            | IpcRequest::SeQueueStatus { .. }
-            | IpcRequest::PlaybackStatus => self.answer(request),
+            _ if request.is_playback() => self.answer(request),
             _ => IpcResponse::Error {
                 code: "not_playback".to_string(),
                 message: "this port answers playback requests only".to_string(),
@@ -388,7 +389,10 @@ impl Service {
                 Err(message) => done(Err(message)),
             },
             IpcRequest::PlaybackStatus => IpcResponse::Playback(self.playback()),
-            IpcRequest::Player(PlayerRequest::GetConfig) => self.config_answer(),
+            IpcRequest::Player(PlayerRequest::GetConfig) => {
+                self.reload();
+                self.config_answer()
+            }
             IpcRequest::Player(PlayerRequest::Status) => {
                 IpcResponse::Player(PlayerResponse::Status(Box::new(self.status())))
             }
@@ -418,8 +422,24 @@ impl Service {
             .map_err(|err| err.to_string())?;
         save_player_config(&self.config_path, &next).map_err(text)?;
         drop(lock);
+        self.take(next);
+        Ok(())
+    }
+
+    /// Takes in what the migration of a front end or an editor has written. A file that cannot be
+    /// read leaves everything as it is.
+    fn reload(&mut self) {
+        if let Ok(Some(config)) = load_player_config(&self.config_path)
+            && config != self.config
+        {
+            self.take(config);
+        }
+    }
+
+    fn take(&mut self, next: PlayerConfig) {
         let old_deck = self.decks().map(|decks| decks.bgm_deck.clone());
         self.config = next;
+        self.config_revision += 1;
         let deck = self.decks().map(|decks| &decks.bgm_deck);
         let is_same = deck.zip(old_deck.as_ref()).is_some_and(|(new, old)| {
             new.active_track_id == old.active_track_id
@@ -432,7 +452,6 @@ impl Service {
         self.want_files();
         self.send_lists();
         self.lock_clips();
-        Ok(())
     }
 
     /// Stream of a deck, or the reason why it cannot play.
@@ -660,7 +679,10 @@ impl Service {
         loading.dedup();
         PlayerStatus {
             version: crate::VERSION.to_string(),
+            build: self.build.clone(),
+            http_token: self.http_token.clone(),
             pid: std::process::id(),
+            config_revision: self.config_revision,
             link: self.link.clone(),
             http: self.http.clone(),
             active_profile: self.active_profile().map(str::to_string),
@@ -697,6 +719,25 @@ fn set_pads(decks: &DeckSet, queue_id: &str) -> SoundOp {
 #[must_use]
 pub fn is_running(runtime_dir: &Path) -> bool {
     crate::engine::is_lock_file_held(&crate::engine::player_lock_file_path(runtime_dir))
+}
+
+/// Identifies the program at `path`, or returns `None` when it cannot be looked at.
+#[must_use]
+pub fn build_of(path: &Path) -> Option<String> {
+    let path = std::fs::canonicalize(path).ok()?;
+    let file = std::fs::metadata(path).ok()?;
+    let since = std::time::UNIX_EPOCH;
+    let changed = file.modified().ok()?.duration_since(since).ok()?;
+    Some(format!(
+        "{}-{}-{}",
+        crate::VERSION,
+        file.len(),
+        changed.as_nanos()
+    ))
+}
+
+fn running_build() -> Option<String> {
+    build_of(&std::env::current_exe().ok()?)
 }
 
 /// Asks a running player to end. Does nothing when there is none.

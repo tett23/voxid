@@ -299,7 +299,7 @@ impl GuiEngineBridge {
         self.ensure_daemon_responds()?;
         let next = edit::apply_voice_profile_to_config(&self.config, &profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next.normalized();
+        self.config.set(next.normalized());
 
         let vc_node_ids: Vec<String> = self
             .config
@@ -437,7 +437,7 @@ impl GuiEngineBridge {
             next.active_config_profile = Some(id.to_string());
             #[cfg(not(target_family = "wasm"))]
             self.save_config_and_record(&next)?;
-            self.config = next.normalized();
+            self.config.set(next.normalized());
         }
         Ok(profile)
     }
@@ -598,7 +598,7 @@ impl GuiEngineBridge {
                 return Err(err);
             }
         }
-        self.config = norm;
+        self.config.set(norm);
         self.refresh_config_profiles();
         Ok(plan)
     }
@@ -684,7 +684,7 @@ impl GuiEngineBridge {
             if file_was_own && let Ok(text) = cfg.to_toml_string() {
                 self.last_written_toml = Some(text);
             }
-            self.config = cfg.normalized();
+            self.config.set(cfg.normalized());
             if let Some(rt) = self.runtime.as_mut() {
                 rt.sync_config(self.config.clone());
             }
@@ -778,7 +778,7 @@ impl GuiEngineBridge {
             &mut self.config_save_count,
         )?;
         // Edits stay pending, because the daemon has not got them yet.
-        self.config = next;
+        self.config.set(next);
         self.sync_runtime_config();
         self.finish_save(&saved);
         vfs::delete_config_profile(&lock, id, &saved.config, false).map_err(fs_error)?;
@@ -893,7 +893,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::apply_voice_profile_to_node(&self.config, node_id, profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next.normalized();
+        self.config.set(next.normalized());
         self.mark_dirty();
         if let Some(node_index) = self.resolve_graph_node_index(node_id) {
             self.dispatch_voice_profile_params(node_index, profile)?;

@@ -820,7 +820,7 @@ impl GuiEngineBridge {
         // receives the rule through the reconciling commit path (root ADR 0226).
         #[cfg(not(target_family = "wasm"))]
         if self.runtime.is_none() && self.mode == RuntimeMode::AttachedClient {
-            return self.commit(next);
+            return self.commit_daemon(next);
         }
         let index = self.resolve_ducking_rule_index(id).or_else(|| {
             next.ducking
@@ -830,7 +830,7 @@ impl GuiEngineBridge {
         });
         let norm = next.normalized();
         let compiled_rule = index.and_then(|idx| compile_ducking_rules(&norm).into_iter().nth(idx));
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         if let (Some(index), Some(rule)) = (index, compiled_rule) {
             self.dispatch_command(EngineCommand::SetDuckingRule { index, rule })?;
@@ -860,7 +860,7 @@ impl GuiEngineBridge {
                 .take(MAX_DUCKING_RULES)
                 .position(|r| r.id == id)
         });
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         if let Some(index) = index {
             self.dispatch_command(EngineCommand::SetDuckingRuleEnabled { index, enabled })?;
@@ -1041,7 +1041,7 @@ impl GuiEngineBridge {
         if group_changed {
             self.apply_structural_config(next)?;
         } else {
-            self.config = next.normalized();
+            self.config.set(next.normalized());
             self.mark_dirty();
         }
 

@@ -690,8 +690,8 @@ impl GuiEngineBridge {
         self.ensure_daemon_attached()?;
         let next = EngineReconciler::sync_endpoints(&self.config, next)?;
         if self.is_background_commit_pending() {
-            if self.config != next {
-                self.config = next;
+            if *self.config != next {
+                self.config.set(next);
                 self.mark_dirty();
                 self.background_reasons = self.background_reasons.join(reasons);
             }
@@ -700,7 +700,7 @@ impl GuiEngineBridge {
         // An earlier request ran out of time, so the daemon is read before anything is sent.
         let is_unknown = self.poll.is_daemon_config_unknown();
         self.start_background_commit(reasons);
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         if !is_unknown {
             self.send_next_step();
@@ -721,7 +721,7 @@ impl GuiEngineBridge {
             let commit = self.background_commit.take();
             self.set_aside = commit.zip(self.loading_over.take());
         }
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         Ok(())
     }
@@ -1270,7 +1270,7 @@ impl GuiEngineBridge {
         let next = commit_steps::keep_silences(next, &silences(&commit.settled, &ours));
         commit.settled = daemon;
         news.config_changed |= ours != next;
-        self.config = next;
+        self.config.set(next);
         if self.send_next_step() {
             self.mark_dirty();
             return;
