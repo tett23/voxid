@@ -293,7 +293,16 @@ fn track_slots_differ(committed: &[AudioTrackConfig], desired: &[AudioTrackConfi
 
 pub(super) fn track_lists_differ(committed: &VoxidConfig, desired: &VoxidConfig) -> bool {
     track_slots_differ(&committed.bgm_deck.tracks, &desired.bgm_deck.tracks)
-        || track_slots_differ(&committed.foley_loops.tracks, &desired.foley_loops.tracks)
+        || !committed
+            .foley_loops
+            .tracks
+            .iter()
+            .map(|t| (&t.id, &t.path, t.playback_mode))
+            .eq(desired
+                .foley_loops
+                .tracks
+                .iter()
+                .map(|t| (&t.id, &t.path, t.playback_mode)))
 }
 
 /// Returns `true` when the track lists are the only difference that reaches the audio graph or the
@@ -308,6 +317,8 @@ pub(super) fn only_track_lists_differ(committed: &VoxidConfig, desired: &VoxidCo
         rest.bgm_deck.transition_mode = desired.bgm_deck.transition_mode;
         rest.foley_loops.clone_from(&desired.foley_loops);
         rest.ui_layout.clone_from(&desired.ui_layout);
+        rest.last_monitor_device
+            .clone_from(&desired.last_monitor_device);
         rest == *desired
     }
 }

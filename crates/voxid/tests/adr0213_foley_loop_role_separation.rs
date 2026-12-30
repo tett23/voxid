@@ -59,6 +59,7 @@ fn make_const_clip(val: f32, frames: usize) -> DecodedAudioClip {
 
 fn track(id: &str, path: &str) -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path: path.to_string(),

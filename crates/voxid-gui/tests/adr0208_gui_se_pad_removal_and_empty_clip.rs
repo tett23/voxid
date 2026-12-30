@@ -267,7 +267,6 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
 
     // 1. SeQueuesHeader stays within its density budget (<= 2 always-visible controls).
     let header_candidates = [
-        "se-panel-collapse",
         "se-queues-more-trigger",
         "se-bridge-status",
         "se-deck-add-queue",

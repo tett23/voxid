@@ -2,9 +2,9 @@
 //! `VoxidApp` (docs/adr/0158-declarative-state-reconciler-architecture.md).
 
 use voxid::config::{
-    AudioGraphConfig, CaptureBlockPolicy, ChannelGroup, GraphNodeKind, GroupKind,
-    HowlingProtectionMode, InputChannelMode, InputSoloMode, MixerSend, ParametricEqConfig,
-    SendTap as ConfigSendTap, VoxidConfig,
+    AudioGraphConfig, CaptureBlockPolicy, ChannelGroup, FoleyPlaybackMode, GraphNodeKind,
+    GroupKind, HowlingProtectionMode, InputChannelMode, InputSoloMode, MixerSend,
+    ParametricEqConfig, SendTap as ConfigSendTap, VoxidConfig,
 };
 use voxid::edit::{self, ChannelReorderTarget, DeviceKind, EditError, TrackDeck};
 use voxid::engine::{EngineError, FaultedSourceKind};
@@ -75,6 +75,11 @@ pub enum StateAction {
     /// Removes a foley loop track by `id`, keeping the Foley Loops input (ADR 0223).
     RemoveFoleyTrack {
         id: String,
+    },
+    /// Sets the playback mode of one Foley track (root ADR 0271).
+    SetFoleyPlaybackMode {
+        id: String,
+        mode: FoleyPlaybackMode,
     },
     /// Moves a track from `from` to the other deck, adding that deck's input if missing (ADR 0223).
     MoveTrack {
@@ -443,6 +448,9 @@ pub fn reduce(current: &VoxidConfig, action: StateAction) -> Result<VoxidConfig,
         }
         StateAction::RemoveFoleyTrack { id } => {
             edit::remove_track(current, TrackDeck::Foley, &id).map_err(map_edit_err)
+        }
+        StateAction::SetFoleyPlaybackMode { id, mode } => {
+            edit::set_foley_playback_mode(current, &id, mode).map_err(map_edit_err)
         }
         StateAction::MoveTrack { from, id } => edit::move_track(current, from, &id)
             .map(|(next, _)| next)

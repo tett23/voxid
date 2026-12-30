@@ -440,6 +440,8 @@ fn adr0226_i9_startup_failure_lifecycle_and_reason() {
         recording_elapsed_ms: 0,
         recording_dropped_frames: 0,
         recording_output_path: None,
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 0,
     };
     let preflight = PreflightReport {

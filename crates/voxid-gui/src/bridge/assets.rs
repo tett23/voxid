@@ -101,6 +101,8 @@ impl GuiEngineBridge {
             && let Ok(IpcResponse::Catalog(snap)) =
                 self.send_attached_request(&IpcRequest::CatalogList)
         {
+            // An answer that is still on its way is older.
+            self.poll.forget(PollKind::Catalog);
             self.last_catalog = Some(snap.clone());
             return Ok(snap);
         }
@@ -111,6 +113,21 @@ impl GuiEngineBridge {
             return Ok(snap.clone());
         }
         self.refresh_local_catalog()
+    }
+
+    /// Returns the devices of the attached daemon when they have been listed again, without
+    /// waiting for them (root ADR 0254).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn poll_catalog(&mut self) -> Option<CatalogSnapshot> {
+        let due = self.take_catalog_outdated()
+            && crate::monitor_output::chosen_monitor_uid(&self.config).is_some();
+        match self.exchange(PollKind::Catalog, due, || IpcRequest::CatalogList)? {
+            Ok(IpcResponse::Catalog(snap)) if !self.catalog_overridden => {
+                self.last_catalog = Some(snap.clone());
+                Some(snap)
+            }
+            _ => None,
+        }
     }
 
     /// Returns the catalog that came with the attachment, or lists the sources in this process.
@@ -835,6 +852,11 @@ impl GuiEngineBridge {
     pub fn take_ipc_recording_update(&mut self) -> Option<IpcRecordingUpdate> {
         #[cfg(not(target_family = "wasm"))]
         {
+            if let Some(runtime) = self.runtime.as_mut() {
+                return runtime
+                    .poll_recording_failure()
+                    .map(|_| IpcRecordingUpdate::Changed(runtime.status()));
+            }
             if self.mode != RuntimeMode::AttachedClient
                 || self.shut_down
                 || self.daemon_lifecycle_state == crate::tray::DaemonLifecycleState::Restarting
@@ -926,7 +948,7 @@ impl GuiEngineBridge {
                 return Ok(self.status());
             }
             let known = self.known_status();
-            let path = known.recording_output_path.clone();
+            let path = known.recording_session_path().clone();
             if self.hold_stop(HeldStop::Recording { path })? {
                 return Ok(known);
             }

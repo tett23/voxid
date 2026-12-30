@@ -153,6 +153,7 @@ impl From<&LoggingConfig> for LogRotationPolicy {
 /// Reason returned when [`crate::io::IoStallMonitor`] triggers asynchronous I/O recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoRecoveryTrigger {
+    OutputTimingChanged,
     CoreAudioGenerationBump {
         from: u64,
         to: u64,
@@ -168,6 +169,7 @@ impl IoRecoveryTrigger {
     #[must_use]
     pub const fn kind_str(self) -> &'static str {
         match self {
+            Self::OutputTimingChanged => "output_timing_changed",
             Self::CoreAudioGenerationBump { .. } => "coreaudiod_generation_bump",
             Self::CallbackStall { .. } => "callback_stall",
         }

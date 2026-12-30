@@ -93,6 +93,9 @@ pub struct DeckState {
     se_search_query: String,
     se_search_focused: bool,
     se_page_index: usize,
+    bgm_list_scroll: gpui::ScrollHandle,
+    foley_list_scroll: gpui::ScrollHandle,
+    se_list_scroll: gpui::ScrollHandle,
     cached_se_queue_statuses: Vec<SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -116,6 +119,9 @@ impl DeckState {
             se_search_query: String::new(),
             se_search_focused: false,
             se_page_index: 0,
+            bgm_list_scroll: gpui::ScrollHandle::new(),
+            foley_list_scroll: gpui::ScrollHandle::new(),
+            se_list_scroll: gpui::ScrollHandle::new(),
             cached_se_queue_statuses: Vec::new(),
             last_se_queue_poll_ms: None,
             #[cfg(not(target_family = "wasm"))]
@@ -127,6 +133,18 @@ impl DeckState {
             #[cfg(not(target_family = "wasm"))]
             check_audio_file: Arc::new(decode_audio_file),
         }
+    }
+
+    pub(crate) fn bgm_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.bgm_list_scroll
+    }
+
+    pub(crate) fn foley_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.foley_list_scroll
+    }
+
+    pub(crate) fn se_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.se_list_scroll
     }
 
     /// Takes the selection of the BGM deck from `deck` again, for a new engine. The view of the
@@ -438,6 +456,7 @@ mod tests {
 
     fn track(id: &str) -> AudioTrackConfig {
         AudioTrackConfig {
+            playback_mode: Default::default(),
             id: id.to_string(),
             name: id.to_string(),
             path: format!("{id}.wav"),

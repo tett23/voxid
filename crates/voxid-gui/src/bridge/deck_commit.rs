@@ -536,9 +536,9 @@ impl GuiEngineBridge {
         }
         deck.daemon_pid = pid.or(deck.daemon_pid);
         if let Some(stop) = deck.unconfirmed_stop.take() {
-            let is_same_file = matches!(&stop, HeldStop::Recording { path }
-                if path.is_none() || *path == status.recording_output_path);
-            if status.recording_active && is_same_file {
+            let is_same_session = matches!(&stop, HeldStop::Recording { path }
+                if path.is_none() || path == status.recording_session_path());
+            if status.recording_active && is_same_session {
                 deck.stops.push(stop);
             } else {
                 self.stops_ended
