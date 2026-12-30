@@ -251,6 +251,44 @@ fn adr0262_i10_older_version_writes_between_any_two_steps() {
     }
 }
 
+/// What an older version wrote after the move is not used, but it can be looked at.
+#[test]
+fn adr0262_what_an_older_version_wrote_is_kept_aside() {
+    let dir = installed();
+    dir.migrate();
+    let files = [
+        dir.config(),
+        config_profile_path(&dir.config(), "live").unwrap(),
+    ];
+    let aside = |path: &Path, end: &str| {
+        let mut name = path.file_name().unwrap().to_os_string();
+        name.push(format!(".older-version.bak{end}"));
+        path.with_file_name(name)
+    };
+    for path in &files {
+        assert!(
+            !aside(path, "").exists(),
+            "the first move has its own copies"
+        );
+    }
+    let mut written = Vec::new();
+    for tag in ["first", "second"] {
+        let mut cfg = full_config(tag);
+        cfg.active_config_profile = Some("live".to_string());
+        save_config(&dir.config(), &cfg).unwrap();
+        save_profile_file(&dir, "live", tag);
+        written.push(files.clone().map(|path| fs::read(path).unwrap()));
+        let notices = dir.migrate().notices().concat();
+        assert!(notices.contains(".older-version.bak"), "{notices}");
+    }
+    for (end, written) in [(".1", &written[0]), ("", &written[1])] {
+        let kept = files
+            .clone()
+            .map(|path| fs::read(aside(&path, end)).unwrap());
+        assert_eq!(&kept, written);
+    }
+}
+
 #[test]
 fn adr0262_i10_later_edits_of_the_player_stay() {
     let dir = installed();

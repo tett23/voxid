@@ -465,38 +465,70 @@ fn adr0262_every_item_of_the_older_version_moves() {
     assert_eq!(copies, texts);
 }
 
-/// `A9`, by the steps of the README.
+/// The names in backquotes in the numbered `step` of going back, as `readme` has them.
+fn names_in_step(readme: &str, step: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(readme);
+    let text = fs::read_to_string(path).unwrap();
+    let steps = text
+        .lines()
+        .skip_while(|line| !line.contains("voxid player uninstall"));
+    let mut lines = steps.filter(|line| line.starts_with(step));
+    let line = lines.next().unwrap();
+    line.split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// `A9`, with the names in the steps of both READMEs.
 #[test]
 fn adr0262_a9_going_back_to_the_older_version() {
-    let installation = Installation::of_older_version();
-    let old = installation.old_config();
-    let player = Player::start(&installation);
-    player.end();
-    let dir = &installation.dir;
-    fs::rename(
-        dir.join("config.toml.pre-adr0262.bak"),
-        installation.config_path(),
-    )
-    .unwrap();
-    fs::remove_dir_all(dir.join("config-profiles")).unwrap();
-    fs::rename(
-        dir.join("config-profiles.pre-adr0262.bak"),
-        dir.join("config-profiles"),
-    )
-    .unwrap();
-    fs::rename(dir.join("player.toml"), dir.join("player.toml.aside")).unwrap();
-    let config = load_config(&installation.config_path()).unwrap().unwrap();
-    assert_eq!(config.normalized(), old);
-    let profile = load_config_profile(&installation.config_path(), PROFILE).unwrap();
-    assert_eq!(
-        DeckSet::from_config_profile(&profile),
-        DeckSet::from_config(&old)
-    );
-    // And forward again: the copies are made anew, and everything moves.
-    let player = Player::start(&installation);
-    player.end();
-    assert_eq!(
-        installation.player_config().decks_of(Some(PROFILE)),
-        Some(&DeckSet::from_config(&old))
-    );
+    for readme in ["README.md", "README.ja.md"] {
+        let installation = Installation::of_older_version();
+        let old = installation.old_config();
+        let player = Player::start(&installation);
+        player.end();
+        let dir = &installation.dir;
+        let names = names_in_step(readme, "3. ");
+        let [copy, file, copies, profiles] = &names[..] else {
+            panic!("{readme}: {names:?}");
+        };
+        fs::copy(dir.join(copy), dir.join(file)).unwrap();
+        for entry in fs::read_dir(dir.join(copies)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), dir.join(profiles).join(entry.file_name())).unwrap();
+        }
+        let names = names_in_step(readme, "4. ");
+        fs::rename(dir.join(&names[0]), dir.join("player.toml.aside")).unwrap();
+
+        let path = installation.config_path();
+        assert_eq!(load_config(&path).unwrap().unwrap().normalized(), old);
+        let profile = load_config_profile(&path, PROFILE).unwrap();
+        assert_eq!(
+            DeckSet::from_config_profile(&profile),
+            DeckSet::from_config(&old)
+        );
+        // And forward again: everything moves once more.
+        let player = Player::start(&installation);
+        player.end();
+        assert_eq!(
+            installation.player_config().decks_of(Some(PROFILE)),
+            Some(&DeckSet::from_config(&old))
+        );
+        // Without `player.toml`, the newest copy is of files that have no items any more, and the
+        // copy with a number has them.
+        fs::remove_file(dir.join("player.toml")).unwrap();
+        let player = Player::start(&installation);
+        player.end();
+        let items = |name: &str| {
+            let text = fs::read_to_string(dir.join(name)).unwrap();
+            DeckSet::from_config(&VoxidConfig::from_toml_str(&text).unwrap())
+        };
+        assert_eq!(items("config.toml.pre-adr0262.bak"), DeckSet::default());
+        let numbered = "config.toml.pre-adr0262.bak.1";
+        assert_eq!(items(numbered), DeckSet::from_config(&old));
+    }
 }

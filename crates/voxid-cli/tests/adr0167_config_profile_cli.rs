@@ -154,5 +154,6 @@ fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     let loaded = voxid::fs::load_config(&cfg_path).unwrap().unwrap();
     assert!(loaded.active_config_profile.is_none());
 
+    assert!(!voxid::player::service::is_running(&dir.join("rt")));
     let _ = fs::remove_dir_all(&dir);
 }

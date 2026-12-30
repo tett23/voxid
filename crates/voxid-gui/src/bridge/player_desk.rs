@@ -852,3 +852,6 @@ impl PlayerDesk {
         &self.client
     }
 }
+
+#[cfg(test)]
+mod tests;

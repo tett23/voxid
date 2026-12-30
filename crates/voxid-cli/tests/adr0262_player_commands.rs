@@ -12,7 +12,7 @@ use std::process::Output;
 use voxid::config::{AudioTrackConfig, ConfigProfile, InputSourceKind, VoxidConfig};
 use voxid::edit::{self, TrackDeck};
 use voxid::fs::{CONFIG_LOCK_WAIT, ConfigLock, save_config, save_config_profile};
-use voxid::player::config::{DeckSet, PlayerConfig, load_player_config};
+use voxid::player::config::{DeckSet, PlayerConfig, load_player_config, save_player_config};
 use voxid::player::service::is_running;
 
 /// Ends the player of the test, which is not a child of the test.
@@ -207,6 +207,44 @@ fn adr0262_profile_commands_change_both_files() {
 
     case.ok(&["config-profile", "delete", "live"]);
     assert!(!has("live"));
+}
+
+/// The files are renamed before the player hears of it. When it does not, the same command goes on.
+#[test]
+fn adr0262_a_rename_that_stopped_halfway_goes_on() {
+    let tracks = |case: &Case, id: &str| {
+        let player = case.player();
+        let decks = player.decks_of(Some(id))?;
+        Some(names(&decks.bgm_deck.tracks).join(" "))
+    };
+    let rename = ["config-profile", "rename", "live", "show"];
+    for copied in [false, true] {
+        let case = Case::of_older_version(if copied { "copied" } else { "renamed" });
+        case.ok(&["devices", "disable", "--id", "bgm-deck"]);
+        let lock = ConfigLock::acquire(&case.path(), CONFIG_LOCK_WAIT).unwrap();
+        voxid::fs::rename_config_profile(&lock, "live", "show", Some("Show")).unwrap();
+        drop(lock);
+        if copied {
+            let mut player = case.player();
+            let mut copy = player.profiles[0].clone();
+            copy.id = "show".to_string();
+            player.profiles.push(copy);
+            save_player_config(&case.path(), &player).unwrap();
+        }
+        case.ok(&rename);
+        assert_eq!(tracks(&case, "show").as_deref(), Some("one two"));
+        assert_eq!(tracks(&case, "live"), None);
+        case.err(&rename);
+    }
+
+    // Another profile of the new name has items of its own, which stay.
+    let case = Case::of_older_version("other");
+    case.ok(&["config-profile", "save", "show"]);
+    case.ok(&["bgm", "remove-track", "bgm-1"]);
+    case.ok(&["config-profile", "save", "show", "--force"]);
+    fs::remove_file(case.dir.join("config-profiles/live.toml")).unwrap();
+    case.err(&rename);
+    assert_eq!(tracks(&case, "show").as_deref(), Some("two"));
 }
 
 #[test]

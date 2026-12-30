@@ -194,6 +194,39 @@ fn adr0262_refusal_undoes_only_what_was_sent(cx: &mut TestAppContext) {
     });
 }
 
+/// The file of a profile is renamed first. The items follow with the next change when the player
+/// refuses, however often.
+#[gpui::test]
+fn adr0262_refused_rename_of_a_profile_goes_on(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
+        bridge
+            .save_config_profile_as("live", "Live", None, false, false, false)
+            .unwrap();
+        driver.settle(dir);
+        let decks = driver.player.shared.config().decks;
+        driver.player.plan([Commit::Refuse, Commit::Refuse]);
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
+        bridge.rename_config_profile("live", "show", None).unwrap();
+        driver.settle(dir);
+        let has = |driver: &Driver, id: &str| {
+            let config = driver.player.shared.config();
+            config.decks_of(Some(id)).cloned()
+        };
+        assert_eq!(has(driver, "live"), Some(decks.clone()));
+        assert_eq!(has(driver, "show"), None);
+        assert!(driver.app.last_error.is_some());
+        for file in [new("1"), new("2")] {
+            driver.set_file(BGM, "1", file);
+            driver.settle(dir);
+        }
+        assert_eq!(has(driver, "show"), Some(decks));
+        assert_eq!(has(driver, "live"), None);
+        let cfg = driver.app.desired_config.clone();
+        assert_eq!(paths(&cfg, BGM), [new("2"), old("2")]);
+    });
+}
+
 /// The items of another configuration are neither shown nor changed.
 #[gpui::test]
 fn adr0262_player_of_another_configuration_gets_no_changes(cx: &mut TestAppContext) {
