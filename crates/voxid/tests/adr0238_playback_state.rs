@@ -31,6 +31,7 @@ use BgmPlaybackPhase::{FadingOut, Playing, Stopped};
 fn tracks(ids: &[&str]) -> Vec<AudioTrackConfig> {
     ids.iter()
         .map(|id| AudioTrackConfig {
+            playback_mode: Default::default(),
             id: (*id).to_string(),
             name: format!("Name {id}"),
             path: format!("/missing/{id}.wav"),
@@ -479,6 +480,8 @@ fn adr0238_i10_status_wire_layout_unchanged() {
         recording_elapsed_ms: 0x0102,
         recording_dropped_frames: 7,
         recording_output_path: Some("a.wav".to_string()),
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 9,
     };
     #[rustfmt::skip]

@@ -10,6 +10,7 @@ use voxid::config_merge::{MergeOutcome, merge_unsaved};
 
 fn track(id: &str) -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_uppercase(),
         path: format!("/audio/{id}.wav"),

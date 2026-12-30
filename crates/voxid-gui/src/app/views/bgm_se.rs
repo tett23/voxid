@@ -1,6 +1,7 @@
 //! `views/bgm_se` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use voxid::config::FoleyPlaybackMode;
 use voxid::engine::{BgmPlaybackPhase, IpcResponse};
 
 pub use crate::features::deck_state::{PLAYBACK_POLL_INTERVAL_MS, SE_QUEUE_POLL_INTERVAL_MS};
@@ -14,6 +15,11 @@ pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
 
 /// Maximum number of SE buttons rendered per page in compact/paged mode (ADR 0041).
 pub const SE_PAGE_SIZE: usize = 24;
+
+// Fixed headers and controls need room for at least one row below them.
+const DECK_FIXED_HEADER_HEIGHT_PX: f32 = 112.0;
+const DECK_FIXED_CONTROLS_HEIGHT_PX: f32 = 190.0;
+const DECK_STACKED_CARD_HEIGHT_PX: f32 = 230.0;
 
 /// Pure layout plan for the bottom SE deck header (ADR 0056).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -361,6 +367,10 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
+                    if self.is_bgm_stop_held() {
+                        self.last_error = None;
+                        return;
+                    }
                     self.deck.request_bgm_stop(mode);
                     self.sync_desired_from_bridge();
                     self.last_error = None;
@@ -368,6 +378,34 @@ impl VoxidApp {
                 Err(err) => self.last_error = Some(err.to_string()),
             }
         }
+    }
+
+    fn is_bgm_stop_held(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_bgm_stop_held)
+    }
+
+    /// Button that clears an SE queue. Disabled while the request waits for audio files to load
+    /// (root ADR 0263).
+    pub(super) fn se_clear_button(
+        &self,
+        id: impl Into<gpui::SharedString>,
+        queue_id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.is_se_clear_held(queue_id))
+        {
+            return small_toggle_disabled(id, "Clearing...");
+        }
+        let queue_id = queue_id.to_string();
+        small_toggle(id, "Clear", false).on_click(cx.listener(move |this, _, _, cx| {
+            this.clear_se_queue(&queue_id);
+            cx.notify();
+        }))
     }
 
     /// Switches the active BGM track on the bottom BGM deck (ADR 0041, ADR 0058).
@@ -563,7 +601,7 @@ impl VoxidApp {
         if self
             .bridge
             .as_ref()
-            .is_some_and(GuiEngineBridge::is_daemon_silent)
+            .is_some_and(|bridge| bridge.is_daemon_silent() || bridge.is_deck_commit_pending())
         {
             return false;
         }
@@ -633,6 +671,9 @@ impl VoxidApp {
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
+        if bridge.is_deck_commit_pending() {
+            return false;
+        }
         let answer = bridge.playback_status();
         let now_ms = self.now_ms();
         self.deck.note_playback_poll(now_ms);
@@ -747,6 +788,13 @@ impl VoxidApp {
     /// Returns live SE queue status entries (ADR 0041).
     #[must_use]
     pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(GuiEngineBridge::is_deck_commit_pending)
+        {
+            return self.deck.cached_se_queue_statuses().to_vec();
+        }
         self.bridge
             .as_ref()
             .and_then(|b| b.se_queue_status(None).ok())
@@ -843,11 +891,8 @@ impl VoxidApp {
         (filtered[start..end].to_vec(), page, total_pages)
     }
 
-    pub(in crate::app) fn deck_card_container(
-        id: &'static str,
-        internal_scroll: bool,
-    ) -> gpui::Stateful<gpui::Div> {
-        let base = div()
+    fn deck_card_container(id: &'static str, height: f32) -> gpui::Stateful<gpui::Div> {
+        div()
             .id(id)
             .debug_selector(move || id.to_string())
             .bg(rgb(BG_CARD))
@@ -860,11 +905,44 @@ impl VoxidApp {
             .flex_col()
             .gap(px(6.0))
             .min_w(px(0.0))
-            .min_h(px(0.0));
-        if internal_scroll {
-            base.h_full().overflow_y_scroll()
+            .h(px(height))
+            .flex_shrink_0()
+            .overflow_hidden()
+    }
+
+    fn deck_list_viewport(
+        id: &'static str,
+        scroll: bool,
+        handle: &gpui::ScrollHandle,
+    ) -> gpui::Stateful<gpui::Div> {
+        let list = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        if scroll {
+            let handle = handle.clone();
+            list.flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .on_scroll(move |event, window, cx| {
+                    // GPUI applies the delta before on_scroll. Let the surrounding deck
+                    // scroll only once the list was already at the matching edge.
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    let previous = handle.offset().y - delta;
+                    let max = handle.max_offset().y;
+                    if (delta < px(0.0) && previous > -max + px(0.5))
+                        || (delta > px(0.0) && previous < -px(0.5))
+                    {
+                        cx.stop_propagation();
+                    }
+                })
         } else {
-            base
+            list.flex_shrink_0()
         }
     }
 
@@ -872,7 +950,7 @@ impl VoxidApp {
         &self,
         two_columns: bool,
         left_card_width_px: f32,
-        internal_scroll: bool,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let bgm_enabled = self.is_bgm_deck_enabled();
@@ -891,7 +969,13 @@ impl VoxidApp {
         let mode = self.desired_config.bgm_deck.transition_mode;
         let fade_sec = self.desired_config.bgm_deck.fade_seconds;
 
-        let mut track_row = div().w_full().flex().flex_wrap().items_center().gap_1();
+        let mut track_row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1();
         for (tid, tname) in tracks {
             let tid_ctx = tid.clone();
             let on_right_click =
@@ -911,6 +995,8 @@ impl VoxidApp {
                 track_row = track_row.child(
                     small_toggle(format!("bgm-track-{tid}"), tname, selected)
                         .debug_selector(move || format!("bgm-track-{tid_dbg}"))
+                        .max_w_full()
+                        .truncate()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.bgm_switch_track(&tid_click);
                             cx.notify();
@@ -931,6 +1017,8 @@ impl VoxidApp {
                 track_row = track_row.child(
                     small_toggle_disabled(format!("bgm-track-{tid}"), tname)
                         .debug_selector(move || format!("bgm-track-{tid_dbg}"))
+                        .max_w_full()
+                        .truncate()
                         .on_mouse_down(MouseButton::Right, on_right_click),
                 );
             }
@@ -971,16 +1059,21 @@ impl VoxidApp {
                 .items_center()
                 .gap_1()
                 .child(
-                    small_toggle("bgm-deck-play", play_label, is_playing)
-                        .debug_selector(|| "bgm-deck-play".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.deck.playback().is_bgm_playing() {
-                                this.bgm_stop();
-                            } else {
-                                this.bgm_play();
-                            }
-                            cx.notify();
-                        })),
+                    if self.is_bgm_stop_held() {
+                        small_toggle_disabled("bgm-deck-play", "Stopping...")
+                    } else {
+                        small_toggle("bgm-deck-play", play_label, is_playing).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if this.deck.playback().is_bgm_playing() {
+                                    this.bgm_stop();
+                                } else {
+                                    this.bgm_play();
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }
+                    .debug_selector(|| "bgm-deck-play".to_string()),
                 )
                 .child(
                     small_toggle(
@@ -1089,6 +1182,9 @@ impl VoxidApp {
                     div()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
                         .child(track_summary),
                 )
                 .child(
@@ -1109,7 +1205,10 @@ impl VoxidApp {
                 )
         };
 
-        let card = Self::deck_card_container("bgm-deck-card", internal_scroll)
+        let fixed_header = height >= DECK_FIXED_HEADER_HEIGHT_PX;
+        let fixed_controls = height >= DECK_FIXED_CONTROLS_HEIGHT_PX;
+        let card = Self::deck_card_container("bgm-deck-card", height)
+            .when(!fixed_header, |card| card.overflow_y_scroll())
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -1124,16 +1223,30 @@ impl VoxidApp {
                 this.start_add_asset(&entry, DeckAddTarget::Bgm);
                 cx.notify();
             }))
-            .child(header_row)
-            .child(track_row)
-            .child(bgm_controls)
-            .child(status_row)
-            .when_some(playback_notice, |card, notice| {
-                card.child(Self::render_playback_notice(
+            .child(header_row.flex_shrink_0());
+        let controls = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(6.0))
+            .child(bgm_controls.flex_shrink_0())
+            .child(status_row.flex_shrink_0())
+            .when_some(playback_notice, |controls, notice| {
+                controls.child(Self::render_playback_notice(
                     "bgm-deck-playback-unavailable",
                     notice,
                 ))
             });
+        let list = Self::deck_list_viewport(
+            "bgm-track-scroll",
+            fixed_header,
+            self.deck.bgm_list_scroll(),
+        );
+        let card = if fixed_controls {
+            card.child(list.child(track_row)).child(controls)
+        } else {
+            card.child(list.child(track_row).child(controls))
+        };
 
         if two_columns {
             card.w(px(left_card_width_px)).flex_shrink_0()
@@ -1145,10 +1258,10 @@ impl VoxidApp {
     pub(in crate::app) fn render_foley_loops_card(
         &self,
         fixed_width_px: Option<f32>,
-        internal_scroll: bool,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let tracks = self.foley_loop_tracks();
+        let tracks = &self.desired_config.foley_loops.tracks;
         let foley_enabled = self.is_foley_deck_enabled();
         let status_label = self.foley_loops_status_label();
         let any_playing = foley_enabled && self.deck.playback().foley_playing_count() > 0;
@@ -1205,10 +1318,33 @@ impl VoxidApp {
                     .debug_selector(|| "foley-loops-empty".to_string())
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED))
-                    .child("Drop audio assets here or add Recorded audio to loop concurrently."),
+                    .child("Drop audio assets here or add Recorded audio."),
             );
         } else {
-            for (id, name) in tracks {
+            for track in tracks {
+                let id = track.id.clone();
+                let name = track.name.clone();
+                let mode = track.playback_mode;
+                let (mode_label, next_mode) = match mode {
+                    FoleyPlaybackMode::Loop => ("Loop", FoleyPlaybackMode::OneShot),
+                    FoleyPlaybackMode::OneShot => ("One Shot", FoleyPlaybackMode::Loop),
+                };
+                let mode_id = id.clone();
+                let mode_dbg = id.clone();
+                let mode_button = small_toggle(
+                    format!("foley-mode-{id}"),
+                    mode_label,
+                    mode == FoleyPlaybackMode::OneShot,
+                )
+                .flex_shrink_0()
+                .debug_selector(move || format!("foley-mode-{mode_dbg}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dispatch_with_undo(StateAction::SetFoleyPlaybackMode {
+                        id: mode_id.clone(),
+                        mode: next_mode,
+                    });
+                    cx.notify();
+                }));
                 let playing = foley_enabled && self.deck.playback().is_foley_playing(&id);
                 let row_label = self.foley_loop_status_label(&id);
                 let row_dbg = id.clone();
@@ -1218,6 +1354,10 @@ impl VoxidApp {
                 let ctx_id = id.clone();
 
                 let select_btn = small_toggle(format!("foley-select-{id}"), name, false)
+                    .flex_1()
+                    .min_w(px(WCAG_TARGET_MIN_PX))
+                    .max_w_full()
+                    .truncate()
                     .debug_selector(move || format!("foley-select-{select_dbg}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cid) = deck_cid {
@@ -1249,7 +1389,13 @@ impl VoxidApp {
                         }
                     }));
 
-                let play_btn = if foley_enabled {
+                let is_stop_held = self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|bridge| bridge.is_foley_stop_held(&id));
+                let play_btn = if is_stop_held {
+                    small_toggle_disabled(format!("foley-play-{id}"), "Stopping...")
+                } else if foley_enabled {
                     let play_id = id.clone();
                     small_toggle(
                         format!("foley-play-{id}"),
@@ -1291,13 +1437,17 @@ impl VoxidApp {
                                         }))
                                         .child(row_label),
                                 )
+                                .flex_shrink_0()
+                                .child(mode_button)
                                 .child(play_btn),
                         ),
                 );
             }
         }
 
-        let card = Self::deck_card_container("foley-loops-card", internal_scroll)
+        let fixed_header = height >= DECK_FIXED_HEADER_HEIGHT_PX;
+        let card = Self::deck_card_container("foley-loops-card", height)
+            .when(!fixed_header, |card| card.overflow_y_scroll())
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -1312,8 +1462,7 @@ impl VoxidApp {
                 this.start_add_asset(&entry, DeckAddTarget::Foley);
                 cx.notify();
             }))
-            .child(header_row)
-            .child(list)
+            .child(header_row.flex_shrink_0())
             .when_some(self.foley_deck_disabled_reason(), |card, reason| {
                 card.child(
                     div()
@@ -1330,7 +1479,15 @@ impl VoxidApp {
                     "foley-loops-playback-unavailable",
                     notice,
                 ))
-            });
+            })
+            .child(
+                Self::deck_list_viewport(
+                    "foley-track-scroll",
+                    fixed_header,
+                    self.deck.foley_list_scroll(),
+                )
+                .child(list.flex_shrink_0()),
+            );
 
         if let Some(width_px) = fixed_width_px {
             card.w(px(width_px)).flex_shrink_0()
@@ -1342,7 +1499,7 @@ impl VoxidApp {
     pub(in crate::app) fn render_se_queues_card(
         &mut self,
         two_columns: bool,
-        internal_scroll: bool,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let se_any_enabled = self.is_se_deck_enabled();
@@ -1372,7 +1529,7 @@ impl VoxidApp {
         );
         let bridge_abnormal = bridge_enabled && !bridge_pres.is_active;
 
-        // Header keeps at most 2 interactive controls: Collapse/Expand and `...` menu (root ADR 0201).
+        // The SE overflow menu is available while the body scrolls (root ADR 0271).
         // Normal Stream Deck Bridge status lives in Settings -> Advanced; show warning badge only if abnormal.
         let se_queues_header = div()
             .id("se-queues-header")
@@ -1417,51 +1574,31 @@ impl VoxidApp {
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        small_toggle(
-                            "se-panel-collapse",
-                            if self.layout.se_panel_collapsed() {
-                                "Expand"
-                            } else {
-                                "Collapse"
-                            },
-                            self.layout.se_panel_collapsed(),
-                        )
-                        .debug_selector(|| "se-panel-collapse".to_string())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.layout.toggle_se_panel();
-                            this.persist_ui_layout();
-                            cx.notify();
-                        })),
+                div().flex().items_center().gap_1().child(
+                    overflow_menu_trigger(
+                        OverflowMenuSpec {
+                            trigger_id: "se-queues-more-trigger",
+                            trigger_label: "...",
+                            menu_id: "se-queues-more-menu",
+                        },
+                        se_more_open,
                     )
-                    .child(
-                        overflow_menu_trigger(
-                            OverflowMenuSpec {
-                                trigger_id: "se-queues-more-trigger",
-                                trigger_label: "...",
-                                menu_id: "se-queues-more-menu",
-                            },
-                            se_more_open,
-                        )
-                        .on_click(cx.listener(
-                            |this, ev: &ClickEvent, _, cx| {
-                                let pos = ev.position();
-                                let _ = this.toggle_overflow_menu(
-                                    "se-queues-more-menu",
-                                    (f32::from(pos.x) - 180.0).max(8.0),
-                                    (f32::from(pos.y) - 120.0).max(8.0),
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let pos = ev.position();
+                        let _ = this.toggle_overflow_menu(
+                            "se-queues-more-menu",
+                            (f32::from(pos.x) - 180.0).max(8.0),
+                            (f32::from(pos.y) - 120.0).max(8.0),
+                        );
+                        cx.notify();
+                    })),
+                ),
             );
 
-        let mut card = Self::deck_card_container("se-queues-card", internal_scroll)
+        let fixed_header = height >= DECK_FIXED_HEADER_HEIGHT_PX;
+        let fixed_controls = height >= DECK_FIXED_CONTROLS_HEIGHT_PX;
+        let mut card = Self::deck_card_container("se-queues-card", height)
+            .when(!fixed_header, |card| card.overflow_y_scroll())
             .drag_over::<DraggedAsset>(|style, _, _, _| {
                 style.border_color(rgb(ACCENT_GREEN)).bg(rgb(BG_DROP_GREEN))
             })
@@ -1477,7 +1614,7 @@ impl VoxidApp {
                 this.start_add_asset(&entry, target);
                 cx.notify();
             }))
-            .child(se_queues_header);
+            .child(se_queues_header.flex_shrink_0());
         if let Some(reason) = se_disabled_reason {
             card = card.child(
                 div()
@@ -1490,7 +1627,12 @@ impl VoxidApp {
             );
         }
 
-        if !self.layout.se_panel_collapsed() {
+        let mut body = Self::deck_list_viewport(
+            "se-content-scroll",
+            fixed_header,
+            self.deck.se_list_scroll(),
+        );
+        {
             if !queues.is_empty() {
                 let mut status_row = div()
                     .id("se-queues-status-row")
@@ -1500,17 +1642,12 @@ impl VoxidApp {
                     .flex_wrap()
                     .gap(px(6.0));
                 for q in queues {
-                    let qid_clr = q.queue_id.clone();
                     let qid_dbg = q.queue_id.clone();
                     let qid_pill_dbg = q.queue_id.clone();
                     let q_enabled = self.is_se_queue_enabled(&q.queue_id);
                     let clr_btn = if q_enabled {
-                        small_toggle(format!("se-clr-{}", q.queue_id), "Clear", false)
+                        self.se_clear_button(format!("se-clr-{}", q.queue_id), &q.queue_id, cx)
                             .debug_selector(move || format!("se-clr-{qid_dbg}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.clear_se_queue(&qid_clr);
-                                cx.notify();
-                            }))
                     } else {
                         small_toggle_disabled(format!("se-clr-{}", q.queue_id), "Clear")
                             .debug_selector(move || format!("se-clr-{qid_dbg}"))
@@ -1545,6 +1682,9 @@ impl VoxidApp {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(rgb(TEXT_PRIMARY))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
                                         .child(q.name.clone()),
                                 )
                                 .child(
@@ -1558,7 +1698,8 @@ impl VoxidApp {
                                                 .text_color(rgb(TEXT_MUTED))
                                                 .child(format!("Q:{}", q.queued)),
                                         )
-                                        .child(clr_btn),
+                                        .child(clr_btn)
+                                        .flex_shrink_0(),
                                 ),
                         )
                         .child(
@@ -1602,7 +1743,7 @@ impl VoxidApp {
                         });
                     status_row = status_row.child(pill);
                 }
-                card = card.child(status_row);
+                body = body.child(status_row.flex_shrink_0());
             }
 
             let mut left_toolbar = div()
@@ -1737,7 +1878,11 @@ impl VoxidApp {
                 .gap_2()
                 .child(left_toolbar)
                 .child(right_toolbar);
-            card = card.child(se_pads_toolbar);
+            if fixed_controls {
+                card = card.child(se_pads_toolbar.flex_shrink_0());
+            } else {
+                body = body.child(se_pads_toolbar.flex_shrink_0());
+            }
 
             let content_state = if queues.is_empty() {
                 SeDeckContentState::NoQueues
@@ -1751,7 +1896,7 @@ impl VoxidApp {
 
             match content_state {
                 SeDeckContentState::NoQueues => {
-                    card = card.child(
+                    body = body.child(
                         div()
                             .id("se-deck-empty-no-queue")
                             .debug_selector(|| "se-deck-empty-no-queue".to_string())
@@ -1783,7 +1928,7 @@ impl VoxidApp {
                     );
                 }
                 SeDeckContentState::NoSeButtons => {
-                    card = card.child(
+                    body = body.child(
                         div()
                             .id("se-deck-empty-no-pads")
                             .debug_selector(|| "se-deck-empty-no-pads".to_string())
@@ -1810,7 +1955,7 @@ impl VoxidApp {
                     );
                 }
                 SeDeckContentState::NoFilterMatches => {
-                    card = card.child(
+                    body = body.child(
                         div()
                             .id("se-deck-empty-no-matches")
                             .debug_selector(|| "se-deck-empty-no-matches".to_string())
@@ -1869,6 +2014,8 @@ impl VoxidApp {
                                 small_toggle(format!("se-pad-{}", btn.id), label, false)
                                     .debug_selector(move || format!("se-pad-{bid_dbg}"))
                                     .min_w(px(145.0))
+                                    .max_w_full()
+                                    .truncate()
                                     .justify_start()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.trigger_se_button(&bid);
@@ -1898,6 +2045,8 @@ impl VoxidApp {
                                 small_toggle_disabled(format!("se-pad-{}", btn.id), label)
                                     .debug_selector(move || format!("se-pad-{bid_dbg}"))
                                     .min_w(px(145.0))
+                                    .max_w_full()
+                                    .truncate()
                                     .on_mouse_down(MouseButton::Right, on_right_click)
                             };
                             pad_list = pad_list.child(pad);
@@ -1914,6 +2063,7 @@ impl VoxidApp {
                                 .id(format!("se-pad-{}", btn.id))
                                 .debug_selector(move || format!("se-pad-{bid_dbg}"))
                                 .min_w(px(116.0))
+                                .max_w_full()
                                 .min_h(px(WCAG_TARGET_MIN_PX))
                                 .px(px(8.0))
                                 .py(px(4.0))
@@ -1933,6 +2083,7 @@ impl VoxidApp {
                                         } else {
                                             TEXT_MUTED
                                         }))
+                                        .truncate()
                                         .child(title.clone()),
                                 )
                                 .child(
@@ -1987,11 +2138,12 @@ impl VoxidApp {
                             pad_list = pad_list.child(pad);
                         }
                     }
-                    card = card.child(pad_list);
+                    body = body.child(pad_list);
                 }
             }
         }
 
+        let card = card.child(body);
         if two_columns {
             card.flex_1().min_w(px(0.0))
         } else {
@@ -2079,11 +2231,13 @@ impl VoxidApp {
         };
         let deck_layout = plan_bottom_deck_cards_layout(available_width_px);
         let effective_h = self.bottom_deck_effective_height_px();
+        let row_height = (effective_h - 2.0 * DECK_OUTER_PADDING_Y_PX - 1.0).max(0.0);
+        let stacked_height = DECK_STACKED_CARD_HEIGHT_PX;
 
         let cards_grid = if narrow {
-            let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
-            let foley_card = self.render_foley_loops_card(None, false, cx);
-            let se_card = self.render_se_queues_card(false, false, cx);
+            let bgm_card = self.render_bgm_deck_card(false, 0.0, stacked_height, cx);
+            let foley_card = self.render_foley_loops_card(None, stacked_height, cx);
+            let se_card = self.render_se_queues_card(false, stacked_height, cx);
             div()
                 .id("deck-cards-grid")
                 .debug_selector(|| "deck-cards-grid".to_string())
@@ -2098,14 +2252,18 @@ impl VoxidApp {
         } else {
             match deck_layout.mode {
                 BottomDeckCardsMode::ThreeColumns => {
-                    let bgm_card =
-                        self.render_bgm_deck_card(true, deck_layout.bgm_card_width_px, true, cx);
-                    let foley_card = self.render_foley_loops_card(
-                        Some(deck_layout.foley_card_width_px),
+                    let bgm_card = self.render_bgm_deck_card(
                         true,
+                        deck_layout.bgm_card_width_px,
+                        row_height,
                         cx,
                     );
-                    let se_card = self.render_se_queues_card(true, true, cx);
+                    let foley_card = self.render_foley_loops_card(
+                        Some(deck_layout.foley_card_width_px),
+                        row_height,
+                        cx,
+                    );
+                    let se_card = self.render_se_queues_card(true, row_height, cx);
                     div()
                         .id("deck-cards-grid")
                         .debug_selector(|| "deck-cards-grid".to_string())
@@ -2122,9 +2280,9 @@ impl VoxidApp {
                         .child(se_card)
                 }
                 BottomDeckCardsMode::TwoColumnsStackedLeft => {
-                    let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
-                    let foley_card = self.render_foley_loops_card(None, false, cx);
-                    let se_card = self.render_se_queues_card(true, true, cx);
+                    let bgm_card = self.render_bgm_deck_card(false, 0.0, stacked_height, cx);
+                    let foley_card = self.render_foley_loops_card(None, stacked_height, cx);
+                    let se_card = self.render_se_queues_card(true, row_height, cx);
                     let left_col = div()
                         .id("deck-left-stacked-col")
                         .debug_selector(|| "deck-left-stacked-col".to_string())
@@ -2153,9 +2311,9 @@ impl VoxidApp {
                         .child(se_card)
                 }
                 BottomDeckCardsMode::SingleColumn => {
-                    let bgm_card = self.render_bgm_deck_card(false, 0.0, false, cx);
-                    let foley_card = self.render_foley_loops_card(None, false, cx);
-                    let se_card = self.render_se_queues_card(false, false, cx);
+                    let bgm_card = self.render_bgm_deck_card(false, 0.0, stacked_height, cx);
+                    let foley_card = self.render_foley_loops_card(None, stacked_height, cx);
+                    let se_card = self.render_se_queues_card(false, stacked_height, cx);
                     div()
                         .id("deck-cards-grid")
                         .debug_selector(|| "deck-cards-grid".to_string())

@@ -321,6 +321,8 @@ impl crate::app::VoxidApp {
             .as_ref()
             .and_then(|b| b.config().graph.as_ref())?;
         let group = graph.node_groups.iter().find(|g| g.id == group_id)?.clone();
+        let (inputs, outputs) = derive_group_kind(&group, &graph.nodes).ports();
+        let show_enable = inputs.is_empty() || outputs.is_empty();
         let gid_en = group.id.clone();
         let gid_rename = group.id.clone();
         let gid_ungroup = group.id.clone();
@@ -371,12 +373,18 @@ impl crate::app::VoxidApp {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(on_off_toggle("inline-group-en", enabled).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_node_group_enabled_with_undo(&gid_en, !enabled);
-                                        cx.notify();
-                                    }),
-                                ))
+                                .when(show_enable, |controls| {
+                                    controls.child(
+                                        on_off_toggle("inline-group-en", enabled).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_node_group_enabled_with_undo(
+                                                    &gid_en, !enabled,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     small_icon_toggle(
                                         "inline-graph-param-close",

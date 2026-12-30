@@ -47,6 +47,14 @@ impl VoxidApp {
         self.follow_graph_change(prev_graph.as_ref());
     }
 
+    /// Shows the configuration of the bridge without asking the daemon, whose periodic answers bring
+    /// the state.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn show_bridge_config(&mut self) {
+        self.take_desired_from_bridge();
+        self.project_desired_config();
+    }
+
     /// Shows the configuration and the state that came with a newly attached bridge, without
     /// asking the daemon (root ADR 0253 section 4). The periodic question brings the SE queues.
     pub(crate) fn show_attached_bridge(&mut self) {

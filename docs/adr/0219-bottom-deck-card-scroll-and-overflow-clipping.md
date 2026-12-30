@@ -1,6 +1,6 @@
 # ADR 0219: 下部デッキ各カードのボーダー内側クリッピング、縦スクロール、および狭幅二重スクロール防止
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"実装すること / 1〜3 のスクロール領域と高さ配分","by":["docs/adr/0271-foley-playback-mode-and-bottom-deck-layout.md"]}]
 
 ## 文脈
 

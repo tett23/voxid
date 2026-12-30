@@ -196,7 +196,7 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
         "card-en-dsp-bin",
         "card-en-dsp-gain",
         "card-byp-dsp-gain",
-        "group-en-grp-1",
+        "group-byp-grp-1",
         "group-ungroup-grp-1",
         "port-in-dsp-gain-in",
         "port-out-dsp-gain-out",
@@ -225,7 +225,7 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
     for id in [
         "card-en-dsp-gain",
         "card-byp-dsp-gain",
-        "group-en-grp-1",
+        "group-byp-grp-1",
         "group-ungroup-grp-1",
     ] {
         let b = vcx

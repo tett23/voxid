@@ -630,6 +630,7 @@ fn adr0223_i4_validate_rejects_duplicate_deck_inputs() {
         })
     );
     let track = |id: &str, path: &str| AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: "T".to_string(),
         path: path.to_string(),

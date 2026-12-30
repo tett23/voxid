@@ -259,14 +259,7 @@ impl VoxidApp {
                                                 .text_color(rgb(TEXT_MUTED))
                                                 .child(summary),
                                         )
-                                        .child(
-                                            small_toggle("insp-se-clr", "Clear", false).on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.clear_se_queue(&qid);
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        ),
+                                        .child(self.se_clear_button("insp-se-clr", &qid, cx)),
                                 )
                             }
                             InputSourceKind::SystemAudio => {

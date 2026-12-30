@@ -1,0 +1,22 @@
+--- a/docs/research/adr0267-stream-switch/core/StreamSwitch.tla
++++ b/docs/research/adr0267-stream-switch/core/StreamSwitch.tla
+@@ -116,7 +116,7 @@
+ (* 3. start again when the daemon is within one block, unless it must stop there. *)
+ AtEnd == Clamp /\ ppos >= wpos[psw.face]
+ PCheck == /\ ppc = "check"
+-          /\ ppc' = IF ~AtEnd /\ readPos + Block > ppos THEN "retry" ELSE "publish"
++          /\ ppc' = IF ~AtEnd /\ readPos + Block >= ppos THEN "retry" ELSE "publish"
+           /\ UNCHANGED <<shared, op, psw, ppos, pi, pr, pepoch, bad>> /\ keep
+ PRetry == /\ ppc = "retry" /\ pr' = readPos /\ ppc' = "choose"
+           /\ UNCHANGED <<shared, op, psw, ppos, pi, pepoch, bad>> /\ keep
+--- a/docs/research/adr0267-stream-switch/envelope/StreamSwitch.tla
++++ b/docs/research/adr0267-stream-switch/envelope/StreamSwitch.tla
+@@ -136,7 +136,7 @@
+ (* 3. start again when the daemon is within one block, unless it must stop there. *)
+ AtEnd == Clamp /\ ppos >= wpos[psw.face]
+ PCheck == /\ ppc = "check"
+-          /\ ppc' = IF ~AtEnd /\ readPos + Block > ppos THEN "retry" ELSE "publish"
++          /\ ppc' = IF ~AtEnd /\ readPos + Block >= ppos THEN "retry" ELSE "publish"
+           /\ UNCHANGED <<shared, op, psw, ppos, pi, pr, pepoch, bad>> /\ keep
+ PRetry == /\ ppc = "retry" /\ pr' = readPos /\ ppc' = "choose"
+           /\ UNCHANGED <<shared, op, psw, ppos, pi, pepoch, bad>> /\ keep

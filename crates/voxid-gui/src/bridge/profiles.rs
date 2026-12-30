@@ -408,6 +408,8 @@ impl GuiEngineBridge {
         activate: bool,
         force: bool,
     ) -> Result<ConfigProfile, EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
         let profile =
             ConfigProfile::from_config(id, name, description, include_audio, &self.config);
         profile
@@ -524,6 +526,8 @@ impl GuiEngineBridge {
 
         #[cfg(not(target_family = "wasm"))]
         self.ensure_daemon_responds()?;
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
         let prev_config = self.config.clone();
         let mut candidate = voxid::config::merge_config_profile(&prev_config, &profile);
         candidate.active_config_profile = Some(id.to_string());
@@ -663,6 +667,8 @@ impl GuiEngineBridge {
         new_name: Option<&str>,
     ) -> Result<ConfigProfile, EngineError> {
         #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
+        #[cfg(not(target_family = "wasm"))]
         let (renamed, updated_cfg, file_was_own) = {
             let lock = self.lock_config()?;
             let file_was_own =
@@ -725,6 +731,8 @@ impl GuiEngineBridge {
         id: &str,
         fallback_inline: bool,
     ) -> Result<(), EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        self.ensure_not_loading()?;
         #[cfg(not(target_family = "wasm"))]
         if fallback_inline && self.config.active_config_profile.as_deref() == Some(id) {
             self.delete_active_config_profile(id)?;

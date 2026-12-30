@@ -45,14 +45,62 @@ You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `confi
 In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, `STOPPED`, or `NOT RESPONDING`) meets the 24 px minimum target height and adds a warning icon with a `Fix >` cue when attention is needed. Clicking it opens a plain-language diagnosis and recovery modal with per-device actions (`Turn Off`, `Choose Another Device`, `Choose Audio File`, `Use Safer Buffer (512)` when below 512 frames, and OS-aware permission actions), plus a collapsible `Details / Advanced` section containing redacted technical diagnostics, driver settings, logs, and summary copy.
 For accessibility (`root ADR 0199`, `root ADR 0200`), UI text scaling (`100%`–`200%`, persisted as `[ui_layout].ui_text_scale`) is available in `Settings -> Appearance` and via `Cmd/Ctrl + =/+`, `Cmd/Ctrl + -`, and `Cmd/Ctrl + 0`. Viewports narrower than `640 px` automatically reflow into a single-pane tabbed shell (`Channels`, `Workspace`, `Voice`, `BGM / SE`), and modals/toasts clamp and scroll inside the viewport. The GUI exposes window titles (`"Voxid"` / `"Voxid UI Catalog"`) and AccessKit roles/labels, supports `Tab`/`Shift+Tab` focus traversal with modal focus trapping and nested restoration, renders chain toasts inline so focused controls are never obscured, and provides single-pointer/keyboard alternatives for Foley selection ranges, pane splitters (`View` menu + arrow keys), channel ordering/grouping, and node editor panning/moving/grouping (context menus, `View` menu, and the single inline inspector).
 The `BGM Deck` and `Foley Loops` panels show what the daemon is playing, including playback started with `voxid bgm play` (`root ADR 0238`). They show `UNKNOWN` when the daemon is too old to report it; restart the daemon from the tray menu to update it.
-When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). If it does not recover, use `Restart Daemon` in the tray menu.
+Each Foley track can play once (`One Shot`) or repeat (`Loop`).
+The bottom deck keeps long lists within their cards, and SE Queues opens with its controls and pads visible.
+When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). While it loads audio files that you chose, added, or removed, the GUI keeps running and waits up to 60 seconds before showing `NOT RESPONDING`; other changes and stops made meanwhile take effect when loading ends (`root ADR 0263`). If it does not recover, use `Restart Daemon` in the tray menu.
 When the GUI starts before the daemon answers, it connects by itself once the daemon does (`root ADR 0253`). Changes made in the GUI before that are not kept.
 To reduce CPU load when running alongside OBS or other capture software (`root ADR 0222`), waveform-only updates redraw just the waveform tracks, and `Settings -> Appearance -> Waveform refresh rate` lowers the waveform redraw rate from the default `30 fps` to `15 fps` or `10 fps` (persisted as `[ui_layout].waveform_refresh_rate`).
+
+Long recordings automatically continue in numbered WAV files before a file reaches 4 GiB.
+The first file keeps its usual name, and later files end in `-part-0002.wav`, `-part-0003.wav`, and so on.
 
 While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
 To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
 
+For local player integrations, the daemon offers an opt-in shared-memory stream interface. Desktop playback uses the daemon’s existing decks. [Stream transport design](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)
+
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
+
+In the node editor, groups with both `in` and `out` use `BYP` to pass audio through the group without processing it.
+Groups with a port on only one side use `ON` and `OFF`.
+A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
+[Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+
+### macOS Match Output
+
+For high-rate physical outputs, Match Output uses the shorter playback period to size capture and ASRC buffering. At 192 kHz, a 512-frame hardware buffer maps to 128 frames at the engine's 48 kHz rate.
+[Match Output period conversion](docs/adr/0285-match-macos-capture-to-physical-output-period.md)
+
+### Linux real-time scheduling with RTKit
+
+For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.
+Install RTKit through your distribution and check that its Polkit policy allows real-time requests from the account and session that run the daemon.
+If the request fails, the daemon continues through its scheduling fallbacks. Check `voxid daemon logs --bootstrap` for the startup diagnostic.
+
+Check the service's maximum and your inherited limits before configuring the daemon.
+
+```sh
+busctl --system get-property org.freedesktop.RealtimeKit1 /org/freedesktop/RealtimeKit1 org.freedesktop.RealtimeKit1 RTTimeUSecMax
+prlimit --pid "$$" --rttime
+systemctl --user show voxid-engine.service -p LimitRTTIME -p LimitRTTIMESoft
+```
+
+Use a positive soft limit and a finite hard limit no greater than `RTTimeUSecMax`. Preserve any tighter inherited limits.
+For example, if both the service and your inherited limits allow 100,000 µs, run `systemctl --user edit voxid-engine.service` and add this drop-in.
+
+```ini
+[Service]
+LimitRTTIME=100000:100000
+```
+
+Apply the drop-in with `systemctl --user restart voxid-engine.service`.
+For a standalone foreground daemon, start it as your usual user from a shell with the same limits.
+
+```sh
+prlimit --rttime=100000:100000 -- voxid --config config.toml run --foreground
+```
+
+Both settings are in microseconds. See [the Linux RTKit design](docs/adr/0268-linux-rtkit-system-bus.md) for details.
 
 ## Development Setup
 

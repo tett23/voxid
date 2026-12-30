@@ -449,6 +449,11 @@ impl GuiEngineBridge {
             ) {
                 return None;
             }
+            // It would be laid over a configuration that the daemon may still refuse
+            // (root ADR 0263).
+            if self.is_deck_commit_pending() {
+                return None;
+            }
             let mut received_any = false;
             if let Some(rx) = &self.config_watch_rx {
                 while rx.try_recv().is_ok() {
@@ -500,10 +505,7 @@ impl GuiEngineBridge {
         if let Err(err) = next.validate() {
             return ConfigReloadOutcome::Rejected(format!("invalid config.toml: {err}"));
         }
-        let base = self
-            .last_written_toml
-            .as_deref()
-            .and_then(parse_valid_config);
+        let base = self.last_written_config();
         let outcome = self.take_in_external_config(base.as_ref(), &next);
         if !matches!(outcome, ConfigReloadOutcome::Rejected(_)) {
             self.last_written_toml = Some(raw_text.to_string());
@@ -512,6 +514,13 @@ impl GuiEngineBridge {
             }
         }
         outcome
+    }
+
+    /// Configuration in the text that the GUI wrote to or read from `config.toml` last.
+    pub(super) fn last_written_config(&self) -> Option<VoxidConfig> {
+        self.last_written_toml
+            .as_deref()
+            .and_then(parse_valid_config)
     }
 
     /// Takes in the valid configuration `theirs` of another program, with the unsaved edits made
@@ -608,7 +617,7 @@ impl GuiEngineBridge {
         }
         (self.config, self.config_revision) = self.fetch_daemon_config()?;
         if let Some(target) = target {
-            self.commit(target)?;
+            self.commit_now(target)?;
         }
         // The daemon may rebuild its I/O on reload (ADR 0111, root ADR 0226).
         let _ = self.refresh_io_diagnostics();
@@ -629,6 +638,15 @@ impl GuiEngineBridge {
     pub fn flush_debounced_save(&mut self) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
+            // The configuration is saved once, after the daemon has taken it (root ADR 0263).
+            if self.is_deck_commit_pending() {
+                return Ok(());
+            }
+            // Saving sends the daemon the configuration of the GUI, which may lack an edit that the
+            // daemon has carried out.
+            if self.poll.is_daemon_config_unknown() && self.daemon_lifecycle_state.is_connected() {
+                return Ok(());
+            }
             if self.pending_save
                 && let Some(dirty_at) = self.last_dirty_at
                 && dirty_at.elapsed() >= SAVE_DEBOUNCE
@@ -666,11 +684,12 @@ impl GuiEngineBridge {
         Ok(())
     }
 
-    /// Immediately flushes any pending debounced save to `config.toml`.
+    /// Immediately flushes any pending debounced save to `config.toml`. While a deck commit is
+    /// pending, the save waits for its end (root ADR 0263).
     pub fn flush_pending_save(&mut self) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
-            if self.pending_save {
+            if self.pending_save && !self.is_deck_commit_pending() {
                 let cfg = self.config.clone();
                 self.save_edits(&cfg)?;
                 self.pending_save = false;
@@ -789,6 +808,10 @@ impl GuiEngineBridge {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
+        #[cfg(not(target_family = "wasm"))]
+        if self.is_deck_commit_pending() {
+            return Ok(self.commit_in_background(norm)?);
+        }
         #[cfg(not(target_family = "wasm"))]
         self.save_edits(&norm)?;
         self.config = norm;

@@ -211,7 +211,6 @@ const BGM_DECK_HEADER_CANDIDATES: &[&str] = &[
 ];
 
 const SE_QUEUES_HEADER_CANDIDATES: &[&str] = &[
-    "se-panel-collapse",
     "se-queues-more-trigger",
     "se-bridge-status",
     "se-deck-add-queue",
@@ -473,6 +472,8 @@ async fn adr0201_i3_a3_status_label_hides_internal_metrics_until_expanded(
         recording_elapsed_ms: 0,
         recording_dropped_frames: 0,
         recording_output_path: None,
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 1,
     };
 

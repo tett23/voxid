@@ -27,6 +27,7 @@ fn config(bgm: &[&str], foley: &[&str]) -> VoxidConfig {
     let tracks = |ids: &[&str]| {
         ids.iter()
             .map(|id| AudioTrackConfig {
+                playback_mode: Default::default(),
                 id: (*id).to_string(),
                 name: format!("Name {id}"),
                 path: format!("/missing/{id}.wav"),

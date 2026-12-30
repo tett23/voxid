@@ -210,12 +210,30 @@ pub enum BgmTransitionMode {
     Fade,
 }
 
+/// End-of-file behavior of a Foley track (root ADR 0271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoleyPlaybackMode {
+    #[default]
+    Loop,
+    OneShot,
+}
+
+impl FoleyPlaybackMode {
+    fn is_loop(&self) -> bool {
+        *self == Self::Loop
+    }
+}
+
 /// Audio file registered as a BGM deck track or a foley loop (ADR 0223).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioTrackConfig {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// Used by the Foley deck. Omitted for the original loop behavior.
+    #[serde(default, skip_serializing_if = "FoleyPlaybackMode::is_loop")]
+    pub playback_mode: FoleyPlaybackMode,
 }
 
 /// Foley loop tracks played through the `FoleyLoops` input (ADR 0223).

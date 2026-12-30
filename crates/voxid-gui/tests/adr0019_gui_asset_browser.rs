@@ -98,6 +98,7 @@ fn adr0211_i2_i4_a2_adr0019_i3_a3_asset_category_picks_the_deck_without_group_me
         .add_track_from_asset(&rec_entry, TrackDeck::Foley)
         .unwrap();
     let sfx_button = bridge.add_se_button_from_asset(&sfx_entry, None).unwrap();
+    bridge.finish_deck_commit_for_test().unwrap();
 
     let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
     assert_eq!(saved.bgm_deck.tracks.len(), 1);

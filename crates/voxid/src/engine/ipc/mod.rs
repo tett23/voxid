@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::ipc_wire::{
     FrameIoError, HelloRespPayload, IPC_FRAME_HEADER_BYTES, IpcFrameKind, decode_ack_payload,
     decode_frame_header, decode_hello_req, decode_hello_resp, decode_live_commit_payload,
-    decode_revision_mismatch_payload, decode_status_resp, encode_ack_payload, encode_frame_header,
-    encode_hello_req, encode_hello_resp, encode_live_commit_payload,
-    encode_revision_mismatch_payload, encode_status_resp, read_frame, write_frame,
+    decode_revision_mismatch_payload, decode_status_resp, decode_stream_hello_resp,
+    encode_ack_payload, encode_frame_header, encode_hello_req, encode_hello_resp,
+    encode_live_commit_payload, encode_recording_status_resp, encode_revision_mismatch_payload,
+    encode_status_resp, encode_stream_hello_resp, read_frame, write_frame,
 };
 use super::{
     EngineError, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, PeerCredentials, PeerUserId,
@@ -39,6 +40,8 @@ const SERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Temporary scratch buffer size for non-blocking server reads.
 const READ_CHUNK_BYTES: usize = 8192;
+/// Root ADR 0270 status extension opt-in, carried on a StatusReq frame only.
+const RECORDING_STATUS_REQUEST: &[u8] = &[1];
 /// Default upper bound for `run_daemon` event-driven wait timeout (ADR 0176).
 pub const DEFAULT_DAEMON_WAIT_TIMEOUT: Duration = Duration::from_millis(10);
 
@@ -378,8 +381,10 @@ fn drain_buffered_frames(
         let kind = conn.expected_kind.take().expect("expected_kind set");
         conn.expected_frame_len = None;
 
+        let payload = &conn.read_buf[IPC_FRAME_HEADER_BYTES..total_len];
+        let recording_status_requested =
+            kind == IpcFrameKind::StatusReq && payload == RECORDING_STATUS_REQUEST;
         let response = {
-            let payload = &conn.read_buf[IPC_FRAME_HEADER_BYTES..total_len];
             match decode_frame_to_request(kind, payload) {
                 Ok(req) => {
                     match kind {
@@ -400,7 +405,14 @@ fn drain_buffered_frames(
         conn.partial_started_at = (!conn.read_buf.is_empty()).then_some(now);
         handled += 1;
 
-        match encode_response_to_frame(&response) {
+        let encoded = match &response {
+            IpcResponse::Status(status) if recording_status_requested => {
+                encode_recording_status_resp(status)
+                    .map(|payload| (IpcFrameKind::StatusResp, payload))
+            }
+            _ => encode_response_to_frame(&response),
+        };
+        match encoded {
             Ok((resp_kind, resp_payload)) => {
                 if write_frame_nonblocking(&mut conn.stream, resp_kind, &resp_payload).is_err() {
                     return (false, handled, live_inc, full_inc);
@@ -511,10 +523,8 @@ pub fn decode_frame_to_request(
             protocol_version: decode_hello_req(payload)?,
         }),
         IpcFrameKind::StatusReq => {
-            if !payload.is_empty() {
-                return Err(EngineError::Ipc(
-                    "StatusReq must have empty payload".to_string(),
-                ));
+            if !payload.is_empty() && payload != RECORDING_STATUS_REQUEST {
+                return Err(EngineError::Ipc("invalid StatusReq payload".to_string()));
             }
             Ok(IpcRequest::Status)
         }
@@ -567,6 +577,10 @@ pub fn encode_response_to_frame(
             })?;
             Ok((IpcFrameKind::HelloResp, body))
         }
+        IpcResponse::StreamHello { name, epoch } => Ok((
+            IpcFrameKind::StreamHelloResp,
+            encode_stream_hello_resp(name, *epoch)?,
+        )),
         IpcResponse::Status(status) => Ok((IpcFrameKind::StatusResp, encode_status_resp(status)?)),
         IpcResponse::Ack(ack) => Ok((IpcFrameKind::AckResp, encode_ack_payload(*ack).to_vec())),
         IpcResponse::RevisionMismatch(mm) => Ok((
@@ -611,6 +625,10 @@ pub fn decode_frame_to_response(
                 telemetry_shm_name: p.telemetry_shm_name,
                 config_revision: p.config_revision,
             })
+        }
+        IpcFrameKind::StreamHelloResp => {
+            let (name, epoch) = decode_stream_hello_resp(payload)?;
+            Ok(IpcResponse::StreamHello { name, epoch })
         }
         IpcFrameKind::StatusResp => Ok(IpcResponse::Status(decode_status_resp(payload)?)),
         IpcFrameKind::AckResp => Ok(IpcResponse::Ack(decode_ack_payload(payload)?)),
@@ -665,6 +683,24 @@ fn exchange_frame_on_stream(
     read_frame(stream)
 }
 
+fn exchange_status_on_stream(
+    stream: &mut ClientStream,
+    try_recording_status: &mut bool,
+) -> Result<(IpcFrameKind, Vec<u8>), FrameIoError> {
+    if *try_recording_status {
+        let (kind, payload) =
+            exchange_frame_on_stream(stream, IpcFrameKind::StatusReq, RECORDING_STATUS_REQUEST)?;
+        let unsupported = kind == IpcFrameKind::ErrorResp
+            && serde_json::from_slice::<ErrorFramePayload>(&payload)
+                .is_ok_and(|error| error.code == "invalid_request");
+        if !unsupported {
+            return Ok((kind, payload));
+        }
+        *try_recording_status = false;
+    }
+    exchange_frame_on_stream(stream, IpcFrameKind::StatusReq, &[])
+}
+
 /// Why a connection attempt with `Hello` failed (root ADR 0226 section 1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum HelloFailure {
@@ -703,6 +739,7 @@ pub struct PersistentIpcClient {
     negotiated_telemetry_shm_name: Option<String>,
     hello_on_connect: bool,
     allow_legacy_mock: bool,
+    try_recording_status: bool,
     reconnect_count: u64,
     read_timeout: Duration,
     write_timeout: Duration,
@@ -719,6 +756,7 @@ impl PersistentIpcClient {
             negotiated_telemetry_shm_name: None,
             hello_on_connect: true,
             allow_legacy_mock: false,
+            try_recording_status: true,
             reconnect_count: 0,
             read_timeout: CLIENT_IO_TIMEOUT,
             write_timeout: CLIENT_IO_TIMEOUT,
@@ -792,6 +830,7 @@ impl PersistentIpcClient {
     /// answer cannot be used.
     pub fn try_hello(&mut self) -> Result<IpcResponse, HelloFailure> {
         self.stream = None;
+        self.try_recording_status = true;
         let mut stream = transport::connect(&self.endpoint, CLIENT_IO_TIMEOUT)?;
         let _ = stream.set_read_timeout(Some(self.read_timeout));
         let _ = stream.set_write_timeout(Some(self.write_timeout));
@@ -856,6 +895,7 @@ impl PersistentIpcClient {
             let _ = self.connect_and_hello()?;
             Ok(())
         } else {
+            self.try_recording_status = true;
             #[cfg_attr(unix, allow(unused_mut))]
             let mut stream = transport::connect(&self.endpoint, CLIENT_IO_TIMEOUT)?;
             let _ = stream.set_read_timeout(Some(self.read_timeout));
@@ -899,7 +939,12 @@ impl PersistentIpcClient {
             let had_stream = self.stream.is_some();
             self.ensure_connected(is_hello)?;
             let stream = self.stream.as_mut().expect("connected above");
-            match exchange_frame_on_stream(stream, req_kind, &req_payload) {
+            let answer = if req_kind == IpcFrameKind::StatusReq {
+                exchange_status_on_stream(stream, &mut self.try_recording_status)
+            } else {
+                exchange_frame_on_stream(stream, req_kind, &req_payload)
+            };
+            match answer {
                 Ok((rk, rp)) => {
                     let resp = decode_frame_to_response(rk, &rp)?;
                     self.record_response_revision(&resp);
@@ -946,8 +991,30 @@ pub fn send_ipc_request(
 ) -> Result<IpcResponse, EngineError> {
     let (req_kind, req_payload) = encode_request_to_frame(request)?;
     let mut stream = transport::connect(&endpoint.into(), CLIENT_IO_TIMEOUT)?;
-    let (rk, rp) =
-        exchange_frame_on_stream(&mut stream, req_kind, &req_payload).map_err(EngineError::from)?;
+    let (rk, rp) = if req_kind == IpcFrameKind::StatusReq {
+        exchange_status_on_stream(&mut stream, &mut true)
+    } else {
+        exchange_frame_on_stream(&mut stream, req_kind, &req_payload)
+    }
+    .map_err(EngineError::from)?;
+    decode_frame_to_response(rk, &rp)
+}
+
+/// Same as [`send_ipc_request`], but waits for the answer no longer than `wait`. After that the
+/// daemon still carries out the request when it gets to it, also when this process has ended.
+pub fn post_ipc_request(
+    endpoint: impl Into<IpcEndpoint>,
+    request: &IpcRequest,
+    wait: Duration,
+) -> Result<IpcResponse, EngineError> {
+    let (req_kind, req_payload) = encode_request_to_frame(request)?;
+    let mut stream = transport::connect(&endpoint.into(), wait)?;
+    let (rk, rp) = if req_kind == IpcFrameKind::StatusReq {
+        exchange_status_on_stream(&mut stream, &mut true)
+    } else {
+        exchange_frame_on_stream(&mut stream, req_kind, &req_payload)
+    }
+    .map_err(EngineError::from)?;
     decode_frame_to_response(rk, &rp)
 }
 
@@ -966,5 +1033,89 @@ mod tests {
             duration_to_poll_timeout_ms(Duration::from_secs(10_000_000)),
             i32::MAX
         );
+    }
+
+    fn recording_status() -> crate::telemetry::AudioEngineStatus {
+        let mut status = crate::engine::AudioEngineRuntime::new_in_process(
+            crate::config::VoxidConfig::default(),
+            crate::engine::RuntimeMode::HeadlessDaemon,
+        )
+        .unwrap()
+        .status();
+        status.recording_active = true;
+        status.recording_output_path = Some("/rec/take-part-0002.wav".to_string());
+        status.recording_start_path = Some("/rec/take.wav".to_string());
+        status
+    }
+
+    #[test]
+    fn root_adr0270_i4_status_extension_requires_opt_in() {
+        let (server, mut client) = ClientStream::pair().unwrap();
+        let mut conn = ClientConnection::new(server);
+        let status = recording_status();
+        let mut reply = |request| {
+            assert!(matches!(request, IpcRequest::Status));
+            IpcResponse::Status(status.clone())
+        };
+        for request in [&[][..], RECORDING_STATUS_REQUEST] {
+            write_frame(&mut conn.read_buf, IpcFrameKind::StatusReq, request).unwrap();
+            assert_eq!(
+                drain_buffered_frames(&mut conn, Instant::now(), &mut reply).1,
+                1
+            );
+            let (kind, payload) = read_frame(&mut client).unwrap();
+            assert_eq!(kind, IpcFrameKind::StatusResp);
+            if request.is_empty() {
+                assert_eq!(payload, encode_status_resp(&status).unwrap());
+                let legacy = decode_status_resp(&payload).unwrap();
+                assert_eq!(
+                    legacy.recording_session_path(),
+                    &status.recording_output_path
+                );
+            } else {
+                assert_eq!(decode_status_resp(&payload).unwrap(), status);
+            }
+        }
+    }
+
+    #[test]
+    fn root_adr0270_i4_status_retries_legacy_daemon_once_per_connection() {
+        let (mut server, mut client) = ClientStream::pair().unwrap();
+        let mut status = recording_status();
+        status.recording_start_path = None;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(
+                    read_frame(&mut server).unwrap(),
+                    (IpcFrameKind::StatusReq, RECORDING_STATUS_REQUEST.to_vec())
+                );
+                write_frame(
+                    &mut server,
+                    IpcFrameKind::ErrorResp,
+                    br#"{"code":"invalid_request","message":"StatusReq must have empty payload"}"#,
+                )
+                .unwrap();
+                for _ in 0..2 {
+                    assert_eq!(
+                        read_frame(&mut server).unwrap(),
+                        (IpcFrameKind::StatusReq, Vec::new())
+                    );
+                    write_frame(
+                        &mut server,
+                        IpcFrameKind::StatusResp,
+                        &encode_status_resp(&status).unwrap(),
+                    )
+                    .unwrap();
+                }
+            });
+            let mut try_recording_status = true;
+            for _ in 0..2 {
+                let (kind, payload) =
+                    exchange_status_on_stream(&mut client, &mut try_recording_status).unwrap();
+                assert_eq!(kind, IpcFrameKind::StatusResp);
+                assert_eq!(decode_status_resp(&payload).unwrap(), status);
+                assert!(!try_recording_status);
+            }
+        });
     }
 }
