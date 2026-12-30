@@ -1093,4 +1093,56 @@ mod tests {
         assert!(host.input("mic").mute);
         assert_eq!(host.gain(), 0.0);
     }
+
+    /// The audio thread can empty the queue at any moment of a reload that was just refused.
+    #[test]
+    fn adr0287_i9_reload_that_fits_after_all_is_reported_as_done() {
+        let mut host = Host::new("reload-late");
+        let mut graph = host.runtime.take_graph().unwrap();
+        let drain = |graph: &mut crate::engine::AudioGraph| {
+            let (mut output, mut monitor) = ([[0.0_f32; 2]; 1], [[0.0_f32; 2]; 1]);
+            graph.process_block(&[&[[0.0; 2]; 1]], &mut [&mut output], &mut monitor, 1);
+        };
+        let save = |host: &mut Host, round: u32| {
+            let mut cfg = host.file();
+            cfg.inputs[0].gain_db = -(round as f32) / 100.0;
+            host.save(&cfg);
+            cfg
+        };
+        fill_queue(&mut host);
+        save(&mut host, 0);
+        let started = Instant::now();
+        let answer = host.request(IpcRequest::ReloadConfig);
+        let whole = started.elapsed();
+        assert_eq!(code(&answer), "");
+
+        const ROUNDS: u32 = 400;
+        let mut done = 0;
+        for round in 1..=ROUNDS {
+            fill_queue(&mut host);
+            let file = save(&mut host, round);
+            let start = std::sync::Barrier::new(2);
+            let answer = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    let from = Instant::now();
+                    while from.elapsed() < whole * 2 * round / ROUNDS {
+                        std::hint::spin_loop();
+                    }
+                    drain(&mut graph);
+                });
+                start.wait();
+                host.request(IpcRequest::ReloadConfig)
+            });
+            match code(&answer) {
+                "" => {
+                    done += 1;
+                    assert_eq!(host.gain(), file.inputs[0].gain_db);
+                    assert_eq!(host.edits.file().inputs[0].gain_db, file.inputs[0].gain_db);
+                }
+                other => assert_eq!(other, "command_queue_full", "{answer:?}"),
+            }
+        }
+        assert!(done > 0);
+    }
 }

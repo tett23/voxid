@@ -276,6 +276,8 @@ mod tests {
         clock_device: Option<&'static str>,
         /// How many calls come before a stream is lost.
         calls_until_loss: Option<usize>,
+        /// The restart gets no graph back, and does nothing.
+        has_no_graph: bool,
     }
 
     impl FakeIo {
@@ -287,6 +289,7 @@ mod tests {
                 fails_to_open: Vec::new(),
                 clock_device: None,
                 calls_until_loss: None,
+                has_no_graph: false,
             }
         }
 
@@ -356,9 +359,17 @@ mod tests {
             next: &VoxidConfig,
             faults: &[FaultedDeviceEntry],
         ) -> Option<AudioGraph> {
+            if self.has_no_graph {
+                return None;
+            }
             self.calls.push("restart".to_string());
             self.config = next.clone();
             self.faults = faults.to_vec();
+            for id in self.fails_to_open.clone() {
+                if is_enabled(next, id) {
+                    self.fault(id, FaultedSourceKind::Input);
+                }
+            }
             None
         }
     }
@@ -477,5 +488,38 @@ mod tests {
         io.calls_until_loss = None;
         resync_switches(&mut io, &wanted);
         assert_eq!(io.calls, ["off a", "off b", "on c"]);
+    }
+
+    #[test]
+    fn adr0287_i1_log_names_only_devices_that_switched() {
+        let mut io = FakeIo::new(config());
+        io.fails_to_open = vec!["c"];
+        let resync = resync_switches(&mut io, &with(&[("a", false), ("c", true)]));
+        assert_eq!(io.calls, ["off a", "on c"]);
+        assert_eq!(
+            resync.log_line().as_deref(),
+            Some("resynced inputs_off=a inputs_on= outputs_off= outputs_on=")
+        );
+
+        let mut io = FakeIo::new(config());
+        io.fails_to_open = vec!["c"];
+        let resync = resync_switches(&mut io, &with(&[("c", true)]));
+        assert_eq!(resync.log_line(), None);
+
+        // The restart opens the others.
+        let mut io = FakeIo::new(config());
+        io.clock_device = Some("b");
+        io.fails_to_open = vec!["c"];
+        let resync = resync_switches(&mut io, &with(&[("b", false), ("c", true)]));
+        assert_eq!(
+            resync.log_line().as_deref(),
+            Some("resynced inputs_off=b inputs_on= outputs_off= outputs_on=")
+        );
+
+        let mut io = FakeIo::new(config());
+        io.clock_device = Some("b");
+        io.has_no_graph = true;
+        let resync = resync_switches(&mut io, &with(&[("b", false)]));
+        assert_eq!(resync.log_line(), None);
     }
 }
