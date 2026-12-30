@@ -319,6 +319,49 @@ fn adr0262_new_player_finishes_what_the_old_one_wrote() {
     assert_eq!(heard[FADE_FRAMES..], bed.frames[FADE_FRAMES..3 * BLOCK]);
 }
 
+/// The daemon stopped reading before it reached the last switch, because the input was removed.
+#[test]
+fn adr0262_stream_given_up_before_a_switch_plays_again() {
+    let mut rig = Rig::new(StreamKind::FoleyLoops);
+    let (old, new) = (clip(1, 10_000), clip(2, 10_000));
+    let tracks = || {
+        SoundOp::SetTracks(vec![
+            track("old", Some(old.clone())),
+            track("new", Some(new.clone())),
+        ])
+    };
+    rig.do_now(tracks());
+    rig.do_now(play("old", true));
+    rig.read(10);
+    rig.do_now(play("old", false));
+    rig.region.stream(0).unwrap().mark_idle();
+
+    let sound = Sound::new(StreamKind::FoleyLoops, 48_000);
+    rig.writer = StreamWriter::new(sound, &rig.region.stream(0).unwrap());
+    rig.writer.push(tracks());
+    rig.writer.push(play("new", true));
+    rig.step();
+    let heard = rig.read(10);
+    assert!(rig.writer.is_settled());
+    let start = heard.iter().position(|frame| *frame != [0.0; 2]).unwrap();
+    // The silence before it is the pause of the old switch, not a gap.
+    assert_eq!(heard[start..], new.frames[..heard.len() - start]);
+    rig.assert_no_loss();
+}
+
+/// Asking again for what plays already is not worth a switch.
+#[test]
+fn adr0262_repeated_request_makes_no_switch() {
+    let mut rig = Rig::new(StreamKind::FoleyLoops);
+    rig.do_now(SoundOp::SetTracks(vec![track("bed", Some(clip(1, 5_000)))]));
+    rig.do_now(play("bed", true));
+    rig.read(4);
+    let switch = rig.header(|h| h.switch.load(Ordering::Acquire));
+    rig.do_now(play("bed", true));
+    rig.do_now(play("nobody", false));
+    assert_eq!(rig.header(|h| h.switch.load(Ordering::Acquire)), switch);
+}
+
 #[test]
 fn adr0252_i4_removed_items_stop_and_the_others_go_on() {
     let mut rig = Rig::new(StreamKind::BgmDeck);
