@@ -1,0 +1,5 @@
+{"run": "32-a", "running": 1, "rate": 48000, "block": 512, "latency_ms": 11.875, "actual": 512, "device": 13, "safety": 13, "graph": 0, "input": 0, "asrc": 32}
+{"run": "64-a", "running": 1, "rate": 48000, "block": 512, "latency_ms": 12.541666984558105, "actual": 512, "device": 13, "safety": 13, "graph": 0, "input": 0, "asrc": 64}
+{"run": "64-b", "running": 1, "rate": 48000, "block": 512, "latency_ms": 12.541666984558105, "actual": 512, "device": 13, "safety": 13, "graph": 0, "input": 0, "asrc": 64}
+{"run": "32-b", "running": 1, "rate": 48000, "block": 512, "latency_ms": 11.875, "actual": 512, "device": 13, "safety": 13, "graph": 0, "input": 0, "asrc": 32}
+{"run": "production-restored", "running": 1, "rate": 48000, "block": 512, "latency_ms": 21.875, "actual": 512, "device": 13, "safety": 13, "graph": 0, "input": 0, "asrc": 512}
