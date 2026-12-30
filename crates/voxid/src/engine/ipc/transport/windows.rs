@@ -82,13 +82,23 @@ pub fn engine_endpoint(runtime_dir: &Path) -> IpcEndpoint {
     IpcEndpoint(engine_pipe_name(&current_user_id(), runtime_dir))
 }
 
+/// Returns `\\.\pipe\voxid-player-<SID>-<h>` for `runtime_dir` (root ADR 0262).
+#[must_use]
+pub fn player_endpoint(runtime_dir: &Path) -> IpcEndpoint {
+    IpcEndpoint(pipe_name("player", &current_user_id(), runtime_dir))
+}
+
 /// Builds the pipe name for `sid` and `runtime_dir` (pure; exposed for tests).
 #[must_use]
 pub fn engine_pipe_name(sid: &str, runtime_dir: &Path) -> String {
+    pipe_name("engine", sid, runtime_dir)
+}
+
+fn pipe_name(role: &str, sid: &str, runtime_dir: &Path) -> String {
     let absolute = std::path::absolute(runtime_dir).unwrap_or_else(|_| runtime_dir.to_path_buf());
     let digest = crate::engine::sha256(absolute.as_os_str().to_string_lossy().as_bytes());
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!(r"\\.\pipe\voxid-engine-{sid}-{hex}")
+    format!(r"\\.\pipe\voxid-{role}-{sid}-{hex}")
 }
 
 /// Owned overlapped-capable pipe handle.

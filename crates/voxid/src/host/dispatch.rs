@@ -261,6 +261,10 @@ pub(super) fn handle_ipc_request(
             monitor_audible(runtime, io_driver.as_deref()),
             Instant::now(),
         ),
+        IpcRequest::Player(_) => error_response(
+            "not_the_player",
+            "This request is for the player, not for the daemon.".to_string(),
+        ),
         IpcRequest::DevicesGain { .. }
         | IpcRequest::DevicesPan { .. }
         | IpcRequest::DevicesMute { .. }

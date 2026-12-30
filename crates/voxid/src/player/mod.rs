@@ -4,4 +4,20 @@
 //! `host` must not use this module, because the daemon opens no audio files for the decks.
 
 pub mod config;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod edit;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod library;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod link;
 pub mod migrate;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod render;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod request;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod service;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod sound;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod writer;

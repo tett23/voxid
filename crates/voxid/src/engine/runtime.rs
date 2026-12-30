@@ -33,7 +33,7 @@ use crate::recording::{
 #[cfg(feature = "fs")]
 use crate::recording::{RECORDING_WAVEFORM_RING_BUCKETS, RecordingSummary, RecordingWriter};
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-use crate::stream_shm::{INPUT_ID_BYTES, StreamRegion};
+use crate::stream_shm::{DeckTable, INPUT_ID_BYTES, StreamKind, StreamRegion};
 use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
@@ -195,7 +195,7 @@ struct StreamInputs {
     slots: StreamSlots,
     /// Slots and graph generation of the last bindings queued for the graph.
     bound: Option<(StreamSlots, u64)>,
-    published: Option<StreamSlots>,
+    published: Option<DeckTable>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1249,12 +1249,30 @@ impl AudioEngineRuntime {
             self.stream_swaps_in_flight += 1;
             streams.bound = Some(wanted);
         }
-        if streams.published.as_ref() != Some(&streams.slots) {
+        let kind_of = |id: &str| {
+            let input = self.config.inputs.iter().find(|input| input.id == id)?;
+            match input.source_kind {
+                InputSourceKind::BgmDeck => Some(StreamKind::BgmDeck),
+                InputSourceKind::FoleyLoops => Some(StreamKind::FoleyLoops),
+                InputSourceKind::SeQueue => Some(StreamKind::SeQueue),
+                _ => None,
+            }
+        };
+        let table = DeckTable {
+            streams: streams
+                .slots
+                .table()
+                .map(|id| id.and_then(|id| Some((id.to_string(), kind_of(id)?)))),
+            active_profile: self.config.active_config_profile.clone(),
+            block_frames: self.config.audio.buffer_frames,
+            sample_rate_hz: self.config.audio.sample_rate,
+        };
+        if streams.published.as_ref() != Some(&table) {
             streams
                 .region
-                .replace_input_ids(&streams.slots.table())
+                .replace_table(&table)
                 .map_err(|err| EngineError::Ipc(format!("stream input table: {err}")))?;
-            streams.published = Some(streams.slots.clone());
+            streams.published = Some(table);
         }
         Ok(())
     }

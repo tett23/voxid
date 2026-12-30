@@ -146,7 +146,8 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_))
         | Ok(IpcResponse::IoDiagnostics(_))
-        | Ok(IpcResponse::Preview(_)) => Ok(()),
+        | Ok(IpcResponse::Preview(_))
+        | Ok(IpcResponse::Player(_)) => Ok(()),
         Ok(IpcResponse::RevisionMismatch(mm)) => {
             Err(format!("config revision mismatch (current={})", mm.current_revision).into())
         }
@@ -180,7 +181,8 @@ pub fn send_live_command(request: IpcRequest) -> CliResult<()> {
         | Ok(IpcResponse::ProfilerReport(_))
         | Ok(IpcResponse::ProfilerTraceJson(_))
         | Ok(IpcResponse::IoDiagnostics(_))
-        | Ok(IpcResponse::Preview(_)) => Ok(()),
+        | Ok(IpcResponse::Preview(_))
+        | Ok(IpcResponse::Player(_)) => Ok(()),
         Ok(IpcResponse::RevisionMismatch(mm)) => {
             Err(format!("config revision mismatch (current={})", mm.current_revision).into())
         }

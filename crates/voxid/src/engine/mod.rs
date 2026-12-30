@@ -130,8 +130,8 @@ pub use ipc::read_peer_credentials;
 #[cfg(all(any(unix, windows), feature = "ipc"))]
 pub use ipc::{
     DEFAULT_DAEMON_WAIT_TIMEOUT, HelloFailure, IpcClient, IpcEndpoint, IpcServer, IpcWaitOutcome,
-    PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, post_ipc_request, send_ipc_request,
-    write_ipc_request,
+    PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, player_endpoint, post_ipc_request,
+    send_ipc_request, write_ipc_request,
 };
 #[cfg(feature = "ipc")]
 pub use ipc_wire::{
@@ -148,8 +148,8 @@ pub use lock::{
 };
 #[cfg(all(any(unix, windows), feature = "fs"))]
 pub use lock::{
-    RuntimeLock, default_runtime_dir, ensure_private_dir, is_runtime_lock_held, lock_file_path,
-    service_runtime_dir, socket_file_path,
+    RuntimeLock, default_runtime_dir, ensure_private_dir, is_lock_file_held, is_runtime_lock_held,
+    lock_file_path, player_lock_file_path, service_runtime_dir, socket_file_path,
 };
 #[cfg(all(unix, feature = "fs"))]
 pub use lock::{current_euid, login_home_dir};
@@ -639,6 +639,9 @@ pub enum IpcRequest {
     PreviewStatus {
         preview_id: u64,
     },
+    /// Only the player answers it (root ADR 0262).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    Player(crate::player::request::PlayerRequest),
 }
 
 impl IpcRequest {
@@ -852,6 +855,9 @@ pub enum IpcResponse {
     IoDiagnostics(IoDiagnosticsSnapshot),
     /// State of a preview (root ADR 0230).
     Preview(PreviewSnapshot),
+    /// Answer of the player (root ADR 0262).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    Player(crate::player::request::PlayerResponse),
     Error {
         code: String,
         message: String,

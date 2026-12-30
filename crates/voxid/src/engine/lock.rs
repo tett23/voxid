@@ -28,6 +28,9 @@ mod process;
 
 const LOCK_FILENAME: &str = "engine.lock";
 const SOCKET_FILENAME: &str = "engine.sock";
+const PLAYER_LOCK_FILENAME: &str = "player.lock";
+#[cfg(unix)]
+const PLAYER_SOCKET_FILENAME: &str = "player.sock";
 
 /// Returns the effective UID of the current process (`geteuid(2)`).
 #[cfg(unix)]
@@ -169,6 +172,19 @@ pub fn lock_file_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join(LOCK_FILENAME)
 }
 
+/// Returns `<runtime_dir>/player.lock` (root ADR 0262).
+#[must_use]
+pub fn player_lock_file_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join(PLAYER_LOCK_FILENAME)
+}
+
+/// Returns `<runtime_dir>/player.sock` (root ADR 0262).
+#[cfg(unix)]
+#[must_use]
+pub fn player_socket_file_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join(PLAYER_SOCKET_FILENAME)
+}
+
 /// Returns `<runtime_dir>/engine.sock`.
 #[must_use]
 pub fn socket_file_path(runtime_dir: &Path) -> PathBuf {
@@ -179,8 +195,13 @@ pub fn socket_file_path(runtime_dir: &Path) -> PathBuf {
 /// without creating or modifying the lock file (root ADR 0220).
 #[must_use]
 pub fn is_runtime_lock_held(runtime_dir: &Path) -> bool {
-    let lock_path = lock_file_path(runtime_dir);
-    let Ok(file) = OpenOptions::new().read(true).create(false).open(&lock_path) else {
+    is_lock_file_held(&lock_file_path(runtime_dir))
+}
+
+/// Whether another process holds the lock file at `lock_path`. Neither creates nor changes it.
+#[must_use]
+pub fn is_lock_file_held(lock_path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new().read(true).create(false).open(lock_path) else {
         return false;
     };
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
@@ -203,7 +224,8 @@ fn is_file_at_path(file: &File, path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Exclusive advisory lock ensuring at most one active `AudioEngineRuntime` per user.
+/// Exclusive advisory lock ensuring at most one active `AudioEngineRuntime`, or one player, per
+/// user.
 #[derive(Debug)]
 pub struct RuntimeLock {
     _file: File,
@@ -249,7 +271,15 @@ impl RuntimeLock {
     ///
     /// Returns [`EngineError::AlreadyRunning`] if another instance holds the lock.
     pub fn acquire(runtime_dir: &Path) -> Result<Self, EngineError> {
-        Ok(Self::try_acquire(runtime_dir, || {})?)
+        Ok(Self::try_acquire(&lock_file_path(runtime_dir), || {})?)
+    }
+
+    /// Same as [`Self::acquire`] for the lock of the player (root ADR 0262).
+    pub fn acquire_player(runtime_dir: &Path) -> Result<Self, EngineError> {
+        Ok(Self::try_acquire(
+            &player_lock_file_path(runtime_dir),
+            || {},
+        )?)
     }
 
     /// Acquires `engine.lock` inside `runtime_dir`, waiting while another process holds it
@@ -261,12 +291,29 @@ impl RuntimeLock {
         stop_flag: &AtomicBool,
         on_wait: impl FnOnce(),
     ) -> Result<Option<Self>, EngineError> {
+        Self::acquire_file_or_wait(&lock_file_path(runtime_dir), stop_flag, on_wait)
+    }
+
+    /// Same as [`Self::acquire_or_wait`] for the lock of the player (root ADR 0262).
+    pub fn acquire_player_or_wait(
+        runtime_dir: &Path,
+        stop_flag: &AtomicBool,
+        on_wait: impl FnOnce(),
+    ) -> Result<Option<Self>, EngineError> {
+        Self::acquire_file_or_wait(&player_lock_file_path(runtime_dir), stop_flag, on_wait)
+    }
+
+    fn acquire_file_or_wait(
+        lock_path: &Path,
+        stop_flag: &AtomicBool,
+        on_wait: impl FnOnce(),
+    ) -> Result<Option<Self>, EngineError> {
         let mut on_wait = Some(on_wait);
         loop {
             if stop_flag.load(Ordering::SeqCst) {
                 return Ok(None);
             }
-            match Self::try_acquire(runtime_dir, || {}) {
+            match Self::try_acquire(lock_path, || {}) {
                 Ok(lock) => return Ok(Some(lock)),
                 Err(err) if err.is_transient() => {}
                 Err(err) => return Err(err.into()),
@@ -282,22 +329,18 @@ impl RuntimeLock {
     }
 
     /// `before_lock` runs between opening and locking the file.
-    fn try_acquire(
-        runtime_dir: &Path,
-        mut before_lock: impl FnMut(),
-    ) -> Result<Self, AcquireError> {
-        ensure_private_dir(runtime_dir).map_err(AcquireError::Other)?;
-        let lock_path = lock_file_path(runtime_dir);
+    fn try_acquire(lock_path: &Path, mut before_lock: impl FnMut()) -> Result<Self, AcquireError> {
+        ensure_private_dir(lock_path.parent().unwrap_or(lock_path)).map_err(AcquireError::Other)?;
         loop {
             let mut file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(&lock_path)
+                .open(lock_path)
                 .map_err(AcquireError::Open)?;
             #[cfg(unix)]
-            let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+            let _ = fs::set_permissions(lock_path, fs::Permissions::from_mode(0o600));
 
             before_lock();
             match file.try_lock() {
@@ -311,7 +354,7 @@ impl RuntimeLock {
             }
             // The holder deletes the file before it releases the lock, so this may be the lock of
             // a deleted file while another process locks a new one (root ADR 0242 I3).
-            if !is_file_at_path(&file, &lock_path).map_err(AcquireError::Open)? {
+            if !is_file_at_path(&file, lock_path).map_err(AcquireError::Open)? {
                 continue;
             }
             let _ = file.set_len(0);
@@ -319,7 +362,7 @@ impl RuntimeLock {
             let _ = file.flush();
             return Ok(Self {
                 _file: file,
-                lock_path,
+                lock_path: lock_path.to_path_buf(),
             });
         }
     }
@@ -366,7 +409,7 @@ mod tests {
     fn adr0242_i3_lock_file_deleted_before_locking_is_reopened() {
         let dir = temp_runtime_dir("deleted");
         let path = lock_file_path(&dir);
-        let lock = RuntimeLock::try_acquire(&dir, once(|| fs::remove_file(&path).unwrap()))
+        let lock = RuntimeLock::try_acquire(&path, once(|| fs::remove_file(&path).unwrap()))
             .unwrap_or_else(|err| panic!("{}", EngineError::from(err)));
         assert!(path.exists(), "the held lock is the file at the path");
         assert!(matches!(
@@ -383,7 +426,7 @@ mod tests {
         let path = lock_file_path(&dir);
         let mut other = None;
         let result = RuntimeLock::try_acquire(
-            &dir,
+            &path,
             once(|| {
                 fs::remove_file(&path).unwrap();
                 other = Some(RuntimeLock::acquire(&dir).unwrap());
