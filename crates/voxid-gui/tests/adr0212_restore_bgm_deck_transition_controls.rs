@@ -17,7 +17,6 @@ use voxid::config::{
     BgmTransitionMode, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, OutputDevice,
     SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::{ContextMenuState, VoxidApp};
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;

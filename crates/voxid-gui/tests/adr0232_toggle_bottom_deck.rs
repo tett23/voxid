@@ -132,7 +132,11 @@ fn update<R>(
 fn wait_for_se(app: &VoxidApp, context: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let statuses = app.se_queue_statuses();
+        let statuses = app
+            .bridge_for_test()
+            .unwrap()
+            .se_queue_status(None)
+            .unwrap();
         if statuses.iter().any(|s| s.active + s.queued > 0) {
             return;
         }

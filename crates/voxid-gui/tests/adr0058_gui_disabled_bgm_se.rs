@@ -209,6 +209,7 @@ fn adr0058_i1_a1_bgm_deck_disabled_when_no_enabled_deck_input(cx: &mut gpui::Tes
 
         this.bgm_stop();
         assert!(!this.deck_playback().is_bgm_playing());
+        this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
     });
 

@@ -19,7 +19,10 @@ use voxid::engine::{
     send_ipc_request,
 };
 use voxid::file_source::SymphoniaAudioDecoder;
-use voxid::fs::{ConfigLock, load_config, load_config_profile, save_config, save_config_profile};
+use voxid::fs::{
+    ConfigLock, load_config, load_config_profile, player_http_address, save_config,
+    save_config_profile,
+};
 use voxid::player::config::{DeckSet, PlayerConfig, load_player_config};
 use voxid::player::request::{PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use voxid::player::service::{PlayerOptions, run};
@@ -161,7 +164,9 @@ impl Installation {
             let IpcResponse::Error { message, .. } = answer else {
                 panic!("the daemon plays {request:?}: {answer:?}");
             };
-            assert!(message.contains("player"), "{message}");
+            // Clients of the older version learn where to go.
+            let address = player_http_address(&self.config_path());
+            assert!(message.contains(&address), "{message}");
         }
     }
 

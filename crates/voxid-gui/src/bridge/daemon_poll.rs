@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use voxid::config_merge::merge_unsaved;
 use voxid::engine::is_ipc_timeout_message;
 
+use super::player_desk::PlayerDesk;
 use super::*;
 use crate::tray::DaemonLifecycleState;
 
@@ -533,7 +534,8 @@ impl GuiEngineBridge {
     /// Whether a question has no answer yet.
     #[must_use]
     pub fn is_waiting_for_daemon(&self) -> bool {
-        !self.poll.waiting.is_empty()
+        let is_player_asked = self.player.as_ref().is_some_and(PlayerDesk::is_waiting);
+        !self.poll.waiting.is_empty() || is_player_asked
     }
 
     /// Follows a `Status` answer: a daemon that was lost or replaced is attached again (ADR 0174).

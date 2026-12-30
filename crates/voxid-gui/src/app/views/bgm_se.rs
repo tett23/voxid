@@ -12,7 +12,7 @@ pub use crate::features::deck_state::{PLAYBACK_POLL_INTERVAL_MS, SE_QUEUE_POLL_I
 
 /// Shown on the decks when the daemon does not report the playback state (root ADR 0238).
 pub const PLAYBACK_UNAVAILABLE_NOTICE: &str =
-    "Playback state is unavailable. Restart the daemon from the tray menu.";
+    "Playback state is unavailable. The audio player does not answer.";
 
 /// Threshold of SE buttons above which the SE pad switches to compact list / paged mode (ADR 0041).
 pub const SE_COMPACT_LIST_THRESHOLD: usize = 32;
@@ -665,6 +665,11 @@ impl VoxidApp {
             let answer = bridge.poll_playback_status(true);
             return answer.is_some_and(|answer| self.show_playback_answer(answer));
         }
+        self.wait_for_playback_state()
+    }
+
+    /// Same as [`Self::read_playback_state`], but waits for the answer.
+    pub(crate) fn wait_for_playback_state(&mut self) -> bool {
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
@@ -824,7 +829,7 @@ impl VoxidApp {
             .any(|(id, _)| self.deck.playback().foley(id).is_none())
     }
 
-    /// Returns the notice for a daemon that does not report the playback state (root ADR 0238).
+    /// Returns the notice for a player that does not report the playback state (root ADR 0238).
     #[must_use]
     pub fn playback_unavailable_notice(&self) -> Option<&'static str> {
         (!self.deck.playback().is_from_daemon()).then_some(PLAYBACK_UNAVAILABLE_NOTICE)

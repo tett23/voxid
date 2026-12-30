@@ -12,7 +12,6 @@ use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::edit::TrackDeck;
-use voxid::fs as vfs;
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
 use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::node_editor::place_or_move_channel_node_at;

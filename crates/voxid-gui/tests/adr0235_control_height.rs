@@ -22,7 +22,7 @@ use voxid::config::{
     SeQueueConfig, VoiceTuningMode, VoxidConfig,
 };
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
-use voxid::fs::{save_config, save_profile};
+use voxid::fs::save_profile;
 use voxid::ui_state::{CenterPaneMode, IoDirection, SelectionTarget, SidebarTab, WaveformScope};
 use voxid_gui::app::{AssetTextField, PickerKind, SettingsTab, VoxidApp};
 use voxid_gui::ui::tokens::{TEXT_PRIMARY, WCAG_TARGET_MIN_PX};

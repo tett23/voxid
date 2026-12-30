@@ -1192,8 +1192,9 @@ impl GuiEngineBridge {
     ) {
         let ours = self.config.normalized();
         let (next, _) = lay_over(sent, &ours, &daemon, &daemon);
+        // Before the wait may end, which is when the added queues are there to stay.
+        self.undo_queues_of_refused_inputs(&next);
         self.go_on_with(next, daemon, news);
-        self.undo_queues_of_refused_inputs();
     }
 
     /// Shows `next`. Sends the next part of it when `daemon`, which the daemon runs, differs, and

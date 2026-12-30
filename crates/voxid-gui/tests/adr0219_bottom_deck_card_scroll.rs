@@ -17,7 +17,6 @@ use voxid::config::{
     AudioAssetCategory, DECK_HEIGHT_DEFAULT_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind,
     OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::{DECK_OUTER_PADDING_Y_PX, NarrowReflowPane, SidebarTab, VoxidApp};
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;

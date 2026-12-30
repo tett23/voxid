@@ -99,6 +99,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
 
         this.clear_se_queue("q-main");
 
+        this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
     });
 

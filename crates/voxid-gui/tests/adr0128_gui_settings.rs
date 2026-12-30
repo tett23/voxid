@@ -230,6 +230,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
                     .iter()
                     .any(|e| e.name == "song_b")
             );
+            app.finish_loading_audio_for_test();
             cx.notify();
         });
     })
@@ -266,6 +267,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
                     .iter()
                     .any(|e| e.name == "song_b")
             );
+            app.finish_loading_audio_for_test();
             cx.notify();
         });
     })

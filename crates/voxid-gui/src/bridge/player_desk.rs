@@ -241,8 +241,11 @@ pub(in crate::bridge) struct PlayerDesk {
     /// Statuses that have arrived.
     status_count: u64,
     is_playback_asked: bool,
+    /// The answer on its way is from before the last operation.
+    is_playback_old: bool,
     playback: Option<Result<IpcResponse, EngineError>>,
     are_queues_asked: bool,
+    are_queues_old: bool,
     queues: Option<Vec<SeQueueStatusEntry>>,
     /// The next look at a player of another build. `None` while it is being replaced.
     next_replace_at: Option<Instant>,
@@ -269,8 +272,10 @@ impl PlayerDesk {
             next_status_at: now,
             status_count: 0,
             is_playback_asked: false,
+            is_playback_old: false,
             playback: None,
             are_queues_asked: false,
+            are_queues_old: false,
             queues: None,
             next_replace_at: Some(now),
             has_told_of_other_build: false,
@@ -366,6 +371,9 @@ impl PlayerDesk {
             self.state = PlayerState::Starting;
         }
         if self.send(Job::Play(request)) {
+            // Answers on their way are from before.
+            self.is_playback_old = self.is_playback_asked;
+            self.are_queues_old = self.are_queues_asked;
             Ok(())
         } else {
             Err(EngineError::Ipc(
@@ -499,6 +507,10 @@ impl PlayerDesk {
             .into_iter()
             .find(|change| !must_wait(change))
             .or_else(|| self.profile_ops.front().cloned());
+        if next.is_none() && self.known != self.wanted {
+            eprintln!("DBG known {:?}\nDBG wanted {:?}", self.known, self.wanted);
+            panic!("DBG");
+        }
         let Some(change) = next else {
             return;
         };
@@ -521,7 +533,9 @@ impl PlayerDesk {
                     self.status_asked_at = None;
                     self.is_config_asked = false;
                     self.is_playback_asked = false;
+                    self.is_playback_old = false;
                     self.are_queues_asked = false;
+                    self.are_queues_old = false;
                 }
             }
         }
@@ -541,14 +555,18 @@ impl PlayerDesk {
             JobResult::Status(answer) => self.take_in_status(answer),
             JobResult::Playback(answer) => {
                 self.is_playback_asked = false;
-                self.playback = Some(answer);
+                if !std::mem::take(&mut self.is_playback_old) {
+                    self.playback = Some(answer);
+                }
             }
             JobResult::Queues(answer) => {
                 self.are_queues_asked = false;
-                self.queues = Some(match answer {
-                    Ok(IpcResponse::SeQueueStatus(entries)) => entries,
-                    _ => Vec::new(),
-                });
+                if !std::mem::take(&mut self.are_queues_old) {
+                    self.queues = Some(match answer {
+                        Ok(IpcResponse::SeQueueStatus(entries)) => entries,
+                        _ => Vec::new(),
+                    });
+                }
             }
             JobResult::Play(answer) => {
                 self.next_status_at = Instant::now();
@@ -734,6 +752,14 @@ impl PlayerDesk {
             std::thread::sleep(Duration::from_millis(2));
         }
         true
+    }
+
+    /// Whether a question has no answer yet.
+    pub(in crate::bridge) const fn is_waiting(&self) -> bool {
+        self.status_asked_at.is_some()
+            || self.is_config_asked
+            || self.is_playback_asked
+            || self.are_queues_asked
     }
 
     /// Asks for the status anew, and returns how many statuses have arrived when that answer has.

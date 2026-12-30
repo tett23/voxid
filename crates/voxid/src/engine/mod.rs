@@ -663,6 +663,46 @@ impl IpcRequest {
         )
     }
 
+    /// Whether the request has the player play something.
+    #[must_use]
+    pub const fn starts_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::BgmPlay { .. }
+                | Self::BgmSwitch { .. }
+                | Self::FoleyPlay { playing: true, .. }
+                | Self::SeEnqueue { .. }
+        )
+    }
+
+    /// Path of the audio file that the request has the player play, when `items` has it.
+    #[must_use]
+    pub fn path_to_play<'a>(&self, items: &'a VoxidConfig) -> Option<&'a str> {
+        let track = |tracks: &'a [crate::config::AudioTrackConfig], id: &str| {
+            let track = tracks.iter().find(|track| track.id == id)?;
+            Some(track.path.as_str())
+        };
+        match self {
+            Self::BgmPlay { track_id, .. } => {
+                let active = items.bgm_deck.active_track_id.as_ref();
+                track(&items.bgm_deck.tracks, track_id.as_ref().or(active)?)
+            }
+            Self::BgmSwitch { track_id, .. } => track(&items.bgm_deck.tracks, track_id),
+            Self::FoleyPlay {
+                track_id,
+                playing: true,
+            } => track(&items.foley_loops.tracks, track_id),
+            Self::SeEnqueue {
+                button_or_asset_id, ..
+            } => {
+                let mut pads = items.se_buttons.iter();
+                let pad = pads.find(|pad| pad.id == *button_or_asset_id)?;
+                Some(pad.asset_path.as_str())
+            }
+            _ => None,
+        }
+    }
+
     #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
     const fn is_player_question(&self) -> bool {
         use crate::player::request::PlayerRequest;

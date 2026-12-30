@@ -643,6 +643,8 @@ pub fn with_app_of(
                 && app.deck_playback().is_foley_playing("1")
                 && app.deck_playback().is_bgm_playing()
         });
+        // The faults of the player come with its status.
+        driver.app.finish_loading_audio_for_test();
         daemon.shared.received().clear();
         player.shared.received.lock().unwrap().clear();
         test(&mut driver, &dir);

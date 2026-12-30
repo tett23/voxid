@@ -10,7 +10,6 @@ use gpui::AppContext as _;
 use voxid::config::{
     InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::{VoxidApp, plan_se_header_layout};
 use voxid_gui::ui::accessibility::{
     InteractiveButtonKind, button_target_spec, wcag_contrast_ratio,

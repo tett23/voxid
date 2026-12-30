@@ -415,7 +415,8 @@ fn adr0262_profiles_change_in_both_files(cx: &mut TestAppContext) {
             .unwrap();
         driver.app.sync_desired_from_bridge();
         driver.set_file(BGM, "1", new("1"));
-        driver.settle(dir);
+        // The daemon reads the new `config.toml` by itself, which the fake one does not.
+        driver.tick_until("the wait ends", |app, _| !app.is_applying_changes());
         let player = driver.player.shared.config();
         let bgm = |id: Option<&str>| {
             player
@@ -462,6 +463,8 @@ fn adr0262_an_ended_player_is_shown(cx: &mut TestAppContext) {
         driver.tick_until("the GUI is attached", |app, _| {
             app.bgm_deck_status_label() == "PLAYING"
         });
+        // The status of the player tells that it runs.
+        driver.app.finish_loading_audio_for_test();
         now_ms = driver.now_ms;
     });
     drop(player);
@@ -490,6 +493,10 @@ fn adr0262_an_ended_player_is_shown(cx: &mut TestAppContext) {
         player.shared.silent.store(true, Ordering::Relaxed);
         tick_until(app, "NOT RESPONDING");
         player.shared.silent.store(false, Ordering::Relaxed);
+        tick_until(app, "PLAYING");
+        player.shared.is_refused.store(true, Ordering::Relaxed);
+        tick_until(app, "DAEMON OUTDATED");
+        player.shared.is_refused.store(false, Ordering::Relaxed);
         tick_until(app, "PLAYING");
     });
 }

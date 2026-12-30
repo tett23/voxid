@@ -1,12 +1,14 @@
 //! Integration test for ADR 0015 A4: CLI & GuiEngineBridge control loop and one-shot sources.
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::asset_catalog::AudioAssetEntry;
-use voxid::config::{AudioAssetCategory, InputSourceKind, VoxidConfig};
+use voxid::config::{AudioAssetCategory, InputSourceKind};
 use voxid::edit::TrackDeck;
 use voxid::engine::IpcRequest;
 use voxid_gui::bridge::GuiEngineBridge;
@@ -86,7 +88,7 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
     assert!(bridge.foley_play("missing", true).is_err());
 
     bridge.flush_pending_save().unwrap();
-    let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(
         saved
             .inputs

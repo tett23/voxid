@@ -10,7 +10,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use voxid::config::{AudioTrackConfig, InputDevice, OutputDevice, VoxidConfig};
+use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::engine::{
     AudioEngineRuntime, EngineStateFile, IpcRequest, IpcResponse, IpcServer, RuntimeLock,
     RuntimeMode, STARTUP_GRACE, engine_endpoint, engine_state_path, negotiate_hello_response,
@@ -269,9 +269,9 @@ fn adr0260_i4_other_silent_daemons_are_not_responding(cx: &mut TestAppContext) {
     }
 }
 
-/// The patience for a daemon that decodes audio files is not for one that is starting.
+/// The patience for a daemon that opens a device is not for one that is starting.
 #[gpui::test]
-fn adr0260_i4_starting_daemon_is_shown_while_audio_files_load(cx: &mut TestAppContext) {
+fn adr0260_i4_starting_daemon_is_shown_while_a_device_opens(cx: &mut TestAppContext) {
     let dir = TempDir::new();
     let daemon = FakeDaemon::start(&dir.0);
     let (app, cx) = open_app(cx, &dir);
@@ -279,12 +279,7 @@ fn adr0260_i4_starting_daemon_is_shown_while_audio_files_load(cx: &mut TestAppCo
         silence(app, &daemon);
         let bridge = app.bridge_mut_for_test().unwrap();
         let mut next = bridge.config().clone();
-        next.bgm_deck.tracks.push(AudioTrackConfig {
-            id: "a".to_string(),
-            name: "A".to_string(),
-            path: "a.wav".to_string(),
-            playback_mode: Default::default(),
-        });
+        next.outputs.push(OutputDevice::new("out-2", "Second"));
         bridge.commit(next).unwrap();
         assert!(bridge.is_background_commit_pending());
         assert_eq!(tick_at(app, 22_999), "ACTIVE");

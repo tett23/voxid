@@ -244,7 +244,6 @@ fn adr0246_i1_overlay_kind_is_the_workspace_state(cx: &mut gpui::TestAppContext)
 fn adr0246_i7_a1_deck_follows_external_bgm_settings(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, VisualTestContext};
     use voxid::config::BgmTransitionMode::{self, Fade, Instant};
-    use voxid_gui::bridge::ConfigReloadOutcome;
 
     let dir = std::env::temp_dir().join(format!("vxg-0246-bgm-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -254,7 +253,7 @@ fn adr0246_i7_a1_deck_follows_external_bgm_settings(cx: &mut gpui::TestAppContex
     deck_support::add_bgm_track(&mut config, "a", "A", "a.wav");
     deck_support::save_files(&cfg_path, &config);
     let window = cx.add_window(|_, cx| {
-        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.run_until_parked();
@@ -271,19 +270,12 @@ fn adr0246_i7_a1_deck_follows_external_bgm_settings(cx: &mut gpui::TestAppContex
             app.save_config_profile_as("start", "Start", false, false, false)
                 .unwrap();
 
-            // Unsaved edits would win over the external file.
-            app.flush_pending_save().unwrap();
-            let mut external = app.desired_config.clone();
-            external.bgm_deck.transition_mode = Instant;
-            external.bgm_deck.fade_seconds = 7.5;
-            // The daemon reads the file by itself.
-            let text = toml::to_string(&external).unwrap();
-            fs::write(dir.join("config.toml"), &text).unwrap();
-            let outcome = app.apply_external_config_str_for_test(&text);
-            assert!(
-                matches!(outcome, ConfigReloadOutcome::Applied { .. }),
-                "{outcome:?}"
-            );
+            app.finish_loading_audio_for_test();
+            deck_support::change_files(&cfg_path, &dir, |external| {
+                external.bgm_deck.transition_mode = Instant;
+                external.bgm_deck.fade_seconds = 7.5;
+            });
+            app.finish_loading_audio_for_test();
             assert_eq!(settings(app), (Instant, 7.5));
 
             // Playing hands the new values to the engine, and does not write the old ones.

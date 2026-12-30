@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -39,6 +39,8 @@ pub struct PlayerShared {
     /// No request gets an answer.
     pub silent: AtomicBool,
     pub is_held: AtomicBool,
+    /// The daemon gives the player no streams.
+    pub is_refused: AtomicBool,
     /// Other than to apply and answer, in the order of the changes.
     pub changes: Mutex<VecDeque<Commit>>,
     pub config: Mutex<PlayerConfig>,
@@ -50,6 +52,11 @@ pub struct PlayerShared {
     pub playback_error: Mutex<Option<String>>,
     /// What came in and changes something, in order.
     pub received: Mutex<Vec<String>>,
+    /// Answer to `PlaybackStatus`, which the player does not know when there is none.
+    pub playing: Mutex<Option<PlaybackSnapshot>>,
+    /// Questions about the playback and the queues.
+    pub playback_questions: AtomicUsize,
+    pub queue_questions: AtomicUsize,
 }
 
 impl PlayerShared {
@@ -79,7 +86,11 @@ impl PlayerShared {
             pid: std::process::id(),
             config_path: self.config_path.lock().unwrap().clone(),
             config_revision: self.revision.load(Ordering::Relaxed),
-            link: PlayerLink::Connected,
+            link: if self.is_refused.load(Ordering::Relaxed) {
+                PlayerLink::Refused("version 2".to_string())
+            } else {
+                PlayerLink::Connected
+            },
             http: HttpState::Off,
             http_token: None,
             active_profile: None,
@@ -174,13 +185,21 @@ impl PlayerShared {
             IpcRequest::Player(PlayerRequest::Edit { profile, edit }) => {
                 self.change(profile.as_deref(), edit)
             }
-            IpcRequest::PlaybackStatus => IpcResponse::Playback(PlaybackSnapshot {
-                settled: true,
-                bgm_phase: BgmPlaybackPhase::Playing,
-                bgm_track_id: Some("1".to_string()),
-                foley_playing: vec!["1".to_string()],
-            }),
-            IpcRequest::SeQueueStatus { .. } => IpcResponse::SeQueueStatus(Vec::new()),
+            IpcRequest::PlaybackStatus => {
+                self.playback_questions.fetch_add(1, Ordering::Relaxed);
+                let playing = self.playing.lock().unwrap().clone();
+                playing.map_or_else(
+                    || IpcResponse::Error {
+                        code: "invalid_request".to_string(),
+                        message: "unknown variant `PlaybackStatus`".to_string(),
+                    },
+                    IpcResponse::Playback,
+                )
+            }
+            IpcRequest::SeQueueStatus { .. } => {
+                self.queue_questions.fetch_add(1, Ordering::Relaxed);
+                IpcResponse::SeQueueStatus(Vec::new())
+            }
             IpcRequest::BgmPlay { .. } => self.playback("play bgm".to_string()),
             IpcRequest::BgmSwitch { track_id, .. } => {
                 self.playback(format!("switch bgm {track_id}"))
@@ -231,6 +250,12 @@ impl FakePlayer {
     pub fn start(dir: &Path, config: PlayerConfig) -> Self {
         let shared = Arc::new(PlayerShared::default());
         *shared.config.lock().unwrap() = config;
+        *shared.playing.lock().unwrap() = Some(PlaybackSnapshot {
+            settled: true,
+            bgm_phase: BgmPlaybackPhase::Playing,
+            bgm_track_id: Some("1".to_string()),
+            foley_playing: vec!["1".to_string()],
+        });
         *shared.config_path.lock().unwrap() = dir.join("config.toml").display().to_string();
         let lock = RuntimeLock::acquire_player(dir).unwrap();
         let endpoint = player_endpoint(dir);
@@ -257,6 +282,19 @@ impl FakePlayer {
             shared,
             thread: Some(thread),
         }
+    }
+
+    /// Has the player say that it plays this BGM track and nothing else.
+    pub fn set_playing(&self, track: Option<&str>) {
+        *self.shared.playing.lock().unwrap() = Some(PlaybackSnapshot {
+            settled: true,
+            bgm_phase: match track {
+                Some(_) => BgmPlaybackPhase::Playing,
+                None => BgmPlaybackPhase::Stopped,
+            },
+            bgm_track_id: track.map(str::to_string),
+            foley_playing: Vec::new(),
+        });
     }
 
     pub fn hold(&self) {

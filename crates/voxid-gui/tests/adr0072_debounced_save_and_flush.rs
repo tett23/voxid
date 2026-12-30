@@ -9,16 +9,15 @@ use std::time::Duration;
 
 use gpui::AppContext;
 use voxid::config::{
-    AudioAssetCategory, AudioGraphConfig, BgmTransitionMode, ChannelGroup, EqBandConfig,
-    GraphNodeConfig, GraphNodeKind, GroupKind, HowlingProtectionMode, InputDevice, InputSoloMode,
-    MixerSend, NodePosition, OutputDevice, RecordingTarget, SendTap, UiLayoutConfig,
+    AudioAssetCategory, AudioGraphConfig, BgmDeckConfig, BgmTransitionMode, ChannelGroup,
+    EqBandConfig, GraphNodeConfig, GraphNodeKind, GroupKind, HowlingProtectionMode, InputDevice,
+    InputSoloMode, MixerSend, NodePosition, OutputDevice, RecordingTarget, SendTap, UiLayoutConfig,
     VoiceTuningMode, VoxidConfig, WindowBoundsConfig,
 };
 use voxid::engine::{
-    AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
+    AudioEngineRuntime, EngineError, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
     engine_endpoint,
 };
-use voxid::fs as vfs;
 use voxid::ui_state::{AudioEngineStatus, BusId, ChannelId, GroupId, PrePostMode, VoxidShellState};
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::{GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET, SAVE_DEBOUNCE};
@@ -334,37 +333,37 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
         |s| assert_eq!(s.monitor_device.as_deref(), Some("Built-in Output")),
     );
 
-    // BGM deck edits and IPC BGM update.
-    assert_debounced_save(
+    // The player saves the settings of the BGM deck at once (root ADR 0262).
+    let assert_saved_by_player =
+        |bridge: &mut GuiEngineBridge,
+         edit: fn(&mut GuiEngineBridge) -> Result<(), EngineError>,
+         is_saved: fn(&BgmDeckConfig) -> bool| {
+            edit(bridge).unwrap();
+            assert!(!bridge.pending_save());
+            bridge.finish_player_changes_for_test().unwrap();
+            let deck = deck_support::saved_files(&cfg_path).bgm_deck;
+            assert!(is_saved(&deck), "{deck:?}");
+        };
+    assert_saved_by_player(
         &mut bridge,
-        &cfg_path,
-        |b| b.bgm_play(Some("z-bgm-1"), None, None).unwrap(),
-        |s| assert_eq!(s.bgm_deck.active_track_id.as_deref(), Some("z-bgm-1")),
+        |b| b.bgm_play(Some("z-bgm-1"), None, None),
+        |deck| deck.active_track_id.as_deref() == Some("z-bgm-1"),
     );
-    assert_debounced_save(
+    assert_saved_by_player(
         &mut bridge,
-        &cfg_path,
-        |b| b.bgm_switch("z-bgm-2", None, None).unwrap(),
-        |s| assert_eq!(s.bgm_deck.active_track_id.as_deref(), Some("z-bgm-2")),
+        |b| b.bgm_switch("z-bgm-2", None, None),
+        |deck| deck.active_track_id.as_deref() == Some("z-bgm-2"),
     );
-    assert_debounced_save(
+    assert_saved_by_player(
         &mut bridge,
-        &cfg_path,
-        |b| b.bgm_set_fade(2.5).unwrap(),
-        |s| assert!((s.bgm_deck.fade_seconds - 2.5).abs() < 1e-4),
+        |b| b.bgm_set_fade(2.5),
+        |deck| (deck.fade_seconds - 2.5).abs() < 1e-4,
     );
-    assert_debounced_save(
+    assert_saved_by_player(
         &mut bridge,
-        &cfg_path,
-        |b| {
-            b.bgm_set_transition_mode(BgmTransitionMode::Instant)
-                .unwrap()
-        },
-        |s| assert_eq!(s.bgm_deck.transition_mode, BgmTransitionMode::Instant),
+        |b| b.bgm_set_transition_mode(BgmTransitionMode::Instant),
+        |deck| deck.transition_mode == BgmTransitionMode::Instant,
     );
-    // An IPC `BgmSetFade` from another client is handled by the daemon, not by this GUI,
-    // so it no longer marks the GUI dirty (root ADR 0226); `bgm_set_fade` above covers the
-    // GUI edit.
 
     // Profile switch, graph node edits, UI layout, window bounds.
     assert_debounced_save(
@@ -700,9 +699,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - 1.5).abs() < 1e-4);
 
-    // 2. register_manual_asset persists immediately and clears pending_save.
-    bridge.set_input_gain_db(ChannelId(0), 2.5).unwrap();
-    assert!(bridge.pending_save());
+    // 2. register_manual_asset sends the asset to the player, which saves it (root ADR 0262).
     bridge
         .register_manual_asset(
             "Test Asset",
@@ -710,9 +707,9 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
             AudioAssetCategory::Sfx,
         )
         .unwrap();
+    bridge.finish_player_changes_for_test().unwrap();
     assert!(!bridge.pending_save());
     let saved = deck_support::saved_files(&cfg_path);
-    assert!((saved.inputs[0].gain_db - 2.5).abs() < 1e-4);
     assert_eq!(saved.assets.manual_assets.len(), 1);
 
     // 3. apply_structural_config (e.g. set_buffer_frames) persists once the daemon has it, and clears pending_save.

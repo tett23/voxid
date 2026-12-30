@@ -662,7 +662,7 @@ BGM Deck と Foley Loops は、プレーヤーの再生状態を、`DeckState` �
 - 描き直し: 表示の中身が変わったときだけ `app_dirty` を真にする。描画の中では要求を送らない。
 - 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、デーモンの状態に合わせる。
 - 選択: BGM が別のトラックの `Playing` に変わると、BGM Deck で選ばれているトラック（`DeckState` の `selected_bgm_track()`）をそのトラックに合わせる。設定には書かない。
-- 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. Restart the daemon from the tray menu.` を出す。
+- 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. The audio player does not answer.` を出す。
 
 ブラウザの試用版は、同じ規則で `playback_snapshot()` を直接読む。
 

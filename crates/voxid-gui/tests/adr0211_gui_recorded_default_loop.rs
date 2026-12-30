@@ -13,7 +13,6 @@ use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
     VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 

@@ -78,53 +78,17 @@ impl GuiEngineBridge {
 
     /// Has the player play or stop something. Returns before it has.
     pub(super) fn play(&mut self, request: IpcRequest) -> Result<(), EngineError> {
-        let is_start = matches!(
-            request,
-            IpcRequest::BgmPlay { .. }
-                | IpcRequest::BgmSwitch { .. }
-                | IpcRequest::FoleyPlay { playing: true, .. }
-                | IpcRequest::SeEnqueue { .. }
-        );
-        if is_start {
+        if request.starts_playback() {
             self.ensure_daemon_attached()?;
         }
-        let path = self.path_to_play(&request);
+        let path = request.path_to_play(self.config.shown());
         let Some(player) = &mut self.player else {
             return Err(EngineError::NotRunning);
         };
-        if path.is_some_and(|path| player.is_loading(&path)) {
+        if path.is_some_and(|path| player.is_loading(path)) {
             return Err(EngineError::Ipc(STILL_LOADING.to_string()));
         }
         player.play(request)
-    }
-
-    fn path_to_play(&self, request: &IpcRequest) -> Option<String> {
-        let config = self.config.shown();
-        let track = |tracks: &[voxid::config::AudioTrackConfig], id: &str| {
-            let mut tracks = tracks.iter();
-            tracks
-                .find(|track| track.id == id)
-                .map(|track| track.path.clone())
-        };
-        match request {
-            IpcRequest::BgmPlay { track_id, .. } => {
-                let active = config.bgm_deck.active_track_id.as_ref();
-                track(&config.bgm_deck.tracks, track_id.as_ref().or(active)?)
-            }
-            IpcRequest::BgmSwitch { track_id, .. } => track(&config.bgm_deck.tracks, track_id),
-            IpcRequest::FoleyPlay {
-                track_id,
-                playing: true,
-            } => track(&config.foley_loops.tracks, track_id),
-            IpcRequest::SeEnqueue {
-                button_or_asset_id, ..
-            } => {
-                let mut pads = config.se_buttons.iter();
-                pads.find(|pad| pad.id == *button_or_asset_id)
-                    .map(|pad| pad.asset_path.clone())
-            }
-            _ => None,
-        }
     }
 
     /// Sends and receives what is due, and follows it.
@@ -181,12 +145,12 @@ impl GuiEngineBridge {
         self.player.as_ref().is_some_and(PlayerDesk::adds_queue)
     }
 
-    /// Follows a refusal of the daemon with the queues whose inputs are not as wanted.
-    pub(super) fn undo_queues_of_refused_inputs(&mut self) {
+    /// Follows a refusal of the daemon, which leaves `config`, with the queues whose inputs are not
+    /// as wanted.
+    pub(super) fn undo_queues_of_refused_inputs(&mut self, config: &VoxidConfig) {
         let Some(player) = &mut self.player else {
             return;
         };
-        let config = &self.config;
         player.follow_refusal(config.active_config_profile.as_deref(), |id| {
             has_queue_input(config, id)
         });

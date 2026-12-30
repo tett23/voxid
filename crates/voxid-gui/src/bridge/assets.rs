@@ -724,6 +724,12 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             return rt.foley_play(track_id, playing);
         }
+        let mut tracks = self.config.shown().foley_loops.tracks.iter();
+        if !tracks.any(|track| track.id == track_id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown foley track `{track_id}`"
+            )));
+        }
         #[cfg(not(target_family = "wasm"))]
         self.play(IpcRequest::FoleyPlay {
             track_id: track_id.to_string(),

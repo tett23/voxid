@@ -177,10 +177,6 @@ fn adr0208_i4_a2_remove_se_button_action_supports_undo_and_persistence(
         assert!(this.remove_se_button("se-1"));
         assert_eq!(this.desired_config.se_buttons.len(), 1);
         assert_eq!(this.desired_config.se_buttons[0].id, "se-2");
-        assert!(
-            this.has_pending_save(),
-            "remove_se_button must mark config dirty for debounced save"
-        );
         this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
     });

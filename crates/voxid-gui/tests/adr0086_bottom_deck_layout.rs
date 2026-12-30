@@ -16,7 +16,6 @@ use voxid::config::{
     DECK_HEIGHT_MAX_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, LocalBridgeConfig,
     OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::tokens::{SE_SEARCH_BOX_MIN_WIDTH_PX, WCAG_TARGET_MIN_PX};
 

@@ -13,7 +13,6 @@ use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{AudioAssetCategory, InputSourceKind, OutputDevice, VoxidConfig};
 use voxid::edit::TrackDeck;
-use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
 use voxid_gui::app::{
     BottomDeckCardsMode, DECK_THREE_COLUMN_MIN_WIDTH_PX, SidebarTab, VoxidApp,

@@ -14,7 +14,6 @@ use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid::recording::write_wav_header_bytes;
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};

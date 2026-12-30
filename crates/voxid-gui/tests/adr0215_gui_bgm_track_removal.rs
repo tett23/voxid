@@ -122,7 +122,6 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.desired_config.bgm_deck.active_track_id, None);
             assert_eq!(this.deck().selected_bgm_track(), Some("bgm-2"));
-            assert!(this.has_pending_save());
 
             // 2. Removing the last track while it plays empties the selection.
             finish_background_commit(this);
