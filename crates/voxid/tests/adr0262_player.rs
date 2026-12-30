@@ -9,7 +9,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxid::backend::AudioFormat;
 use voxid::config::{
     AudioTrackConfig, BgmTransitionMode, FoleyPlaybackMode, InputDevice, InputSourceKind,
     MixerSend, OutputDevice, SeButtonConfig, SeQueueConfig, SendTap, VoxidConfig,
@@ -19,7 +18,7 @@ use voxid::engine::{
     PlaybackSnapshot, RuntimeMode, engine_endpoint, negotiate_hello_response,
     negotiate_stream_hello_response, player_endpoint, post_ipc_request, send_ipc_request,
 };
-use voxid::file_source::{AudioFileDecoder, DecodedAudioClip};
+use voxid::file_source::{AudioFileDecoder, AudioFormat, DecodedAudioClip};
 use voxid::fs::ConfigLock;
 use voxid::player::config::{DeckSet, PlayerConfig, PlayerProfile, save_player_config};
 use voxid::player::edit::{EditDeck, ItemOp, PlayerEdit};

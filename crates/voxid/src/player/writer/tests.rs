@@ -152,6 +152,23 @@ fn adr0262_i7_queue_plays_in_order_without_gaps() {
     assert!(rig.is_idle());
 }
 
+/// Frames that `read` gives, a block at a time, before the loud loop is in them.
+fn frames_until_heard(
+    writer: &mut StreamWriter,
+    read: &mut impl FnMut(&mut StreamWriter) -> Vec<StereoFrame>,
+    block: u32,
+) -> u64 {
+    let mut frames = 0;
+    loop {
+        let out = read(writer);
+        if let Some(place) = out.iter().position(|frame| frame[0] > 0.4) {
+            return frames + place as u64;
+        }
+        frames += u64::from(block);
+        assert!(frames < 100_000);
+    }
+}
+
 #[test]
 fn adr0262_a3_operation_is_read_within_its_bound() {
     for block in [64_u32, 128, 512, 4_096] {
@@ -180,20 +197,12 @@ fn adr0262_a3_operation_is_read_within_its_bound() {
             read(&mut writer);
         }
         let bound = switch_margin(block) + 240 + u64::from(block);
-        let mut frames_until_heard = |writer: &mut StreamWriter| {
-            let mut frames = 0;
-            loop {
-                let out = read(writer);
-                if let Some(place) = out.iter().position(|frame| frame[0] > 0.4) {
-                    return frames + place as u64;
-                }
-                frames += u64::from(block);
-                assert!(frames < 100_000);
-            }
-        };
         writer.push(play("mark", true));
         writer.step(&stream, block).unwrap();
-        assert!(frames_until_heard(&mut writer) <= bound, "block {block}");
+        assert!(
+            frames_until_heard(&mut writer, &mut read, block) <= bound,
+            "block {block}"
+        );
 
         // Two operations in a row: the second waits for the switch of the first.
         writer.push(play("mark", false));
@@ -206,7 +215,7 @@ fn adr0262_a3_operation_is_read_within_its_bound() {
             read(&mut writer);
             frames += u64::from(block);
         }
-        frames += frames_until_heard(&mut writer);
+        frames += frames_until_heard(&mut writer, &mut read, block);
         assert!(frames <= 2 * bound, "block {block}: {frames}");
         assert_eq!(stream.header.underruns.load(Ordering::Relaxed), 0);
         assert_eq!(stream.header.clipped_starts.load(Ordering::Relaxed), 0);
@@ -435,7 +444,7 @@ impl crate::file_source::AudioFileDecoder for Files {
     fn decode_bytes(
         &self,
         _bytes: &[u8],
-        _format_hint: Option<crate::backend::AudioFormat>,
+        _format_hint: Option<crate::file_source::AudioFormat>,
     ) -> Result<DecodedAudioClip, crate::engine::EngineError> {
         unreachable!("the test has no bytes")
     }
