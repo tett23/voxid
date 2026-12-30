@@ -286,7 +286,7 @@ fn adr0260_i4_starting_daemon_is_shown_while_audio_files_load(cx: &mut TestAppCo
             playback_mode: Default::default(),
         });
         bridge.commit(next).unwrap();
-        assert!(bridge.is_background_commit_pending());
+        assert!(bridge.is_deck_commit_pending());
         assert_eq!(tick_at(app, 22_999), "ACTIVE");
         assert_eq!(tick_at(app, 24_000), "ACTIVE");
         let state = EngineStateFile::starting(&dir.0);
