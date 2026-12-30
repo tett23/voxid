@@ -881,7 +881,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
     let mut fixed_cfg = attached_cfg.clone();
     fixed_cfg.se_buttons[0].asset_path = valid_wav_str;
     bridge.commit(fixed_cfg).expect("commit fixed SE path");
-    bridge.finish_deck_commit_for_test().unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     let refreshed = bridge.refresh_io_diagnostics().expect("refresh diag");
     assert!(refreshed.faulted_devices.is_empty());
     assert!(!bridge.is_audio_degraded());

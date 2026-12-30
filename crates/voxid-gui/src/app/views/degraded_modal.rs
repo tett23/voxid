@@ -208,6 +208,30 @@ impl VoxidApp {
         self.show_degraded_recovery_result(success_msg, failure_prefix);
     }
 
+    /// Same as [`Self::finalize_degraded_recovery_action`], but shows `progress` until the daemon has
+    /// carried out a change that it got in the background (root ADR 0278).
+    fn finalize_after_background_commit(
+        &mut self,
+        progress: String,
+        success_msg: String,
+        failure_prefix: String,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.is_applying_changes() {
+            self.show_after_background_commit(crate::app::deck_commit_adapter::ChangeResult {
+                done: success_msg.into(),
+                done_with_issue: failure_prefix.into(),
+                failed: "",
+            });
+            self.degraded_diagnosis_modal.feedback =
+                Some(DegradedRecoveryFeedback::InProgress { message: progress });
+            return;
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = progress;
+        self.finalize_degraded_recovery_action(&success_msg, &failure_prefix);
+    }
+
     /// Shows the result of a recovery action from what the bridge already knows.
     pub(in crate::app) fn show_degraded_recovery_result(
         &mut self,
@@ -297,9 +321,10 @@ impl VoxidApp {
                     return false;
                 }
                 let _ = self.dispatch_effect(BridgeEffect::SaveConfigNow);
-                self.finalize_degraded_recovery_action(
-                    &format!("Turned off \"{display_name}\"."),
-                    &format!("Turned off \"{display_name}\", but another issue remains"),
+                self.finalize_after_background_commit(
+                    format!("Turning off \"{display_name}\"..."),
+                    format!("Turned off \"{display_name}\"."),
+                    format!("Turned off \"{display_name}\", but another issue remains"),
                 );
                 true
             }
@@ -460,13 +485,17 @@ impl VoxidApp {
                         });
                     true
                 } else {
-                    self.finalize_degraded_recovery_action(
-                        &format!("Switched buffer size to {target_frames} frames."),
-                        "Buffer size switch did not fully recover",
+                    self.finalize_after_background_commit(
+                        format!("Switching buffer size to {target_frames} frames..."),
+                        format!("Switched buffer size to {target_frames} frames."),
+                        "Buffer size switch did not fully recover".to_string(),
                     );
                     matches!(
                         self.degraded_diagnosis_modal.feedback,
-                        Some(DegradedRecoveryFeedback::Succeeded { .. })
+                        Some(
+                            DegradedRecoveryFeedback::Succeeded { .. }
+                                | DegradedRecoveryFeedback::InProgress { .. }
+                        )
                     )
                 }
             }

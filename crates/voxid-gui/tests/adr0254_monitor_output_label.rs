@@ -162,6 +162,7 @@ fn adr0254_i3_choosing_a_device_saves_its_name(cx: &mut TestAppContext) {
                 this.desired_config.last_monitor_device,
                 chosen.last_monitor_device
             );
+            this.finish_loading_audio_for_test();
             this.bridge_mut_for_test()
                 .unwrap()
                 .flush_pending_save()

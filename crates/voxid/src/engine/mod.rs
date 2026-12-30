@@ -131,6 +131,7 @@ pub use ipc::read_peer_credentials;
 pub use ipc::{
     DEFAULT_DAEMON_WAIT_TIMEOUT, HelloFailure, IpcClient, IpcEndpoint, IpcServer, IpcWaitOutcome,
     PersistentIpcClient, WakeupFd, WakeupPipe, engine_endpoint, post_ipc_request, send_ipc_request,
+    write_ipc_request,
 };
 #[cfg(feature = "ipc")]
 pub use ipc_wire::{
@@ -165,12 +166,12 @@ pub use queue::{
 };
 pub use reconciler::{EngineReconciler, ReconcilePlan};
 pub use reverb::ReverbProcessor;
-#[cfg(feature = "ipc")]
-pub use runtime::apply_live_commit_on_runtime;
 pub use runtime::{
     AudioEngineRuntime, commit_config_on_runtime, commit_config_on_runtime_with_crossfade,
     config_to_snapshot,
 };
+#[cfg(feature = "ipc")]
+pub use runtime::{apply_live_commit_on_runtime, config_after_live_commit};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32"), feature = "ipc"))]
 pub use telemetry_shm::current_user_telemetry_shm_name;

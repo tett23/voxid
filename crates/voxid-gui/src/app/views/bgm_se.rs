@@ -598,11 +598,9 @@ impl VoxidApp {
     /// Refreshes `cached_se_queue_statuses` from live `se_queue_statuses()`, returning `true` when changed (ADR 0181).
     pub(crate) fn refresh_se_queue_statuses(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        if self
-            .bridge
-            .as_ref()
-            .is_some_and(|bridge| bridge.is_daemon_silent() || bridge.is_deck_commit_pending())
-        {
+        if self.bridge.as_ref().is_some_and(|bridge| {
+            bridge.is_daemon_silent() || bridge.is_background_commit_pending()
+        }) {
             return false;
         }
         let next = self.se_queue_statuses();
@@ -671,7 +669,7 @@ impl VoxidApp {
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
-        if bridge.is_deck_commit_pending() {
+        if bridge.is_background_commit_pending() {
             return false;
         }
         let answer = bridge.playback_status();
@@ -791,7 +789,7 @@ impl VoxidApp {
         if self
             .bridge
             .as_ref()
-            .is_some_and(GuiEngineBridge::is_deck_commit_pending)
+            .is_some_and(GuiEngineBridge::is_background_commit_pending)
         {
             return self.deck.cached_se_queue_statuses().to_vec();
         }

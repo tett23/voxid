@@ -131,6 +131,24 @@ fn assert_debounced_save<F>(
     verify_saved(&saved);
 }
 
+/// An edit that opens or closes a device is saved once, after the daemon has answered
+/// (root ADR 0278).
+fn assert_saved_after_answer(
+    bridge: &mut GuiEngineBridge,
+    cfg_path: &Path,
+    edit_fn: impl FnOnce(&mut GuiEngineBridge),
+    verify_saved: impl Fn(&VoxidConfig),
+) {
+    let before_count = bridge.config_save_count();
+    edit_fn(bridge);
+    assert!(bridge.pending_save(), "edit should mark bridge dirty");
+    assert_eq!(bridge.config_save_count(), before_count);
+    bridge.finish_background_commit_for_test().unwrap();
+    assert!(!bridge.pending_save());
+    assert_eq!(bridge.config_save_count(), before_count + 1);
+    verify_saved(&vfs::load_config(cfg_path).unwrap().unwrap());
+}
+
 #[test]
 fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     assert_eq!(SAVE_DEBOUNCE, Duration::from_secs(5));
@@ -306,7 +324,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
         },
         |s| assert_eq!(s.howling_guard.mode, HowlingProtectionMode::AutoDisable),
     );
-    assert_debounced_save(
+    assert_saved_after_answer(
         &mut bridge,
         &cfg_path,
         |b| {
@@ -697,10 +715,11 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     assert!((saved.inputs[0].gain_db - 2.5).abs() < 1e-4);
     assert_eq!(saved.assets.manual_assets.len(), 1);
 
-    // 3. apply_structural_config (e.g. set_buffer_frames) persists immediately and clears pending_save.
+    // 3. apply_structural_config (e.g. set_buffer_frames) persists once the daemon has it, and clears pending_save.
     bridge.set_input_gain_db(ChannelId(0), 3.5).unwrap();
     assert!(bridge.pending_save());
     bridge.set_buffer_frames(128).unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     assert!(!bridge.pending_save());
     let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
     assert!((saved.inputs[0].gain_db - 3.5).abs() < 1e-4);

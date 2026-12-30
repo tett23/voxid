@@ -1,6 +1,7 @@
 //! `VoxidApp` adapter that searches for moved audio files while the diagnosis is open, and lets the
 //! user take the found ones (root ADR 0261).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -13,15 +14,15 @@ use super::*;
 use crate::state_actions::AudioFileRelink;
 
 const FILES_RELINKED: ChangeResult = ChangeResult {
-    done: "Updated audio files.",
-    done_with_issue: "Updated audio files, but another issue remains",
+    done: Cow::Borrowed("Updated audio files."),
+    done_with_issue: Cow::Borrowed("Updated audio files, but another issue remains"),
     failed: "Could not update the audio files.",
 };
 const FILES_CHANGED: &str =
     "The files have changed since the search. Close and open this diagnosis to search again.";
 const FILE_REMOVED: ChangeResult = ChangeResult {
-    done: "Removed. Undo brings it back.",
-    done_with_issue: "Removed, but another issue remains",
+    done: Cow::Borrowed("Removed. Undo brings it back."),
+    done_with_issue: Cow::Borrowed("Removed, but another issue remains"),
     failed: "Could not remove it.",
 };
 

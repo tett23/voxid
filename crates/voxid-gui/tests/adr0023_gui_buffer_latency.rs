@@ -37,7 +37,13 @@ fn adr0023_gui_bridge_respects_config_and_reinitializes_buffer_frames() {
     assert_eq!(bridge.status().block_size_frames, 64);
 
     // Switch to 128 frames safely outside RT thread and persist.
-    let updated = bridge.set_buffer_frames(128).expect("switch to 128");
+    bridge.set_buffer_frames(128).expect("switch to 128");
+    bridge.finish_background_commit_for_test().unwrap();
+    let voxid::engine::IpcResponse::Status(updated) =
+        bridge.send_ipc_request_for_test(voxid::engine::IpcRequest::Status)
+    else {
+        panic!("the daemon answers with its status");
+    };
     assert_eq!(updated.block_size_frames, 128);
 
     let reloaded = VoxidConfig::from_toml_str(

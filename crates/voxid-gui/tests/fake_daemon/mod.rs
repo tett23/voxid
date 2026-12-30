@@ -17,9 +17,10 @@ use voxid::catalog::CatalogSnapshot;
 use voxid::config::{InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig};
 use voxid::edit::TrackDeck;
 use voxid::engine::{
-    BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot, RuntimeLock,
-    engine_endpoint, negotiate_hello_response,
+    AckPayload, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
+    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot,
+    RevisionMismatchPayload, RuntimeLock, config_after_live_commit, engine_endpoint,
+    negotiate_hello_response,
 };
 use voxid::telemetry::IoClockMode;
 use voxid::ui_state::{AudioEngineStatus, ChannelId, DeviceLatencyMetrics};
@@ -110,9 +111,10 @@ pub fn config() -> VoxidConfig {
     cfg.normalized()
 }
 
-/// What the daemon does with one `CommitConfig`.
+/// What the daemon does with one `CommitConfig` or `LiveCommit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Commit {
+    Apply,
     ApplyThenCut,
     CutWithoutApply,
     Refuse,
@@ -121,7 +123,7 @@ pub enum Commit {
 #[derive(Default)]
 pub struct Shared {
     pub stop: AtomicBool,
-    /// `CommitConfig` gets no answer until this is reset, and nothing else does either.
+    /// `CommitConfig` and `LiveCommit` get no answer until this is reset, and nothing else does either.
     pub holding: AtomicBool,
     /// No request gets an answer.
     pub silent: AtomicBool,
@@ -140,6 +142,12 @@ pub struct Shared {
     pub holding_catalog: AtomicBool,
     /// Number of `CatalogList` that have arrived.
     pub catalog_requests: AtomicUsize,
+    /// Number of `LiveCommit` before which another client changes the configuration.
+    pub edits_before_live: AtomicUsize,
+    /// Number of `GetConfig` after which another client changes the configuration.
+    pub edits_after_reads: AtomicUsize,
+    /// Configuration after each commit that was applied.
+    pub applied: Mutex<Vec<VoxidConfig>>,
     pub dir: Mutex<PathBuf>,
     pub config: Mutex<VoxidConfig>,
     pub revision: AtomicU64,
@@ -236,32 +244,38 @@ impl Shared {
                     // The client waits 5 s, but its timeout may fire over half a second late.
                     sleep(Duration::from_secs(7));
                 }
-                IpcResponse::Config(self.config())
+                let answer = IpcResponse::Config(self.config());
+                if take_one(&self.edits_after_reads) {
+                    self.edit_by_another_client();
+                }
+                answer
             }
             IpcRequest::CommitConfig { config } => {
-                self.note("commit");
-                let commit = self.commits.lock().unwrap().pop_front();
-                self.is_held
-                    .store(self.holding.load(Ordering::Relaxed), Ordering::Relaxed);
-                self.wait_while(&self.holding);
-                self.is_held.store(false, Ordering::Relaxed);
-                match commit {
-                    Some(Commit::CutWithoutApply) => Self::cut(),
-                    Some(Commit::Refuse) => {
-                        return IpcResponse::Error {
-                            code: "invalid_config".to_string(),
-                            message: "refused by the test".to_string(),
-                        };
-                    }
-                    Some(Commit::ApplyThenCut) | None => {}
-                }
-                *self.config.lock().unwrap() = config.normalized();
-                self.revision.fetch_add(1, Ordering::Relaxed);
-                if commit.is_some() {
-                    Self::cut();
+                if let Some(refusal) = self.carry_out(config.normalized()) {
+                    return refusal;
                 }
                 IpcResponse::Config(self.config())
             }
+            IpcRequest::LiveCommit(payload) => {
+                if take_one(&self.edits_before_live) {
+                    self.edit_by_another_client();
+                }
+                let current_revision = self.revision.load(Ordering::Relaxed);
+                if payload.expected_revision != current_revision {
+                    self.note("conflict");
+                    return IpcResponse::RevisionMismatch(RevisionMismatchPayload {
+                        current_revision,
+                    });
+                }
+                let next = config_after_live_commit(&self.config(), &payload).unwrap();
+                if let Some(refusal) = self.carry_out(next.normalized()) {
+                    return refusal;
+                }
+                IpcResponse::Ack(AckPayload {
+                    config_revision: self.revision.load(Ordering::Relaxed),
+                })
+            }
+            IpcRequest::SendCommand(command) => self.done(format!("{command:?}")),
             IpcRequest::CatalogList => {
                 self.catalog_requests.fetch_add(1, Ordering::Relaxed);
                 self.wait_while(&self.holding_catalog);
@@ -305,6 +319,39 @@ impl Shared {
                 self.done(name.split([' ', '(']).next().unwrap())
             }
         }
+    }
+
+    /// Changes the gain of the first output.
+    pub fn edit_by_another_client(&self) {
+        self.config.lock().unwrap().outputs[0].gain_db -= 1.0;
+        self.revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Does with a commit what the test planned. Returns the answer of a refusal.
+    fn carry_out(&self, next: VoxidConfig) -> Option<IpcResponse> {
+        self.note("commit");
+        let commit = self.commits.lock().unwrap().pop_front();
+        self.is_held
+            .store(self.holding.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.wait_while(&self.holding);
+        self.is_held.store(false, Ordering::Relaxed);
+        match commit {
+            Some(Commit::CutWithoutApply) => Self::cut(),
+            Some(Commit::Refuse) => {
+                return Some(IpcResponse::Error {
+                    code: "invalid_config".to_string(),
+                    message: "refused by the test".to_string(),
+                });
+            }
+            Some(Commit::Apply | Commit::ApplyThenCut) | None => {}
+        }
+        *self.config.lock().unwrap() = next.clone();
+        self.applied.lock().unwrap().push(next);
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        if commit == Some(Commit::ApplyThenCut) {
+            Self::cut();
+        }
+        None
     }
 
     pub fn done(&self, request: impl Into<String>) -> IpcResponse {
@@ -374,6 +421,17 @@ impl FakeDaemon {
 
     pub fn release(&self) {
         self.shared.holding.store(false, Ordering::Relaxed);
+    }
+
+    /// Answers the commit that is held, and holds the next one, which the GUI sends in a tick.
+    pub fn answer_one(&self) {
+        self.release();
+        let deadline = Instant::now() + PATIENCE;
+        while self.is_holding_commit() {
+            assert!(Instant::now() < deadline, "the commit is never answered");
+            sleep(Duration::from_millis(1));
+        }
+        self.hold();
     }
 
     pub fn plan(&self, commits: impl IntoIterator<Item = Commit>) {
@@ -508,7 +566,7 @@ impl Driver<'_> {
     /// `config.toml` share.
     pub fn settle(&mut self, dir: &TempDir) -> VoxidConfig {
         self.tick_until("the wait ends", |app, _| {
-            !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+            !app.is_applying_changes() && !app.bridge_for_test().unwrap().has_pending_save()
         });
         // The tick after the end shows the result.
         self.tick();
@@ -549,8 +607,24 @@ pub fn assert_responsive(what: &str, mut times: Vec<Duration>) {
 
 /// Runs `test` with a GUI that is attached to a daemon, which plays and records.
 pub fn with_app(cx: &mut TestAppContext, test: impl FnOnce(&mut Driver<'_>, &TempDir)) {
-    let dir = TempDir::new(&config());
-    let daemon = FakeDaemon::start(&dir.0, config());
+    with_app_of(cx, &config(), test);
+}
+
+/// Same as [`with_app`], with a configuration that has the items of [`config`].
+pub fn with_app_of(
+    cx: &mut TestAppContext,
+    cfg: &VoxidConfig,
+    test: impl FnOnce(&mut Driver<'_>, &TempDir),
+) {
+    let dir = TempDir::new(cfg);
+    let daemon = FakeDaemon::start(&dir.0, cfg.clone());
+    daemon
+        .shared
+        .catalog
+        .lock()
+        .unwrap()
+        .capabilities
+        .supports_physical_inputs = true;
     *daemon.shared.recording.lock().unwrap() = Some(RECORDING.to_string());
     let (app, cx) = open_app(cx, &dir);
     app.update(cx, |app, _| {

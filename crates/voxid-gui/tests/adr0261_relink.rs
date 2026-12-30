@@ -250,7 +250,7 @@ fn tick_until(app: &mut VoxidApp, what: &str, done: impl Fn(&VoxidApp) -> bool) 
 fn settle(app: &mut VoxidApp, daemon: &FakeDaemon, dir: &TempDir) {
     tick_until(app, "the change ends", |app| {
         !app.is_checking_found_files()
-            && !app.is_loading_audio_files()
+            && !app.is_applying_changes()
             && !app.bridge_for_test().unwrap().has_pending_save()
     });
     app.tick_ui();

@@ -11,7 +11,7 @@ use voxid::config::{
 };
 use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    commit_config_on_runtime, engine_endpoint,
+    commit_config_on_runtime, engine_endpoint, negotiate_hello_response,
 };
 use voxid::fs as vfs;
 use voxid::ui_state::ChannelId;
@@ -110,6 +110,7 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
     d1.graph.as_mut().unwrap().node_groups[0].bypass = true;
 
     bridge.commit(d1.clone()).unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d1.normalized());
     // The output driver toggle runs in the daemon (root ADR 0226); the daemon config shows it.
@@ -117,9 +118,13 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
 
     let mut d2 = bridge.committed_config().clone();
     d2.outputs[0].enabled = false;
+    // The node of a device is on and off together with it (ADR 0109).
+    let nodes = &mut d2.graph.as_mut().unwrap().nodes;
+    nodes.iter_mut().find(|n| n.id == "n-out").unwrap().enabled = false;
     d2.graph.as_mut().unwrap().node_groups[0].enabled = false;
 
     bridge.commit(d2.clone()).unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d2.normalized());
     assert!(!bridge.runtime_config_for_test().unwrap().outputs[0].enabled);
@@ -159,6 +164,9 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
             let _ = server.poll(|req| {
                 let mut rt = daemon_rt_srv.lock().unwrap();
                 match req {
+                    IpcRequest::Hello { protocol_version } => {
+                        negotiate_hello_response(protocol_version, None, rt.config_revision())
+                    }
                     IpcRequest::Status => IpcResponse::Status(rt.status()),
                     IpcRequest::GetConfig => IpcResponse::Config(rt.config().clone()),
                     IpcRequest::LiveCommit(payload) => {
@@ -203,7 +211,9 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
     step1.graph.as_mut().unwrap().node_groups[0].bypass = true;
 
     attached.commit(step1.clone()).unwrap();
+    attached.finish_background_commit_for_test().unwrap();
     embedded.commit(step1.clone()).unwrap();
+    embedded.finish_background_commit_for_test().unwrap();
     assert_eq!(attached.committed_config(), &step1.normalized());
     assert_eq!(embedded.committed_config(), &step1.normalized());
     assert_eq!(
@@ -236,7 +246,9 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
     let _ = fs::remove_dir_all(&dir_embedded);
 }
 
-fn assert_app_bridge_runtime_converged(app: &VoxidApp) {
+fn assert_app_bridge_runtime_converged(app: &mut VoxidApp) {
+    // The change of a device goes out in the background (root ADR 0278).
+    app.finish_loading_audio_for_test();
     let bridge = app.bridge_for_test().expect("bridge must be initialized");
     assert_eq!(&app.desired_config, bridge.committed_config());
     if let Some(rt_cfg) = bridge.runtime_config() {
@@ -378,6 +390,7 @@ fn adr0158_i5_a4_state_action_undo_redo_reconciles_engine(cx: &mut gpui::TestApp
                 .unwrap()
                 .enabled
         );
+        this.finish_loading_audio_for_test();
         assert!(
             !this
                 .bridge_for_test()

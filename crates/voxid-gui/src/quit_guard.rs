@@ -57,6 +57,8 @@ pub const fn resolve_quit_execution_action(
 pub enum QuitGuardReason {
     /// Local WAV recording is active.
     RecordingActive { elapsed_ms: u64 },
+    /// Devices that were turned off, muted or removed may still play (root ADR 0278).
+    TurningOffDevices,
 }
 
 /// Snapshot of runtime state evaluated by [`QuitGuardPredicate`] functions (ADR 0175).
@@ -189,8 +191,7 @@ fn describe_guard_reason(reason: &QuitGuardReason) -> String {
                 format_elapsed_mm_ss(*elapsed_ms)
             )
         }
-        #[allow(unreachable_patterns)]
-        _ => "An active background task is still running.".to_string(),
+        QuitGuardReason::TurningOffDevices => TURNING_OFF_MESSAGE.to_string(),
     }
 }
 
@@ -272,6 +273,23 @@ pub fn build_quit_confirmation_plan(
         keep_running_label,
         stop_and_quit_label: "Stop All & Quit",
     })
+}
+
+const TURNING_OFF_MESSAGE: &str = "Turning off inputs and outputs before quitting...";
+
+/// Display plan while a quit waits for devices to be silent. The quit goes on by itself then
+/// (root ADR 0278).
+#[must_use]
+pub fn turning_off_quit_plan(target_mode: QuitTargetMode) -> QuitConfirmationPlan {
+    QuitConfirmationPlan {
+        target_mode,
+        reasons: vec![QuitGuardReason::TurningOffDevices],
+        title: "Quitting".to_string(),
+        message: TURNING_OFF_MESSAGE.to_string(),
+        cancel_label: "Cancel",
+        keep_running_label: None,
+        stop_and_quit_label: "Quit Anyway",
+    }
 }
 
 /// Pure display plan for the restart-GUI-while-recording confirmation (root ADR 0227).

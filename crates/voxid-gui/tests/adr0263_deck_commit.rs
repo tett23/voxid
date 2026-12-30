@@ -169,7 +169,7 @@ fn adr0263_i1_a3_open_file_dialog_does_not_block(cx: &mut TestAppContext) {
         assert_eq!(opened.load(Ordering::Relaxed), 1);
         // Everything else goes on.
         driver.set_gain(-3.0);
-        assert_eq!(gain_db(&driver.daemon.shared.config()), 0.0);
+        assert_eq!(gain_db(&driver.daemon.shared.config()), -3.0);
         assert_eq!(gain_db(&driver.app.desired_config), -3.0);
     });
 }
@@ -278,10 +278,10 @@ fn adr0263_i1_i4_late_configuration_is_awaited_in_the_background(cx: &mut TestAp
         while driver.daemon.shared.late_configs.load(Ordering::Relaxed) > 0 {
             // It is asked for again only if the client gave up on the late answer.
             assert!(
-                driver.app.is_loading_audio_files() && Instant::now() < deadline,
+                driver.app.is_applying_changes() && Instant::now() < deadline,
                 "the wait ends with {} late answers left; loading {}, error {:?}, received {:?}",
                 driver.daemon.shared.late_configs.load(Ordering::Relaxed),
-                driver.app.is_loading_audio_files(),
+                driver.app.is_applying_changes(),
                 driver.app.last_error,
                 driver.daemon.shared.received()
             );
@@ -723,7 +723,7 @@ fn adr0263_i2_restart_during_the_wait_keeps_the_changes(cx: &mut TestAppContext)
         bridge.set_daemon_restart_controller_for_test(HeldRestart(Arc::clone(&release)));
         let took = timed(|| assert!(bridge.begin_daemon_restart().unwrap()));
         assert!(took < DELAY_LIMIT, "the restart takes {took:?}");
-        assert!(!driver.app.is_loading_audio_files());
+        assert!(!driver.app.is_applying_changes());
         now_ms = driver.now_ms;
     });
     drop(daemon);
@@ -787,7 +787,7 @@ fn adr0263_i3_i10_failed_restart_keeps_the_stop_and_the_changes(cx: &mut TestApp
                 .unwrap()
                 .is_recording_stop_held()
         );
-        assert!(driver.app.is_loading_audio_files());
+        assert!(driver.app.is_applying_changes());
 
         driver.daemon.release();
         let cfg = driver.settle(dir);
