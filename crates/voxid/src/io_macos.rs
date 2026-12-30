@@ -2323,8 +2323,7 @@ impl MacOsDirectOutputDriver {
             Ok(device) => device,
             Err(err) => return Err((processor, err)),
         };
-        let latency_metrics =
-            configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
+        let dev_id = device.id;
         let mut watch = match StreamWatch::begin(dev_id) {
             Ok(w) => w,
             Err(err) => return Err((processor, err)),
@@ -3600,7 +3599,12 @@ impl MacOsDirectOutputDriver {
                 fade_out_done: Arc::new(AtomicBool::new(false)),
             })),
             watch,
-            latency_metrics: DeviceLatencyMetrics::default(),
+            device: MacOsDirectOutputDevice {
+                id: 0,
+                buffer_frames: None,
+                rate_hz: None,
+                latency_metrics: DeviceLatencyMetrics::default(),
+            },
         }
     }
 

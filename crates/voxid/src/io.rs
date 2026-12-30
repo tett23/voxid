@@ -2233,7 +2233,8 @@ impl PlatformAudioIoDriver {
             return Ok(());
         };
         let capture_frames =
-            capture_block_frames_for_policy(self.block_frames, self.capture_block_policy) as u32;
+            capture_block_frames_for_policy(self.capture_period_frames, self.capture_block_policy)
+                as u32;
         if let Some(handle) = self
             .slot_reset_handles
             .get(input_idx)
@@ -2835,22 +2836,22 @@ impl PlatformAudioIoDriver {
                             keep_extra_outputs,
                         };
                     } else {
-                        let stream =
-                            match crate::io_macos::MacOsDirectOutputDriver::open_recoverable(
-                                master_uid, processor, n as u32,
-                            ) {
-                                Ok(s) => s,
-                                Err((proc_back, err)) => {
-                                    self.record_master_output_fault(
-                                        config,
-                                        plan.master_output_uid.clone(),
-                                        err.to_string(),
-                                    );
-                                    self.active_config = None;
-                                    self.active_clock_plan = None;
-                                    return Err((proc_back.into_graph(), err));
-                                }
-                            };
+                        let stream = match crate::io_macos::MacOsDirectOutputDriver::open_prepared(
+                            direct_device.expect("direct output branch"),
+                            processor,
+                        ) {
+                            Ok(s) => s,
+                            Err((proc_back, err)) => {
+                                self.record_master_output_fault(
+                                    config,
+                                    plan.master_output_uid.clone(),
+                                    err.to_string(),
+                                );
+                                self.active_config = None;
+                                self.active_clock_plan = None;
+                                return Err((proc_back.into_graph(), err));
+                            }
+                        };
                         let mut lm = stream.latency_metrics();
                         lm.graph_latency_frames = graph_latency_frames;
                         lm.asrc_buffer_frames = asrc_buffer_frames;
@@ -2906,6 +2907,41 @@ impl PlatformAudioIoDriver {
                     .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
             })
             .collect();
+    }
+
+    /// Checks whether the physical output's negotiated timing changed while running.
+    #[must_use]
+    pub fn output_timing_changed(&self, now: Instant) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.output_timing_changed_with(
+            now,
+            crate::io_macos::MacOsDirectOutputDriver::output_timing_changed,
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = now;
+            false
+        }
+    }
+
+    /// A lost output is not asked: its restart waits for the grouped loss (root ADR 0259).
+    #[cfg(target_os = "macos")]
+    fn output_timing_changed_with(
+        &self,
+        now: Instant,
+        changed: impl FnOnce(&crate::io_macos::MacOsDirectOutputDriver) -> bool,
+    ) -> bool {
+        if self.capture_block_policy == CaptureBlockPolicy::MatchOutput
+            && let IoDriverBackend::MacOsDirect { stream, .. } = &self.backend
+            && stream.watch().loss().is_none()
+            && self.output_timing_checked.get().is_none_or(|checked| {
+                now.saturating_duration_since(checked) >= Duration::from_millis(500)
+            })
+        {
+            self.output_timing_checked.set(Some(now));
+            return changed(stream);
+        }
+        false
     }
 
     /// Starts `TimerFallback` only so `AudioGraph` metering and internal processing
@@ -3745,6 +3781,60 @@ mod tests {
             assert_eq!(driver.open_devices().len(), 4);
             assert_eq!(driver.active_config, Some(cfg.clone()));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i8_reopened_input_keeps_the_output_period_of_adr0285() {
+        use crate::engine::FaultedSourceKind;
+        use crate::io_macos::{MacOsCaptureStream, MacOsInputStream};
+
+        let mut driver = driver_with_open_devices(&physical_devices_config());
+        driver.block_frames = 512;
+        driver.capture_period_frames = matched_output_period_frames(512, Some((512, 192_000)));
+        for (policy, expected) in [
+            (CaptureBlockPolicy::MatchOutput, 128),
+            (CaptureBlockPolicy::Decoupled128, 128),
+        ] {
+            driver.capture_block_policy = policy;
+            driver.latency_metrics.asrc_buffer_frames = 128;
+            driver.lose("mic");
+            assert_eq!(driver.take_new_losses().len(), 1);
+            driver.close_lost_stream(&DeviceKey::new(FaultedSourceKind::Input, "mic"));
+            driver
+                .open_input_slot(0, |_, producer, frames| {
+                    assert_eq!(frames, expected, "{policy:?}");
+                    Ok(Some(MacOsCaptureStream::AuHal(
+                        MacOsInputStream::without_unit("uid-mic", producer),
+                    )))
+                })
+                .unwrap();
+            let report = driver
+                .capture_stream_metrics
+                .iter()
+                .find(|report| report.input_id == "mic")
+                .unwrap();
+            assert_eq!(report.requested_buffer_frames, expected);
+            assert_eq!(driver.latency_metrics.asrc_buffer_frames, 128);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i9_lost_output_is_not_restarted_for_its_timing() {
+        let mut driver = driver_with_open_devices(&physical_devices_config());
+        driver.capture_block_policy = CaptureBlockPolicy::MatchOutput;
+        let start = Instant::now();
+        assert!(driver.output_timing_changed_with(start, |_| true));
+        let soon = start + Duration::from_millis(499);
+        assert!(!driver.output_timing_changed_with(soon, |_| panic!("asked too often")));
+
+        let IoDriverBackend::MacOsDirect { stream, .. } = &driver.backend else {
+            panic!("no master stream");
+        };
+        stream.watch().lose();
+        let later = start + Duration::from_secs(1);
+        assert!(!driver.output_timing_changed_with(later, |_| panic!("asked a lost device")));
     }
 
     #[cfg(target_os = "macos")]

@@ -153,6 +153,16 @@ impl DeviceRecovery {
         self.watch.waits_to_close()
     }
 
+    /// Restart for a changed output period (root ADR 0285). A pending loss closes its streams
+    /// together, and the restart after it reads the period again.
+    pub(super) fn timing_restart(
+        &self,
+        timing_changed: impl FnOnce() -> bool,
+    ) -> Option<IoRecoveryTrigger> {
+        (!self.waits_to_close() && timing_changed())
+            .then_some(IoRecoveryTrigger::OutputTimingChanged)
+    }
+
     /// One turn of the daemon loop while it holds the driver.
     pub(super) fn turn(
         &mut self,
@@ -591,6 +601,20 @@ mod tests {
         // `None` leaves status untouched.
         let none_merged = merge_io_driver_stats(base.clone(), None);
         assert_eq!(none_merged, base);
+    }
+
+    #[test]
+    fn adr0259_i9_pending_loss_delays_the_restart_for_a_changed_period() {
+        let mut recovery = DeviceRecovery::default();
+        assert_eq!(recovery.timing_restart(|| false), None);
+        assert_eq!(
+            recovery.timing_restart(|| true),
+            Some(IoRecoveryTrigger::OutputTimingChanged)
+        );
+        let key = DeviceKey::new(FaultedSourceKind::Input, "mic");
+        recovery.watch.lost(Instant::now(), key, None);
+        assert!(recovery.waits_to_close());
+        assert_eq!(recovery.timing_restart(|| true), None);
     }
 
     #[test]

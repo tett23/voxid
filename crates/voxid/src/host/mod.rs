@@ -525,7 +525,8 @@ pub fn run_headless_daemon_with(
         if io_restart_rx.is_none()
             && let Some(driver) = io_driver_opt.as_mut()
         {
-            let turn = device_recovery.turn(driver, Instant::now(), &mut logger);
+            let now = Instant::now();
+            let turn = device_recovery.turn(driver, now, &mut logger);
             let stats = driver.stats();
             if turn.reopened
                 && should_clear_recent_io_warnings(
@@ -548,10 +549,11 @@ pub fn run_headless_daemon_with(
                     monitored_mode,
                     stats.callbacks_processed,
                     crate::io::coreaudio_restart_generation(),
-                    Instant::now(),
+                    now,
                     false,
                 )
-                .or(turn.restart);
+                .or(turn.restart)
+                .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
             if let Some(trigger) = trigger
                 && let Some(driver) = io_driver_opt.take()
             {
@@ -1021,7 +1023,7 @@ mod tests {
                 &mut logger,
             )
             .unwrap();
-            build_io_diagnostics_snapshot(runtime, None, &recent).recent_warnings
+            build_io_diagnostics_snapshot(runtime, None, &[], &recent).recent_warnings
         };
 
         let mut warnings = Vec::new();
