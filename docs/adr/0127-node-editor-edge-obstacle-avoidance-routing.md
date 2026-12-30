@@ -1,6 +1,6 @@
 # ADR 0127: ノードエディタのエッジ障害物回避ルーティングと自動整列の垂直配置最適化
 
-Status: accepted
+Status: superseded [{"part":"実装すること 1（重心順の並べ替えとカードを押し下げる処理）、I6","by":["docs/adr/0297-align-main-flow-and-reserve-edge-lanes.md"],"kind":"replace"},{"part":"I5 と、描画と当たり判定が使う関数","by":["docs/adr/0297-align-main-flow-and-reserve-edge-lanes.md"],"kind":"supplement"}]
 
 ## 文脈
 

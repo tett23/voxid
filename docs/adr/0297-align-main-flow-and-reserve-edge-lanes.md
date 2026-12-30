@@ -1,6 +1,6 @@
 # ADR 0297: 自動整列で主な流れを一直線に置き、線の通り道を空ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
