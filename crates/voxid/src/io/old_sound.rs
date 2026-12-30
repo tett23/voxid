@@ -54,7 +54,9 @@ impl VirtualOutputReader {
         }
     }
 
-    /// Call it at the start of each call, also of one that does not read.
+    /// Call it for each buffer that the stream wants filled, before the first read, also when the
+    /// buffer then gets silence because the device is OFF. A call of the stream that has no buffer
+    /// does not count.
     pub fn called(&mut self, header: &SharedRingHeader, now: Instant) {
         if now.saturating_duration_since(self.last_call) >= AWAY {
             self.stale = VirtualInputStale::new(header);

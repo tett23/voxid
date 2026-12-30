@@ -42,14 +42,19 @@ impl VirtualSlots {
     }
 }
 
-/// Switches the virtual devices whose time has come (root ADR 0290).
+/// Switches the virtual devices whose time has come (root ADR 0290), and logs a failure at once,
+/// because no request or reload may follow that would.
 pub(super) fn sync_virtual_toggles(
     runtime: &mut AudioEngineRuntime,
     now: Instant,
-    _recent_io_warnings: &mut VecDeque<String>,
-    _logger: &mut DaemonLogger,
+    recent_io_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
 ) {
     runtime.sync_virtual_toggles(now);
+    for warning in runtime.take_backend_warnings() {
+        logger.warn("backend", &warning);
+        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
+    }
 }
 
 #[cfg(test)]

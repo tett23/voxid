@@ -1634,8 +1634,9 @@ impl AudioEngineRuntime {
     }
 
     /// Switches the virtual devices in the backend as in the configuration: ON at once, and OFF
-    /// after one second, when the bus has faded out (root ADR 0290). Whoever owns the runtime calls
-    /// it regularly, outside the audio thread.
+    /// after one second, when the bus has faded out (root ADR 0290). A switch that fails gives one
+    /// warning, and is tried again after some seconds. Whoever owns the runtime calls it
+    /// regularly, outside the audio thread.
     pub fn sync_virtual_toggles(&mut self, now: std::time::Instant) {
         let Some(backend) = self.virtual_backend.as_mut() else {
             return;
@@ -1659,12 +1660,18 @@ impl AudioEngineRuntime {
             let Some(&dev_id) = self.virtual_backend_devices.get(&key) else {
                 continue;
             };
-            if self.virtual_toggles.is_due(&key, enabled, now)
-                && let Err(err) = backend.set_device_enabled(dev_id, enabled)
-            {
-                self.backend_warnings.push(format!(
-                    "virtual device `{id}` OS enabled sync failed: {err}"
-                ));
+            if !self.virtual_toggles.is_due(&key, enabled, now) {
+                continue;
+            }
+            match backend.set_device_enabled(dev_id, enabled) {
+                Ok(()) => self.virtual_toggles.switched(&key, enabled),
+                Err(err) => {
+                    if self.virtual_toggles.failed(&key, now) {
+                        self.backend_warnings.push(format!(
+                            "virtual device `{id}` OS enabled sync failed: {err}"
+                        ));
+                    }
+                }
             }
         }
     }
