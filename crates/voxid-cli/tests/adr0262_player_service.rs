@@ -1,4 +1,4 @@
-//! Root ADR 0262: the service of the player is installed only on request, and goes with that of the
+//! Root ADR 0262: the service of the player is installed, stopped, and removed with that of the
 //! daemon. Service manager commands are recorded, not run (root ADR 0224).
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -12,7 +12,7 @@ use common::{isolated_voxid, service_command_log};
 use voxid::daemon::{DaemonServiceKind, ServiceRole, service_path};
 
 #[test]
-fn adr0262_player_service_is_installed_only_on_request() {
+fn adr0262_player_service_goes_with_the_daemon() {
     let root = std::env::temp_dir().join(format!("vxps-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -46,22 +46,12 @@ fn adr0262_player_service_is_installed_only_on_request() {
     };
     let (daemon, player) = (path_of(ServiceRole::Daemon), path_of(ServiceRole::Player));
 
-    // The usual commands know nothing of a player.
-    let help = run(&["help"]);
-    assert!(!help.to_lowercase().contains("player"), "{help}");
-    run(&["daemon", "install", "--no-start"]);
-    run(&["daemon", "stop"]);
-    run(&["daemon", "uninstall"]);
-    assert!(!player.exists());
-    assert!(!recorded().to_lowercase().contains("player"));
+    let text = run(&["daemon", "install", "--dry-run"]);
+    assert!(text.to_lowercase().contains("player"), "{text}");
+    assert!(!daemon.exists() && !player.exists());
 
-    let text = run(&["player", "install", "--dry-run"]);
-    assert!(text.contains("player"), "{text}");
-    assert!(!player.exists());
-
-    // Without `player.toml` the service is registered but not started.
+    // Registering starts nothing here, so nothing has read or moved the items yet.
     run(&["daemon", "install", "--no-start"]);
-    run(&["player", "install"]);
     assert!(daemon.exists() && player.exists());
     assert!(!root.join("player.toml").exists());
     let commands = recorded();
@@ -79,6 +69,11 @@ fn adr0262_player_service_is_installed_only_on_request() {
             );
         }
     }
+
+    // A stop leaves both registered for the next login.
+    run(&["player", "install", "--no-start"]);
+    run(&["daemon", "stop"]);
+    assert!(daemon.exists() && player.exists());
 
     run(&["daemon", "uninstall"]);
     assert!(!daemon.exists() && !player.exists());

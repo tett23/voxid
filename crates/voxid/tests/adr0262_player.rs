@@ -20,7 +20,9 @@ use voxid::engine::{
 };
 use voxid::file_source::{AudioFileDecoder, AudioFormat, DecodedAudioClip};
 use voxid::fs::ConfigLock;
-use voxid::player::config::{DeckSet, PlayerConfig, PlayerProfile, save_player_config};
+use voxid::player::config::{
+    DeckSet, PlayerConfig, PlayerProfile, load_player_config, save_player_config,
+};
 use voxid::player::edit::{EditDeck, ItemOp, PlayerEdit};
 use voxid::player::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use voxid::player::service::{PlayerOptions, run};
@@ -640,7 +642,7 @@ fn adr0262_slow_files_hold_nothing_up() {
     player.play(foley("rain", true)).unwrap();
     eventually("the loop is heard", || daemon.is_audible().then_some(()));
     let reason = player.play(bgm(Some("bad"))).unwrap_err();
-    assert!(reason.contains("cannot be read"), "{reason}");
+    assert!(reason.contains("could not start `bad`"), "{reason}");
     assert_eq!(player.status().faults[0].device_id, "bad");
 
     let add = PlayerEdit::Track {
@@ -695,24 +697,20 @@ fn adr0262_load_adds_no_gaps() {
     });
 }
 
-/// Nothing of the user changes before the later stages: without `player.toml` there is no player,
-/// and it moves nothing by itself.
+/// Without `player.toml` it moves the items by itself, and leaves everything alone afterwards.
 #[test]
-fn adr0262_player_needs_its_file_and_leaves_the_configuration_alone() {
+fn adr0262_player_makes_its_file_and_runs_once() {
     let root = temp_dir();
     let config_path = root.join("config.toml");
-    let text = daemon_config(true).to_toml_string().unwrap();
-    std::fs::write(&config_path, &text).unwrap();
+    let old = daemon_config(true).to_toml_string().unwrap();
+    std::fs::write(&config_path, &old).unwrap();
     let files = Arc::new(Files::default());
     let stop = AtomicBool::new(false);
-    let refusal = run(options(&root, &files), &stop).unwrap_err().to_string();
-    assert!(refusal.contains("player.toml does not exist"), "{refusal}");
-    let names: Vec<_> = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "rt")
-        .collect();
-    assert_eq!(names, ["config.toml"]);
+    let ending = AtomicBool::new(true);
+    run(options(&root, &files), &ending).unwrap();
+    let moved = load_player_config(&config_path).unwrap().unwrap();
+    assert_eq!(moved.decks.se_queues.len(), 1);
+    let text = std::fs::read_to_string(&config_path).unwrap();
 
     let player = Player::start(&root, &config_of(decks(&["a"], &[], &[])));
     // Only one player runs for each user, and the daemon has another lock.

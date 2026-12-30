@@ -8,17 +8,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use voxid::config::{InputDevice, OutputDevice, UiLayoutConfig, VoxidConfig};
+use voxid::config::{InputDevice, OutputDevice, RecordingTarget, UiLayoutConfig, VoxidConfig};
 use voxid::engine::{
     EngineReconciler, IpcRequest, IpcResponse, ReconcilePlan, engine_endpoint, send_ipc_request,
 };
-use voxid::fs::{load_config, save_config};
+use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::bridge::{
     CONFIG_WATCH_DEBOUNCE, ConfigReloadOutcome, ConfigWatchEvent, DaemonRestartController,
     DaemonRestartError, DaemonRestartOutcome, GuiEngineBridge, SAVE_DEBOUNCE,
 };
 use voxid_gui::tray::DaemonLifecycleState;
+
+use deck_support::{change_files, save_files, saved_files};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -54,7 +56,7 @@ impl Gui {
         fs::create_dir_all(dir.join("conf")).unwrap();
         let path = dir.join("conf/config.toml");
         if let Some(config) = config {
-            save_config(&path, config).unwrap();
+            save_files(&path, config);
         }
         let mut bridge = GuiEngineBridge::startup_for_test(path.clone(), dir.join("run")).unwrap();
         let (events, rx) = mpsc::channel();
@@ -67,11 +69,9 @@ impl Gui {
         }
     }
 
-    /// Changes `config.toml` as another program does: read, edit, save.
+    /// Changes `config.toml` and the items of the player as another program does.
     fn external_edit(&self, edit: impl FnOnce(&mut VoxidConfig)) {
-        let mut cfg = self.file();
-        edit(&mut cfg);
-        save_config(&self.path, &cfg).unwrap();
+        change_files(&self.path, &self.dir.join("run"), edit);
     }
 
     /// Lets the watcher report the file and the debounce elapse.
@@ -79,7 +79,9 @@ impl Gui {
         self.events.send(ConfigWatchEvent::PathModified).unwrap();
         assert_eq!(self.bridge.poll_config_watch(), None);
         std::thread::sleep(CONFIG_WATCH_DEBOUNCE + Duration::from_millis(30));
-        self.bridge.poll_config_watch()
+        let outcome = self.bridge.poll_config_watch();
+        self.bridge.finish_player_changes_for_test().unwrap();
+        outcome
     }
 
     fn set_deck_open(&mut self, open: bool) {
@@ -99,7 +101,7 @@ impl Gui {
     /// The daemon runs what the GUI shows (`I7`).
     fn assert_daemon_agrees(&self) {
         assert_eq!(
-            EngineReconciler::diff(&self.daemon(), self.bridge.config()).unwrap(),
+            EngineReconciler::diff(&self.daemon(), &daemon_part(self.bridge.config())).unwrap(),
             ReconcilePlan::NoOp
         );
     }
@@ -175,14 +177,22 @@ fn select_track(cfg: &mut VoxidConfig, id: &str) {
 }
 
 fn load_file(path: &Path) -> VoxidConfig {
-    load_config(path).unwrap().unwrap().normalized()
+    saved_files(path).normalized()
+}
+
+/// What the daemon knows of `cfg` (root ADR 0262).
+fn daemon_part(cfg: &VoxidConfig) -> VoxidConfig {
+    cfg.clone().without_items().normalized()
 }
 
 #[test]
 fn adr0241_i3_closed_panel_stays_closed_when_cli_changes_the_bgm_track() {
     let mut gui = Gui::start("panel");
     gui.set_deck_open(false);
-    gui.external_edit(|c| select_track(c, "bgm-2"));
+    gui.external_edit(|c| {
+        select_track(c, "bgm-2");
+        input_mut(c, "mic-2").gain_db = -3.0;
+    });
 
     let outcome = gui.take_in();
 
@@ -323,20 +333,15 @@ fn adr0241_i1_external_change_back_to_the_own_text_is_taken_in() {
     gui.set_deck_open(false);
     gui.bridge.flush_pending_save().unwrap();
     let own_text = fs::read_to_string(&gui.path).unwrap();
-    gui.external_edit(|c| select_track(c, "bgm-2"));
+    let own_gain = input(gui.bridge.config(), "mic-1").gain_db;
+    gui.external_edit(|c| input_mut(c, "mic-1").gain_db = own_gain - 5.0);
     gui.take_in();
-    assert_eq!(
-        gui.bridge.config().bgm_deck.active_track_id.as_deref(),
-        Some("bgm-2")
-    );
+    assert_eq!(input(gui.bridge.config(), "mic-1").gain_db, own_gain - 5.0);
 
     fs::write(&gui.path, own_text).unwrap();
     gui.take_in();
 
-    assert_eq!(
-        gui.bridge.config().bgm_deck.active_track_id.as_deref(),
-        Some("bgm-1")
-    );
+    assert_eq!(input(gui.bridge.config(), "mic-1").gain_db, own_gain);
 }
 
 /// Edits the layout and the gain, lets another program change the file, and saves with `save`
@@ -357,7 +362,8 @@ fn assert_save_keeps_external_change(label: &str, save: impl FnOnce(&mut GuiEngi
     let file = gui.file();
     assert_eq!(input(&file, "mic-1").gain_db, -6.0);
     assert!(!file.ui_layout.show_bottom_deck);
-    assert_eq!(file.bgm_deck.active_track_id.as_deref(), Some("bgm-2"));
+    let active = file.bgm_deck.active_track_id.as_deref();
+    assert_eq!(active, Some("bgm-2"), "{label}");
     assert_eq!(input(&file, "mic-2").gain_db, -3.0);
     gui
 }
@@ -402,7 +408,7 @@ fn adr0241_i4_every_immediate_save_keeps_the_external_change() {
 fn adr0241_i4_save_does_not_rewrite_a_file_that_already_says_the_same() {
     let mut gui = Gui::start("i4-same");
     gui.set_gain("mic-1", -6.0);
-    let mut external = gui.file();
+    let mut external = daemon_part(&gui.file());
     input_mut(&mut external, "mic-1").gain_db = -6.0;
     let text = format!("# by hand\n{}", external.to_toml_string().unwrap());
     fs::write(&gui.path, &text).unwrap();
@@ -435,7 +441,7 @@ fn adr0241_i5_invalid_text_changes_nothing_and_delays_the_save() {
     // The delay is a full interval: the next poll still does not save.
     gui.bridge
         .backdate_dirty_for_test(SAVE_DEBOUNCE - Duration::from_millis(500));
-    save_config(&gui.path, &base_config()).unwrap();
+    save_config(&gui.path, &daemon_part(&base_config())).unwrap();
     gui.bridge.flush_debounced_save().unwrap();
     assert!(gui.bridge.pending_save());
 
@@ -496,7 +502,7 @@ fn adr0241_i5_failed_save_keeps_the_edit_which_the_daemon_already_has() {
 fn adr0241_i3_without_a_file_at_start_unsaved_edits_keep_the_gui_configuration() {
     let mut gui = Gui::start_with("no-base", None);
     gui.set_deck_open(true);
-    save_config(&gui.path, &base_config()).unwrap();
+    save_config(&gui.path, &daemon_part(&base_config())).unwrap();
     let before = gui.bridge.config().normalized();
 
     gui.take_in();
@@ -510,23 +516,25 @@ fn adr0241_i3_without_a_file_at_start_unsaved_edits_keep_the_gui_configuration()
 fn adr0241_i2_dropped_edits_are_reported() {
     let mut gui = Gui::start("dropped");
     let mut desired = gui.bridge.config().clone();
-    select_track(&mut desired, "bgm-2");
+    desired.recording.target = RecordingTarget::Input {
+        id: "mic-2".to_string(),
+    };
     gui.bridge.commit(desired).unwrap();
     gui.set_deck_open(false);
-    gui.external_edit(|c| c.bgm_deck.tracks.retain(|t| t.id != "bgm-2"));
+    gui.external_edit(|c| c.inputs.retain(|input| input.id != "mic-2"));
 
     gui.take_in();
 
     assert_eq!(
-        gui.bridge.config().bgm_deck.active_track_id.as_deref(),
-        Some("bgm-1")
+        gui.bridge.config().recording.target,
+        RecordingTarget::MonitorOutput
     );
     assert!(!gui.bridge.config().ui_layout.show_bottom_deck);
     assert!(
         gui.bridge
             .take_warnings()
             .iter()
-            .any(|w| w.contains("dropped: bgm_deck"))
+            .any(|w| w.contains("dropped: recording"))
     );
 }
 
@@ -651,7 +659,7 @@ fn adr0241_i3_restart_without_edits_takes_the_configuration_of_the_daemon() {
     let default = VoxidConfig::default().normalized();
     finish.send(Ok(default.clone())).unwrap();
     await_restart(|| gui.bridge.poll_daemon_restart());
-    assert_eq!(gui.bridge.config(), &default);
+    assert_eq!(daemon_part(gui.bridge.config()), default);
     assert!(!gui.bridge.pending_save());
 }
 
@@ -709,7 +717,7 @@ fn adr0241_i3_app_shows_the_kept_panel_and_the_external_layout_after_a_restart(
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
-    save_config(&path, &base_config()).unwrap();
+    save_files(&path, &base_config());
     let app = cx.new(|cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, path.clone(), dir.join("run"))
     });
@@ -730,6 +738,7 @@ fn adr0241_i3_app_shows_the_kept_panel_and_the_external_layout_after_a_restart(
         external.ui_layout.graph_zoom = 1.5;
         external.ui_layout.right_pane_collapsed = !external.ui_layout.right_pane_collapsed;
         let right_pane_collapsed = external.ui_layout.right_pane_collapsed;
+        let external = daemon_part(&external);
         save_config(&path, &external).unwrap();
         finish.send(Ok(external)).unwrap();
         await_restart(|| this.poll_daemon_restart().then_some(()));
@@ -755,7 +764,7 @@ fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::T
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.toml");
-    save_config(&path, &base_config()).unwrap();
+    save_files(&path, &base_config());
     let app = cx.new(|cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, path.clone(), dir.join("run"))
     });
@@ -765,11 +774,11 @@ fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::T
             .edit_for_test(|c| c.show_bottom_deck = false);
         // Puts the whole layout, with the closed panel, into the unsaved configuration.
         this.set_ui_text_scale(1.25);
-        let mut external = load_file(&path);
-        select_track(&mut external, "bgm-2");
-        // Another layout field makes the app apply the layout again.
-        external.ui_layout.graph_zoom = 1.5;
-        save_config(&path, &external).unwrap();
+        change_files(&path, &dir.join("run"), |external| {
+            select_track(external, "bgm-2");
+            // Another layout field makes the app apply the layout again.
+            external.ui_layout.graph_zoom = 1.5;
+        });
 
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -781,6 +790,7 @@ fn adr0241_i3_app_keeps_the_panel_closed_and_saves_both_changes(cx: &mut gpui::T
 
         assert!(!this.layout().show_bottom_deck());
         assert_eq!(this.layout().graph_zoom(), 1.5);
+        this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
         let file = load_file(&path);
         assert!(!file.ui_layout.show_bottom_deck);

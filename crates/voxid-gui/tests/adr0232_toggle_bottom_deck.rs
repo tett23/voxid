@@ -19,7 +19,6 @@ use voxid::config::{
     VoxidConfig,
 };
 use voxid::engine::SeQueueStatusEntry;
-use voxid::fs::{load_config, save_config};
 use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::{
     ContextMenuState, DeckPlayingSummary, NarrowReflowPane, SidebarTab, VoxidApp,
@@ -109,8 +108,11 @@ fn open_with(
     cfg: &VoxidConfig,
     viewport: (f32, f32),
 ) -> (WindowHandle<VoxidApp>, VisualTestContext) {
-    save_config(&dir.join("config.toml"), cfg).unwrap();
-    open_window(cx, dir, viewport)
+    deck_support::save_files(&dir.join("config.toml"), cfg);
+    let (window, mut vcx) = open_window(cx, dir, viewport);
+    // The player refuses files that it is still reading.
+    update(&mut vcx, window, |app| app.finish_loading_audio_for_test());
+    (window, vcx)
 }
 
 fn update<R>(
@@ -133,7 +135,11 @@ fn update<R>(
 fn wait_for_se(app: &VoxidApp, context: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let statuses = app.se_queue_statuses();
+        let statuses = app
+            .bridge_for_test()
+            .unwrap()
+            .se_queue_status(None)
+            .unwrap();
         if statuses.iter().any(|s| s.active + s.queued > 0) {
             return;
         }
@@ -244,7 +250,7 @@ fn adr0232_i1_i2_a1_toggle_hides_deck_and_returns_height(cx: &mut gpui::TestAppC
     // The visibility is saved and restored.
     click(&mut vcx, TOGGLE);
     update(&mut vcx, window, |app| app.flush_pending_save().unwrap());
-    let saved = load_config(&dir.join("config.toml")).unwrap().unwrap();
+    let saved = deck_support::saved_files(&dir.join("config.toml"));
     assert!(!saved.ui_layout.show_bottom_deck);
     let other = temp_dir("height-reopen");
     let (_, mut vcx) = open_with(cx, &other, &saved, (1360.0, 1100.0));
@@ -275,7 +281,8 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
             cfg.ui_layout.show_bottom_deck = true;
             // `queued` may drain into `active` between two reads; the sum of accepted work and the
             // rejected count may not grow.
-            let se = app.se_queue_statuses();
+            let se = app.bridge_for_test().unwrap().se_queue_status(None);
+            let se = se.unwrap();
             (
                 shown,
                 cfg,

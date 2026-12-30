@@ -37,6 +37,26 @@ pub fn isolated_voxid(root: &Path) -> Command {
     command
 }
 
+/// Ends the player that commands below `root` have started, which is not a child of the test, also
+/// when the test fails (root ADR 0262).
+pub struct EndsPlayer(pub PathBuf);
+
+impl Drop for EndsPlayer {
+    fn drop(&mut self) {
+        let stopped = isolated_voxid(&self.0)
+            .arg("--config")
+            .arg(self.0.join("config.toml"))
+            .args(["player", "stop"])
+            .output();
+        if !std::thread::panicking() {
+            let stopped = stopped.unwrap();
+            assert!(stopped.status.success(), "{stopped:?}");
+            #[cfg(any(unix, windows))]
+            assert!(!voxid::player::service::is_running(&self.0.join("rt")));
+        }
+    }
+}
+
 /// Where a `voxid` started by [`isolated_voxid`] records service manager commands.
 pub fn service_command_log(root: &Path) -> PathBuf {
     root.join("service-commands.log")

@@ -1,12 +1,14 @@
 //! Integration test for ADR 0015 A4: CLI & GuiEngineBridge control loop and one-shot sources.
 
+mod deck_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use voxid::asset_catalog::AudioAssetEntry;
-use voxid::config::{AudioAssetCategory, InputSourceKind, VoxidConfig};
+use voxid::config::{AudioAssetCategory, InputSourceKind};
 use voxid::edit::TrackDeck;
 use voxid::engine::IpcRequest;
 use voxid_gui::bridge::GuiEngineBridge;
@@ -86,7 +88,7 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
     assert!(bridge.foley_play("missing", true).is_err());
 
     bridge.flush_pending_save().unwrap();
-    let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(
         saved
             .inputs
@@ -98,13 +100,13 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
     assert_eq!(saved.bgm_deck.tracks.len(), 1);
     assert_eq!(saved.foley_loops.tracks.len(), 1);
 
-    // Control via IPC requests handled by bridge/server
+    // The daemon has nothing to do with it any more (root ADR 0262).
     for playing in [true, false] {
         let resp = bridge.send_ipc_request_for_test(IpcRequest::FoleyPlay {
             track_id: rain_id.clone(),
             playing,
         });
-        assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
+        assert!(matches!(resp, voxid::engine::IpcResponse::Error { .. }));
     }
 
     // Also verify the CLI binary adds a track on a separate config

@@ -12,7 +12,6 @@ use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, NodePosition, OutputDevice, VoxidConfig,
 };
 use voxid::edit::TrackDeck;
-use voxid::fs as vfs;
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
 use voxid_gui::bridge::GuiEngineBridge;
 use voxid_gui::node_editor::place_or_move_channel_node_at;
@@ -100,7 +99,7 @@ fn adr0211_i2_i4_a2_adr0019_i3_a3_asset_category_picks_the_deck_without_group_me
     let sfx_button = bridge.add_se_button_from_asset(&sfx_entry, None).unwrap();
     bridge.finish_background_commit_for_test().unwrap();
 
-    let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(saved.bgm_deck.tracks.len(), 1);
     assert_eq!(saved.bgm_deck.tracks[0].id, bgm_id);
     assert_eq!(saved.bgm_deck.tracks[0].path, bgm_entry.path);
@@ -209,7 +208,7 @@ fn adr0019_node_editor_drop_input_output_and_asset_places_node_at_coords() {
     let mut cfg = VoxidConfig::default();
     cfg.inputs.push(InputDevice::new("in-1", "Mic 1"));
     cfg.outputs.push(OutputDevice::new("out-1", "Stream"));
-    vfs::save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
@@ -234,7 +233,7 @@ fn adr0019_node_editor_drop_input_output_and_asset_places_node_at_coords() {
     assert_eq!(out_node_id, "out-out-1");
 
     bridge.flush_debounced_save().unwrap();
-    let saved = VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     let graph = saved.graph.as_ref().unwrap();
     let in_node = graph.nodes.iter().find(|n| n.id == "in-in-1").unwrap();
     assert_eq!(in_node.position, NodePosition { x: 240.0, y: 160.0 });

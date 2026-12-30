@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_arch = "wasm32")))]
 
 mod deck_support;
+mod fake_daemon;
 
 use std::fs;
 use std::path::PathBuf;
@@ -12,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use fake_daemon::{FakePlayer, player_config};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use voxid::config::{SeButtonConfig, SeQueueConfig, VoxidConfig};
 use voxid::engine::{
-    AudioEngineRuntime, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
-    engine_endpoint, negotiate_hello_response,
+    AudioEngineRuntime, FaultedSourceKind, IoDiagnosticsSnapshot, IpcRequest, IpcResponse,
+    IpcServer, RuntimeLock, RuntimeMode, engine_endpoint, negotiate_hello_response,
 };
 use voxid::missing_files::{MissingFile, MissingFileResult, MissingFilesReport};
 use voxid::ui_state::AudioEngineStatus;
@@ -57,10 +58,7 @@ impl TempDir {
     }
 
     fn saved(&self) -> VoxidConfig {
-        voxid::fs::load_config(&self.0.join("config.toml"))
-            .unwrap()
-            .unwrap()
-            .normalized()
+        deck_support::saved_files(&self.0.join("config.toml")).normalized()
     }
 }
 
@@ -87,20 +85,6 @@ fn moved_library(dir: &TempDir) -> VoxidConfig {
     cfg.normalized()
 }
 
-fn items(cfg: &VoxidConfig) -> Vec<(FaultedSourceKind, String, String)> {
-    let tracks = |kind, tracks: &[voxid::config::AudioTrackConfig]| {
-        let tracks = tracks.iter();
-        tracks
-            .map(|track| (kind, track.id.clone(), track.path.clone()))
-            .collect::<Vec<_>>()
-    };
-    let mut items = tracks(BGM, &cfg.bgm_deck.tracks);
-    items.extend(tracks(FOLEY, &cfg.foley_loops.tracks));
-    let pads = cfg.se_buttons.iter();
-    items.extend(pads.map(|pad| (SE, pad.id.clone(), pad.asset_path.clone())));
-    items
-}
-
 fn bgm_paths(cfg: &VoxidConfig) -> Vec<String> {
     let tracks = cfg.bgm_deck.tracks.iter();
     tracks.map(|track| track.path.clone()).collect()
@@ -110,7 +94,6 @@ struct Shared {
     stop: AtomicBool,
     config: Mutex<VoxidConfig>,
     revision: AtomicU64,
-    commits: AtomicUsize,
     status: AudioEngineStatus,
 }
 
@@ -131,40 +114,27 @@ impl Shared {
             IpcRequest::CommitConfig { config } => {
                 *self.config.lock().unwrap() = config.normalized();
                 self.revision.fetch_add(1, Ordering::Relaxed);
-                self.commits.fetch_add(1, Ordering::Relaxed);
                 IpcResponse::Config(self.config.lock().unwrap().clone())
             }
             IpcRequest::IoDiagnostics => {
-                let missing = items(&config())
-                    .into_iter()
-                    .filter(|(_, _, path)| !PathBuf::from(path).exists());
-                IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
-                    faulted_devices: missing
-                        .map(|(source_kind, id, path)| FaultedDeviceEntry {
-                            device_id: id.clone(),
-                            display_name: id,
-                            source_kind,
-                            direction: None,
-                            driver_device: Some(path.clone()),
-                            reason_kind: FaultReasonKind::FileMissing,
-                            raw_error: format!("{path}: no such file"),
-                        })
-                        .collect(),
-                    ..IoDiagnosticsSnapshot::default()
-                })
+                IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot::default())
             }
             _ => IpcResponse::Ok,
         }
     }
 }
 
+/// A daemon, and a player that reports the files that do not exist.
 struct FakeDaemon {
+    player: FakePlayer,
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeDaemon {
     fn start(dir: &TempDir, config: VoxidConfig) -> Self {
+        let player = FakePlayer::start(&dir.0, player_config(&config));
+        player.shared.checks_files.store(true, Ordering::Relaxed);
         let lock = RuntimeLock::acquire(&dir.0).unwrap();
         let server = IpcServer::bind(engine_endpoint(&dir.0)).unwrap();
         let status = AudioEngineRuntime::new_in_process(
@@ -175,9 +145,8 @@ impl FakeDaemon {
         .status();
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
-            config: Mutex::new(config),
+            config: Mutex::new(config.without_items().normalized()),
             revision: AtomicU64::new(1),
-            commits: AtomicUsize::new(0),
             status,
         });
         let thread = std::thread::spawn({
@@ -191,13 +160,15 @@ impl FakeDaemon {
             }
         });
         Self {
+            player,
             shared,
             thread: Some(thread),
         }
     }
 
-    fn commits(&self) -> usize {
-        self.shared.commits.load(Ordering::Relaxed)
+    /// The changes that the player has got.
+    fn changes(&self) -> Vec<String> {
+        self.player.shared.received()
     }
 }
 
@@ -215,7 +186,7 @@ fn open_app<'a>(
     config: &VoxidConfig,
 ) -> (Entity<VoxidApp>, FakeDaemon, &'a mut VisualTestContext) {
     let config_path = dir.0.join("config.toml");
-    fs::write(&config_path, toml::to_string(config).unwrap()).unwrap();
+    deck_support::save_files(&config_path, config);
     let daemon = FakeDaemon::start(dir, config.clone());
     let runtime_dir = dir.0.clone();
     let (app, cx) = cx.add_window_view(|_window, cx| {
@@ -253,10 +224,13 @@ fn settle(app: &mut VoxidApp, daemon: &FakeDaemon, dir: &TempDir) {
             && !app.is_applying_changes()
             && !app.bridge_for_test().unwrap().has_pending_save()
     });
-    app.tick_ui();
+    // The cards follow the next answer of the player.
+    app.finish_loading_audio_for_test();
     let shown = app.desired_config.normalized();
-    assert_eq!(*daemon.shared.config.lock().unwrap(), shown);
-    assert_eq!(dir.saved(), shown);
+    let rest = shown.clone().without_items().normalized();
+    assert_eq!(*daemon.shared.config.lock().unwrap(), rest);
+    assert_eq!(dir.saved().without_items().normalized(), rest);
+    assert_eq!(daemon.player.shared.config(), player_config(&shown));
 }
 
 fn cards(app: &VoxidApp) -> Vec<FaultedDeviceCard> {
@@ -316,7 +290,7 @@ fn adr0261_a1_missing_track_can_be_removed_from_diagnosis(cx: &mut TestAppContex
             assert_eq!((spec.label.as_str(), spec.is_primary), (label, false));
 
             assert!(app.trigger_degraded_action(spec.action.clone()));
-            assert!(!items(&app.desired_config).iter().any(|item| item.0 == kind));
+            assert_eq!(fake_daemon::items(&app.desired_config, kind), []);
             settle(app, &daemon, &dir);
             assert!(app.undo_config());
             assert_eq!(app.desired_config, before);
@@ -349,7 +323,7 @@ fn adr0261_a1_i5_i6_moved_files_are_taken_in_one_step(cx: &mut TestAppContext) {
         // To search changes nothing (`I1`).
         assert_eq!(app.desired_config, config);
         assert_eq!(dir.saved(), config);
-        assert_eq!(daemon.commits(), 0);
+        assert_eq!(daemon.changes(), Vec::<String>::new());
     });
 
     click(cx, &app, "degraded-use-found-files");
@@ -365,7 +339,7 @@ fn adr0261_a1_i5_i6_moved_files_are_taken_in_one_step(cx: &mut TestAppContext) {
         assert_eq!(bgm_paths(&app.desired_config), relinked);
         assert_eq!(app.found_audio_files(), []);
         settle(app, &daemon, &dir);
-        assert_eq!(daemon.commits(), 1);
+        assert_eq!(daemon.changes(), ["update bgm 1", "update bgm 2"]);
         let mut expected = config.clone();
         for (track, path) in expected.bgm_deck.tracks.iter_mut().zip(&relinked) {
             track.path.clone_from(path);

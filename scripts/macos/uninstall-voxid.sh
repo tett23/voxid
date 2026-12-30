@@ -68,15 +68,17 @@ if [ -z "$LOG_DIR" ] && [ -n "$USER_HOME" ]; then
 fi
 
 LAUNCH_AGENT=""
+PLAYER_AGENT=""
 CONFIG_DIR=""
 if [ -n "$USER_HOME" ]; then
   LAUNCH_AGENT="$USER_HOME/Library/LaunchAgents/com.voxid.engine.plist"
+  PLAYER_AGENT="$USER_HOME/Library/LaunchAgents/com.voxid.player.plist"
   CONFIG_DIR="$USER_HOME/Library/Application Support/voxid"
 fi
 
 check_residuals() {
   found=0
-  for p in "$APP_PATH" "$DRIVER_PATH" "$SHM_FALLBACK_PATH" "$RUNTIME_DIR" "$LOG_DIR" "$LAUNCH_AGENT"; do
+  for p in "$APP_PATH" "$DRIVER_PATH" "$SHM_FALLBACK_PATH" "$RUNTIME_DIR" "$LOG_DIR" "$LAUNCH_AGENT" "$PLAYER_AGENT"; do
     if [ -n "$p" ] && [ -e "$p" ]; then
       echo "residual: $p"
       found=1
@@ -114,21 +116,27 @@ remove_item() {
   fi
 }
 
-# 1. Stop user-level LaunchAgent if present.
-if [ -n "$LAUNCH_AGENT" ] && [ -e "$LAUNCH_AGENT" ]; then
-  if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] launchctl bootout gui/$(id -u) $LAUNCH_AGENT"
-  elif command -v launchctl >/dev/null 2>&1; then
-    launchctl bootout "gui/$(id -u)" "$LAUNCH_AGENT" >/dev/null 2>&1 || true
+# 1. Stop the user-level LaunchAgents of the daemon and the player if present.
+for agent in "$LAUNCH_AGENT" "$PLAYER_AGENT"; do
+  if [ -z "$agent" ] || [ ! -e "$agent" ]; then
+    continue
   fi
-fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] launchctl bootout gui/$(id -u) $agent"
+  elif command -v launchctl >/dev/null 2>&1; then
+    launchctl bootout "gui/$(id -u)" "$agent" >/dev/null 2>&1 || true
+  fi
+done
 
-# 2. Remove LaunchAgent plist, app bundle, driver bundle, runtime files, SHM fallback, and logs.
+# 2. Remove LaunchAgent plists, app bundle, driver bundle, runtime files, SHM fallback, and logs.
 remove_item "$LAUNCH_AGENT"
+remove_item "$PLAYER_AGENT"
 remove_item "$APP_PATH"
 remove_item "$DRIVER_PATH"
 remove_item "$RUNTIME_DIR/engine.sock"
 remove_item "$RUNTIME_DIR/engine.lock"
+remove_item "$RUNTIME_DIR/player.sock"
+remove_item "$RUNTIME_DIR/player.lock"
 remove_item "$RUNTIME_DIR"
 remove_item "$SHM_FALLBACK_PATH"
 remove_item "$LOG_DIR"

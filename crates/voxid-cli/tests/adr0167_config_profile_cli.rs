@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig, WindowBoundsConfig};
 use voxid::fs::save_config;
 
-use common::isolated_voxid;
+use common::{EndsPlayer, isolated_voxid};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -29,6 +29,7 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     let dir = temp_dir("subcmds");
+    let player = EndsPlayer(dir.clone());
     let cfg_path = dir.join("config.toml");
 
     let mut cfg = VoxidConfig::default();
@@ -154,5 +155,6 @@ fn adr0167_i2_i5_a4_config_profile_cli_subcommands() {
     let loaded = voxid::fs::load_config(&cfg_path).unwrap().unwrap();
     assert!(loaded.active_config_profile.is_none());
 
+    drop(player);
     let _ = fs::remove_dir_all(&dir);
 }

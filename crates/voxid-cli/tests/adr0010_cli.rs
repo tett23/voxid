@@ -139,6 +139,7 @@ Commands:
   install         Inspect and verify Voxid installation and virtual audio I/O readiness
   uninstall       Uninstall Voxid, its virtual audio driver, and user-level daemon registration
   daemon          Manage the unprivileged user-level voxid audio daemon service
+  player          Run and inspect the player of the audio files
   engine          Low-level audio engine runtime commands
   service         Manage the systemd user unit for `voxid run` (Linux)
   perf            Inspect embedded profiler metrics, hotspots, and run offline benchmarks

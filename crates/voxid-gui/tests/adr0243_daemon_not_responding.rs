@@ -3,6 +3,7 @@
 #![cfg(all(unix, not(target_arch = "wasm32")))]
 
 mod deck_support;
+mod fake_daemon;
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,9 +17,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use voxid::catalog::{CatalogDeviceEntry, CatalogSnapshot};
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig, WindowBoundsConfig};
 use voxid::engine::{
-    AudioEngineRuntime, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot, RuntimeLock,
-    RuntimeMode, engine_endpoint, negotiate_hello_response,
+    AudioEngineRuntime, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
+    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
+    engine_endpoint, negotiate_hello_response,
 };
 use voxid::ui_state::{AudioEngineStatus, ChannelId};
 use voxid_gui::app::{BridgeEffect, VoxidApp};
@@ -28,6 +29,8 @@ use voxid_gui::quit_guard::{
     QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
 };
 use voxid_gui::tray::{TrayAction, TrayBackend, TrayDispatchOutcome, TrayMenuSnapshot};
+
+use fake_daemon::{Commit, FakePlayer, player_config};
 
 type Operation = fn(&mut VoxidApp);
 
@@ -41,8 +44,9 @@ const MIC: ChannelId = ChannelId(1);
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Short path under `/tmp` so that the socket path fits `sockaddr_un`.
-struct TempDir(PathBuf);
+/// Short path under `/tmp` so that the socket path fits `sockaddr_un`, and a player that answers
+/// there (root ADR 0262).
+struct TempDir(PathBuf, FakePlayer);
 
 impl TempDir {
     fn new(cfg: &VoxidConfig) -> Self {
@@ -50,8 +54,10 @@ impl TempDir {
         let dir = PathBuf::from("/tmp").join(format!("vx243-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.toml"), toml::to_string(cfg).unwrap()).unwrap();
-        Self(dir)
+        deck_support::save_files(&dir.join("config.toml"), cfg);
+        let player = FakePlayer::start(&dir, player_config(cfg));
+        player.set_playing(None);
+        Self(dir, player)
     }
 }
 
@@ -84,7 +90,6 @@ struct Shared {
     tripped: AtomicBool,
     connections: AtomicUsize,
     recording_ms: AtomicU64,
-    playing: Mutex<Option<String>>,
     received: Mutex<HashMap<&'static str, usize>>,
     /// Physical outputs of `CatalogList`, as UID and name.
     outputs: Mutex<Vec<(&'static str, &'static str)>>,
@@ -97,8 +102,6 @@ fn kind(req: &IpcRequest) -> &'static str {
     match req {
         IpcRequest::Hello { .. } => "hello",
         IpcRequest::Status => "status",
-        IpcRequest::SeQueueStatus { .. } => "se",
-        IpcRequest::PlaybackStatus => "playback",
         IpcRequest::IoDiagnostics => "io",
         IpcRequest::PollTelemetry { .. } => "telemetry",
         IpcRequest::GetConfig => "config",
@@ -121,6 +124,7 @@ impl FakeDaemon {
     }
 
     fn start_with(dir: &Path, cfg: VoxidConfig, shared: Arc<Shared>) -> Self {
+        let cfg = cfg.without_items();
         let lock = RuntimeLock::acquire(dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(dir)).unwrap();
         let base = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
@@ -215,23 +219,6 @@ impl Shared {
             }
             IpcRequest::IoDiagnostics => {
                 IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot::default())
-            }
-            IpcRequest::PlaybackStatus => {
-                let playing = self.playing.lock().unwrap().clone();
-                IpcResponse::Playback(PlaybackSnapshot {
-                    settled: true,
-                    bgm_phase: if playing.is_some() {
-                        BgmPlaybackPhase::Playing
-                    } else {
-                        BgmPlaybackPhase::Stopped
-                    },
-                    bgm_track_id: playing,
-                    foley_playing: Vec::new(),
-                })
-            }
-            IpcRequest::BgmPlay { track_id, .. } => {
-                self.playing.lock().unwrap().clone_from(track_id);
-                IpcResponse::Ok
             }
             _ => IpcResponse::Ok,
         }
@@ -364,12 +351,12 @@ fn adr0243_i1_i6_a1_silent_daemon_does_not_block_the_tick(cx: &mut TestAppContex
         });
         assert!(median <= TICK_BUDGET, "a tick takes {median:?}");
 
-        // Questions do not pile up: each of the four kinds is asked at most once until its
-        // answer, and once more for `Status`, whose interval follows the real clock.
+        // Questions do not pile up: each kind is asked at most once until its answer, and once
+        // more for `Status`, whose interval follows the real clock.
         daemon.set_silent(false);
         settle_at(app, 25_000);
         let received = daemon.take_received();
-        for kind in ["status", "se", "playback", "io"] {
+        for kind in ["status", "io"] {
             assert!(
                 received.get(kind).copied().unwrap_or(0) <= 2,
                 "{received:?}"
@@ -432,16 +419,13 @@ fn adr0243_i3_operations_are_refused_while_not_responding(cx: &mut TestAppContex
         daemon.take_received();
         let before = app.bridge_for_test().unwrap().config().clone();
 
-        let operations: [(&str, Operation); 5] = [
+        let operations: [(&str, Operation); 4] = [
             ("gain", |app| app.apply_channel_gain_db(MIC, -9.0)),
             ("bypass", |app| {
                 app.apply_master_bypass();
             }),
             ("bgm play", VoxidApp::bgm_play),
             ("bgm switch", |app| app.bgm_switch_track("b")),
-            ("remove track", |app| {
-                app.remove_bgm_track("b");
-            }),
         ];
         for (name, operate) in operations {
             app.last_error = None;
@@ -457,9 +441,9 @@ fn adr0243_i3_operations_are_refused_while_not_responding(cx: &mut TestAppContex
         }
         assert_eq!(app.state.channel(MIC).unwrap().gain_db, 0.0);
         assert!(!app.session_audio.master_bypass);
-        let on_disk: VoxidConfig =
-            toml::from_str(&fs::read_to_string(dir.0.join("config.toml")).unwrap()).unwrap();
+        let on_disk = deck_support::saved_files(&dir.0.join("config.toml"));
         assert_eq!(on_disk.normalized(), before);
+        assert_eq!(dir.1.shared.received(), Vec::<String>::new());
 
         // The reason goes away with its cause, and the refused operations are never sent.
         daemon.set_silent(false);
@@ -478,22 +462,22 @@ fn adr0243_i3_operations_are_refused_while_not_responding(cx: &mut TestAppContex
 #[gpui::test]
 fn adr0246_i7_a1_refused_fade_leaves_the_deck_on_the_settings(cx: &mut TestAppContext) {
     let dir = TempDir::new(&config(0.0));
-    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let _daemon = FakeDaemon::start(&dir.0, config(0.0));
     let (app, cx) = open_app(cx, &dir);
     app.update(cx, |app, _| {
-        make_not_responding(app, &daemon);
+        settle_at(app, 10_000);
+        dir.1.plan([Commit::Refuse]);
         let before = app.desired_config.bgm_deck.clone();
         app.bgm_set_fade_seconds(before.fade_seconds + 3.0);
-        let error = app.last_error.clone().unwrap_or_default();
-        assert!(error.contains("not responding"), "{error:?}");
+        tick_until(app, 10_033, "refused", |app| app.last_error.is_some());
         assert_eq!(app.desired_config.bgm_deck, before);
 
         // The refused value does not come back with the next operation.
-        daemon.set_silent(false);
-        tick_until(app, 23_033, "running again", |app| {
-            app.audio_status_state_label() == "ACTIVE"
-        });
+        app.last_error = None;
+        dir.1.set_playing(Some("a"));
         app.bgm_play();
+        dir.1.wait_for("play bgm");
+        settle_at(app, 10_066);
         assert_eq!(app.last_error, None);
         assert_eq!(
             app.desired_config.bgm_deck.fade_seconds,
@@ -505,19 +489,22 @@ fn adr0246_i7_a1_refused_fade_leaves_the_deck_on_the_settings(cx: &mut TestAppCo
 #[gpui::test]
 fn adr0243_i5_stale_answer_is_dropped(cx: &mut TestAppContext) {
     let dir = TempDir::new(&config(0.0));
-    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let _daemon = FakeDaemon::start(&dir.0, config(0.0));
     let (app, cx) = open_app(cx, &dir);
     app.update(cx, |app, _| {
         settle_at(app, 10_000);
-        daemon.take_received();
+        let questions = &dir.1.shared.playback_questions;
+        let before = questions.load(Ordering::Relaxed);
         tick_at(app, 20_000);
-        // The daemon says "stopped", and the operation overtakes that answer.
-        wait_until("the question arrives", || daemon.received("playback") == 1);
+        // The player says "stopped", and the operation overtakes that answer.
+        wait_until("the question arrives", || {
+            questions.load(Ordering::Relaxed) > before
+        });
         sleep(Duration::from_millis(50));
         app.bgm_switch_track("a");
         app.bgm_play();
         assert_eq!(app.bgm_deck_status_label(), "PLAYING");
-        *daemon.shared.playing.lock().unwrap() = Some("a".to_string());
+        dir.1.set_playing(Some("a"));
 
         tick_at(app, 20_000);
         assert_eq!(app.bgm_deck_status_label(), "PLAYING");
@@ -526,7 +513,7 @@ fn adr0243_i5_stale_answer_is_dropped(cx: &mut TestAppContext) {
         // The next answer knows the operation.
         settle_at(app, 20_250);
         assert_eq!(app.bgm_deck_status_label(), "PLAYING");
-        *daemon.shared.playing.lock().unwrap() = None;
+        dir.1.set_playing(None);
         settle_at(app, 20_500);
         assert_eq!(app.bgm_deck_status_label(), "STOPPED");
     });
@@ -789,6 +776,15 @@ fn adr0243_a2_poll_count_is_unchanged(cx: &mut TestAppContext) {
         settle_at(app, 10_000);
         // Telemetry over IPC is only for a daemon without shared memory.
         daemon.take_received();
+        let player = &dir.1.shared;
+        let asked = || {
+            let load = |count: &AtomicUsize| count.load(Ordering::Relaxed);
+            (
+                load(&player.queue_questions),
+                load(&player.playback_questions),
+            )
+        };
+        let before = asked();
         let started = Instant::now();
         for now_ms in (20_000..30_000).step_by(33) {
             settle_at(app, now_ms);
@@ -796,7 +792,9 @@ fn adr0243_a2_poll_count_is_unchanged(cx: &mut TestAppContext) {
         let received = daemon.take_received();
         let count = |kind: &str| received.get(kind).copied().unwrap_or(0);
         println!("requests in 10 s: {received:?}");
-        assert_eq!((count("se"), count("playback"), count("io")), (38, 38, 10));
+        let after = asked();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (38, 38));
+        assert_eq!(count("io"), 10);
         let most = started.elapsed().as_millis() / 250 + 1;
         assert!(count("status") as u128 <= most, "{received:?}");
     });

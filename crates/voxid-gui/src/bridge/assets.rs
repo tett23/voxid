@@ -78,6 +78,25 @@ pub enum IpcRecordingUpdate {
     Unchanged(AudioEngineStatus),
 }
 
+/// Lays the options of a playback request over the settings of the deck.
+#[cfg(not(target_family = "wasm"))]
+fn set_bgm_deck(
+    deck: &mut BgmDeckConfig,
+    track_id: Option<&str>,
+    mode: Option<BgmTransitionMode>,
+    fade_seconds: Option<f32>,
+) {
+    if let Some(id) = track_id {
+        deck.active_track_id = Some(id.to_string());
+    }
+    if let Some(mode) = mode {
+        deck.transition_mode = mode;
+    }
+    if let Some(seconds) = fade_seconds {
+        deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(seconds);
+    }
+}
+
 impl GuiEngineBridge {
     /// Replaces the [`AudioSourceCatalog`] implementation (useful for mock testing). The
     /// replacement is used instead of the attached daemon's catalog.
@@ -253,7 +272,7 @@ impl GuiEngineBridge {
 
     /// Adds the mixer input of `deck` unless it exists, and returns its id (ADR 0223).
     pub fn add_deck_input(&mut self, deck: TrackDeck) -> Result<String, EngineError> {
-        let next = edit::ensure_deck_input(&self.config, deck)
+        let next = edit::ensure_deck_input(self.config.shown(), deck)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let id = next
             .inputs
@@ -261,7 +280,7 @@ impl GuiEngineBridge {
             .find(|d| d.source_kind == deck.source_kind())
             .map(|d| d.id.clone())
             .ok_or_else(|| EngineError::InvalidConfig("deck input was not added".to_string()))?;
-        self.apply_structural_config(next)?;
+        self.split_change(next, Self::apply_structural_config)?;
         Ok(id)
     }
 
@@ -292,22 +311,29 @@ impl GuiEngineBridge {
         if output_dir_unset {
             let rec_dir = self.effective_recording_dir();
             let rec_norm = normalize_asset_path(&rec_dir.to_string_lossy());
-            let explicitly_listed = self.config.assets.asset_dirs.recorded.iter().any(|dir| {
-                let trimmed = dir.trim();
-                if trimmed.is_empty() {
-                    return false;
-                }
-                let p = Path::new(trimmed);
-                let resolved = if p.is_absolute() {
-                    p.to_path_buf()
-                } else if let Some(root) = base_dir.as_deref() {
-                    let root_path: &std::path::Path = root;
-                    root_path.join(p)
-                } else {
-                    p.to_path_buf()
-                };
-                normalize_asset_path(&resolved.to_string_lossy()) == rec_norm
-            });
+            let explicitly_listed =
+                self.config
+                    .shown()
+                    .assets
+                    .asset_dirs
+                    .recorded
+                    .iter()
+                    .any(|dir| {
+                        let trimmed = dir.trim();
+                        if trimmed.is_empty() {
+                            return false;
+                        }
+                        let p = Path::new(trimmed);
+                        let resolved = if p.is_absolute() {
+                            p.to_path_buf()
+                        } else if let Some(root) = base_dir.as_deref() {
+                            let root_path: &std::path::Path = root;
+                            root_path.join(p)
+                        } else {
+                            p.to_path_buf()
+                        };
+                        normalize_asset_path(&resolved.to_string_lossy()) == rec_norm
+                    });
             if !explicitly_listed {
                 options.shallow_recorded_dirs.push(rec_norm);
             }
@@ -332,7 +358,7 @@ impl GuiEngineBridge {
     ) -> Result<vfs::AssetImportReport, EngineError> {
         vfs::import_external_assets(
             &self.config_path,
-            &self.config.assets.asset_dirs,
+            &self.config.shown().assets.asset_dirs,
             category,
             source_paths,
         )
@@ -346,16 +372,16 @@ impl GuiEngineBridge {
         path: &str,
         category: AudioAssetCategory,
     ) -> Result<(), EngineError> {
-        let next = edit::register_manual_asset(&self.config, name, path, category)
+        let next = edit::register_manual_asset(self.config.shown(), name, path, category)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.persist_metadata_only(next)
+        self.split_change(next, Self::persist_metadata_only)
     }
 
     /// Unregisters a manual audio asset entry from `config.toml` without disturbing active audio (ADR 0019).
     pub fn unregister_manual_asset(&mut self, path: &str) -> Result<(), EngineError> {
-        let next = edit::unregister_manual_asset(&self.config, path)
+        let next = edit::unregister_manual_asset(self.config.shown(), path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.persist_metadata_only(next)
+        self.split_change(next, Self::persist_metadata_only)
     }
 
     /// Registers an asset as a track of `deck`, adding the deck's mixer input when it is missing.
@@ -366,9 +392,9 @@ impl GuiEngineBridge {
         asset: &AudioAssetEntry,
         deck: TrackDeck,
     ) -> Result<String, EngineError> {
-        let (next, id) = edit::add_track(&self.config, deck, &asset.name, &asset.path)
+        let (next, id) = edit::add_track(self.config.shown(), deck, &asset.name, &asset.path)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)?;
+        self.split_change(next, Self::apply_structural_config)?;
         Ok(id)
     }
 
@@ -382,6 +408,7 @@ impl GuiEngineBridge {
             Some(id) => {
                 let fallback = self
                     .config
+                    .shown()
                     .se_queues
                     .iter()
                     .find(|q| q.id == id)
@@ -396,14 +423,19 @@ impl GuiEngineBridge {
         };
         let max_queue_len = self
             .config
+            .shown()
             .se_queues
             .iter()
             .find(|q| q.id == resolved_id)
             .map_or(DEFAULT_SE_QUEUE_CAPACITY, |q| q.max_queue_len);
-        let next =
-            edit::add_se_queue_input(&self.config, &resolved_id, &resolved_name, max_queue_len)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)?;
+        let next = edit::add_se_queue_input(
+            self.config.shown(),
+            &resolved_id,
+            &resolved_name,
+            max_queue_len,
+        )
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        self.split_change(next, Self::apply_structural_config)?;
         Ok(resolved_id)
     }
 
@@ -412,17 +444,17 @@ impl GuiEngineBridge {
         asset: &AudioAssetEntry,
         preferred_queue_id: Option<&str>,
     ) -> Result<(VoxidConfig, SeButtonConfig), EngineError> {
-        let mut next = self.config.clone();
+        let config = self.config.shown();
+        let mut next = config.clone();
         let target_queue_id = if let Some(qid) = preferred_queue_id
-            && self.config.se_queues.iter().any(|q| q.id == qid)
-            && self.config.is_se_queue_input_enabled(qid)
+            && config.se_queues.iter().any(|q| q.id == qid)
+            && config.is_se_queue_input_enabled(qid)
         {
             qid.to_string()
-        } else if let Some(q) = self
-            .config
+        } else if let Some(q) = config
             .se_queues
             .iter()
-            .find(|q| self.config.is_se_queue_input_enabled(&q.id))
+            .find(|q| config.is_se_queue_input_enabled(&q.id))
         {
             q.id.clone()
         } else if let Some(unlinked) = self.unlinked_se_queues().into_iter().next() {
@@ -467,7 +499,7 @@ impl GuiEngineBridge {
         preferred_queue_id: Option<&str>,
     ) -> Result<SeButtonConfig, EngineError> {
         let (next, button) = self.build_se_button_config(asset, preferred_queue_id)?;
-        self.apply_structural_config(next)?;
+        self.split_change(next, Self::apply_structural_config)?;
         Ok(button)
     }
 
@@ -476,7 +508,7 @@ impl GuiEngineBridge {
         &mut self,
         next: VoxidConfig,
     ) -> Result<(), EngineError> {
-        self.apply_structural_config(next)
+        self.split_change(next, Self::apply_structural_config)
     }
 
     pub(super) fn ensure_bgm_deck_enabled(&self) -> Result<(), EngineError> {
@@ -489,7 +521,7 @@ impl GuiEngineBridge {
     }
 
     pub(super) fn ensure_bgm_track_exists(&self, track_id: &str) -> Result<(), EngineError> {
-        if !self.config.bgm_deck.has_track(track_id) {
+        if !self.config.shown().bgm_deck.has_track(track_id) {
             return Err(EngineError::InvalidConfig(format!(
                 "unknown BGM track `{track_id}`"
             )));
@@ -517,19 +549,6 @@ impl GuiEngineBridge {
         if let Some(id) = track_id {
             self.ensure_bgm_track_exists(id)?;
         }
-        #[cfg(not(target_family = "wasm"))]
-        self.ensure_daemon_responds()?;
-        #[cfg(not(target_family = "wasm"))]
-        self.ensure_not_loading()?;
-        if let Some(id) = track_id {
-            self.config.bgm_deck.active_track_id = Some(id.to_string());
-        }
-        if let Some(m) = mode {
-            self.config.bgm_deck.transition_mode = m;
-        }
-        if let Some(sec) = fade_seconds {
-            self.config.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
-        }
         if let Some(rt) = &mut self.runtime {
             rt.bgm_play(track_id, mode, fade_seconds)?;
             self.config.bgm_deck = rt.config().bgm_deck.clone();
@@ -537,23 +556,18 @@ impl GuiEngineBridge {
             return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            match self.send_attached_request(&IpcRequest::BgmPlay {
+        {
+            self.play(IpcRequest::BgmPlay {
                 track_id: track_id.map(str::to_string),
                 mode,
                 fade_seconds,
-            })? {
-                IpcResponse::Ok => {}
-                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
-                _ => {}
-            }
+            })?;
+            self.change_bgm_deck(|deck| set_bgm_deck(deck, track_id, mode, fade_seconds))?;
         }
-        self.mark_dirty();
         Ok(())
     }
 
-    /// Stops BGM deck playback (instant or fade out) (ADR 0041). While audio files are loading,
-    /// the stop is held (root ADR 0263).
+    /// Stops BGM deck playback (instant or fade out) (ADR 0041).
     pub fn bgm_stop(
         &mut self,
         mode: Option<BgmTransitionMode>,
@@ -564,17 +578,7 @@ impl GuiEngineBridge {
             return rt.bgm_stop(mode, fade_seconds);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.hold_stop(HeldStop::Bgm { mode, fade_seconds })? {
-            return Ok(());
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::BgmStop { mode, fade_seconds })? {
-                IpcResponse::Ok => Ok(()),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
+        self.play(IpcRequest::BgmStop { mode, fade_seconds })?;
         Ok(())
     }
 
@@ -587,17 +591,6 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
         self.ensure_bgm_track_exists(track_id)?;
-        #[cfg(not(target_family = "wasm"))]
-        self.ensure_daemon_responds()?;
-        #[cfg(not(target_family = "wasm"))]
-        self.ensure_not_loading()?;
-        self.config.bgm_deck.active_track_id = Some(track_id.to_string());
-        if let Some(m) = mode {
-            self.config.bgm_deck.transition_mode = m;
-        }
-        if let Some(sec) = fade_seconds {
-            self.config.bgm_deck.fade_seconds = BgmDeckConfig::clamp_fade_seconds(sec);
-        }
         if let Some(rt) = &mut self.runtime {
             rt.bgm_switch(track_id, mode, fade_seconds)?;
             self.config.bgm_deck = rt.config().bgm_deck.clone();
@@ -605,18 +598,14 @@ impl GuiEngineBridge {
             return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            match self.send_attached_request(&IpcRequest::BgmSwitch {
+        {
+            self.play(IpcRequest::BgmSwitch {
                 track_id: track_id.to_string(),
                 mode,
                 fade_seconds,
-            })? {
-                IpcResponse::Ok => {}
-                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
-                _ => {}
-            }
+            })?;
+            self.change_bgm_deck(|deck| set_bgm_deck(deck, Some(track_id), mode, fade_seconds))?;
         }
-        self.mark_dirty();
         Ok(())
     }
 
@@ -624,9 +613,6 @@ impl GuiEngineBridge {
     pub fn bgm_set_fade(&mut self, fade_seconds: f32) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
         let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
-        #[cfg(not(target_family = "wasm"))]
-        self.ensure_daemon_responds()?;
-        self.config.bgm_deck.fade_seconds = clamped;
         if let Some(rt) = &mut self.runtime {
             rt.bgm_set_fade(clamped)?;
             self.config.bgm_deck = rt.config().bgm_deck.clone();
@@ -634,24 +620,20 @@ impl GuiEngineBridge {
             return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient && !self.is_background_commit_pending() {
-            match self.send_attached_request(&IpcRequest::BgmSetFade {
-                fade_seconds: clamped,
-            })? {
-                IpcResponse::Ok => {}
-                IpcResponse::Error { message, .. } => return Err(EngineError::Ipc(message)),
-                _ => {}
-            }
-        }
-        self.mark_dirty();
+        self.change_bgm_deck(|deck| deck.fade_seconds = clamped)?;
         Ok(())
     }
 
     /// Sets the BGM transition mode (`Instant` or `Fade`) and persists config (ADR 0041).
     pub fn bgm_set_transition_mode(&mut self, mode: BgmTransitionMode) -> Result<(), EngineError> {
         self.ensure_bgm_deck_enabled()?;
-        self.config.bgm_deck.transition_mode = mode;
-        self.mark_dirty();
+        #[cfg(not(target_family = "wasm"))]
+        self.change_bgm_deck(|deck| deck.transition_mode = mode)?;
+        #[cfg(target_family = "wasm")]
+        {
+            self.config.bgm_deck.transition_mode = mode;
+            self.mark_dirty();
+        }
         Ok(())
     }
 
@@ -666,16 +648,10 @@ impl GuiEngineBridge {
             return rt.se_enqueue(queue_id, button_or_asset_id);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::SeEnqueue {
-                queue_id: queue_id.to_string(),
-                button_or_asset_id: button_or_asset_id.to_string(),
-            })? {
-                IpcResponse::Ok => Ok(()),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
+        self.play(IpcRequest::SeEnqueue {
+            queue_id: queue_id.to_string(),
+            button_or_asset_id: button_or_asset_id.to_string(),
+        })?;
         Ok(())
     }
 
@@ -686,25 +662,13 @@ impl GuiEngineBridge {
             return rt.se_clear_queue(queue_id);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.hold_stop(HeldStop::SeQueue {
+        self.play(IpcRequest::SeClearQueue {
             queue_id: queue_id.to_string(),
-        })? {
-            return Ok(());
-        }
-        #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::SeClearQueue {
-                queue_id: queue_id.to_string(),
-            })? {
-                IpcResponse::Ok => Ok(()),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
+        })?;
         Ok(())
     }
 
-    /// Returns live SE queue status entries (active + queued counts) (ADR 0041).
+    /// Returns live SE queue status entries (active + queued counts) (ADR 0041), waiting for them.
     pub fn se_queue_status(
         &self,
         queue_id: Option<&str>,
@@ -713,70 +677,41 @@ impl GuiEngineBridge {
             return rt.se_queue_status(queue_id);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::SeQueueStatus {
-                queue_id: queue_id.map(str::to_string),
-            })? {
-                IpcResponse::SeQueueStatus(entries) => Ok(entries),
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(Vec::new()),
-            };
+        {
+            let mut entries = self.ask_player_queues()?;
+            entries.retain(|entry| queue_id.is_none_or(|id| id == entry.queue_id));
+            Ok(entries)
         }
-        Ok(self
-            .config
-            .se_queues
-            .iter()
-            .filter(|q| queue_id.is_none_or(|id| id == q.id))
-            .map(|q| SeQueueStatusEntry {
-                queue_id: q.id.clone(),
-                name: q.name.clone(),
-                active: 0,
-                queued: 0,
-                capacity: q.max_queue_len,
-                rejected: 0,
-            })
-            .collect())
+        #[cfg(target_family = "wasm")]
+        Err(EngineError::NotRunning)
     }
 
-    /// Asks for the playback state of the decks. An older daemon answers something other than
-    /// `IpcResponse::Playback` (root ADR 0238).
+    /// Asks for the playback state of the decks and waits for it (root ADR 0238).
     pub fn playback_status(&self) -> Result<IpcResponse, EngineError> {
         if let Some(rt) = &self.runtime {
             return Ok(IpcResponse::Playback(rt.playback_snapshot()));
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return self.send_attached_request(&IpcRequest::PlaybackStatus);
-        }
+        return self.ask_player_playback();
+        #[cfg(target_family = "wasm")]
         Err(EngineError::NotRunning)
     }
 
-    /// Same as [`Self::se_queue_status`] for every queue of the attached daemon, but asked when
-    /// `due` and returned when the answer has arrived (root ADR 0243).
+    /// Same as [`Self::se_queue_status`] for every queue, but asked when `due` and returned when
+    /// the answer has arrived (root ADR 0243).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn poll_se_queue_status(&mut self, due: bool) -> Option<Vec<SeQueueStatusEntry>> {
-        let answer = self.exchange(PollKind::SeQueues, due, || IpcRequest::SeQueueStatus {
-            queue_id: None,
-        })?;
-        if answer.is_err() && self.is_background_commit_pending() {
-            return None;
-        }
-        Some(match answer {
-            Ok(IpcResponse::SeQueueStatus(entries)) => entries,
-            _ => Vec::new(),
-        })
+        self.poll_player_queues(due)
     }
 
-    /// Same as [`Self::playback_status`] for the attached daemon, but asked when `due` and
-    /// returned when the answer has arrived (root ADR 0243).
+    /// Same as [`Self::playback_status`], but asked when `due` and returned when the answer has
+    /// arrived (root ADR 0243).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn poll_playback_status(
         &mut self,
         due: bool,
     ) -> Option<Result<IpcResponse, EngineError>> {
-        let answer = self.exchange(PollKind::Playback, due, || IpcRequest::PlaybackStatus)?;
-        // What was known stays shown while the daemon decodes audio files (root ADR 0263).
-        (answer.is_ok() || !self.is_background_commit_pending()).then_some(answer)
+        self.poll_player_playback(due)
     }
 
     /// Starts or stops one foley loop track (ADR 0223).
@@ -789,24 +724,17 @@ impl GuiEngineBridge {
         if let Some(rt) = &mut self.runtime {
             return rt.foley_play(track_id, playing);
         }
-        #[cfg(not(target_family = "wasm"))]
-        if !playing
-            && self.hold_stop(HeldStop::Foley {
-                track_id: track_id.to_string(),
-            })?
-        {
-            return Ok(());
+        let mut tracks = self.config.shown().foley_loops.tracks.iter();
+        if !tracks.any(|track| track.id == track_id) {
+            return Err(EngineError::InvalidConfig(format!(
+                "unknown foley track `{track_id}`"
+            )));
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient {
-            return match self.send_attached_request(&IpcRequest::FoleyPlay {
-                track_id: track_id.to_string(),
-                playing,
-            })? {
-                IpcResponse::Error { message, .. } => Err(EngineError::Ipc(message)),
-                _ => Ok(()),
-            };
-        }
+        self.play(IpcRequest::FoleyPlay {
+            track_id: track_id.to_string(),
+            playing,
+        })?;
         Ok(())
     }
 
@@ -830,7 +758,7 @@ impl GuiEngineBridge {
     /// the current effective recording directory so `Recorded` scans find new WAVs.
     #[must_use]
     pub fn asset_library_with_recording_dir(&self) -> AudioAssetLibraryConfig {
-        let mut library = self.config.assets.clone();
+        let mut library = self.config.shown().assets.clone();
         let rec_dir = self.effective_recording_dir().display().to_string();
         if !rec_dir.is_empty() && !library.asset_dirs.recorded.iter().any(|d| d == &rec_dir) {
             library.asset_dirs.recorded.push(rec_dir);
@@ -948,7 +876,7 @@ impl GuiEngineBridge {
             }
             let known = self.status();
             let path = known.recording_session_path().clone();
-            if self.hold_stop(HeldStop::Recording { path })? {
+            if self.hold_stop(HeldStop { path })? {
                 return Ok(known);
             }
             if self.mode == RuntimeMode::AttachedClient {
@@ -973,9 +901,9 @@ impl GuiEngineBridge {
 
     /// Validates and persists `assets.asset_dirs` to `config.toml` without interrupting audio (ADR 0128).
     pub fn save_asset_dirs(&mut self, asset_dirs: AudioAssetDirsConfig) -> Result<(), EngineError> {
-        let mut next = self.config.clone();
+        let mut next = self.config.shown().clone();
         next.assets.asset_dirs = asset_dirs;
-        self.persist_metadata_only(next)
+        self.split_change(next, Self::persist_metadata_only)
     }
 
     /// Validates and persists `recording.output_dir` and `recording.target` to `config.toml`.
@@ -994,7 +922,7 @@ impl GuiEngineBridge {
 
         #[cfg(not(target_family = "wasm"))]
         if self.is_background_commit_pending() {
-            return self.commit(next);
+            return self.commit_daemon(next);
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -1014,7 +942,7 @@ impl GuiEngineBridge {
                 let _ = self.refresh_io_diagnostics();
             }
         }
-        self.config = next;
+        self.config.set(next);
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]
         {

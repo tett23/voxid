@@ -4,6 +4,8 @@ use super::*;
 use voxid::config_merge::merge_unsaved;
 #[cfg(not(target_family = "wasm"))]
 use voxid::fs::ConfigLock;
+#[cfg(not(target_family = "wasm"))]
+use voxid::player::migrate::PlayerMigration;
 
 /// Debounce interval before flushing single-parameter edits to `config.toml` (ADR 0072).
 #[cfg(not(target_family = "wasm"))]
@@ -195,6 +197,9 @@ pub(in crate::bridge) enum SaveError {
     /// Another writer held the configuration lock for the whole wait (root ADR 0247).
     #[cfg(not(target_family = "wasm"))]
     Busy(EngineError),
+    /// The items of the decks are still only in the files that would be written (root ADR 0262).
+    #[cfg(not(target_family = "wasm"))]
+    NotMoved(EngineError),
     Failed(EngineError),
 }
 
@@ -208,9 +213,79 @@ impl From<SaveError> for EngineError {
     fn from(err: SaveError) -> Self {
         match err {
             #[cfg(not(target_family = "wasm"))]
-            SaveError::Busy(err) => err,
+            SaveError::Busy(err) | SaveError::NotMoved(err) => err,
             SaveError::Failed(err) => err,
         }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn not_moved(reason: impl std::fmt::Display) -> EngineError {
+    EngineError::InvalidConfig(format!(
+        "config.toml was not saved, because the audio files of the decks could not be moved to \
+         player.toml: {reason}"
+    ))
+}
+
+/// Whether `config.toml` is not valid, but the items are in `player.toml` already.
+#[cfg(not(target_family = "wasm"))]
+fn is_damaged_after_move(path: &Path) -> bool {
+    let player = voxid::player::config::load_player_config(path);
+    matches!(player, Ok(Some(_))) && std::fs::read(path).is_ok() && vfs::load_config(path).is_err()
+}
+
+/// Moves what an older version has left in `config.toml` or a profile to `player.toml`
+/// (root ADR 0262). Nothing may be written when this fails, because that would lose the items.
+/// Returns `None` when `config.toml` is not valid, which the save deals with.
+#[cfg(not(target_family = "wasm"))]
+fn move_items(
+    lock: &ConfigLock,
+    last_written_toml: &mut Option<String>,
+) -> Result<Option<PlayerMigration>, EngineError> {
+    let path = lock.config_path();
+    let was_own = std::fs::read_to_string(path).ok() == *last_written_toml;
+    let moved = match voxid::player::migrate::migrate(lock) {
+        Ok(moved) => moved,
+        Err(err) => {
+            return if is_damaged_after_move(path) {
+                Ok(None)
+            } else {
+                Err(not_moved(err))
+            };
+        }
+    };
+    if was_own && moved.has_moved {
+        *last_written_toml = std::fs::read_to_string(path).ok();
+    }
+    Ok(Some(moved))
+}
+
+/// Takes the lock for the last save of a GUI that closes, and moves the items first. Goes on
+/// without the lock when another program keeps it, unless there is something to move.
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::bridge) fn lock_for_last_save(
+    config_path: &Path,
+    last_written_toml: &mut Option<String>,
+) -> Result<ConfigLock, EngineError> {
+    match ConfigLock::acquire(config_path, SHUTDOWN_LOCK_WAIT) {
+        Ok(lock) => {
+            if let Some(moved) = move_items(&lock, last_written_toml)? {
+                for notice in moved.notices() {
+                    eprintln!("voxid-gui: {notice}");
+                }
+            }
+            Ok(lock)
+        }
+        Err(busy @ vfs::FsError::ConfigBusy { .. }) => {
+            if !is_damaged_after_move(config_path)
+                && !voxid::player::migrate::is_moved(config_path).map_err(not_moved)?
+            {
+                return Err(not_moved(busy));
+            }
+            ConfigLock::acquire_or_unlocked(config_path, Duration::ZERO)
+                .map_err(|err| EngineError::InvalidConfig(err.to_string()))
+        }
+        Err(err) => Err(EngineError::InvalidConfig(err.to_string())),
     }
 }
 
@@ -275,6 +350,12 @@ pub(super) fn save_plan_and_record_parts(
         let existing = vfs::load_config_profile(lock.config_path(), active_cp_id).ok();
         let (name, description, include_audio) = match existing {
             Some(ref cp) => (cp.name.clone(), cp.description.clone(), cp.audio.is_some()),
+            // It may hold items that nobody could read yet (root ADR 0262).
+            None if vfs::config_profile_path(lock.config_path(), active_cp_id)
+                .is_ok_and(|path| path.exists()) =>
+            {
+                return Ok(saved);
+            }
             None => (active_cp_id.clone(), None, false),
         };
         let updated =
@@ -320,19 +401,29 @@ impl GuiEngineBridge {
     /// Takes the lock for one save, from its [`Self::plan_save`] to its write. It must be dropped
     /// before the next save or request to the daemon (root ADR 0247).
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn lock_config(&self) -> Result<ConfigLock, SaveError> {
+    pub(super) fn lock_config(&mut self) -> Result<ConfigLock, SaveError> {
         self.lock_config_within(SAVE_LOCK_WAIT)
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn lock_config_within(&self, wait: Duration) -> Result<ConfigLock, SaveError> {
-        ConfigLock::acquire(&self.config_path, wait).map_err(|err| {
+    fn lock_config_within(&mut self, wait: Duration) -> Result<ConfigLock, SaveError> {
+        let lock = ConfigLock::acquire(&self.config_path, wait).map_err(|err| {
             let message = EngineError::InvalidConfig(err.to_string());
             match err {
                 vfs::FsError::ConfigBusy { .. } => SaveError::Busy(message),
                 _ => SaveError::Failed(message),
             }
-        })
+        })?;
+        let moved = move_items(&lock, &mut self.last_written_toml).map_err(SaveError::NotMoved)?;
+        if let Some(moved) = moved {
+            self.notices.extend(moved.notices());
+            if (moved.has_moved || !moved.added_profiles.is_empty())
+                && let Some(player) = &mut self.player
+            {
+                player.read_again();
+            }
+        }
+        Ok(lock)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -573,7 +664,7 @@ impl GuiEngineBridge {
                 ));
             }
         } else if current != target {
-            self.config = target;
+            self.config.set(target);
             self.sync_runtime_config();
         }
 
@@ -607,7 +698,7 @@ impl GuiEngineBridge {
             let unsettled = self.unsettled.clone();
             let result = self.reload_daemon_and_commit(has_unsaved.then_some(target));
             if result.is_err() {
-                self.config = config;
+                self.config.set(config);
                 // The next live edit then finds the newer revision of the daemon and resyncs.
                 self.config_revision = revision;
                 self.pending_save = pending_save;
@@ -629,7 +720,9 @@ impl GuiEngineBridge {
         {
             return Err(EngineError::Ipc(message));
         }
-        (self.config, self.config_revision) = self.fetch_daemon_config()?;
+        let (config, revision) = self.fetch_daemon_config()?;
+        self.config.set(config);
+        self.config_revision = revision;
         self.unsettled = None;
         if let Some(target) = target {
             self.commit_now(target)?;
@@ -684,6 +777,10 @@ impl GuiEngineBridge {
                     Ok(lock) => lock,
                     // The edits stay pending for the next call (root ADR 0247).
                     Err(SaveError::Busy(_)) => return Ok(()),
+                    Err(SaveError::NotMoved(err)) => {
+                        postpone(self);
+                        return Err(err);
+                    }
                     Err(SaveError::Failed(err)) => return Err(err),
                 };
                 let plan = self.plan_save(&cfg)?;
@@ -739,7 +836,8 @@ impl GuiEngineBridge {
 
     /// Persists the current in-memory configuration to `config.toml` immediately
     /// without restarting the audio engine. While another program changes the file, the
-    /// configuration stays pending for the debounced save (root ADR 0247).
+    /// configuration stays pending for the debounced save (root ADR 0247), as it does while the
+    /// items of the decks cannot be moved (root ADR 0262).
     pub fn save_config_now(&mut self) -> Result<(), EngineError> {
         let next = self.config.clone();
         match self.persist(next) {
@@ -747,6 +845,11 @@ impl GuiEngineBridge {
             Err(SaveError::Busy(_)) => {
                 self.mark_dirty();
                 Ok(())
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Err(SaveError::NotMoved(err)) => {
+                self.mark_dirty();
+                Err(err)
             }
             result => Ok(result?),
         }
@@ -825,11 +928,11 @@ impl GuiEngineBridge {
         let norm = next.normalized();
         #[cfg(not(target_family = "wasm"))]
         if self.is_background_commit_pending() {
-            return Ok(self.commit(norm)?);
+            return Ok(self.commit_daemon(norm)?);
         }
         #[cfg(not(target_family = "wasm"))]
         self.save_edits(&norm)?;
-        self.config = norm;
+        self.config.set(norm);
         self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]

@@ -16,6 +16,7 @@ use voxid::engine::{EngineReconciler, FaultedSourceKind, LiveCommitPayload, Reco
 
 use super::commit_steps::{self, Silence, Step, next_step, silences};
 use super::daemon_poll::PollKind;
+use super::player_desk::PlayerNews;
 use super::*;
 use crate::state_actions::deck_item_path;
 
@@ -90,64 +91,18 @@ impl PendingDeviceChange {
     }
 }
 
-/// A stop that was pressed while the daemon could not take it. One per target.
+/// A stop of the recording that was pressed while the daemon could not take it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum HeldStop {
-    /// `path` is the file that was recorded when the stop was pressed.
-    Recording {
-        path: Option<String>,
-    },
-    Bgm {
-        mode: Option<BgmTransitionMode>,
-        fade_seconds: Option<f32>,
-    },
-    Foley {
-        track_id: String,
-    },
-    SeQueue {
-        queue_id: String,
-    },
-}
-
-impl HeldStop {
-    fn has_same_target(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Recording { .. }, Self::Recording { .. })
-            | (Self::Bgm { .. }, Self::Bgm { .. }) => true,
-            (Self::Foley { track_id: a }, Self::Foley { track_id: b })
-            | (Self::SeQueue { queue_id: a }, Self::SeQueue { queue_id: b }) => a == b,
-            _ => false,
-        }
-    }
-
-    const fn is_recording(&self) -> bool {
-        matches!(self, Self::Recording { .. })
-    }
-
-    fn request(&self) -> IpcRequest {
-        match self {
-            Self::Recording { .. } => IpcRequest::StopRecording,
-            Self::Bgm { mode, fade_seconds } => IpcRequest::BgmStop {
-                mode: *mode,
-                fade_seconds: *fade_seconds,
-            },
-            Self::Foley { track_id } => IpcRequest::FoleyPlay {
-                track_id: track_id.clone(),
-                playing: false,
-            },
-            Self::SeQueue { queue_id } => IpcRequest::SeClearQueue {
-                queue_id: queue_id.clone(),
-            },
-        }
-    }
+pub(crate) struct HeldStop {
+    /// The file that was recorded when the stop was pressed.
+    pub(crate) path: Option<String>,
 }
 
 /// End of a held stop.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StopOutcome {
-    Stopped(HeldStop),
     RecordingStopped(Box<AudioEngineStatus>),
-    Failed { stop: HeldStop, message: String },
+    Failed { message: String },
 }
 
 /// What [`GuiEngineBridge::poll_background_commit`] found, for the screen to follow.
@@ -159,14 +114,16 @@ pub(crate) struct BackgroundCommitNews {
     /// The daemon has everything, but `config.toml` could not be written.
     pub(crate) save_error: Option<String>,
     pub(crate) stops: Vec<StopOutcome>,
+    pub(crate) player: PlayerNews,
 }
 
 impl BackgroundCommitNews {
-    pub(crate) const fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         !self.config_changed
             && self.refused.is_none()
             && self.save_error.is_none()
             && self.stops.is_empty()
+            && self.player.is_empty()
     }
 }
 
@@ -246,17 +203,10 @@ impl BackgroundCommit {
         !self.stops.is_empty() || !self.sending_stops.is_empty() || self.unconfirmed_stop.is_some()
     }
 
-    fn holds(&self, wanted: impl Fn(&HeldStop) -> bool) -> bool {
-        let known = self.stops.iter().chain(&self.sending_stops);
-        known.chain(&self.unconfirmed_stop).any(wanted)
-    }
-
-    /// Sends the held stops, that of the recording first.
+    /// Sends the held stops.
     fn send_stops(&mut self, endpoint: &IpcEndpoint) {
-        let mut stops = std::mem::take(&mut self.stops);
-        stops.sort_by_key(|stop| !stop.is_recording());
-        for stop in stops {
-            if self.send(endpoint, Job::Stop(stop.clone())) {
+        for stop in std::mem::take(&mut self.stops) {
+            if self.send(endpoint, Job::StopRecording) {
                 self.sending_stops.push(stop);
             } else {
                 // The next call tries again.
@@ -305,7 +255,7 @@ impl BackgroundCommit {
 
 enum Job {
     Commit(Box<CommitJob>),
-    Stop(HeldStop),
+    StopRecording,
 }
 
 struct CommitJob {
@@ -349,10 +299,10 @@ impl Worker {
                 while let Ok(job) = job_rx.recv() {
                     let result = match job {
                         Job::Commit(job) => JobResult::Commit(send_commit(&endpoint, *job)),
-                        Job::Stop(stop) => {
+                        Job::StopRecording => {
                             // A new client does not repeat its first request.
                             let mut client = PersistentIpcClient::new(endpoint.clone());
-                            JobResult::Stop(Box::new(client.send(&stop.request())))
+                            JobResult::Stop(Box::new(client.send(&IpcRequest::StopRecording)))
                         }
                     };
                     if result_tx.send(result).is_err() {
@@ -488,23 +438,8 @@ fn is_other_output(a: &OutputDevice, b: &OutputDevice) -> bool {
     a.target_kind != b.target_kind || a.driver_device != b.driver_device
 }
 
-/// Whether `next` changes what the decks load or whether they play, which makes the daemon decode
-/// files.
+/// Whether `next` adds, removes, or switches an input of a deck, whose stream the daemon opens.
 fn is_deck_change(current: &VoxidConfig, next: &VoxidConfig) -> bool {
-    type Files<'a> = Vec<(&'a str, &'a str)>;
-    fn files(cfg: &VoxidConfig) -> (Files<'_>, Files<'_>, Files<'_>) {
-        let tracks = |deck: TrackDeck| -> Files<'_> {
-            let tracks = deck.tracks(cfg).iter();
-            tracks.map(|t| (t.id.as_str(), t.path.as_str())).collect()
-        };
-        let pads = cfg.se_buttons.iter();
-        (
-            tracks(TrackDeck::Bgm),
-            tracks(TrackDeck::Foley),
-            pads.map(|b| (b.id.as_str(), b.asset_path.as_str()))
-                .collect(),
-        )
-    }
     fn inputs(cfg: &VoxidConfig) -> Vec<(&str, bool)> {
         cfg.inputs
             .iter()
@@ -512,7 +447,7 @@ fn is_deck_change(current: &VoxidConfig, next: &VoxidConfig) -> bool {
             .map(|input| (input.id.as_str(), input.enabled))
             .collect()
     }
-    files(current) != files(next) || inputs(current) != inputs(next)
+    inputs(current) != inputs(next)
 }
 
 /// Lays the difference between `base` and `ours` over `theirs`. When the result would not be
@@ -536,9 +471,10 @@ impl GuiEngineBridge {
         self.background_commit.is_some()
     }
 
-    /// Whether the daemon carries out a change in the background, or has not reported on it yet.
-    pub(crate) const fn is_applying_changes(&self) -> bool {
-        self.loading_over.is_some()
+    /// Whether the daemon or the player carries out a change in the background, or has not reported
+    /// on it yet.
+    pub(crate) fn is_applying_changes(&self) -> bool {
+        self.loading_over.is_some() || self.is_player_busy()
     }
 
     /// What to show while [`Self::is_applying_changes`]. The first line tells the most.
@@ -552,7 +488,7 @@ impl GuiEngineBridge {
             labels.extend(removed.map(|name| format!("Removing {name}...")));
         }
         labels.push(
-            if self.background_reasons.devices {
+            if self.loading_over.is_some() && self.background_reasons.devices {
                 "Applying audio device changes... Other changes take effect after this."
             } else {
                 "Loading audio..."
@@ -629,9 +565,15 @@ impl GuiEngineBridge {
 
     /// Whether the file of a deck track or an SE pad has changed and is not known to have loaded.
     pub(crate) fn is_deck_item_loading(&self, kind: FaultedSourceKind, id: &str) -> bool {
-        self.loading_over.as_ref().is_some_and(|before| {
-            deck_item_path(&self.config, kind, id) != deck_item_path(before, kind, id)
-        })
+        deck_item_path(self.config.shown(), kind, id)
+            .is_some_and(|path| self.is_player_loading(path))
+    }
+
+    /// Configuration that the daemon runs while a commit is pending.
+    pub(super) fn config_of_pending_commit(&self) -> Option<&VoxidConfig> {
+        self.background_commit
+            .as_ref()
+            .map(|commit| &commit.settled)
     }
 
     /// Fails while a commit is pending. An operation that changes something before it sends its
@@ -690,8 +632,8 @@ impl GuiEngineBridge {
         self.ensure_daemon_attached()?;
         let next = EngineReconciler::sync_endpoints(&self.config, next)?;
         if self.is_background_commit_pending() {
-            if self.config != next {
-                self.config = next;
+            if *self.config != next {
+                self.config.set(next);
                 self.mark_dirty();
                 self.background_reasons = self.background_reasons.join(reasons);
             }
@@ -700,7 +642,7 @@ impl GuiEngineBridge {
         // An earlier request ran out of time, so the daemon is read before anything is sent.
         let is_unknown = self.poll.is_daemon_config_unknown();
         self.start_background_commit(reasons);
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         if !is_unknown {
             self.send_next_step();
@@ -721,7 +663,7 @@ impl GuiEngineBridge {
             let commit = self.background_commit.take();
             self.set_aside = commit.zip(self.loading_over.take());
         }
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         Ok(())
     }
@@ -777,9 +719,17 @@ impl GuiEngineBridge {
     fn send_next_step(&mut self) -> bool {
         let revision = self.config_revision;
         let next = self.config.normalized();
+        let waits = self.waits_for_player();
         let Some(commit) = &mut self.background_commit else {
             return false;
         };
+        if waits {
+            // The daemon is read again after that.
+            commit.state = CommitState::Unknown {
+                sent: commit.settled.clone(),
+            };
+            return true;
+        }
         let Some((step, target)) = next_step(&commit.settled, &next, &commit.refused_silences)
         else {
             return false;
@@ -811,7 +761,7 @@ impl GuiEngineBridge {
     /// Holds `stop` when the daemon cannot take it now. Returns `false` when it must be sent as
     /// usual.
     pub(super) fn hold_stop(&mut self, stop: HeldStop) -> Result<bool, EngineError> {
-        if self.holds_stop(|held| held.has_same_target(&stop)) {
+        if self.is_recording_stop_held() {
             return Ok(true);
         }
         if self.background_commit.is_none() {
@@ -825,28 +775,13 @@ impl GuiEngineBridge {
     }
 
     /// Also looks at the stops set aside during a restart, which may fail and leave the daemon.
-    fn holds_stop(&self, wanted: impl Fn(&HeldStop) -> bool) -> bool {
+    #[must_use]
+    pub fn is_recording_stop_held(&self) -> bool {
         let set_aside = self.set_aside.as_ref().map(|(commit, _)| commit);
         self.background_commit
             .as_ref()
             .or(set_aside)
-            .is_some_and(|commit| commit.holds(wanted))
-    }
-
-    pub fn is_recording_stop_held(&self) -> bool {
-        self.holds_stop(HeldStop::is_recording)
-    }
-
-    pub(crate) fn is_bgm_stop_held(&self) -> bool {
-        self.holds_stop(|stop| matches!(stop, HeldStop::Bgm { .. }))
-    }
-
-    pub(crate) fn is_foley_stop_held(&self, id: &str) -> bool {
-        self.holds_stop(|stop| matches!(stop, HeldStop::Foley { track_id } if track_id == id))
-    }
-
-    pub(crate) fn is_se_clear_held(&self, id: &str) -> bool {
-        self.holds_stop(|stop| matches!(stop, HeldStop::SeQueue { queue_id } if queue_id == id))
+            .is_some_and(BackgroundCommit::has_stops)
     }
 
     /// Forgets the held stops if the daemon that played and recorded is gone. The connection alone
@@ -971,8 +906,8 @@ impl GuiEngineBridge {
         }
         commit.daemon_pid = pid.or(commit.daemon_pid);
         if let Some(stop) = commit.unconfirmed_stop.take() {
-            let is_same_session = matches!(&stop, HeldStop::Recording { path }
-                if path.is_none() || path == status.recording_session_path());
+            let is_same_session =
+                stop.path.is_none() || stop.path == *status.recording_session_path();
             if status.recording_active && is_same_session {
                 commit.stops.push(stop);
             } else {
@@ -986,10 +921,12 @@ impl GuiEngineBridge {
 
     /// Asks for the configuration of the daemon after a commit whose result is unknown.
     pub(super) fn read_config_for_background_commit(&mut self) {
+        let waits = self.waits_for_player();
         let Some(commit) = &mut self.background_commit else {
             return;
         };
-        if commit.has_stops()
+        if waits
+            || commit.has_stops()
             || matches!(commit.state, CommitState::Sent { .. })
             || self.poll.is_reattaching()
         {
@@ -1006,6 +943,13 @@ impl GuiEngineBridge {
     /// runs. While something is dragged, only the held stops go on.
     pub(crate) fn poll_background_commit(&mut self, is_dragging: bool) -> BackgroundCommitNews {
         let mut news = BackgroundCommitNews::default();
+        if !is_dragging {
+            let was_waiting = self.waits_for_player();
+            news.player = self.poll_player();
+            if was_waiting && !self.waits_for_player() {
+                self.read_config_for_background_commit();
+            }
+        }
         self.receive_results();
         news.stops = std::mem::take(&mut self.stops_ended);
         let Some(commit) = &mut self.background_commit else {
@@ -1088,7 +1032,10 @@ impl GuiEngineBridge {
             refused = self.poll_background_commit(false).refused.or(refused);
             std::thread::sleep(Duration::from_millis(2));
         }
-        refused.map_or(Ok(()), |message| Err(EngineError::Ipc(message)))
+        let player = self.finish_player_changes_for_test();
+        // Its save goes on with the next tick when another program holds the lock.
+        self.flush_debounced_save()?;
+        refused.map_or(player, |message| Err(EngineError::Ipc(message)))
     }
 
     fn receive_results(&mut self) {
@@ -1152,29 +1099,25 @@ impl GuiEngineBridge {
 
     fn finish_stop(&mut self, stop: HeldStop, answer: Result<IpcResponse, EngineError>) {
         let outcome = match answer {
-            Ok(IpcResponse::Error { message, .. }) => StopOutcome::Failed { stop, message },
-            Ok(answer) => {
-                self.poll.record_operation(&stop.request(), &answer);
-                match answer {
-                    IpcResponse::Status(status) => {
-                        self.observe_recording_status(&status);
-                        self.remember_status(status.clone());
-                        StopOutcome::RecordingStopped(Box::new(status))
-                    }
-                    _ => StopOutcome::Stopped(stop),
-                }
+            Ok(IpcResponse::Status(status)) => {
+                let answer = IpcResponse::Status(status.clone());
+                self.poll
+                    .record_operation(&IpcRequest::StopRecording, &answer);
+                self.observe_recording_status(&status);
+                self.remember_status(status.clone());
+                StopOutcome::RecordingStopped(Box::new(status))
             }
-            Err(_) if stop.is_recording() => {
+            Ok(IpcResponse::Error { message, .. }) => StopOutcome::Failed { message },
+            Ok(_) => StopOutcome::Failed {
+                message: "unexpected IPC response to StopRecording".to_string(),
+            },
+            Err(_) => {
                 self.poll.forget(PollKind::Status);
                 if let Some(commit) = &mut self.background_commit {
                     commit.unconfirmed_stop = Some(stop);
                 }
                 return;
             }
-            Err(err) => StopOutcome::Failed {
-                stop,
-                message: err.to_string(),
-            },
         };
         self.stops_ended.push(outcome);
     }
@@ -1251,6 +1194,8 @@ impl GuiEngineBridge {
     ) {
         let ours = self.config.normalized();
         let (next, _) = lay_over(sent, &ours, &daemon, &daemon);
+        // Before the wait may end, which is when the added items are there to stay.
+        self.undo_items_of_refused_inputs(&next);
         self.go_on_with(next, daemon, news);
     }
 
@@ -1270,7 +1215,7 @@ impl GuiEngineBridge {
         let next = commit_steps::keep_silences(next, &silences(&commit.settled, &ours));
         commit.settled = daemon;
         news.config_changed |= ours != next;
-        self.config = next;
+        self.config.set(next);
         if self.send_next_step() {
             self.mark_dirty();
             return;
@@ -1293,10 +1238,13 @@ impl GuiEngineBridge {
     fn end_background_commit(&mut self, news: &mut BackgroundCommitNews) {
         let daemon = self.background_commit.take().map(|commit| commit.settled);
         // Only silences that the daemon refused are left.
+        if let Some(player) = &mut self.player {
+            player.keep_added_items();
+        }
         self.unsettled = daemon.filter(|daemon| *daemon != self.config.normalized());
         self.poll.forget(PollKind::IoDiagnostics);
         self.ask_daemon(PollKind::IoDiagnostics, IpcRequest::IoDiagnostics);
-        if self.last_written_config().as_ref() == Some(&self.config) {
+        if self.last_written_config().as_ref() == Some(&*self.config) {
             self.pending_save = false;
             self.last_dirty_at = None;
             return;

@@ -1,13 +1,14 @@
 //! GUI integration tests for ADR 0128: two-pane Settings modal (`Recording` and `Assets`),
 //! multiple asset directories per category, persistence to `config.toml`, and catalog rescan (`I1`, `I5`, `A1`–`A5`).
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{AppContext, VisualTestContext};
 use voxid::config::{AudioAssetCategory, InputDevice, OutputDevice, RecordingTarget, VoxidConfig};
-use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{AssetTextField, SettingsTab, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -36,7 +37,7 @@ async fn adr0128_i1_a1_settings_sidebar_switches_between_recording_and_assets(
 ) {
     let dir = temp_dir("nav");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let window = cx.add_window(|_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
@@ -100,7 +101,7 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
     let dir = temp_dir("rec");
     let cfg_path = dir.join("config.toml");
     let rec_dir = dir.join("custom-rec");
-    save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let window = cx.add_window(|_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
@@ -128,7 +129,7 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
     .unwrap();
     vcx.run_until_parked();
 
-    let saved = load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(
         saved.recording.output_dir.as_deref(),
         Some(rec_dir.to_string_lossy().as_ref())
@@ -155,7 +156,7 @@ async fn adr0128_a2_recording_tab_persists_target_and_output_dir(cx: &mut gpui::
     .unwrap();
     vcx.run_until_parked();
 
-    let reset = load_config(&cfg_path).unwrap().unwrap();
+    let reset = deck_support::saved_files(&cfg_path);
     assert_eq!(reset.recording.output_dir, None);
 
     let _ = fs::remove_dir_all(&dir);
@@ -176,7 +177,7 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
     fs::write(bgm_extra_a.join("song_a.wav"), b"RIFF0000WAVE").unwrap();
     fs::write(bgm_extra_b.join("song_b.wav"), b"RIFF0000WAVE").unwrap();
 
-    save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let window = cx.add_window(|_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
@@ -229,13 +230,14 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
                     .iter()
                     .any(|e| e.name == "song_b")
             );
+            app.finish_loading_audio_for_test();
             cx.notify();
         });
     })
     .unwrap();
     vcx.run_until_parked();
 
-    let saved = load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(
         saved.assets.asset_dirs.bgm,
         vec![
@@ -265,13 +267,14 @@ async fn adr0128_i5_a3_a4_assets_tab_add_remove_persists_and_rescans(
                     .iter()
                     .any(|e| e.name == "song_b")
             );
+            app.finish_loading_audio_for_test();
             cx.notify();
         });
     })
     .unwrap();
     vcx.run_until_parked();
 
-    let after_remove = load_config(&cfg_path).unwrap().unwrap();
+    let after_remove = deck_support::saved_files(&cfg_path);
     assert_eq!(
         after_remove.assets.asset_dirs.bgm,
         vec!["assets/bgm".to_string(), in_config(&bgm_extra_b)]

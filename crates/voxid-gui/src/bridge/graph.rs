@@ -9,7 +9,7 @@ impl GuiEngineBridge {
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         if self.config.active_snapshot.as_deref() == Some(snapshot_id)
-            && next.normalized() == self.config
+            && next.normalized() == *self.config
         {
             return Ok(());
         }
@@ -173,7 +173,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::move_graph_node(&self.config, node_id, position)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         Ok(())
     }
@@ -203,7 +203,7 @@ impl GuiEngineBridge {
         group.position = position;
         let group_cloned = group.clone();
         crate::node_editor::layout_group_members(&group_cloned, &mut graph.nodes);
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         Ok(())
     }
@@ -247,7 +247,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::set_graph_node_enabled(&self.config, node_id, enabled)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
 
         let target_endpoint = self
@@ -319,7 +319,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::set_graph_node_bypass(&self.config, node_id, bypass)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
         if let Some(node_index) = self.resolve_graph_node_index(node_id) {
             self.dispatch_command(EngineCommand::SetGraphNodeBypass { node_index, bypass })?;
@@ -372,7 +372,7 @@ impl GuiEngineBridge {
             .as_ref()
             .and_then(|g| g.nodes.iter().find(|n| n.id == node_id))
             .cloned();
-        self.config = next;
+        self.config.set(next);
         self.mark_dirty();
 
         if let Some(node) = node

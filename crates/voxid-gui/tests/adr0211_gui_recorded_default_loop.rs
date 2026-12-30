@@ -13,7 +13,6 @@ use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
     VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 
@@ -61,7 +60,7 @@ fn adr0211_i2_i4_a2_recorded_add_registers_a_stopped_foley_loop(cx: &mut gpui::T
 
     let mut base_cfg = VoxidConfig::default();
     base_cfg.outputs.push(OutputDevice::new("out-1", "Main"));
-    save_config(&cfg_path, &base_cfg).unwrap();
+    deck_support::save_files(&cfg_path, &base_cfg);
 
     let rec_entry = AudioAssetEntry {
         id: "asset-rec-1".to_string(),
@@ -90,8 +89,7 @@ fn adr0211_i2_i4_a2_recorded_add_registers_a_stopped_foley_loop(cx: &mut gpui::T
             assert!(!app.is_bgm_deck_enabled());
             assert!(app.bgm_tracks().is_empty());
 
-            let saved =
-                VoxidConfig::from_toml_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+            let saved = deck_support::saved_files(&cfg_path);
             assert_eq!(saved.foley_loops.tracks.len(), 2);
             assert_eq!(saved.inputs.len(), 1);
             assert_eq!(saved.inputs[0].source_kind, InputSourceKind::FoleyLoops);
@@ -140,7 +138,7 @@ fn adr0211_i3_i5_a3_existing_se_pad_and_recorded_se_add_stay_one_shot(
     };
     cfg.se_buttons.push(existing.clone());
     cfg.outputs.push(OutputDevice::new("out-1", "Main"));
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.open_window(gpui::size(gpui::px(1280.0), gpui::px(800.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())

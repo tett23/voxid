@@ -37,7 +37,7 @@ impl GuiEngineBridge {
         next.obs_websocket = obs_cfg.clone();
         next.validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next.normalized();
+        self.config.set(next.normalized());
         if let Some(rt) = self.runtime.as_mut() {
             rt.sync_config(self.config.clone());
         }
@@ -167,10 +167,10 @@ impl GuiEngineBridge {
             if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
                 self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
             }
-            self.config = rt.config().clone();
+            self.config.set(rt.config().clone());
             self.mark_dirty();
         } else {
-            self.config = desired.normalized();
+            self.config.set(desired.normalized());
             self.mark_dirty();
         }
         Ok(())
@@ -206,10 +206,10 @@ impl GuiEngineBridge {
             if matches!(plan, voxid::engine::ReconcilePlan::Structural { .. }) {
                 self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
             }
-            self.config = rt.config().clone();
+            self.config.set(rt.config().clone());
             self.mark_dirty();
         } else {
-            self.config = desired.normalized();
+            self.config.set(desired.normalized());
             self.mark_dirty();
         }
         Ok(())

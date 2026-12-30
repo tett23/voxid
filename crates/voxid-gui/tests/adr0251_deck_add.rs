@@ -4,6 +4,7 @@
 #![cfg(all(unix, not(target_arch = "wasm32")))]
 
 mod deck_support;
+mod fake_daemon;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use deck_support::{finish_deck_adds, track_ids};
+use fake_daemon::{FakePlayer, player_config};
 use gpui::{AppContext, Entity, TestAppContext};
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
@@ -23,7 +25,6 @@ use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
     engine_endpoint, negotiate_hello_response,
 };
-use voxid::fs::{load_config, save_config};
 use voxid::recording::write_wav_header_bytes;
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
@@ -43,7 +44,7 @@ impl TempDir {
         let dir = PathBuf::from("/tmp").join(format!("vx251-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        save_config(&dir.join("config.toml"), cfg).unwrap();
+        deck_support::save_files(&dir.join("config.toml"), cfg);
         Self(dir)
     }
 
@@ -411,12 +412,13 @@ fn adr0251_closed_app_adds_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     finish.send(Ok(())).unwrap();
     sleep(Duration::from_millis(100));
-    let saved = load_config(&dir.config_path()).unwrap().unwrap();
+    let saved = deck_support::saved_files(&dir.config_path());
     assert_eq!(track_ids(&saved, TrackDeck::Bgm), ["a", "b"]);
 }
 
-/// Daemon that accepts every request until it is silent.
+/// Daemon that accepts every request until it is silent, and a player that does so always.
 struct FakeDaemon {
+    _player: FakePlayer,
     stop: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
     commit_error: Arc<AtomicBool>,
@@ -426,6 +428,11 @@ struct FakeDaemon {
 impl FakeDaemon {
     fn start(runtime_dir: &Path, cfg: VoxidConfig) -> Self {
         fs::create_dir_all(runtime_dir).unwrap();
+        let player = FakePlayer::start(runtime_dir, player_config(&cfg));
+        // The directory of the player lies in that of the configuration.
+        let config_path = runtime_dir.with_file_name("config.toml");
+        *player.shared.config_path.lock().unwrap() = config_path.display().to_string();
+        let cfg = cfg.without_items();
         let lock = RuntimeLock::acquire(runtime_dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(runtime_dir)).unwrap();
         let mut status =
@@ -467,6 +474,7 @@ impl FakeDaemon {
             }
         });
         Self {
+            _player: player,
             stop,
             silent,
             commit_error,
@@ -532,7 +540,8 @@ fn adr0251_i5_not_responding_daemon_refuses_the_checked_asset(cx: &mut TestAppCo
     let app = new_app(cx, &dir);
     app.update(cx, |app, _| {
         let finish = hold_checks(app);
-        app.start_add_asset(&dir.asset("new", 256), DeckAddTarget::Bgm);
+        // The first loop needs an input, which the daemon has.
+        app.start_add_asset(&dir.asset("new", 256), DeckAddTarget::Foley);
         make_not_responding(app, &daemon);
         let before = untouched(app);
         let saved = fs::read_to_string(dir.config_path()).unwrap();
@@ -556,8 +565,8 @@ fn adr0251_refused_commit_goes_on_with_the_next_addition(cx: &mut TestAppContext
     app.update(cx, |app, _| {
         let finish = hold_checks(app);
         let before = untouched(app);
-        app.start_add_asset(&dir.asset("first", 256), DeckAddTarget::Bgm);
-        app.start_add_asset(&dir.asset("second", 256), DeckAddTarget::Foley);
+        app.start_add_asset(&dir.asset("first", 256), DeckAddTarget::Foley);
+        app.start_add_asset(&dir.asset("second", 256), DeckAddTarget::Bgm);
         app.last_error = None;
         daemon.commit_error.store(true, Ordering::SeqCst);
         finish.send(Ok(())).unwrap();
@@ -577,8 +586,14 @@ fn adr0251_refused_commit_goes_on_with_the_next_addition(cx: &mut TestAppContext
 
         daemon.commit_error.store(false, Ordering::SeqCst);
         finish.send(Ok(())).unwrap();
-        finish_deck_adds(app);
+        // The daemon is read again after a refusal, which its next status starts.
+        let mut now_ms = 10_000;
+        wait_until("the next addition", || {
+            now_ms += 50;
+            tick_at(app, now_ms);
+            !app.is_deck_add_in_progress() && !app.is_applying_changes()
+        });
         assert_eq!(app.last_error, None);
-        assert_eq!(app.desired_config.foley_loops.tracks.len(), 1);
+        assert_eq!(bgm(app), ["Name a", "Name b", "second"]);
     });
 }

@@ -17,7 +17,6 @@ use voxid::config::{
     BgmTransitionMode, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, OutputDevice,
     SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::{ContextMenuState, VoxidApp};
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;
@@ -148,7 +147,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     let cfg_path = dir.join("config.toml");
     let mut config = config_with_bgm_and_se();
     config.ui_layout.deck_height_px = 260.0;
-    save_config(&cfg_path, &config).unwrap();
+    deck_support::save_files(&cfg_path, &config);
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("r1"))
@@ -255,7 +254,7 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
     let disabled_cfg_path = dir.join("config-disabled.toml");
     let mut disabled_config = config_without_bgm();
     disabled_config.ui_layout.deck_height_px = 260.0;
-    save_config(&disabled_cfg_path, &disabled_config).unwrap();
+    deck_support::save_files(&disabled_cfg_path, &disabled_config);
     let disabled_window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, disabled_cfg_path, dir.join("r2"))
     });
@@ -344,7 +343,7 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
 
     let dir = temp_dir("i2-i3-a2");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &config_with_bgm_and_se()).unwrap();
+    deck_support::save_files(&cfg_path, &config_with_bgm_and_se());
 
     // Check 2-column widths (1360, 1280, 960, 920) and 1-column wrap widths (919, 760, 320).
     for (idx, (w, h, expect_two_col)) in [

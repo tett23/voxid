@@ -3,6 +3,8 @@
 
 #![cfg(not(target_family = "wasm"))]
 
+mod deck_support;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,7 +64,7 @@ impl TempDir {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let dir = Self(dir);
-        dir.write_config(&toml::to_string(&daemon_config("Daemon Queue")).unwrap());
+        deck_support::save_files(&dir.config_path(), &daemon_config("Daemon Queue"));
         dir
     }
 
@@ -574,7 +576,8 @@ fn adr0253_i5_i6_manual_reconnect_replaces_auto_attach(cx: &mut TestAppContext) 
         let _ = app.tick_ui_outcome();
         let daemon = FakeDaemon::start(&dir);
         let_attach_finish(app, &daemon);
-        let newer = daemon_config("Newer Queue");
+        let mut newer = daemon_config("Daemon Queue");
+        newer.audio.buffer_frames = 512;
         daemon.shared.config.lock().unwrap().clone_from(&newer);
         daemon.shared.silent.store(true, Ordering::Relaxed);
         sleep(Duration::from_millis(50));

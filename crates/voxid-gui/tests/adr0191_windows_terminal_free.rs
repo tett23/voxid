@@ -75,12 +75,16 @@ fn adr0191_i1_a1_gui_declares_windows_subsystem_and_forbids_shell_spawns() {
         "voxid-gui/src/bridge/ipc.rs must apply CREATE_NO_WINDOW (0x0800_0000) to Windows child processes"
     );
 
-    let daemon_cmd_rs = fs::read_to_string(root.join("crates/voxid-cli/src/daemon_cmd.rs"))
-        .expect("read daemon_cmd.rs");
+    let detached_rs =
+        fs::read_to_string(root.join("crates/voxid/src/detached.rs")).expect("read detached.rs");
     assert!(
-        daemon_cmd_rs.contains("CREATE_NO_WINDOW"),
-        "voxid-cli/src/daemon_cmd.rs must keep CREATE_NO_WINDOW for detached daemon spawns"
+        detached_rs.contains("CREATE_NO_WINDOW"),
+        "voxid/src/detached.rs must keep CREATE_NO_WINDOW for detached daemon and player spawns"
     );
+    for user in ["voxid-cli/src/daemon_cmd.rs", "voxid/src/player/client.rs"] {
+        let text = fs::read_to_string(root.join("crates").join(user)).expect(user);
+        assert!(text.contains("detached::detach("), "{user} must use it");
+    }
 
     let forbidden = [
         ["cm", "d.exe"].concat(),

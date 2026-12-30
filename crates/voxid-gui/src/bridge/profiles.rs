@@ -1,6 +1,8 @@
 //! `profiles` submodule of `GuiEngineBridge` (root ADR 0178).
 
 use super::*;
+#[cfg(not(target_family = "wasm"))]
+use voxid::player::{config::DeckSet, edit::ProfileOp};
 
 pub(super) fn toml_f32(val: &toml::Value) -> Option<f32> {
     match val {
@@ -299,7 +301,7 @@ impl GuiEngineBridge {
         self.ensure_daemon_responds()?;
         let next = edit::apply_voice_profile_to_config(&self.config, &profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next.normalized();
+        self.config.set(next.normalized());
 
         let vc_node_ids: Vec<String> = self
             .config
@@ -416,8 +418,12 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
-        vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        {
+            vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            let active = self.config.active_config_profile.clone();
+            self.change_profile_items(active.as_deref(), id, ProfileOp::Save);
+        }
         #[cfg(target_family = "wasm")]
         {
             if !force && self.config_profiles.iter().any(|p| p.id == id) {
@@ -437,7 +443,7 @@ impl GuiEngineBridge {
             next.active_config_profile = Some(id.to_string());
             #[cfg(not(target_family = "wasm"))]
             self.save_config_and_record(&next)?;
-            self.config = next.normalized();
+            self.config.set(next.normalized());
         }
         Ok(profile)
     }
@@ -457,8 +463,14 @@ impl GuiEngineBridge {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         #[cfg(not(target_family = "wasm"))]
-        vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
-            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let profile = {
+            let decks = DeckSet::from_config_profile(&profile);
+            let profile = DeckSet::default().put_into(profile);
+            vfs::save_config_profile_with_overwrite(&self.lock_config()?, &profile, force)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            self.set_profile_items(id, &decks);
+            profile
+        };
         #[cfg(target_family = "wasm")]
         {
             if !force && self.config_profiles.iter().any(|p| p.id == id) {
@@ -598,7 +610,7 @@ impl GuiEngineBridge {
                 return Err(err);
             }
         }
-        self.config = norm;
+        self.config.set(norm);
         self.refresh_config_profiles();
         Ok(plan)
     }
@@ -612,14 +624,19 @@ impl GuiEngineBridge {
         force: bool,
     ) -> Result<ConfigProfile, EngineError> {
         #[cfg(not(target_family = "wasm"))]
-        let dup = vfs::duplicate_config_profile(
-            &self.lock_config()?,
-            source_id,
-            target_id,
-            new_name,
-            force,
-        )
-        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+        let dup = {
+            let dup = vfs::duplicate_config_profile(
+                &self.lock_config()?,
+                source_id,
+                target_id,
+                new_name,
+                force,
+            )
+            .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            let from = source_id.to_string();
+            self.change_profile_items(None, target_id, ProfileOp::CopyOf { from });
+            dup
+        };
         #[cfg(target_family = "wasm")]
         let dup = {
             if !voxid::config::is_valid_config_profile_id(target_id) {
@@ -679,12 +696,19 @@ impl GuiEngineBridge {
             (renamed, updated_cfg, file_was_own)
         };
         #[cfg(not(target_family = "wasm"))]
+        if new_id != old_id {
+            // A copy also replaces what another program may have taken in for the new id meanwhile.
+            let from = old_id.to_string();
+            self.change_profile_items(None, new_id, ProfileOp::CopyOf { from });
+            self.change_profile_items(None, old_id, ProfileOp::Remove);
+        }
+        #[cfg(not(target_family = "wasm"))]
         if let Some(cfg) = updated_cfg {
             // The next save must not take the new id for an external change (root ADR 0241).
             if file_was_own && let Ok(text) = cfg.to_toml_string() {
                 self.last_written_toml = Some(text);
             }
-            self.config = cfg.normalized();
+            self.config.set(cfg.normalized());
             if let Some(rt) = self.runtime.as_mut() {
                 rt.sync_config(self.config.clone());
             }
@@ -736,9 +760,11 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         if fallback_inline && self.config.active_config_profile.as_deref() == Some(id) {
             self.delete_active_config_profile(id)?;
+            self.change_profile_items(Some(id), id, ProfileOp::Remove);
         } else {
             vfs::delete_config_profile(&self.lock_config()?, id, &self.config, false)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+            self.change_profile_items(None, id, ProfileOp::Remove);
         }
         #[cfg(target_family = "wasm")]
         {
@@ -778,7 +804,7 @@ impl GuiEngineBridge {
             &mut self.config_save_count,
         )?;
         // Edits stay pending, because the daemon has not got them yet.
-        self.config = next;
+        self.config.set(next);
         self.sync_runtime_config();
         self.finish_save(&saved);
         vfs::delete_config_profile(&lock, id, &saved.config, false).map_err(fs_error)?;
@@ -805,6 +831,8 @@ impl GuiEngineBridge {
         name_override: Option<&str>,
         force: bool,
     ) -> Result<ConfigProfile, EngineError> {
+        // It may replace a profile whose items have not moved yet (root ADR 0262).
+        drop(self.lock_config()?);
         let imported = vfs::import_config_profile(
             &self.config_path,
             SAVE_LOCK_WAIT,
@@ -824,6 +852,8 @@ impl GuiEngineBridge {
             self.config_profiles.push(imported.clone());
             self.config_profiles.sort_by(|a, b| a.id.cmp(&b.id));
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.set_profile_items(&imported.id, &DeckSet::from_config_profile(&imported));
         Ok(imported)
     }
 
@@ -893,7 +923,7 @@ impl GuiEngineBridge {
     ) -> Result<(), EngineError> {
         let next = edit::apply_voice_profile_to_node(&self.config, node_id, profile)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.config = next.normalized();
+        self.config.set(next.normalized());
         self.mark_dirty();
         if let Some(node_index) = self.resolve_graph_node_index(node_id) {
             self.dispatch_voice_profile_params(node_index, profile)?;

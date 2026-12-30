@@ -77,6 +77,12 @@ mod config_store;
 pub(crate) mod daemon_poll;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod deck_commit;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod player_desk;
+#[cfg(not(target_family = "wasm"))]
+mod player_link;
+mod shown_config;
+use shown_config::BridgeConfig;
 mod graph;
 mod ipc;
 mod mixer;
@@ -108,7 +114,7 @@ pub use self::config_store::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(in crate::bridge) use self::config_store::{
-    SAVE_LOCK_WAIT, SHUTDOWN_LOCK_WAIT, plan_save, save_plan_and_record_parts,
+    SAVE_LOCK_WAIT, lock_for_last_save, plan_save, save_plan_and_record_parts,
     start_config_watcher, write_save_plan,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -133,9 +139,9 @@ pub use self::service_stop::{CliServiceStopper, SERVICE_STOP_TIMEOUT, ServiceSto
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::startup::PreparedBridgeReinit;
 #[cfg(not(target_family = "wasm"))]
-pub use self::startup::TestDaemon;
-#[cfg(not(target_family = "wasm"))]
 pub use self::startup::{DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, daemon_autostart_args};
+#[cfg(not(target_family = "wasm"))]
+pub use self::startup::{TestDaemon, TestPlayer};
 
 /// Outcome of [`GuiEngineBridge::reorder_channel`] (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +165,11 @@ pub struct GuiEngineBridge {
     daemon_restart_controller: Arc<std::sync::Mutex<dyn DaemonRestartController>>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     config_path: PathBuf,
-    config: VoxidConfig,
+    /// What the daemon runs, and the items of the player on top of it.
+    config: BridgeConfig,
+    /// `None` in the browser, and while [`Self::poll_player`] works with it.
+    #[cfg(not(target_family = "wasm"))]
+    player: Option<player_desk::PlayerDesk>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pending_save: bool,
     #[cfg(not(target_family = "wasm"))]
@@ -530,8 +540,8 @@ impl GuiEngineBridge {
     }
 
     #[must_use]
-    pub const fn config(&self) -> &VoxidConfig {
-        &self.config
+    pub fn config(&self) -> &VoxidConfig {
+        self.config.shown()
     }
 
     /// Returns the in-process runtime's current config snapshot, if running in-process.
@@ -661,7 +671,7 @@ impl GuiEngineBridge {
                 crate::tray::DaemonLifecycleState::Stopped,
             ),
             config_path: std::mem::take(&mut self.config_path),
-            config: std::mem::take(&mut self.config),
+            config: self.config.take(),
             pending_save: self.pending_save,
             config_save_count: self.config_save_count,
             last_written_toml: self.last_written_toml.take(),
@@ -687,7 +697,7 @@ impl GuiEngineBridge {
         self.mode = mode;
         self.daemon_lifecycle_state = daemon_lifecycle_state;
         self.config_path = config_path;
-        self.config = config;
+        self.config.set(config);
         self.pending_save = pending_save;
         self.config_save_count = config_save_count;
         self.last_written_toml = last_written_toml;
@@ -706,6 +716,8 @@ impl GuiEngineBridge {
             // The daemon stops with the deck contents that it has. The file gets the others.
             self.drop_background_commit();
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
+            self.finish_player_changes();
+            voxid::player::service::end_running(&self.runtime_dir, Duration::ZERO);
             // The final save must not wait for an answer of the stopping daemon.
             self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         }
@@ -724,6 +736,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             self.shutdown_preview();
+            self.finish_player_changes();
             self.poll.stop();
             self.config_watcher.take();
             self.config_watch_rx.take();
@@ -752,11 +765,8 @@ impl GuiEngineBridge {
                 })
                 .with_flush_hook(|core| {
                     if core.pending_save {
-                        let lock = vfs::ConfigLock::acquire_or_unlocked(
-                            &core.config_path,
-                            SHUTDOWN_LOCK_WAIT,
-                        )
-                        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                        let lock =
+                            lock_for_last_save(&core.config_path, &mut core.last_written_toml)?;
                         let plan = plan_save(
                             &core.config_path,
                             &core.config,
@@ -806,19 +816,26 @@ impl GuiEngineBridge {
         state.audio_status = self.status();
     }
 
-    /// Returns the configuration currently committed to the audio engine (ADR 0158).
+    /// Returns the configuration currently committed to the audio engine (ADR 0158), with the items
+    /// of the decks (root ADR 0262).
     #[must_use]
-    pub const fn committed_config(&self) -> &VoxidConfig {
-        &self.config
+    pub fn committed_config(&self) -> &VoxidConfig {
+        self.config.shown()
     }
 
-    /// Reconciles `desired` against `self.config` (`committed_config`) using
+    /// Commits `desired`, which was made from [`Self::committed_config`]. The player gets the
+    /// changes of the items (root ADR 0262).
+    pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        self.split_change(desired, Self::commit_daemon)
+    }
+
+    /// Reconciles `desired` against `self.config` using
     /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
     ///
     /// A change of the deck contents or the devices of an attached daemon returns before the
     /// daemon has it (root ADRs 0263, 0278).
-    pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+    fn commit_daemon(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         if let Some(reasons) = self.background_reasons_of(&desired, false)? {
             self.count_reconciliation(&desired)?;
@@ -863,8 +880,8 @@ impl GuiEngineBridge {
         let plan = self.count_reconciliation(&desired)?;
         let norm = desired.normalized();
         if matches!(plan, voxid::engine::ReconcilePlan::NoOp) {
-            if self.config != norm {
-                self.config = norm;
+            if *self.config != norm {
+                self.config.set(norm);
                 self.sync_runtime_config();
                 self.mark_dirty();
             }
@@ -890,7 +907,7 @@ impl GuiEngineBridge {
             #[cfg(target_family = "wasm")]
             voxid::engine::commit_config_on_runtime(rt, norm.clone())?;
             self.backend_warnings.extend(rt.take_backend_warnings());
-            self.config = rt.config().clone();
+            self.config.set(rt.config().clone());
             self.mark_dirty();
             return Ok(());
         }
@@ -919,7 +936,7 @@ impl GuiEngineBridge {
                     || !payload.output_driver_toggles.is_empty();
                 match self.send_attached_request(&IpcRequest::LiveCommit(payload))? {
                     IpcResponse::Ack(ack) => {
-                        self.config = norm;
+                        self.config.set(norm);
                         self.config_revision = ack.config_revision;
                         self.mark_dirty();
                         if toggles_drivers {
@@ -931,7 +948,7 @@ impl GuiEngineBridge {
                         return self.resync_and_retry_commit(norm);
                     }
                     IpcResponse::Ok => {
-                        self.config = norm;
+                        self.config.set(norm);
                         self.mark_dirty();
                         return Ok(());
                     }
@@ -949,7 +966,7 @@ impl GuiEngineBridge {
             return self.send_full_config_commit(norm);
         }
 
-        self.config = norm;
+        self.config.set(norm);
         self.mark_dirty();
         Ok(())
     }
@@ -1020,7 +1037,7 @@ impl GuiEngineBridge {
                     self.commit_saved_config(in_file)?;
                 }
             }
-            self.config = norm;
+            self.config.set(norm);
             self.pending_save = false;
             return Ok(());
         }
@@ -1066,7 +1083,7 @@ impl GuiEngineBridge {
             }
         }
 
-        self.config = norm;
+        self.config.set(norm);
         self.sync_runtime_config();
         self.pending_save = false;
         #[cfg(not(target_family = "wasm"))]
@@ -1106,27 +1123,23 @@ impl GuiEngineBridge {
     }
 }
 
-/// The browser has no daemon to wait for.
+/// The browser has no daemon to wait for, and no player.
 #[cfg(target_family = "wasm")]
 impl GuiEngineBridge {
+    fn split_change(
+        &mut self,
+        next: VoxidConfig,
+        change: impl FnOnce(&mut Self, VoxidConfig) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        change(self, next)
+    }
+
     #[must_use]
     pub const fn is_background_commit_pending(&self) -> bool {
         false
     }
 
-    pub(crate) const fn is_bgm_stop_held(&self) -> bool {
-        false
-    }
-
     pub(crate) const fn is_recording_stop_held(&self) -> bool {
-        false
-    }
-
-    pub(crate) const fn is_foley_stop_held(&self, _id: &str) -> bool {
-        false
-    }
-
-    pub(crate) const fn is_se_clear_held(&self, _id: &str) -> bool {
         false
     }
 }

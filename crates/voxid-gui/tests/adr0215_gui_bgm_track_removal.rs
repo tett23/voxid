@@ -14,7 +14,6 @@ use gpui::{
 };
 use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
 use voxid::edit::TrackDeck;
-use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{ContextMenuState, VoxidApp};
 use voxid_gui::state_actions::{StateAction, reduce};
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};
@@ -87,7 +86,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
         "bgm-1",
     );
     cfg.inputs.push(InputDevice::new("mic-1", "Mic One"));
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     // Pure reducer rejects missing ID and an input ID without mutating config.
     for id in ["missing", deck_support::BGM_INPUT] {
@@ -123,7 +122,6 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert!(!this.deck_playback().is_bgm_playing());
             assert_eq!(this.desired_config.bgm_deck.active_track_id, None);
             assert_eq!(this.deck().selected_bgm_track(), Some("bgm-2"));
-            assert!(this.has_pending_save());
 
             // 2. Removing the last track while it plays empties the selection.
             finish_background_commit(this);
@@ -208,7 +206,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             app.flush_pending_save().unwrap();
         })
         .unwrap();
-    let persisted = load_config(&cfg_path).unwrap().unwrap();
+    let persisted = deck_support::saved_files(&cfg_path);
     assert_eq!(persisted.bgm_deck.active_track_id, None);
     assert_eq!(
         deck_support::track_ids(&persisted, TrackDeck::Bgm),
@@ -240,7 +238,7 @@ fn adr0215_i4_a2_bgm_track_context_menu_and_keyboard_delete_preserve_header_budg
         ],
         "bgm-en",
     );
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.open_window(
         gpui::size(gpui::px(1360.0), gpui::px(1100.0)),

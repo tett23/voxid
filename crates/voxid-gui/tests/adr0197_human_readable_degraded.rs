@@ -24,10 +24,10 @@ use voxid::engine::{
     negotiate_hello_response,
 };
 use voxid::file_source::SymphoniaAudioDecoder;
-use voxid::fs as vfs;
+use voxid::fs::load_config;
 use voxid::ui_state::{AudioEngineStatus, ChannelId, DeviceLatencyMetrics, IoClockMode};
 use voxid_gui::app::{AudioFilePicker, PickerKind, VoxidApp};
-use voxid_gui::bridge::{GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET};
+use voxid_gui::bridge::{GuiEngineBridge, OUTPUT_CHANNEL_ID_OFFSET, TestPlayer};
 use voxid_gui::degraded::{
     DegradedAction, DegradedDiagnosisInput, DiagnosisSeverity, SAFE_BUFFER_FRAMES,
     describe_faulted_device, diagnose_degraded_status,
@@ -269,8 +269,9 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
 
     // Bridge `is_audio_degraded()` detects `faulted_devices` from missing file source.
     let cfg_path = dir.join("config.toml");
-    vfs::save_config(&cfg_path, &cfg).unwrap();
-    let bridge = GuiEngineBridge::startup_for_test(cfg_path, dir.clone()).expect("bridge");
+    deck_support::save_files(&cfg_path, &cfg);
+    let mut bridge = GuiEngineBridge::startup_for_test(cfg_path, dir.clone()).expect("bridge");
+    bridge.finish_player_changes_for_test().unwrap();
     assert!(
         bridge.is_audio_degraded(),
         "bridge must report degraded when missing file source exists"
@@ -283,7 +284,7 @@ fn adr0197_i2_a1_top_bar_status_pill_min_height_and_affordance(cx: &mut gpui::Te
     let dir = temp_dir("pill-height");
     let cfg_path = dir.join("config.toml");
     let cfg = VoxidConfig::default();
-    vfs::save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     for (w, h) in [(1360.0_f32, 860.0_f32), (680.0_f32, 720.0_f32)] {
         let window = cx.open_window(size(px(w), px(h)), |_w, cx| {
@@ -449,7 +450,7 @@ fn adr0197_i3_a4_modal_no_duplicate_title_and_advanced_collapsed(cx: &mut gpui::
     // Visual check: Details / Advanced is collapsed initially and expands on click.
     let dir = temp_dir("modal-adv");
     let cfg_path = dir.join("config.toml");
-    vfs::save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+    deck_support::save_files(&cfg_path, &VoxidConfig::default());
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
     });
@@ -710,7 +711,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         asset_path: dir.join("missing_se.wav").to_string_lossy().to_string(),
         shortcut: None,
     });
-    vfs::save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
@@ -794,7 +795,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         );
     });
 
-    // 4. Verify AttachedClient CommitConfig reloads file sources and clears faulted_devices.
+    // 4. An attached GUI shows the faults that the player reports, until the path is right.
     let rt_dir = temp_dir("attached-197");
     let rt_cfg_path = rt_dir.join("config.toml");
     let mut attached_cfg = VoxidConfig::default();
@@ -810,19 +811,19 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         asset_path: rt_dir.join("missing.wav").to_string_lossy().to_string(),
         shortcut: None,
     });
-    vfs::save_config(&rt_cfg_path, &attached_cfg).unwrap();
+    deck_support::save_files(&rt_cfg_path, &attached_cfg);
+    let _player = TestPlayer::start(&rt_cfg_path, &rt_dir).expect("player");
+    let attached_cfg = deck_support::saved_files(&rt_cfg_path);
     let _lock = RuntimeLock::acquire(&rt_dir).expect("lock");
     let sock_path = engine_endpoint(&rt_dir);
     let server = IpcServer::bind(&sock_path).expect("bind");
     let runtime = Arc::new(Mutex::new(
-        AudioEngineRuntime::new_in_process(attached_cfg.clone(), RuntimeMode::HeadlessDaemon)
-            .unwrap(),
+        AudioEngineRuntime::new_in_process(
+            attached_cfg.clone().without_items(),
+            RuntimeMode::HeadlessDaemon,
+        )
+        .unwrap(),
     ));
-    let _ = runtime
-        .lock()
-        .unwrap()
-        .load_file_sources(&SymphoniaAudioDecoder);
-    assert_eq!(runtime.lock().unwrap().file_source_faults().len(), 1);
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_srv = Arc::clone(&stop);
@@ -845,7 +846,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
                 }
                 IpcRequest::ReloadConfig => {
                     let mut rt = rt_srv.lock().unwrap();
-                    let disk_cfg = vfs::load_config(&rt_cfg_path).unwrap().unwrap();
+                    let disk_cfg = load_config(&rt_cfg_path).unwrap().unwrap();
                     let _ = commit_config_on_runtime(&mut rt, disk_cfg, None);
                     IpcResponse::Ok
                 }
@@ -876,12 +877,14 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
         },
     )
     .expect("attach");
+    bridge.finish_player_changes_for_test().unwrap();
     assert!(bridge.is_audio_degraded());
 
     let mut fixed_cfg = attached_cfg.clone();
     fixed_cfg.se_buttons[0].asset_path = valid_wav_str;
     bridge.commit(fixed_cfg).expect("commit fixed SE path");
     bridge.finish_background_commit_for_test().unwrap();
+    bridge.finish_player_changes_for_test().unwrap();
     let refreshed = bridge.refresh_io_diagnostics().expect("refresh diag");
     assert!(refreshed.faulted_devices.is_empty());
     assert!(!bridge.is_audio_degraded());

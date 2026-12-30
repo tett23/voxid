@@ -88,11 +88,10 @@ impl BridgeCore {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.pending_save {
-                let lock = voxid::fs::ConfigLock::acquire_or_unlocked(
+                let lock = crate::bridge::lock_for_last_save(
                     &self.config_path,
-                    crate::bridge::SHUTDOWN_LOCK_WAIT,
-                )
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+                    &mut self.last_written_toml,
+                )?;
                 let plan = crate::bridge::plan_save(
                     &self.config_path,
                     &self.config,

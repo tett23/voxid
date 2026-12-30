@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use voxid::config_merge::merge_unsaved;
 use voxid::engine::is_ipc_timeout_message;
 
+use super::player_desk::PlayerDesk;
 use super::*;
 use crate::tray::DaemonLifecycleState;
 
@@ -30,8 +31,6 @@ const STARTING_CHECK_INTERVAL_MS: u64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PollKind {
     Status,
-    SeQueues,
-    Playback,
     IoDiagnostics,
     Catalog,
     Telemetry,
@@ -535,7 +534,8 @@ impl GuiEngineBridge {
     /// Whether a question has no answer yet.
     #[must_use]
     pub fn is_waiting_for_daemon(&self) -> bool {
-        !self.poll.waiting.is_empty()
+        let is_player_asked = self.player.as_ref().is_some_and(PlayerDesk::is_waiting);
+        !self.poll.waiting.is_empty() || is_player_asked
     }
 
     /// Follows a `Status` answer: a daemon that was lost or replaced is attached again (ADR 0174).
@@ -570,7 +570,9 @@ impl GuiEngineBridge {
         self.poll.reattach_after_timeout |= self.poll.answer_lost.swap(false, Ordering::Relaxed);
         // After a timeout, a save would undo the edit that the daemon may have carried out, so the
         // unsaved edits are laid over the answer instead.
-        let saved_config = (self.pending_save && self.poll.reattach_after_timeout)
+        // The same goes for edits that cannot be saved yet (root ADR 0262).
+        let is_moved = || voxid::player::migrate::is_moved(&self.config_path).unwrap_or(true);
+        let saved_config = (self.pending_save && (self.poll.reattach_after_timeout || !is_moved()))
             .then(|| self.last_written_config())
             .flatten();
         // An edit that only the previous daemon knew must reach the new one before it is read back.
@@ -631,10 +633,10 @@ impl GuiEngineBridge {
         };
         // The daemon carried out an edit that the GUI took for failed, so it is in no file yet.
         let regained =
-            std::mem::take(&mut self.poll.reattach_after_timeout) && self.config != merged;
-        self.config = merged;
+            std::mem::take(&mut self.poll.reattach_after_timeout) && *self.config != merged;
+        self.config.set(merged);
         // An edit that is already in the file still has to reach the daemon, which a save does.
-        if regained || (self.config != daemon_config && !self.pending_save) {
+        if regained || (*self.config != daemon_config && !self.pending_save) {
             self.mark_dirty();
         }
         self.adopt_daemon(status);
@@ -698,11 +700,11 @@ impl GuiEngineBridge {
         let kept = merge_unsaved(base, &self.config, &remote)
             .map_err(|err| EngineError::InvalidConfig(err.to_string()))?
             .config;
-        self.config = remote;
+        self.config.set(remote);
         self.config_revision = revision;
         let result = send(self);
         if result.is_err() {
-            self.config = kept;
+            self.config.set(kept);
         }
         result
     }
@@ -740,14 +742,14 @@ impl GuiEngineBridge {
             .merge_edits_since_reattach(&daemon_config)
             .unwrap_or_else(|| self.config.clone());
         if target == daemon_config {
-            self.config = daemon_config;
+            self.config.set(daemon_config);
             return;
         }
         let dirty_at = self.last_dirty_at.filter(|_| self.pending_save);
-        self.config = daemon_config;
-        if self.commit(target.clone()).is_err() {
+        self.config.set(daemon_config);
+        if self.commit_daemon(target.clone()).is_err() {
             // The save sends the edits again.
-            self.config = target;
+            self.config.set(target);
             self.mark_dirty();
         }
         if dirty_at.is_some() {

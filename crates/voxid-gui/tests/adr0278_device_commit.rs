@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
 use voxid::config::{
-    AudioGraphConfig, GraphNodeConfig, GraphNodeKind, InputDevice, InputSourceKind, NodePosition,
-    VoxidConfig,
+    AudioGraphConfig, CaptureBlockPolicy, GraphNodeConfig, GraphNodeKind, InputDevice,
+    InputSourceKind, NodePosition, VoxidConfig,
 };
 use voxid::engine::FaultedDeviceDirection;
 use voxid::ui_state::IoDirection;
@@ -232,10 +232,13 @@ fn root_adr0278_i6_i9_a3_silences_go_first_and_labels_follow(cx: &mut TestAppCon
         turn(driver.app, "mic-a", true);
         turn(driver.app, "mic-b", false);
         mute(driver.app, "mic-c");
-        driver.app.toggle_foley_loop("2");
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
         assert_eq!(
-            driver.app.last_error.take().as_deref(),
-            Some("IPC error: Audio devices are still being changed. Try again in a moment.")
+            bridge
+                .delete_config_profile("other", false)
+                .unwrap_err()
+                .to_string(),
+            "IPC error: Audio devices are still being changed. Try again in a moment."
         );
         driver.tick_at(since + 499);
         assert_eq!(labels(driver.app), [None; 3]);
@@ -582,5 +585,37 @@ fn root_adr0278_diagnosis_shows_the_result_after_the_answer(cx: &mut TestAppCont
                 .failure()
                 .starts_with("Turned off \"Mic A\", but another issue remains")
         );
+    });
+}
+
+/// A setting that reopens the audio devices can take longer than other requests may, and shows no
+/// timeout.
+#[gpui::test]
+fn root_adr0278_late_device_settings_are_kept_without_a_timeout(cx: &mut TestAppContext) {
+    /// Longer than another request waits for its answer, including the second attempt.
+    const LONGER_THAN_A_REQUEST: Duration = Duration::from_millis(11_000);
+    let changes: [Operation; 2] = [
+        |app| {
+            assert!(app.dispatch_action(StateAction::SetCaptureBlockPolicy {
+                policy: CaptureBlockPolicy::Decoupled128,
+            }));
+        },
+        |app| app.apply_buffer_frames(1_024),
+    ];
+    with_app(cx, |driver, dir| {
+        for change in changes {
+            *driver.daemon.shared.answer_after.lock().unwrap() = Some(LONGER_THAN_A_REQUEST);
+            let started = Instant::now();
+            change(driver.app);
+            driver.tick_until("the late answer arrives", |app, _| {
+                assert_eq!(app.last_error, None);
+                !app.is_applying_changes()
+            });
+            assert!(started.elapsed() >= LONGER_THAN_A_REQUEST);
+        }
+        // The same in the GUI, the daemon and the file.
+        let audio = driver.settle(dir).audio;
+        assert_eq!(audio.capture_block_policy, CaptureBlockPolicy::Decoupled128);
+        assert_eq!(audio.buffer_frames, 1_024);
     });
 }

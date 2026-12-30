@@ -20,6 +20,7 @@ use crate::config::{
     AudioAssetCategory, AudioAssetDirsConfig, ConfigProfile, MigrationReport, MixerSnapshot,
     TomlError, ValidationError, VoiceProfileConfig, VoxidConfig,
 };
+use crate::player::config::{DeckSet, load_player_config, player_config_path};
 
 /// Failure while reading or writing configuration files.
 #[derive(Debug)]
@@ -856,13 +857,19 @@ pub fn delete_config_profile(
     }
 }
 
-/// Exports a validated configuration profile to `output_path` atomically (ADR 0167).
+/// Exports a validated configuration profile to `output_path` atomically (ADR 0167), with the
+/// items that the player has for it (root ADR 0262).
 pub fn export_config_profile(
     config_path: &Path,
     id: &str,
     output_path: &Path,
 ) -> Result<ConfigProfile, FsError> {
-    let profile = load_config_profile(config_path, id)?;
+    let mut profile = load_config_profile(config_path, id)?;
+    if let Some(player) = load_player_config(config_path)?
+        && let Some(decks) = player.decks_of(Some(id))
+    {
+        profile = decks.clone().put_into(profile);
+    }
     let text = profile.to_toml_string().map_err(|source| FsError::Toml {
         path: output_path.to_path_buf(),
         source,
@@ -884,6 +891,9 @@ pub fn export_config_profile(
 
 /// Validates and imports an external TOML file into `config-profiles/<id>.toml` without
 /// touching root `config.toml` (ADR 0167).
+///
+/// The returned profile has the items of the decks. The file has them only as long as there is no
+/// `player.toml`, which holds them otherwise (root ADR 0262).
 ///
 /// Reads `input_path`, which may be a pipe, before it waits up to `wait` for the [`ConfigLock`].
 pub fn import_config_profile(
@@ -909,7 +919,12 @@ pub fn import_config_profile(
         profile.name = name.to_string();
     }
     let lock = ConfigLock::acquire(config_path, wait)?;
-    save_config_profile_with_overwrite(&lock, &profile, force)?;
+    if player_config_path(config_path).exists() {
+        let without_items = DeckSet::default().put_into(profile.clone());
+        save_config_profile_with_overwrite(&lock, &without_items, force)?;
+    } else {
+        save_config_profile_with_overwrite(&lock, &profile, force)?;
+    }
     Ok(profile)
 }
 
@@ -992,6 +1007,20 @@ fn entity_path(config_path: &Path, dir: &str, id: &str) -> Result<PathBuf, FsErr
         return Err(FsError::InvalidId { id: id.to_string() });
     }
     Ok(base_dir(config_path).join(dir).join(format!("{id}.toml")))
+}
+
+/// Address of the HTTP interface of the player, whose file lies next to `config_path`. The daemon
+/// only names it to those who ask the daemon for playback (root ADR 0262).
+#[must_use]
+pub fn player_http_address(config_path: &Path) -> String {
+    let port = || {
+        let text = fs::read_to_string(config_path.with_file_name("player.toml")).ok()?;
+        let table: toml::Table = text.parse().ok()?;
+        let port = table.get("http")?.get("port")?.as_integer()?;
+        u16::try_from(port).ok()
+    };
+    let port = port().unwrap_or(crate::config::DEFAULT_LOCAL_BRIDGE_PORT + 1);
+    format!("http://127.0.0.1:{port}")
 }
 
 pub fn base_dir(config_path: &Path) -> &Path {

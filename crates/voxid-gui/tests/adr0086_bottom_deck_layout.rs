@@ -16,7 +16,6 @@ use voxid::config::{
     DECK_HEIGHT_MAX_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind, LocalBridgeConfig,
     OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::VoxidApp;
 use voxid_gui::ui::tokens::{SE_SEARCH_BOX_MIN_WIDTH_PX, WCAG_TARGET_MIN_PX};
 
@@ -99,7 +98,7 @@ fn rich_deck_config(se_button_count: usize, bridge_enabled: bool) -> VoxidConfig
 fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("wrap");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &rich_deck_config(6, true)).unwrap();
+    deck_support::save_files(&cfg_path, &rich_deck_config(6, true));
 
     // 1. Standard desktop width (1280x800): side-by-side two-column `.deck-card` layout
     let std_window = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
@@ -222,7 +221,7 @@ fn adr0086_i2_i3_a2_a3_empty_compact_and_divider_drag(cx: &mut gpui::TestAppCont
     // 1. Empty configuration
     let empty_dir = temp_dir("empty");
     let empty_cfg_path = empty_dir.join("config.toml");
-    save_config(&empty_cfg_path, &VoxidConfig::default()).unwrap();
+    deck_support::save_files(&empty_cfg_path, &VoxidConfig::default());
 
     let empty_win = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(
@@ -262,7 +261,7 @@ fn adr0086_i2_i3_a2_a3_empty_compact_and_divider_drag(cx: &mut gpui::TestAppCont
     // 2. Compact mode (36 buttons), legacy collapse setting, and deck-height-divider drag
     let compact_dir = temp_dir("compact");
     let compact_cfg_path = compact_dir.join("config.toml");
-    save_config(&compact_cfg_path, &rich_deck_config(36, false)).unwrap();
+    deck_support::save_files(&compact_cfg_path, &rich_deck_config(36, false));
 
     let compact_win = cx.open_window(size(px(1280.0), px(800.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(

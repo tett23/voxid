@@ -22,6 +22,8 @@ pub mod daemon;
 #[cfg(all(test, unix))]
 #[path = "../tests/common/default_shm.rs"]
 mod default_shm;
+#[cfg(any(unix, windows))]
+pub mod detached;
 pub mod diagnostics;
 pub mod driver;
 pub mod edit;

@@ -69,15 +69,6 @@ impl ServiceRole {
         }
     }
 
-    /// File without which the program ends at once, so that the system must not start it.
-    #[must_use]
-    pub fn required_file(self, config_path: &Path) -> PathBuf {
-        match self {
-            Self::Daemon => config_path.to_path_buf(),
-            Self::Player => config_path.with_file_name("player.toml"),
-        }
-    }
-
     const fn log_filename(self) -> &'static str {
         match self {
             Self::Daemon => crate::diagnostics::DAEMON_BOOTSTRAP_LOG_FILENAME,
@@ -244,7 +235,7 @@ fn launch_agent_plist(
     log_dir: Option<&Path>,
 ) -> String {
     let label = role.launch_agent_label();
-    let required = xml_escape(&role.required_file(config_path).display().to_string());
+    let required = xml_escape(&config_path.display().to_string());
     let arguments: String = role
         .arguments()
         .iter()
@@ -405,7 +396,7 @@ RestartSec=2\n\
 [Install]\n\
 WantedBy=default.target\n",
         description = role.systemd_description(),
-        required = role.required_file(config_path).display(),
+        required = config_path.display(),
         dependencies = match role {
             ServiceRole::Daemon => "Wants=pipewire.service\nAfter=pipewire.service\n",
             // It finds the daemon by itself, whichever starts first.

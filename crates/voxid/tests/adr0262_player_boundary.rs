@@ -1,19 +1,9 @@
-//! Root ADR 0262: until stage 2 switches the GUI and the CLI over at once, no product code may use
-//! the player, because it would then write a second configuration file. The daemon never may.
+//! Root ADR 0262: the daemon knows nothing of the player, which has the audio files of the decks.
 
 // The sources are not reachable from WASI.
 #![cfg(not(target_family = "wasm"))]
 
 use std::path::{Path, PathBuf};
-
-/// Files outside `src/player` that may name the player.
-const ALLOWED: [&str; 5] = [
-    "voxid/src/lib.rs",
-    "voxid/src/engine/mod.rs",
-    "voxid/src/daemon.rs",
-    "voxid-cli/src/player_cmd.rs",
-    "voxid-cli/src/daemon_cmd.rs",
-];
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -27,22 +17,15 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn adr0262_no_product_code_uses_the_player_yet() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+fn adr0262_i1_the_daemon_does_not_use_the_player() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host");
     let mut files = Vec::new();
-    for name in ["voxid", "voxid-cli", "voxid-gui"] {
-        sources(&crates.join(name).join("src"), &mut files);
-    }
-    assert!(files.len() > 100, "only {} sources", files.len());
+    sources(&host, &mut files);
+    assert!(files.len() > 5, "only {} sources", files.len());
     for file in files {
-        let name = file.strip_prefix(crates).unwrap();
-        let name = name.to_str().unwrap().replace('\\', "/");
-        if name.starts_with("voxid/src/player/") || ALLOWED.contains(&name.as_str()) {
-            continue;
-        }
         let text = std::fs::read_to_string(&file).unwrap();
-        for word in ["player::", "mod player;", "player.toml"] {
-            assert!(!text.contains(word), "{name} has `{word}`");
+        for word in ["player::", "player.toml", "PlayerConfig"] {
+            assert!(!text.contains(word), "{} has `{word}`", file.display());
         }
     }
 }

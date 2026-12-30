@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::config::{
     DEFAULT_PLAYER_HTTP_PORT, DeckSet, PlayerConfig, PlayerProfile, load_player_config,
@@ -18,6 +19,8 @@ use crate::fs::{ConfigLock, FsError, base_dir, load_config_profile, save_config_
 
 /// Added to the names of `config.toml` and `config-profiles` for the copies from before the move.
 const BACKUP_SUFFIX: &str = ".pre-adr0262.bak";
+/// Added to the name of a file whose items an older version wrote after the move.
+const OLDER_VERSION_SUFFIX: &str = ".older-version.bak";
 const PROFILES_DIR: &str = "config-profiles";
 
 /// What a run of [`migrate`] did.
@@ -27,6 +30,8 @@ pub struct PlayerMigration {
     pub player: PlayerConfig,
     /// There was no `player.toml` before.
     pub is_first: bool,
+    /// Items have left `config.toml` or a profile.
+    pub has_moved: bool,
     /// Profiles taken in although `player.toml` existed. An older version made them.
     pub added_profiles: Vec<String>,
     /// Files from which items were removed that differ from those of `player.toml`. An older
@@ -34,6 +39,47 @@ pub struct PlayerMigration {
     pub discarded_from: Vec<PathBuf>,
     /// Profiles that cannot be read. They are left as they are and tried again by the next run.
     pub unread_profiles: Vec<FsError>,
+}
+
+impl PlayerMigration {
+    /// There is nothing to move. The first change makes `player.toml`.
+    fn new_installation(unread_profiles: Vec<FsError>) -> Self {
+        Self {
+            player: PlayerConfig::default(),
+            is_first: true,
+            has_moved: false,
+            added_profiles: Vec::new(),
+            discarded_from: Vec::new(),
+            unread_profiles,
+        }
+    }
+
+    /// What the user should know, once.
+    #[must_use]
+    pub fn notices(&self) -> Vec<String> {
+        let mut notices = Vec::new();
+        if self.is_first && self.has_moved {
+            notices.push(
+                "the audio files of the decks have moved from config.toml to player.toml; \
+                 copies of the old files end in .pre-adr0262.bak"
+                    .to_string(),
+            );
+        }
+        for path in &self.discarded_from {
+            notices.push(format!(
+                "removed the audio files of the decks that an older version had written to {}; \
+                 player.toml has the current ones, and a copy of the file ends in \
+                 .older-version.bak, or in .pre-adr0262.bak when it is as before the move",
+                path.display()
+            ));
+        }
+        for error in &self.unread_profiles {
+            notices.push(format!(
+                "a configuration profile was left out of the move to player.toml: {error}"
+            ));
+        }
+        notices
+    }
 }
 
 /// Steps after which a test stops the migration.
@@ -54,6 +100,31 @@ pub fn migrate(lock: &ConfigLock) -> Result<PlayerMigration, FsError> {
     migrate_until(lock, |_| Ok(()))
 }
 
+/// Takes the lock and calls [`migrate`], unless there is no file yet. A new installation then gets
+/// neither a directory nor a lock file from being started (root ADR 0218).
+pub fn migrate_files(config_path: &Path, wait: Duration) -> Result<PlayerMigration, FsError> {
+    let has_file = config_path.exists()
+        || profiles_dir(config_path).exists()
+        || player_config_path(config_path).exists();
+    if has_file {
+        migrate(&ConfigLock::acquire(config_path, wait)?)
+    } else {
+        Ok(PlayerMigration::new_installation(Vec::new()))
+    }
+}
+
+/// Whether `config.toml` and the profiles hold no items any more, so that writing them loses none.
+/// A profile that cannot be read does not count. Changes nothing, and needs no lock.
+pub fn is_moved(config_path: &Path) -> Result<bool, FsError> {
+    let has_items = crate::fs::load_config(config_path)?.is_some_and(|config| {
+        DeckSet::from_config(&config) != DeckSet::default()
+            || config.assets != AudioAssetLibraryConfig::default()
+    });
+    let (profiles, _) = read_profiles(config_path)?;
+    let mut decks = profiles.iter().map(DeckSet::from_config_profile);
+    Ok(!has_items && decks.all(|decks| decks == DeckSet::default()))
+}
+
 /// `after` runs after each step, and an error from it ends the migration.
 fn migrate_until(
     lock: &ConfigLock,
@@ -64,11 +135,14 @@ fn migrate_until(
     let config = lock.load_config()?;
     let (profiles, unread_profiles) = read_profiles(config_path)?;
     let is_first = existing.is_none();
+    if is_first && config.is_none() && profiles.is_empty() {
+        return Ok(PlayerMigration::new_installation(unread_profiles));
+    }
 
     let mut player = match existing {
         Some(player) => player,
         None => {
-            back_up_file(config_path)?;
+            back_up_file(config_path, BACKUP_SUFFIX)?;
             after(Step::ConfigBackedUp)?;
             back_up_dir(&profiles_dir(config_path))?;
             after(Step::ProfilesBackedUp)?;
@@ -101,6 +175,7 @@ fn migrate_until(
     }
 
     let mut discarded_from = Vec::new();
+    let mut has_moved = false;
     if let Some(mut config) = config {
         let decks = DeckSet::from_config(&config);
         let assets = std::mem::take(&mut config.assets);
@@ -108,22 +183,30 @@ fn migrate_until(
             let moved = player.decks_of(config.active_config_profile.as_deref());
             if moved != Some(&decks) || player.assets != assets {
                 discarded_from.push(config_path.to_path_buf());
+                if !is_first {
+                    keep_older_version(config_path, &backup_path(config_path))?;
+                }
             }
-            clear_config(&mut config);
-            lock.save_config(&config)?;
+            has_moved = true;
+            lock.save_config(&config.without_items())?;
             after(Step::ConfigStripped)?;
         }
     }
-    for mut profile in profiles {
+    for profile in profiles {
         let decks = DeckSet::from_config_profile(&profile);
         if decks == DeckSet::default() {
             continue;
         }
         if player.decks_of(Some(&profile.id)) != Some(&decks) {
-            discarded_from.push(crate::fs::config_profile_path(config_path, &profile.id)?);
+            let path = crate::fs::config_profile_path(config_path, &profile.id)?;
+            if !is_first {
+                let copies = backup_path(&profiles_dir(config_path));
+                keep_older_version(&path, &copies.join(format!("{}.toml", profile.id)))?;
+            }
+            discarded_from.push(path);
         }
-        clear_config_profile(&mut profile);
-        save_config_profile(lock, &profile)?;
+        has_moved = true;
+        save_config_profile(lock, &DeckSet::default().put_into(profile))?;
         after(Step::ProfileStripped)?;
     }
     if is_first {
@@ -134,6 +217,7 @@ fn migrate_until(
     Ok(PlayerMigration {
         player,
         is_first,
+        has_moved,
         added_profiles,
         discarded_from,
         unread_profiles,
@@ -156,33 +240,6 @@ fn new_player_config(config: &VoxidConfig) -> PlayerConfig {
         },
         ..PlayerConfig::default()
     }
-}
-
-fn clear_config(config: &mut VoxidConfig) {
-    let DeckSet {
-        bgm_deck,
-        foley_loops,
-        se_queues,
-        se_buttons,
-    } = DeckSet::default();
-    config.bgm_deck = bgm_deck;
-    config.foley_loops = foley_loops;
-    config.se_queues = se_queues;
-    config.se_buttons = se_buttons;
-    config.assets = AudioAssetLibraryConfig::default();
-}
-
-fn clear_config_profile(profile: &mut ConfigProfile) {
-    let DeckSet {
-        bgm_deck,
-        foley_loops,
-        se_queues,
-        se_buttons,
-    } = DeckSet::default();
-    profile.bgm_deck = bgm_deck;
-    profile.foley_loops = foley_loops;
-    profile.se_queues = se_queues;
-    profile.se_buttons = se_buttons;
 }
 
 fn profiles_dir(config_path: &Path) -> PathBuf {
@@ -262,8 +319,17 @@ fn set_older_backup_aside(backup: &Path) -> io::Result<()> {
     }
 }
 
-fn back_up_file(path: &Path) -> Result<(), FsError> {
-    let backup = backup_path(path);
+/// Copies a file whose items are about to go, unless `first_copy` from before the move is the same.
+fn keep_older_version(path: &Path, first_copy: &Path) -> Result<(), FsError> {
+    let is_same = fs::read(first_copy).is_ok_and(|first| fs::read(path).is_ok_and(|t| t == first));
+    if is_same {
+        return Ok(());
+    }
+    back_up_file(path, OLDER_VERSION_SUFFIX)
+}
+
+fn back_up_file(path: &Path, suffix: &str) -> Result<(), FsError> {
+    let backup = with_suffix(path, suffix);
     let copy = || -> io::Result<()> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,

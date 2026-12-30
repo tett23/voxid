@@ -1,33 +1,37 @@
-//! Tests for root ADR 0238: the decks show the playback state of the daemon.
+//! Tests for root ADR 0238: the decks show the playback state of the player.
 //!
-//! Tests with a real daemon run it on a thread of this process without an audio device, so the
+//! Tests with a real player run it and the daemon on threads of this process without an audio device, so the
 //! timer drives the graph. Tests that need fixed answers use [`FakeDaemon`].
 #![cfg(not(target_arch = "wasm32"))]
 
 mod deck_support;
+mod fake_daemon;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use deck_support::{add_bgm_track, add_foley_track};
+use fake_daemon::{FakePlayer, player_config};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 use voxid::config::{BgmTransitionMode, OutputDevice, VoxidConfig};
 use voxid::engine::audio_edit::encode_wav_f32_stereo;
 use voxid::engine::{
     AudioEngineRuntime, BgmPlaybackPhase, IpcRequest, IpcResponse, IpcServer, PersistentIpcClient,
     PlaybackSnapshot, RuntimeLock, RuntimeMode, engine_endpoint, negotiate_hello_response,
+    player_endpoint,
 };
-use voxid::fs::save_config;
+use voxid::player::client::PlayerClient;
+use voxid::player::request::PlayerLink;
 use voxid_gui::app::{PLAYBACK_POLL_INTERVAL_MS, VoxidApp};
-use voxid_gui::bridge::TestDaemon;
+use voxid_gui::bridge::{TestDaemon, TestPlayer};
 use voxid_gui::features::deck_playback::{DeckPlaybackView, PlaybackUpdate};
 use voxid_gui::tray::DaemonLifecycleState;
 
-const NOTICE: &str = "Playback state is unavailable. Restart the daemon from the tray menu.";
+const NOTICE: &str = "Playback state is unavailable. The audio player does not answer.";
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -57,7 +61,7 @@ fn write_config(dir: &Path, readable: &[&str]) -> VoxidConfig {
         let samples = vec![[0.1_f32, -0.1]; 48_000];
         fs::write(path(id), encode_wav_f32_stereo(&samples, 48_000).unwrap()).unwrap();
     }
-    save_config(&dir.join("config.toml"), &cfg).unwrap();
+    deck_support::save_files(&dir.join("config.toml"), &cfg);
     cfg.normalized()
 }
 
@@ -107,37 +111,27 @@ fn snapshot(
     }
 }
 
-fn invalid_request() -> IpcResponse {
-    IpcResponse::Error {
-        code: "invalid_request".to_string(),
-        message: "unknown variant `PlaybackStatus`".to_string(),
-    }
-}
-
-/// Daemon that gives a settable answer to `PlaybackStatus` and accepts everything else.
+/// Daemon that accepts everything, with a player that gives a settable answer to `PlaybackStatus`.
 struct FakeDaemon {
-    answer: Arc<Mutex<IpcResponse>>,
-    status_count: Arc<AtomicU64>,
+    player: FakePlayer,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeDaemon {
-    fn start(dir: &Path, cfg: VoxidConfig, answer: IpcResponse) -> Self {
+    /// The player does not know `PlaybackStatus` when there is no `answer`.
+    fn start(dir: &Path, cfg: VoxidConfig, answer: Option<PlaybackSnapshot>) -> Self {
+        let player = FakePlayer::start(dir, player_config(&cfg));
+        *player.shared.playing.lock().unwrap() = answer;
+        let cfg = cfg.without_items();
         let lock = RuntimeLock::acquire(dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(dir)).unwrap();
         let status = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
             .unwrap()
             .status();
-        let answer = Arc::new(Mutex::new(answer));
-        let status_count = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
-            let (answer, status_count, stop) = (
-                Arc::clone(&answer),
-                Arc::clone(&status_count),
-                Arc::clone(&stop),
-            );
+            let stop = Arc::clone(&stop);
             move || {
                 let _lock = lock;
                 while !stop.load(Ordering::Relaxed) {
@@ -148,10 +142,6 @@ impl FakeDaemon {
                         IpcRequest::Status => IpcResponse::Status(status.clone()),
                         IpcRequest::GetConfig => IpcResponse::Config(cfg.clone()),
                         IpcRequest::CommitConfig { config } => IpcResponse::Config(*config),
-                        IpcRequest::PlaybackStatus => {
-                            status_count.fetch_add(1, Ordering::Relaxed);
-                            answer.lock().unwrap().clone()
-                        }
                         _ => IpcResponse::Ok,
                     });
                     sleep(Duration::from_millis(1));
@@ -159,24 +149,24 @@ impl FakeDaemon {
             }
         });
         Self {
-            answer,
-            status_count,
+            player,
             stop,
             thread: Some(thread),
         }
     }
 
     fn answer(&self, snapshot: PlaybackSnapshot) {
-        *self.answer.lock().unwrap() = IpcResponse::Playback(snapshot);
+        *self.player.shared.playing.lock().unwrap() = Some(snapshot);
     }
 
-    fn answer_as_old_daemon(&self) {
-        *self.answer.lock().unwrap() = invalid_request();
+    fn answer_as_old_player(&self) {
+        *self.player.shared.playing.lock().unwrap() = None;
     }
 
     /// Number of `PlaybackStatus` requests since the last call.
-    fn take_status_count(&self) -> u64 {
-        self.status_count.swap(0, Ordering::Relaxed)
+    fn take_status_count(&self) -> usize {
+        let questions = &self.player.shared.playback_questions;
+        questions.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -187,19 +177,36 @@ impl Drop for FakeDaemon {
     }
 }
 
+/// A daemon and a player that has read its files and reaches the daemon.
+fn start_real(dir: &Path) -> (TestPlayer, TestDaemon) {
+    let config_path = dir.join("config.toml");
+    let daemon = TestDaemon::start(&config_path, dir).unwrap();
+    let player = TestPlayer::start(&config_path, dir).unwrap();
+    let client = PlayerClient::new(&config_path, dir);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = client.status(Duration::from_secs(5)).unwrap();
+        if status.link == PlayerLink::Connected && status.loading.is_empty() {
+            return (player, daemon);
+        }
+        assert!(Instant::now() < deadline, "{status:?}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
 /// IPC client other than the GUI, standing in for the CLI.
 struct Client(PersistentIpcClient);
 
 impl Client {
     fn new(dir: &Path) -> Self {
-        Self(PersistentIpcClient::new(engine_endpoint(dir)))
+        Self(PersistentIpcClient::new(player_endpoint(dir)))
     }
 
     fn send(&mut self, req: &IpcRequest) {
         assert_eq!(self.0.send(req).unwrap(), IpcResponse::Ok, "{req:?}");
     }
 
-    /// Waits until the daemon has applied every command and reports `expected`.
+    /// Waits until the player has applied every command and reports `expected`.
     fn wait_for(&mut self, expected: &PlaybackSnapshot) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -367,7 +374,7 @@ fn adr0238_i7_unsettled_answer_keeps_requested_state() {
 fn adr0238_i7_gui_requests_do_not_flicker(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let cfg = write_config(&dir, &[]);
-    let daemon = FakeDaemon::start(&dir, cfg, IpcResponse::Playback(snapshot(true, None, &[])));
+    let daemon = FakeDaemon::start(&dir, cfg, Some(snapshot(true, None, &[])));
     let app = new_app(cx, &dir);
     app.update(cx, |app, _| {
         assert_labels(app, "STOPPED", "Play", "STOPPED");
@@ -377,6 +384,8 @@ fn adr0238_i7_gui_requests_do_not_flicker(cx: &mut TestAppContext) {
         app.toggle_foley_loop("f1");
         assert_labels(app, "PLAYING", "Stop", "1 PLAYING");
         daemon.answer(snapshot(false, None, &[]));
+        // The active track is saved too, which has its own display.
+        app.finish_loading_audio_for_test();
         assert!(!tick_at(app, 10_250));
         assert_labels(app, "PLAYING", "Stop", "1 PLAYING");
         daemon.answer(snapshot(true, PLAYING_A, &["f1"]));
@@ -432,7 +441,7 @@ fn adr0238_i8_a5_poll_is_dirty_only_on_change(cx: &mut TestAppContext) {
 
     let dir = temp_dir();
     let cfg = write_config(&dir, &[]);
-    let daemon = FakeDaemon::start(&dir, cfg, IpcResponse::Playback(snapshot(true, None, &[])));
+    let daemon = FakeDaemon::start(&dir, cfg, Some(snapshot(true, None, &[])));
     let app = new_app(cx, &dir);
     app.update(cx, |app, _| {
         // Takes the once-a-second samples, so that only this poll can mark the next ticks dirty.
@@ -453,11 +462,7 @@ fn adr0238_i9_poll_interval_and_no_ipc_in_render(cx: &mut TestAppContext) {
     assert_eq!(PLAYBACK_POLL_INTERVAL_MS, 250);
     let dir = temp_dir();
     let cfg = write_config(&dir, &[]);
-    let daemon = FakeDaemon::start(
-        &dir,
-        cfg,
-        IpcResponse::Playback(snapshot(true, PLAYING_A, &["f1"])),
-    );
+    let daemon = FakeDaemon::start(&dir, cfg, Some(snapshot(true, PLAYING_A, &["f1"])));
     let (cfg_path, runtime_dir) = (dir.join("config.toml"), dir.clone());
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
         let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, runtime_dir);
@@ -522,7 +527,7 @@ fn adr0238_i9_poll_interval_and_no_ipc_in_render(cx: &mut TestAppContext) {
 fn adr0238_a1_attach_shows_running_playback(cx: &mut TestAppContext) {
     let dir = temp_dir();
     write_config(&dir, &["a", "b", "f1", "f2"]);
-    let daemon = TestDaemon::start(&dir.join("config.toml"), &dir).unwrap();
+    let running = start_real(&dir);
     let mut client = Client::new(&dir);
     client.send(&bgm_play("b"));
     for id in ["f1", "f2"] {
@@ -545,7 +550,7 @@ fn adr0238_a1_attach_shows_running_playback(cx: &mut TestAppContext) {
         assert_eq!(app.last_error, None);
     });
     client.wait_for(&snapshot(true, None, &["f1", "f2"]));
-    drop(daemon);
+    drop(running);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -553,7 +558,7 @@ fn adr0238_a1_attach_shows_running_playback(cx: &mut TestAppContext) {
 fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
     let dir = temp_dir();
     write_config(&dir, &["a", "b", "f1", "f2"]);
-    let daemon = TestDaemon::start(&dir.join("config.toml"), &dir).unwrap();
+    let running = start_real(&dir);
     let app = new_app(cx, &dir);
     let mut client = Client::new(&dir);
     app.update(cx, |app, _| {
@@ -605,7 +610,7 @@ fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
         assert!(tick_at(app, 11_000));
         assert_labels(app, "STOPPED", "Play", "1 PLAYING");
     });
-    drop(daemon);
+    drop(running);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -613,19 +618,28 @@ fn adr0238_a2_external_client_changes_are_shown(cx: &mut TestAppContext) {
 fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
     let dir = temp_dir();
     write_config(&dir, &["a", "f1"]);
-    let daemon = TestDaemon::start(&dir.join("config.toml"), &dir).unwrap();
+    let running = start_real(&dir);
     let app = new_app(cx, &dir);
     app.update(cx, |app, _| {
         app.last_error = None;
         app.bgm_set_transition_mode(BgmTransitionMode::Instant);
         let mut now_ms = 10_000;
-        let mut tick_until_error = |app: &mut VoxidApp, name: &str| {
-            let expected =
-                format!("Could not start `{name}`. Its audio file may be missing or unreadable.");
+        let mut tick_until_error = |app: &mut VoxidApp, id: &str| {
+            let expected = format!("could not start `{id}`: ");
             let deadline = Instant::now() + Duration::from_secs(20);
-            while app.last_error.as_deref() != Some(&expected) {
+            let is_shown = |error: &Option<String>| {
+                let error = error.as_ref();
+                error.is_some_and(|error| error.starts_with(&expected))
+            };
+            while !is_shown(&app.last_error) {
                 assert!(Instant::now() < deadline, "{:?}", app.last_error);
                 sleep(Duration::from_millis(5));
+                now_ms += PLAYBACK_POLL_INTERVAL_MS;
+                tick_at(app, now_ms);
+            }
+            // The state after the refusal comes with the next answers.
+            for _ in 0..20 {
+                sleep(Duration::from_millis(20));
                 now_ms += PLAYBACK_POLL_INTERVAL_MS;
                 tick_at(app, now_ms);
             }
@@ -633,30 +647,30 @@ fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
 
         app.bgm_switch_track("b");
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
-        tick_until_error(app, "Name b");
+        tick_until_error(app, "b");
         assert_labels(app, "STOPPED", "Play", "STOPPED");
 
         app.toggle_foley_loop("f2");
         assert_labels(app, "STOPPED", "Play", "1 PLAYING");
-        tick_until_error(app, "Name f2");
+        tick_until_error(app, "f2");
         assert_labels(app, "STOPPED", "Play", "STOPPED");
 
         // The deck keeps the track that was already playing, and names it.
         app.bgm_switch_track("a");
         app.bgm_switch_track("b");
-        tick_until_error(app, "Name b");
+        tick_until_error(app, "b");
         assert_labels(app, "PLAYING", "Stop", "STOPPED");
         assert_eq!(app.deck().selected_bgm_track(), Some("a"));
     });
-    drop(daemon);
+    drop(running);
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]
-fn adr0238_a4_old_daemon_shows_unknown(cx: &mut TestAppContext) {
+fn adr0238_a4_old_player_shows_unknown(cx: &mut TestAppContext) {
     let dir = temp_dir();
     let cfg = write_config(&dir, &[]);
-    let daemon = FakeDaemon::start(&dir, cfg, invalid_request());
+    let daemon = FakeDaemon::start(&dir, cfg, None);
     let (cfg_path, runtime_dir) = (dir.join("config.toml"), dir.clone());
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_, cx| {
         let mut app = VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, runtime_dir);
@@ -696,26 +710,32 @@ fn adr0238_a4_old_daemon_shows_unknown(cx: &mut TestAppContext) {
             assert_labels(app, "PLAYING", "Stop", "UNKNOWN");
             assert_eq!(app.playback_unavailable_notice(), Some(NOTICE));
 
-            // A newer daemon takes over, and an older one comes back.
+            // A newer player takes over, and an older one comes back.
             daemon.answer(snapshot(true, None, &["f2"]));
             tick_at(app, 11_000);
             assert_labels(app, "STOPPED", "Play", "1 PLAYING");
             assert_eq!(app.playback_unavailable_notice(), None);
-            daemon.answer_as_old_daemon();
+            daemon.answer_as_old_player();
             tick_at(app, 11_250);
             assert_labels(app, "UNKNOWN", "Play", "UNKNOWN");
         })
         .unwrap();
 
-    // The daemon went away.
+    // The player went away.
     daemon.answer(snapshot(true, PLAYING_A, &[]));
     window
         .update(&mut vcx, |app, _, _| {
             tick_at(app, 11_500);
             assert_labels(app, "PLAYING", "Stop", "STOPPED");
             drop(daemon);
-            tick_at(app, 11_750);
-            assert_labels(app, "UNKNOWN", "Play", "UNKNOWN");
+            for now_ms in (11_750..).step_by(250) {
+                tick_at(app, now_ms);
+                if app.bgm_deck_status_label() == "PLAYER STOPPED" {
+                    break;
+                }
+                assert!(now_ms < 60_000, "{:?}", labels(app));
+                sleep(Duration::from_millis(50));
+            }
         })
         .unwrap();
     let _ = fs::remove_dir_all(&dir);
@@ -728,8 +748,8 @@ fn adr0238_disabled_deck_shows_stopped(cx: &mut TestAppContext) {
     for input in &mut cfg.inputs {
         input.enabled = false;
     }
-    save_config(&dir.join("config.toml"), &cfg).unwrap();
-    let daemon = FakeDaemon::start(&dir, cfg, invalid_request());
+    deck_support::save_files(&dir.join("config.toml"), &cfg);
+    let daemon = FakeDaemon::start(&dir, cfg, None);
     let app = new_app(cx, &dir);
     app.update(cx, |app, _| {
         assert_labels(app, "STOPPED", "Play", "STOPPED");

@@ -17,7 +17,6 @@ use voxid::config::{
     AudioAssetCategory, DECK_HEIGHT_DEFAULT_PX, DECK_HEIGHT_MIN_PX, InputDevice, InputSourceKind,
     OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::save_config;
 use voxid_gui::app::{DECK_OUTER_PADDING_Y_PX, NarrowReflowPane, SidebarTab, VoxidApp};
 use voxid_gui::ui::ia::{REGION_DENSITY_BUDGETS, UiRegionId, region_density_budget};
 use voxid_gui::ui::tokens::WCAG_TARGET_MIN_PX;
@@ -205,7 +204,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
     .enumerate()
     {
         let vp_cfg = dir.join(format!("empty-{idx}.toml"));
-        save_config(&vp_cfg, &VoxidConfig::default()).unwrap();
+        deck_support::save_files(&vp_cfg, &VoxidConfig::default());
         let window = cx.open_window(size(px(vw), px(vh)), |_w, cx| {
             VoxidApp::new_with_config_and_runtime_dir_for_test(
                 cx,
@@ -296,7 +295,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
         max_queue_len: 8,
     });
     let no_se_cfg = dir.join("no-se.toml");
-    save_config(&no_se_cfg, &cfg).unwrap();
+    deck_support::save_files(&no_se_cfg, &cfg);
 
     let w_no_se = cx.open_window(size(px(1280.0), px(800.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, no_se_cfg, rt_dir.join("no-se"))
@@ -339,7 +338,7 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
         shortcut: None,
     });
     let no_match_cfg = dir.join("no-match.toml");
-    save_config(&no_match_cfg, &cfg).unwrap();
+    deck_support::save_files(&no_match_cfg, &cfg);
 
     let w_nm = cx.open_window(size(px(1280.0), px(800.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(
@@ -424,7 +423,7 @@ fn adr0219_i1_i2_a1_buttons_visible_bgm_and_foley_cards_scroll_at_min_height(
         }
     }
 
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.open_window(size(px(1280.0), px(800.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir)
@@ -514,7 +513,7 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
             wav.display().to_string(),
         );
     }
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     // 1. TwoColumnsStackedLeft (1000x800, min height 96.0 px):
     //    deck-left-stacked-col is bounded and scrolls both bgm-deck-card and foley-loops-card.
@@ -630,7 +629,7 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     let drop_cfg_path = dir.join("drop.toml");
     let mut drop_cfg = VoxidConfig::default();
     drop_cfg.outputs.push(OutputDevice::new("main", "Main"));
-    save_config(&drop_cfg_path, &drop_cfg).unwrap();
+    deck_support::save_files(&drop_cfg_path, &drop_cfg);
 
     let w_drop = cx.open_window(size(px(1360.0), px(900.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, drop_cfg_path, rt_dir.join("drop"))
@@ -732,7 +731,7 @@ fn root_adr0271_i3_i4_a2_a3_registered_rows_scroll_without_moving_headers(
     cfg.ui_layout.deck_height_px = 260.0;
     cfg.ui_layout.se_panel_collapsed = true;
     let config_path = dir.join("config.toml");
-    save_config(&config_path, &cfg).unwrap();
+    deck_support::save_files(&config_path, &cfg);
     let window = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, config_path.clone(), dir.join("run"))
     });
@@ -786,8 +785,10 @@ fn root_adr0271_i3_i4_a2_a3_registered_rows_scroll_without_moving_headers(
     twenty_cfg.bgm_deck.tracks.truncate(20);
     twenty_cfg.foley_loops.tracks.truncate(20);
     twenty_cfg.se_buttons.truncate(20);
-    let twenty_path = dir.join("twenty.toml");
-    save_config(&twenty_path, &twenty_cfg).unwrap();
+    // Each `config.toml` has its `player.toml` next to it.
+    let twenty_path = dir.join("twenty-files").join("config.toml");
+    fs::create_dir_all(twenty_path.parent().unwrap()).unwrap();
+    deck_support::save_files(&twenty_path, &twenty_cfg);
     let twenty = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, twenty_path, dir.join("twenty"))
     });
@@ -871,7 +872,7 @@ fn root_adr0271_i3_i4_a2_a3_registered_rows_scroll_without_moving_headers(
         });
     }
     let paged_config = dir.join("paged.toml");
-    save_config(&paged_config, &cfg).unwrap();
+    deck_support::save_files(&paged_config, &cfg);
     let paged = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, paged_config, dir.join("paged"))
     });

@@ -89,23 +89,25 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 
 デッキの流れを受ける段階 1 では、ネイティブのローカル IPC で `Hello` の版 2 を明示したクライアントに限り、デーモンが流れ用の共有メモリを初回に作る。応答 `StreamHello` は共有メモリ名とデーモンの起動番号を返す。 異常終了で残った名前は、同じ実行時ディレクトリのロックを取得した後継デーモンが回収する。後継は別の起動番号と別の領域を公開する。版 1 の `Hello` は従来の応答を返す。共有メモリを作れないときは、版 2 に `stream_shm_unavailable` を返す。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
-共有メモリを作った後のデーモンは、有効なデッキの入力の `id` を対応表に載せ、その番号の流れを音声グラフの同じ `id` の入力に足す。設定が変わるたびに両方を合わせ、機器のストリームは開き直さない。音声グラフへの受け渡しは指令の列で行い、音声スレッドはヒープの確保も解放もしない。入力の番号は、無効にして戻しても変わらない。番号を別の入力に使い回すのは、使ったことのない番号が無くなった後の、空きの流れに限る。前の入力の読み残しを鳴らさないためである。対応表は、入力の `id` と種類（BGM、フォーリー、SE）、使用中の構成プロファイルの `id`、ブロックの長さ、サンプルレートを、一つの世代としてまとめて書き換える（流れの領域の版 3）。HAL ドライバーと共有する `/voxid-shm-v1` は変わらない。GUI と CLI はまだプレーヤーを起動しないので、すべての流れは空きのままで、出力は変わらない。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
+共有メモリを作った後のデーモンは、有効なデッキの入力の `id` を対応表に載せ、その番号の流れを音声グラフの同じ `id` の入力に足す。設定が変わるたびに両方を合わせ、機器のストリームは開き直さない。音声グラフへの受け渡しは指令の列で行い、音声スレッドはヒープの確保も解放もしない。入力の番号は、無効にして戻しても変わらない。番号を別の入力に使い回すのは、使ったことのない番号が無くなった後の、空きの流れに限る。前の入力の読み残しを鳴らさないためである。対応表は、入力の `id` と種類（BGM、フォーリー、SE）、使用中の構成プロファイルの `id`、ブロックの長さ、サンプルレートを、一つの世代としてまとめて書き換える（流れの領域の版 4）。HAL ドライバーと共有する `/voxid-shm-v1` は変わらない。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
-`voxid::player` モジュール（`fs` feature）は、段階 2 で使うプレーヤーの設定 `player.toml` と、そこへの移行を提供する。移行はまだどの製品のコードからも呼ばないので、`player.toml` は作られず、`config.toml` も変わらない。`player.toml` は `config.toml` の隣に置き、曲、フォーリーループ、SE キュー、SE パッドを構成プロファイルごとと、構成プロファイルが無いときの一組に、アセットの一覧と再生の HTTP の口を全体で一つ持つ。トークンを含みうるので、利用者だけが読める。
+`voxid::player` モジュール（`fs` feature）は、BGM デッキ、フォーリーループ、SE キューのファイルを展開して鳴らすプレーヤーと、その設定 `player.toml`、GUI と CLI が使うクライアント `player::client::PlayerClient` を提供する。`player.toml` は `config.toml` の隣に置き、曲、フォーリーループ、SE キュー、SE パッドを構成プロファイルごとと、構成プロファイルが無いときの一組に、アセットの一覧と再生の HTTP の口を全体で一つ持つ。トークンを含みうるので、利用者だけが読める。`config.toml` と `config-profiles/` には、デッキの入力とミキサーの設定だけが残る。デーモンは音声ファイルを開かず、`voxid::host` は `voxid::player` を参照しない。ブラウザの試用版と wasip2 は一つのプロセスで動き、項目を今までどおり `config.toml` の形で持つ。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
-移行 `player::migrate::migrate` は設定ロックを持って動き、`player.toml` が無ければ、`config.toml` と `config-profiles/` の控えを `.pre-adr0262.bak` を足した名前で残してから `player.toml` を書き、最後に移した項目を元のファイルから消す。どの段で止まっても、次の実行が残りを行う。内容の違う控えがすでにあれば、番号を足した名前に退ける。使用中の構成プロファイルの項目は、`config.toml` のものを使う。古い版が後から書き戻した項目は消して結果に示し、古い版が作った構成プロファイルは取りこむ。`config.toml` か `player.toml` が読めなければ何も変えない。読めない構成プロファイルはそのまま残して結果に示し、読めるようになった後の実行で取りこむ。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
+移行 `player::migrate::migrate` は、GUI、書きこむ CLI のコマンド、プレーヤーが、設定を書く前に呼ぶ。デーモンは呼ばず、`config.toml` に残る項目を使わない。移行は設定ロックを持って動き、`player.toml` が無ければ、`config.toml` と `config-profiles/` の控えを `.pre-adr0262.bak` を足した名前で残してから `player.toml` を書き、最後に移した項目を元のファイルから消す。どの段で止まっても、次の実行が残りを行う。内容の違う控えがすでにあれば、番号を足した名前に退ける。使用中の構成プロファイルの項目は、`config.toml` のものを使う。古い版が後から書き戻した項目は消し、消したことを GUI の通知か CLI の標準エラー出力で一度だけ知らせる。消す前のファイルは、`.older-version.bak` を足した名前で残す（移す前の控えと同じ内容なら残さない）。移行に失敗している間は、GUI も CLI も `config.toml` と構成プロファイルに書かない。GUI は失敗を画面に出し、変更を保存待ちのままにして、次の保存で移行からやり直す。終了時の最後の保存も同じで、ロックを取れなければ、移すものが残っていないときだけ書く。読めない構成プロファイルは、使用中でも上書きしない。古い版が作った構成プロファイルは取りこむ。`config.toml` か `player.toml` が読めなければ何も変えない。読めない構成プロファイルはそのまま残して結果に示し、読めるようになった後の実行で取りこむ。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
-`voxid player run` は、三つのデッキを鳴らすプレーヤーである。ヘルプに載せず、GUI とほかの CLI のコマンドもまだ要求を送らない。`player.toml` が無ければ、何も作らずに終わる。空のファイルを作ると、後の移行が曲とパッドを移さなくなるためである。実行時ディレクトリの `player.lock` で利用者ごとに一つだけ動き、`--wait` を付けると、ほかのプレーヤーが終わるまで待つ。要求は `player.sock`（Windows は `voxid-player-` で始まる名前付きパイプ）で受け、再生にはデーモンと同じ `IpcRequest` を、設定の変更と診断には `IpcRequest::Player` を使う。デーモンは `IpcRequest::Player` を断る。
+`voxid player run` は、三つのデッキを鳴らすプレーヤーである。実行時ディレクトリの `player.lock` で利用者ごとに一つだけ動き、`--wait` を付けると、ほかのプレーヤーが終わるまで待つ。要求は `player.sock`（Windows は `voxid-player-` で始まる名前付きパイプ）で受け、再生にはデーモンと同じ `IpcRequest` を、設定の変更と診断には `IpcRequest::Player` を使う。デーモンは、`IpcRequest::Player` と再生の要求を断る。再生の要求を断る応答は、プレーヤーの口のアドレスを示す。
+
+デーモンとプレーヤーは、互いを起動も監視もしない。動いていなければ、GUI と CLI が、再生か項目の変更のときにプレーヤーを切り離して起動する。GUI と CLI は、自分と違うビルドのプレーヤーが動いていると、何も鳴っていなければ入れ替え、鳴っていれば入れ替えずに GUI で知らせる。入れ替えた後もサービスが同じビルドを起動したら、GUI は一度だけ知らせ、もう入れ替えない。GUI を閉じてもプレーヤーは動き続け、トレイの `Stop Engine & Quit` は両方を止める。
 
 プレーヤーは、要求への応答、ファイルの展開、流れの書きこみ、デーモンの確認を、別のスレッドで行う。流れは 2 秒先まで書き、操作は、読まれている位置の「2 ブロックと 480 フレームの長いほう」の先から、使っていない面に書いて切り替える。応答は `player.toml` に書いてから返す。同じ `PlayerEdit` が二度届いても結果は一度のときと同じで、手で書き換えられたファイルは読み直してから変更を当てる。展開中のファイルと読めないファイルの再生は、理由を示して断る。
 
-プレーヤーのサービスは、`voxid player install`、`uninstall`、`stop` で扱う。これらもヘルプに載せず、`voxid daemon install` と配布パッケージは登録しない。名前は、macOS が `com.voxid.player`、Linux が `voxid-player.service`、Windows が `VoxidPlayer` である。サービスは、ロックが空くまで待ち、落ちるとデーモンのサービスと同じ条件で戻り、`player.toml` が無い間は起動しない（Windows のタスクには、ファイルを見る条件が無い）。登録してあれば、`voxid daemon uninstall` と `voxid uninstall` が消し、`voxid daemon stop` が止める。
+プレーヤーのサービスは、`voxid daemon install` がデーモンのサービスと一緒に登録し、`voxid daemon uninstall` と `voxid uninstall` が消し、`voxid daemon stop` が止める。プレーヤーだけを扱うときは、`voxid player install`、`uninstall`、`stop` を使う。名前は、macOS が `com.voxid.player`、Linux が `voxid-player.service`、Windows が `VoxidPlayer` である。サービスは、ロックが空くまで待ち、落ちるとデーモンのサービスと同じ条件で戻り、`config.toml` が無い間は起動しない（Windows のタスクには、ファイルを見る条件が無い）。macOS のパッケージは更新の前に両方を止め、`scripts/macos/uninstall-voxid.sh` は両方を消す。
 
-`player.toml` の `http` を有効にすると、プレーヤーは、デーモンのローカルブリッジと同じ認証と制限を持つ口を、別のポート（既定 19841）で開く。受けるのは再生の要求と再生状態だけで、設定の変更と終了は断る。既定では開かない。ポートが使われていれば、口だけを諦めて診断に示し、再生は続ける。
+`player.toml` の `http` を有効にすると、プレーヤーは、デーモンのローカルブリッジと同じ認証と制限を持つ口を、別のポート（既定 19841）で開く。受けるのは再生の要求と再生状態だけで、設定の変更と終了は断る。既定では開かない。ポートが使われていれば、口だけを諦めて診断に示し、再生は続ける。移行は、`config.toml` の `local_bridge` の有効・無効と `auth_token` をこの口に写す。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status` はアドレスだけを表示し、トークンは `--show-token` を付けたときだけ表示する。`PlayerStatus` のデバッグ出力ではトークンを伏せる。デーモンの口は再生の要求を断り、この口のアドレスを示す。
 
 デーモンが止まるか入れ替わると、すべてのデッキを止め、戻っても自動では鳴らさない。デーモンの構成プロファイルが替わると一覧も替え、`id` とパスが同じ曲だけを鳴らし続ける。プレーヤーが落ちると、書いてある分の後に無音になる。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)、[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md)、[root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 
-流れは最大 32 本で、各流れには 96,000 ステレオフレームの面が二つある。古い面の再利用は、読み手が `ack_switch` で切り替え値の読了を知らせ、`read_pos` が切り替え位置に達してから行う。現在の面は未読のスロットを上書きせず、空いた位置の範囲で補充する。書き込み位置と読了位置は Release と Acquire で公開し、値を受け取った側だけが対応する範囲を扱う。共有メモリの固定が不足した場合は、固定できたバイト数と未固定ページがあることをデーモンのログに記録する。既定のデッキ再生はデーモン内の経路を使う。[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md) [root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
+流れは最大 32 本で、各流れには 96,000 ステレオフレームの面が二つある。古い面の再利用は、読み手が `ack_switch` で切り替え値の読了を知らせ、`read_pos` が切り替え位置に達してから行う。現在の面は未読のスロットを上書きせず、空いた位置の範囲で補充する。書き込み位置と読了位置は Release と Acquire で公開し、値を受け取った側だけが対応する範囲を扱う。共有メモリの固定が不足した場合は、固定できたバイト数と未固定ページがあることをデーモンのログに記録する。三つのデッキの再生は、すべてこの流れを通る。[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md) [root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
 `resolve_driver_bundle_path` は `BundleSearchContext::from_env` および内部での `fs::canonicalize` 正規化を経て、環境変数 `VOXID_DRIVER_BUNDLE`、実行ファイル同階層、`.app/Contents/Resources`、および開発ビルド出力先（`target/driver-bundle`、`target/release`、`target/debug`）の順に有効な `Voxid.driver` を探索し、`resolve_voxid_cli_bin_from`、`CliDaemonRestartController`、および `spawn_default_detached_daemon` もシンボリックリンク解決後の同階層 `voxid` を探索する（[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
@@ -168,7 +170,7 @@ RTKit の許可はシステムの Polkit ポリシーに従う。
 - 今の試聴に `PreviewPlay` か `PreviewStatus` が 5 秒（`PREVIEW_LEASE`）を超えて来なければ止める。
 - `monitor_audible` は、ドライバーが動いていて、`clock_mode` が `TimerFallback` でなく、`monitor_device` が空でないときに真である。偽でも再生は進める。
 
-デッキの再生状態は `LegacyJsonReq` の `PlaybackStatus` で尋ね、応答は `Playback(PlaybackSnapshot)`（`settled`、`bgm_phase`、`bgm_track_id`、`foley_playing`）である（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+デッキの再生状態は、プレーヤーに `LegacyJsonReq` の `PlaybackStatus` で尋ね、応答は `Playback(PlaybackSnapshot)`（`settled`、`bgm_phase`、`bgm_track_id`、`foley_playing`）である（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
 `IPC_PROTOCOL_VERSION` は `1` のままで、これを知らない古いデーモンは `invalid_request` を返す。
 「再生中」は、音のデータを持つトラックを音声グラフが読み進めていることをいい、入力のミュートと音量は含めない。
 `bgm_phase` と `bgm_track_id` は、次の表の上の行から順に当てはめて決める。
@@ -425,6 +427,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 | `voxid driver install --bundle <PATH> [--force] [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを検証して配置し、`coreaudiod` を再起動する。同じドライバーが導入済みで読み込み済みなら、何も変えず終了コード 0 で終了する。`--force` を付けると、同じドライバーでも配置と再起動を行う。プロトコル不一致時は終了コード 76、権限不足時は終了コード 77 で終了する（[root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md)） |
 | `voxid driver uninstall [--dry-run] [--no-restart]` | macOS の HAL ドライババンドルを削除する。未導入のときは何も変更せず終了コード 0 で終了する |
 | `voxid service status` | Linux の systemd ユーザーユニットファイルの有無と内容の一致を表示する |
+| `voxid player <run\|status\|stop\|install\|uninstall>` | 音声ファイルのプレーヤーを動かし、止め、サービスを扱う。`status` は、動いているか、デーモンとのつながり、再生の HTTP の口のアドレスとトークン、展開中のファイル、読めないファイルを表示する。動いていなければ `not running` と示し、起動はしない（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)） |
 | `voxid service install [--dry-run]` | Linux の systemd ユーザーユニットファイルを書き出して `systemctl --user daemon-reload` を実行する |
 | `voxid service uninstall [--dry-run]` | Linux の systemd ユーザーユニットファイルを削除して `systemctl --user daemon-reload` を実行する |
 | `voxid perf <status\|enable\|disable\|reset\|report\|bench>` | 組み込みプロファイラの状態確認・有効化制御・ホットスポット出力（`text`、`json`、`chrome-trace`、および `--snapshot` による `docs/benchmarks/` 保存）・`MemoryAudioBackend` オフラインベンチマークを実行する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)） |
@@ -448,8 +451,9 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `voxid --help`、`voxid devices --help`、`voxid group --help`、`voxid send --help`、`voxid bus --help`、および `voxid snapshot --help` のヘルプの文面は、[ADR 0001](adr/0001-crate-layout-cli-and-plaintext-config.md)、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、および [ADR 0010](adr/0010-cli-mixer-group-send-commands.md) の定義と一致する。
 `voxid devices add` は `--kind` で `bgm_deck` および `foley_loops` を受け付け、対応するデッキの入力を足す（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
 `voxid bgm add-track --file <PATH> [--name <NAME>]` と `voxid foley add --file <PATH> [--name <NAME>]` は、ファイルのパスを絶対パスにしてトラックを足し、対応するデッキの入力が無ければ足したうえで、足したトラックの `id` を標準出力に書く。
-`voxid bgm remove-track <TRACK_ID>` と `voxid foley remove <TRACK_ID>` はトラックを消し、`voxid foley play <TRACK_ID> <on|off>` は稼働中のエンジンへフォーリーループの再生と停止を送る。
-有効な `BgmDeck` 入力が無い構成では、GUI、CLI、IPC、および Local Bridge からの BGM の再生操作はエラーを返し、フォーリーループの再生も有効な `FoleyLoops` 入力が無ければエラーを返す（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
+`voxid bgm remove-track <TRACK_ID>` と `voxid foley remove <TRACK_ID>` はトラックを消し、`voxid foley play <TRACK_ID> <on|off>` はフォーリーループの再生と停止を送る。
+`voxid bgm`、`voxid foley`、`voxid se` の項目の変更と再生は、プレーヤーに送る。プレーヤーが動いていなければ起動する（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
+有効な `BgmDeck` 入力が無い構成では、GUI、CLI、およびプレーヤーの IPC と HTTP の口からの BGM の再生操作はエラーを返し、フォーリーループの再生も有効な `FoleyLoops` 入力が無ければエラーを返す（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
 `voxid run --help` と `voxid monitor --help` のヘルプの文面は、[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md) の定義と一致する。
 `voxid driver` と `voxid service` のサブコマンド群およびヘルプの文面は、[ADR 0008](adr/0008-native-driver-install-and-permissions.md) に従う。ただし、`voxid driver install` のヘルプの文面は [root ADR 0248](adr/0248-skip-reinstalling-identical-hal-driver.md) に従う。
 `voxid driver install` と `voxid driver uninstall` は自ら権限を昇格せず、行う手順があるのに実効ユーザー ID が 0 でないときは終了コード 77 で終了し、人が実行する `sudo` コマンドを標準エラー出力に示す。行う手順が無いときは、権限によらず終了コード 0 で終了する。
@@ -566,7 +570,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 `Assets` タブでは `VoxidConfig::assets`（`asset_dirs` および `manual_assets`）に基づき `Bgm`、`Sfx`、`Recorded` の 3 カテゴリの対応オーディオアセット（`SUPPORTED_AUDIO_EXTENSIONS`: `wav`、`flac`、`mp3`、`ogg`、`m4a`、`aac`、録音自動登録 `from_recorded_path` は `.wav`）を重複排除して一覧表示し、`AudioAssetCatalog::scan_from_config_dir` により `config.toml` の親ディレクトリ基準で相対 `asset_dirs` を解決しつつ、未指定の既定ダウンロードフォルダは `AssetScanOptions::shallow_recorded_dirs` で直下（深さ 1）のみを非再帰走査する。`Recorded` カテゴリは最新テイクが先頭に並ぶよう名前降順で整列し、バックグラウンドスキャン時は [ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md) の `LoadingTracker`（500 ms しきい値）で非ブロッキング表示を行い、0 件時は `AssetBrowserEmptyState` に従って [ADR 0016](adr/0016-ui-empty-state-design-principle.md) 準拠の Empty State を表示する（[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[ADR 0070](adr/0070-register-recorded-audio-into-assets.md)、[ADR 0126](adr/0126-major-audio-format-support.md)）。
 アセット行からは試聴再生・停止（`start_asset_preview` / `stop_foley_preview` がアセットの絶対パスを `PreviewPlay` でデーモンに送り、デーモンが設定非永続の `preview_slot` で鳴らす。`config.inputs`・左サイドバー・波形一覧・`config.toml` を変更せず、`FoleyEditor` のプレビューと相互排他とし、終わると `Play` の表示に戻る、[root ADR 0205](adr/0205-waveform-excludes-removed-graph-nodes-and-nonpersistent-preview.md)、[root ADR 0230](adr/0230-daemon-asset-preview-over-ipc.md)）、ワンクリック追加、および `DraggedAsset` による下部 BGM デッキ（`bgm-deck-card`）、フォーリーループカード（`foley-loops-card`）、ならびに SE キュー領域（`se-queues-card`、有効な `se-queue-pill-{qid}`）へのドラッグ＆ドロップ追加ができる。どの経路もファイルの音源の入力を作らず、対応するデッキの入力が無いときだけそれを 1 件足し、再生は始めない。ワンクリック追加（`asset-add-{id}`、`add_asset_to_default_deck`）は、`Bgm` を BGM デッキ、`Recorded` をフォーリーループ、`Sfx` を SE パッドへ足す。サイドバーの入力の領域とグループ、およびノードエディタはアセットのドロップを受け付けない（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）（関連: [ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[root ADR 0209](adr/0209-asset-drag-drop-to-bgm-and-se-decks.md)、[root ADR 0211](adr/0211-recorded-foley-default-loop-playback.md)、[root ADR 0213](adr/0213-separate-foley-loops-from-bgm-deck.md)）。
 
-デッキへのアセットの追加は、BGM デッキ、フォーリーループ、SE パッドのどれでも `VoxidApp::start_add_asset(entry, target)` を通り、ファイルの確かめと確定の二段で進む（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。確かめでは、`DeckState` がファイルを最後まで展開できるかを別のスレッドで調べる。`start_add_asset` は確かめの終わりを待たずに戻り、その時点では設定を変えない。確かめが 500 ms を超えると `Adding audio...` を表示し、その間もほかの操作を使える。確定では、`poll_deck_add` がその時点の設定に一件を足して保存し、デーモンに送り、取り消しの記録を一つ積む。確定の送信と保存は、UI スレッドの外で待つ（[デッキの変更の送信](#デッキと機器の変更の送信)、[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。`wasm32` では、確かめずにその場で確定する。
+デッキへのアセットの追加は、BGM デッキ、フォーリーループ、SE パッドのどれでも `VoxidApp::start_add_asset(entry, target)` を通り、ファイルの確かめと確定の二段で進む（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。確かめでは、`DeckState` がファイルを最後まで展開できるかを別のスレッドで調べる。`start_add_asset` は確かめの終わりを待たずに戻り、その時点では設定を変えない。確かめが 500 ms を超えると `Adding audio...` を表示し、その間もほかの操作を使える。確定では、`poll_deck_add` がその時点の画面の設定に一件を足し、プレーヤーに送り、取り消しの記録を一つ積む。確定の送信は、UI スレッドの外で待つ（[デッキの変更の送信](#デッキと機器の変更の送信)、[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。`wasm32` では、確かめずにその場で確定する。
 
 確かめの間に起きたことは、次のように扱う（[root ADR 0251](adr/0251-prepare-dropped-audio-off-ui-thread.md)）。
 
@@ -648,7 +652,7 @@ Windows と Linux は物理機器を開かないので、この処理は働か�
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 あわせて `CaptureBridgePool::process_graph_block_with_direct` は消費フレーム数を `graph.max_block_frames()` で制限し、`DirectCallbackProcessor::process_callback` および `process_callback_interleaved` は `chunk_limit = self.max_block_frames.min(self.graph.max_block_frames())` でチャンク分割（`chunk_limit == 0` 時は対象範囲をゼロ埋めして打ち切り）し、`process_single_chunk` は `processed < frames` の末尾をフェードおよび共有メモリ・追加出力リング転送前にゼロ埋めすることで、残留サンプル混入・入力リング過剰消費・無限ループを多層に防ぐ（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 
-BGM Deck と Foley Loops は、デーモンの再生状態を、`DeckState` が持つ `DeckPlaybackView`（`features/deck_playback.rs`）に写して表示し、「不明」を「停止」と区別する（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
+BGM Deck と Foley Loops は、プレーヤーの再生状態を、`DeckState` が持つ `DeckPlaybackView`（`features/deck_playback.rs`）に写して表示し、「不明」を「停止」と区別する（[root ADR 0238](adr/0238-gui-reflects-daemon-playback-state.md)）。
 
 | 状態 | 見出しの右 | ボタン |
 | --- | --- | --- |
@@ -661,13 +665,23 @@ BGM Deck と Foley Loops は、デーモンの再生状態を、`DeckState` が�
 | フォーリーループが 0 件で、不明の行がある | `UNKNOWN` | `Play` |
 
 フォーリーループの行の文字は `PLAYING LOOP`、`STOPPED LOOP`、`UNKNOWN` のどれかである。
+
+プレーヤーに問題があるときは、二つのデッキの見出しに次の文字を出す（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
+
+| 状態 | 見出し | ボタン |
+| --- | --- | --- |
+| 動いていたプレーヤーが終わった | `PLAYER STOPPED` | `Start Player` |
+| 応答しない | `NOT RESPONDING` | 無し |
+| デーモンが古く、流れを渡さない | `DAEMON OUTDATED` | `Restart Daemon` |
+
+プレーヤーが戻っても、自動では鳴らさない。
 有効な入力が無いデッキは、見出しを `STOPPED` とし、操作できない `Play` と理由を出す。
 
-- 読む時点: `poll_playback_state` が、起動して接続したときは最初の描画の前に、その後は `PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` を送る。デーモンにつないだ GUI は、起動のときのほかは[問い合わせのスレッド](#デーモンへの問い合わせのスレッド)から送り、届いた応答をティックの中で表示に入れる。GUI の再生の操作が成功した後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
+- 読む時点: `poll_playback_state` が、`PLAYBACK_POLL_INTERVAL_MS`（`250 ms`）ごとに `PlaybackStatus` をプレーヤーに送る。プレーヤーと話すスレッドから送り、届いた応答をティックの中で表示に入れる。起動のときだけは、最初の描画の前に尋ねて応答を待つ（最長 2 秒）。GUI の再生の操作の後と、デーモンにつなぎ直した後は、次のティックで間隔を待たずに読む。つなぎ直したときは、表示をいったん不明に戻す。ウィンドウが見えない間とデーモンの再起動の途中は読まない。
 - 描き直し: 表示の中身が変わったときだけ `app_dirty` を真にする。描画の中では要求を送らない。
-- 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、デーモンの状態に合わせる。
+- 操作の直後: 成功した操作の結果（`Playing`、`Fade` の停止は `FadingOut`、`Instant` の停止は `Stopped`）をすぐに表示し、`settled` が真の応答が来るまで `settled` が偽の応答を無視する。再生中のトラックの削除と入力の無効化も同じく扱う。求めたトラックが再生中でなければ、``Could not start `<トラック名>`. Its audio file may be missing or unreadable.`` を出し、プレーヤーの状態に合わせる。プレーヤーが再生を断ったときは、その理由（``could not start `<ID>`: <読めない理由>`` など）を出す。
 - 選択: BGM が別のトラックの `Playing` に変わると、BGM Deck で選ばれているトラック（`DeckState` の `selected_bgm_track()`）をそのトラックに合わせる。設定には書かない。
-- 不明の扱い: `Playback` ではない応答が来ると、デーモンから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。デーモンの状態を映していない間は、`Playback state is unavailable. Restart the daemon from the tray menu.` を出す。
+- 不明の扱い: `Playback` ではない応答が来ると、プレーヤーから取り入れた状態をすべて不明に戻し、GUI の操作の結果だけが表示されていたときはそれを残す。送受信に失敗すると、すべてを不明に戻す。プレーヤーの状態を映していない間は、`Playback state is unavailable. The audio player does not answer.` を出す。
 
 ブラウザの試用版は、同じ規則で `playback_snapshot()` を直接読む。
 
@@ -871,7 +885,7 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 ボタンを押すと、裏のスレッド（`voxid-found-files`）で、元のファイルがまだ無いこと、候補がまだ在ること、候補をほかの音源が使っていないことを確かめ直す。確かめる間のボタンは `Checking files...` になる。
 合わなくなった音源は外す。残りが無ければ、何も変えずに、探し直すように案内する。
 残りがあれば、`StateAction::RelinkAudioFiles` が、今のパスが探したときと同じ音源だけのパスを、一つの変更と一つの取り消しの記録で書き換える。
-この変更と、`Remove from Deck` と `Remove Pad` による登録の削除は、[デッキの変更](#デッキと機器の変更の送信)として専用のスレッドがデーモンへ送り、デーモンが受けた後に保存する（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。削除は確認を出さず、ファイルは消さず、`Cmd+Z` で戻せる。
+この変更と、`Remove from Deck` と `Remove Pad` による登録の削除は、[項目の変更](#デッキと機器の変更の送信)として専用のスレッドがプレーヤーへ送り、プレーヤーが `player.toml` に保存する（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。削除は確認を出さず、ファイルは消さず、`Cmd+Z` で戻せる。
 
 ### 宣言的状態同期、セキュリティ強化、レガシー EQ 可視化、重複出力抑止
 
@@ -902,6 +916,8 @@ Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）�
 BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並び）だけが変わるときは偽とし、マイクなどほかの音を止めない（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
 曲の名前、`bgm_deck.active_track_id`、`bgm_deck.transition_mode`、`ui_layout` は、曲の一覧と同時に変わっていてもよい。
 そのほかの値が同時に変わるときは真とする。デッキの入力が無い構成に一曲目を足すと、入力も増えるので、開き直す。
+
+デーモンの設定には曲が無いので、次の差し替えは、一つのプロセスで動くブラウザの試用版と wasip2 だけが使う（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
 
 曲の一覧だけの変更は、機器を動かしたまま `EngineCommand::SwapTrackLists` で音声スレッドに渡す（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
 制御スレッドは、新しい一覧の再生の場所と、古い番号から新しい番号への対応を `TrackListState` に入れて送り、続く `load_file_sources` で曲を渡す。展開するのは新しい曲だけである。
@@ -1029,10 +1045,11 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 
 #### デッキと機器の変更の送信
 
-デーモンは、変わった音声ファイルを展開し終えるか、機器のストリームを開き直すまで返事をしない。
+音声ファイルの項目の変更はプレーヤーに、ほかの設定の変更はデーモンに送る（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
+デーモンは、機器のストリームを開き直すまで返事をしない。
 そこで、デーモンにつないだ GUI は、次の二つの変更を UI スレッドの外で送り、結果をティックで受け取る。
 
-- デッキの変更（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）: 曲やパッドの `id`、並び、パスか、デッキの入力の有無と有効・無効が変わるもの。差し替え、追加、削除、デッキの間の移動を含む。
+- デッキの変更（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）: デッキの入力の有無と有効・無効が変わるもの。
 - 機器の変更（[root ADR 0278](adr/0278-apply-device-changes-off-ui-thread.md)）: デーモンに機器のストリームを開くか閉じさせるもの。入力と出力の追加、削除、差し替え、並べ替え、ON/OFF、モニター機器、サンプルレート、バッファサイズ、SE キューの構成を含む。`ReconcilePlan::opens_or_closes_devices` が判定する。
 
 どちらも、取り消しとやり直しを含み、構成プロファイルの切り替えと、外で変わった `config.toml` の取り込みを含まない。
@@ -1044,9 +1061,8 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 
 - 設定の変更: 画面にすぐ示して溜め、返事の後に、ミュート、OFF、残りの順に分けて送る。デッキや機器の変更でないものも溜める。同じ値に戻った変更は送らない。
 - 保存: `config.toml` への保存と、外で変わった `config.toml` の取り込みは、返事待ちが終わるまで延ばす。
-- 停止: 録音、BGM、フォーリーのループ、SE のキューの待ちの消去は、対象ごとに一つ溜め、返事の後、次の確定より先に送る。録音の停止を最初に送る。止まるまでは、ボタンを `Stopping...`（SE は `Clearing...`、録音は `Stopping recording...`）として無効にし、録音の時間を進める。
-- ほかの要求: 再生や録音の開始、構成プロファイルの切り替えなどは断る。機器の変更を待つ間は `Audio devices are still being changed. Try again in a moment.`、音声ファイルだけを待つ間は `Audio files are still loading. Try again in a moment.` と示す。
-- 音声ファイルの表示: 差し替えた曲の故障のカードを `Loading...` に替える。500 ms を超えると `LoadingTracker` に `Loading audio...` を出す。
+- 録音の停止: 溜めて、返事の後、次の確定より先に送る。止まるまでは、ボタンを `Stopping recording...` として無効にし、録音の時間を進める。BGM、フォーリーのループ、SE の再生と停止はプレーヤーに送るので、溜めない。
+- ほかの要求: 録音の開始、構成プロファイルの切り替えなどは断る。機器の変更を待つ間は `Audio devices are still being changed. Try again in a moment.`、音声ファイルだけを待つ間は `Audio files are still loading. Try again in a moment.` と示す。
 - 機器の表示: 500 ms を超えると、まだ音に入っていない機器のチャンネルとノードに、`Applying...`、OFF は `Turning off...`、ミュートは `Mute pending` と示し、入ったものから消す。`LoadingTracker` には `Applying audio device changes... Other changes take effect after this.` を、削除した機器には `Removing <機器の名前>...` を出す。
 - 診断モーダルの結果: `Turned off ...` などの文は、返事待ちが終わってから示す。
 
@@ -1072,6 +1088,19 @@ OFF、ミュート、機器の削除を溜めている間に GUI を終了しよ
 
 `Restart Daemon` と GUI だけの終了は、デーモンに尋ねずに画面の設定を保存してから進む。再起動に失敗すると、溜めた停止と変更を戻し、動き続けているデーモンに送る。再起動の間に機器を変えると、画面に示して残し、再起動の後のデーモンに送る。
 
+音声ファイルの項目の変更は、`crates/voxid-gui/src/bridge/player_desk.rs` が送る（[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)）。
+
+- 送り方: 画面の項目と、プレーヤーから最後に受け取った項目の差を `PlayerEdit` にして、スレッド `voxid-player-client` から一つずつ送る。送る前に戻った変更は送らない。ほかのプログラムの変更が来ると、画面の変更をその上に重ねる。
+- 尋ねかた: `Status`、`SeQueueStatus`、`PlaybackStatus` も同じスレッドから送る。操作の前に尋ねた再生の状態は、操作の後に届いても使わない。
+- 音声ファイルの表示: プレーヤーが展開を終えるまで、差し替えた項目の故障のカードを `Loading...` に替え、500 ms を超えると `LoadingTracker` に `Loading audio...` を出す。展開中の項目の再生は `The audio file is still loading. Try again in a moment.` と断る。
+- 断られたとき: 断られた変更だけを戻し、理由を示して、取り消しとやり直しの記録を消す。後から加えた変更と、デーモンに送る変更は残す。構成プロファイルの操作が断られたときと、プレーヤーを起動できないときは、送っていない変更もすべて戻す。
+- デーモンがミキサーの入力の追加を断ったとき: その入力を使うトラックと SE キューの追加も、プレーヤーから戻す。
+- 結果が分からないとき: プレーヤーの項目を読み直し、足りない変更を送る。同じ変更が二度届いても結果は同じである。続けて 3 回分からなければ、断られたときと同じに扱う。
+- プレーヤーが別の `config.toml` のために動いているとき: その項目は表示せず、変更は、使っているファイルのパスを示して断る。
+- SE キュー: 足すときは、プレーヤーにキューを足してから、デーモンに入力を足す。消すときは逆に行う。片方が断られると、もう片方を戻す。
+- 構成プロファイル: 保存、複製、名前の変更、削除は、`config-profiles/` の後に `player.toml` を変える。
+- 取り消しとやり直し: 記録は一つの履歴に積み、`Cmd+Z` は最後の操作を戻す。ほかのプログラムの変更は、記録にも重ねるので、取り消しで消えない。
+
 診断モーダルの `Choose Audio File` は、OS のファイル選択の画面を裏のスレッドで開き、選んだパスをティックで受け取る。
 開いている間は、すべての `Choose Audio File` を無効にして `Choosing audio file...` と示し、ほかの操作は使える。
 選んだパスは、受け取った時点の設定に当て、取り消しの記録を一つ積む。対象の曲やパッドが無くなっているか、構成プロファイルが替わっていれば、何も変えずに `The audio item is no longer there, so nothing was changed.` と示す。
@@ -1083,7 +1112,7 @@ macOS の実機で三つのデッキのファイルを続けて選ぶ確かめ�
 デーモンが応答しなくても画面が固まらないように、デーモンにつないだ GUI は、定期の要求を UI スレッドの外で送る（[root ADR 0243](adr/0243-poll-daemon-off-ui-thread.md)）。
 `crates/voxid-gui/src/bridge/daemon_poll.rs` のスレッド（`voxid-daemon-poll`）が、操作の送信とは別の接続を一つ持つ。
 
-- 送る要求: `Status`、`SeQueueStatus`、`PlaybackStatus`、`IoDiagnostics`、機器の接続が変わったかもしれないときの `CatalogList`（[root ADR 0254](adr/0254-show-monitor-device-by-name.md)）、試聴中の `PreviewStatus`、共有メモリのテレメトリを開けないときの `PollTelemetry`、つなぎ直すときの `GetConfig`・`Status`・`ReloadConfig`。間隔は、UI スレッドから送っていたときと同じである。
+- 送る要求: `Status`、`IoDiagnostics`、機器の接続が変わったかもしれないときの `CatalogList`（[root ADR 0254](adr/0254-show-monitor-device-by-name.md)）、試聴中の `PreviewStatus`、共有メモリのテレメトリを開けないときの `PollTelemetry`、つなぎ直すときの `GetConfig`・`Status`・`ReloadConfig`。間隔は、UI スレッドから送っていたときと同じである。
 - 送る順序: 一つずつ送り、前の要求の応答を待つ間は次を送らない。応答を待っている種類の要求は、重ねて頼まない。
 - 受け取り: UI スレッドは、ティックの初めに、届いている応答だけを受け取る。ウィンドウが見えない間は、トレイの処理が受け取る。
 - 操作との順序: GUI の操作が成功するたびに番号を進め、番号が今より古い応答は捨てる。`PollTelemetry`、`PreviewStatus`、`CatalogList` の応答は、操作で古くならないので捨てない。試聴を始めるか止めたときは、その前の `PreviewStatus` の応答を捨てる。

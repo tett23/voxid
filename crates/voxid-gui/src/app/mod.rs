@@ -1404,7 +1404,7 @@ impl VoxidApp {
         app.apply_ui_layout_config(&ui_layout, &se_queues_for_layout);
         let _ = app.refresh_se_queue_statuses();
         // Before the first frame, so a deck that already plays never shows as stopped (root ADR 0238).
-        let _ = app.read_playback_state();
+        let _ = app.wait_for_playback_state();
         app.refresh_group_sync_conflicts_on_load();
         app
     }

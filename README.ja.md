@@ -41,12 +41,33 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 環境変数 `VOXID_LOG_DIR` または `config.toml` の `[logging].dir` で出力先を変更でき、`voxid daemon logs`（`--lines`、`--follow`、`--bootstrap`、`--path`）またはトレイメニューの `Open Logs` から参照できる。
 macOS の `.pkg` で更新すると、仮想音声ドライバーが変わったときだけ、Mac 全体の音が短く途切れる（`root ADR 0248`）。
 デスクトップ GUI では、トップバーのオーディオ状態ピル（`ACTIVE`、`DEGRADED`、`STOPPED`、`NOT RESPONDING`、または `STARTING`）をクリックすると原因診断および復旧モーダルが開き、平易な原因説明、秘密情報をマスクした診断サマリーのコピー、および端末操作不要の復旧アクション（音声 I/O やデーモンの再起動、安全バッファ 512 フレームへの切替、ドライバや権限の管理、診断ログの参照）を実行できる。
-`BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、デーモンが再生しているものを表示する（`root ADR 0238`）。
-デーモンが古くて再生状態を答えないときは `UNKNOWN` と表示するので、トレイメニューからデーモンを再起動する。
-デーモンが 3 秒応答しないと、ピルは `NOT RESPONDING` になり、応答が戻るまで変更を受け付けない（`root ADR 0243`）。選んだり、足したり、消したりした音声ファイルをデーモンが読みこむ間は、GUI は動き続け、60 秒までは `NOT RESPONDING` にしない。その間に行ったほかの変更と停止は、読みこみが終わると効く（`root ADR 0263`）。戻らないときは、トレイメニューの `Restart Daemon` で再起動する。デーモンが数秒待っても止まらなければ、GUI は強制の再起動をするかを確認する。強制の再起動は、デーモンをすぐに終わらせるので、録音中なら終わりの最大で約 5 秒が欠けることがある（一部は `voxid record repair` で戻せる）。画面の無いサーバーでは、デーモンと同じ利用者で、同じ `VOXID_RUNTIME_DIR` を指定して `voxid daemon restart --force` を実行する（`root ADR 0255`）。デーモンがまだ起動中のときは、代わりに `STARTING` と示すので、終わるのを待つ。負荷の高いマシンでは、1 分ほどかかることがある。この間は、`Restart Daemon` と `voxid daemon restart` も、デーモンを止めずに待つ（`root ADR 0260`）。
+`BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、再生しているものを表示する（`root ADR 0238`）。
+プレーヤーが終わった後は `PLAYER STOPPED` と `Start Player` を、デーモンがプレーヤーに対して古いときは `DAEMON OUTDATED` と `Restart Daemon` を示す。
+デーモンが 3 秒応答しないと、ピルは `NOT RESPONDING` になり、応答が戻るまで変更を受け付けない（`root ADR 0243`）。デーモンが音声機器を開くか閉じる間は、GUI は動き続け、60 秒までは `NOT RESPONDING` にしない。その間に行ったミキサーのほかの変更は、その後で効く（`root ADR 0263`、`root ADR 0278`）。戻らないときは、トレイメニューの `Restart Daemon` で再起動する。デーモンが数秒待っても止まらなければ、GUI は強制の再起動をするかを確認する。強制の再起動は、デーモンをすぐに終わらせるので、録音中なら終わりの最大で約 5 秒が欠けることがある（一部は `voxid record repair` で戻せる）。画面の無いサーバーでは、デーモンと同じ利用者で、同じ `VOXID_RUNTIME_DIR` を指定して `voxid daemon restart --force` を実行する（`root ADR 0255`）。デーモンがまだ起動中のときは、代わりに `STARTING` と示すので、終わるのを待つ。負荷の高いマシンでは、1 分ほどかかることがある。この間は、`Restart Daemon` と `voxid daemon restart` も、デーモンを止めずに待つ（`root ADR 0260`）。
 OBS などのキャプチャと併用するときの CPU 負荷を下げるため、波形だけの更新では波形トラックだけを再描画し、`Settings -> Appearance` の `Waveform refresh rate` で波形の更新間隔を既定の `30 fps` から `15 fps` または `10 fps` に下げられる（`[ui_layout].waveform_refresh_rate` に保存する、`root ADR 0222`）。
 
-デーモンには、ローカルのプレーヤーが明示的に要求する共有メモリの入口がある。デスクトップの再生にはデーモン内のデッキを使う。[流れの受け渡しの設計](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)
+### 音声ファイルとプレーヤー
+
+BGM デッキの曲、フォーリーループ、SE パッドは、デーモンとは別のプログラムであるプレーヤーが鳴らす。音声ファイルの読みこみがデーモンを待たせないためである（[root ADR 0262](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)）。
+プレーヤーは、必要になると GUI と CLI が起動する。
+ファイルの一覧は、`config.toml` の隣の `player.toml` にある。この版を初めて起動すると、一覧がそこへ移り、元のファイルの控えが `.pre-adr0262.bak` を足した名前で残る。
+
+`voxid player status` は、プレーヤーが動いているか、読めないファイル、HTTP の口を表示する。
+HTTP での再生は、デーモンの口ではなく、プレーヤーの口（既定のポートは 19841）で受ける。デーモンの口は再生を断り、新しいアドレスを示す。
+口は `player.toml` の `[http]` の `enabled`、`port`、`auth_token` で設定する。ポートとトークンは、プレーヤーを次に起動したときから効く。`[local_bridge]` の設定とトークンは、一度だけここに写る。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status --show-token` が表示する。
+
+前の版に戻すには、次のように行う。
+
+1. GUI を終了し、`voxid daemon stop` を実行する。プレーヤーも止まる。
+2. サービスを登録しているなら、`voxid player uninstall` を実行する。前の版は、プレーヤーのサービスを知らない。
+3. `config.toml.pre-adr0262.bak` を `config.toml` に上書きする。`config-profiles.pre-adr0262.bak/` があれば、中のファイルをすべて `config-profiles/` の同じ名前のファイルに上書きする。
+4. `player.toml` の名前を変える。後で新しい版に戻したときに、もう一度移すためである。
+5. 前の版を入れる。サービスを使うなら、その版の `voxid daemon install` を実行する。
+
+新しい版にした後の変更は、控えには無い。
+二度以上移したときは、番号の無い控えが一番新しく、`config.toml.pre-adr0262.bak.1` と `config-profiles.pre-adr0262.bak.1/` が一番古い。
+ほかの手順を行わずに `player.toml` だけを消すと、音声ファイルの一覧が抜けた後のファイルの控えをもう一度作る。このとき番号の無い控えには一覧が無いので、一覧のある控えのうち、番号が一番大きいものを使う。
+移した後に前の版が書いたファイルは、一覧を消す前に、`.older-version.bak` を足した名前で控えを残す。
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。
 

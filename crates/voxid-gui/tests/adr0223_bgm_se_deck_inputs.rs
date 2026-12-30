@@ -17,7 +17,7 @@ use voxid::config::{
     AudioAssetCategory, ChannelGroup, GroupKind, InputDevice, OutputDevice, VoxidConfig,
 };
 use voxid::edit::TrackDeck;
-use voxid::fs::{load_config_with_report, pre_migration_backup_path, save_config};
+use voxid::fs::{load_config_with_report, pre_migration_backup_path};
 use voxid_gui::app::{DevicePicker, PickerKind, SidebarTab, VoxidApp};
 use voxid_gui::bridge::{ConfigReloadOutcome, GuiEngineBridge};
 
@@ -169,7 +169,7 @@ fn adr0223_i5_a2_asset_add_paths_do_not_create_file_inputs(cx: &mut gpui::TestAp
     let cfg_path = dir.join("config.toml");
     let wav = dir.join("tone.wav");
     write_test_wav(&wav);
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
     let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
     window
         .update(&mut vcx, |app, _, cx| {
@@ -261,7 +261,7 @@ fn adr0223_i5_a2_asset_add_paths_do_not_create_file_inputs(cx: &mut gpui::TestAp
 fn adr0223_i4_picker_adds_each_deck_input_once(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("picker");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
     let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
 
     for (selector, label, inputs) in [
@@ -300,7 +300,7 @@ fn adr0223_track_menu_moves_and_removes_tracks_with_undo(cx: &mut gpui::TestAppC
     let mut cfg = base_config();
     deck_support::add_bgm_track(&mut cfg, "b-1", "One", "one.wav");
     deck_support::add_foley_track(&mut cfg, "f-1", "Rain", "rain.wav");
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
     let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
     window
         .update(&mut vcx, |app, _, cx| {
@@ -368,7 +368,11 @@ fn adr0223_a1_a4_old_config_is_migrated_announced_once_and_backed_up(
     window
         .update(&mut vcx, |app, _, _| {
             let notice = app.last_error.clone().unwrap_or_default();
-            assert_eq!(notice.matches(NOTICE).count(), 1, "{notice}");
+            // The files move to the inputs of the decks first, and then to `player.toml`.
+            assert!(
+                notice.contains("have moved from config.toml to player.toml"),
+                "{notice}"
+            );
 
             // A1: the sidebar lists the deck instead of the files.
             let names: Vec<&str> = app
@@ -382,13 +386,13 @@ fn adr0223_a1_a4_old_config_is_migrated_announced_once_and_backed_up(
             assert_eq!(app.bgm_tracks().len(), 3);
             assert_eq!(app.deck().selected_bgm_track(), Some("in-11"));
 
-            assert!(app.has_pending_save());
             app.flush_pending_save().unwrap();
         })
         .unwrap();
     assert_eq!(fs::read_to_string(&backup).unwrap(), LEGACY_TOML);
-    let (migrated, report) = load_config_with_report(&cfg_path).unwrap().unwrap();
+    let (_, report) = load_config_with_report(&cfg_path).unwrap().unwrap();
     assert_eq!(report, None);
+    let migrated = deck_support::saved_files(&cfg_path);
     assert_eq!(migrated.bgm_deck.tracks.len(), 3);
     window
         .update(&mut vcx, |_, window, _| window.remove_window())
@@ -400,7 +404,7 @@ fn adr0223_a1_a4_old_config_is_migrated_announced_once_and_backed_up(
     window
         .update(&mut vcx, |app, _, _| {
             let shown = app.last_error.clone().unwrap_or_default();
-            assert!(!shown.contains("Moved file inputs"), "{shown}");
+            assert!(!shown.to_lowercase().contains("moved"), "{shown}");
             assert_eq!(app.desired_config, migrated.normalized());
         })
         .unwrap();
@@ -411,7 +415,7 @@ fn adr0223_a1_a4_old_config_is_migrated_announced_once_and_backed_up(
 fn adr0223_a4_externally_restored_old_config_is_announced_and_backed_up() {
     let dir = temp_dir("reload");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), dir.join("run")).unwrap();
     let _ = bridge.take_warnings();
 
@@ -446,7 +450,7 @@ fn root_adr0271_a1_foley_mode_control_edits_only_its_track(cx: &mut gpui::TestAp
     let mut cfg = base_config();
     deck_support::add_foley_track(&mut cfg, "f-1", "Footstep", "step.wav");
     deck_support::add_foley_track(&mut cfg, "f-2", "Rain", "rain.wav");
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
     let (window, mut vcx) = open_window(cx, &cfg_path, &dir.join("run"));
     window
         .update(&mut vcx, |app, _, cx| {

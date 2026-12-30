@@ -260,17 +260,26 @@ pub fn modify_and_sync(
     edit_fn: impl FnOnce(&VoxidConfig) -> CliResult<VoxidConfig>,
     request: IpcRequest,
 ) -> CliResult<()> {
-    let change = ConfigChange::apply(path, |lock, config| {
-        let next = edit_fn(config)?;
-        lock.save_config(&next)?;
-        Ok(next)
-    })?;
-    change.notify_or_undo(request)
+    #[cfg(any(unix, windows))]
+    return crate::player_desk::modify_and_sync(path, edit_fn, request);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let change = ConfigChange::apply(path, |lock, config| {
+            let next = edit_fn(config)?;
+            lock.save_config(&next)?;
+            Ok(next)
+        })?;
+        change.notify_or_undo(request)
+    }
 }
 
-/// Takes the lock under which a command reads and changes `config.toml` (root ADR 0247).
+/// Takes the lock under which a command reads and changes `config.toml` (root ADR 0247), and moves
+/// what an older version has left there to `player.toml` (root ADR 0262).
 pub fn lock_config(path: &Path) -> CliResult<ConfigLock> {
-    Ok(ConfigLock::acquire(path, CONFIG_LOCK_WAIT)?)
+    let lock = ConfigLock::acquire(path, CONFIG_LOCK_WAIT)?;
+    #[cfg(any(unix, windows))]
+    crate::player_desk::move_items(&lock)?;
+    Ok(lock)
 }
 
 /// A finished change of `config.toml` that the live engine may still refuse (root ADR 0247).

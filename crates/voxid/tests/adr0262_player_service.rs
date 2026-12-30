@@ -63,14 +63,14 @@ fn adr0262_player_service_waits_and_comes_back() {
     for part in [
         "<key>Label</key><string>com.voxid.player</string>",
         "<string>player</string><string>run</string><string>--wait</string></array>",
-        "<key>KeepAlive</key><dict><key>PathState</key><dict><key>/home/a/player.toml</key><true/>",
+        "<key>KeepAlive</key><dict><key>PathState</key><dict><key>/home/a/config.toml</key><true/>",
         "/player.log</string>",
     ] {
         assert!(plist.contains(part), "{part} in {plist}");
     }
     let unit = definition(DaemonServiceKind::LinuxSystemdUser);
     for part in [
-        "ConditionPathExists=/home/a/player.toml\n",
+        "ConditionPathExists=/home/a/config.toml\n",
         "ExecStart=/opt/voxid --config /home/a/config.toml player run --wait\n",
         "Restart=on-failure\nRestartSec=2\n",
         "WantedBy=default.target\n",

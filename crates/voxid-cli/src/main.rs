@@ -12,6 +12,8 @@ mod obs_cmd;
 mod perf_cmd;
 #[cfg(any(unix, windows))]
 mod player_cmd;
+#[cfg(any(unix, windows))]
+mod player_desk;
 mod profile_cmd;
 mod record_repair_cmd;
 
@@ -60,13 +62,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Not offered yet: nothing sends its requests to the player (root ADR 0262).
-    #[cfg(any(unix, windows))]
-    #[command(hide = true, about = "Run the player of audio files")]
-    Player {
-        #[command(subcommand)]
-        command: player_cmd::PlayerCommand,
-    },
     #[command(about = "Show current configuration and device status")]
     Status,
     #[command(about = "Manage input and output devices")]
@@ -158,6 +153,12 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         command: daemon_cmd::DaemonCommand,
+    },
+    #[cfg(any(unix, windows))]
+    #[command(about = "Run and inspect the player of the audio files")]
+    Player {
+        #[command(subcommand)]
+        command: player_cmd::PlayerCommand,
     },
     #[command(about = "Low-level audio engine runtime commands")]
     Engine {
@@ -612,7 +613,7 @@ fn run_bgm(path: &Path, command: BgmCommand) -> CliResult<()> {
                 mode: mode.map(Into::into),
                 fade_seconds,
             };
-            send_live_ipc_or_ok(req)
+            send_playback(path, req)
         }
         BgmCommand::Switch {
             track_id,
@@ -685,10 +686,13 @@ fn run_foley(path: &Path, command: FoleyCommand) -> CliResult<()> {
     match command {
         FoleyCommand::Add(args) => add_track(path, TrackDeck::Foley, &args),
         FoleyCommand::Remove { track_id } => remove_track(path, TrackDeck::Foley, &track_id),
-        FoleyCommand::Play { track_id, state } => send_live_ipc_or_ok(IpcRequest::FoleyPlay {
-            track_id,
-            playing: state.as_bool(),
-        }),
+        FoleyCommand::Play { track_id, state } => send_playback(
+            path,
+            IpcRequest::FoleyPlay {
+                track_id,
+                playing: state.as_bool(),
+            },
+        ),
     }
 }
 
@@ -732,84 +736,66 @@ fn run_se(path: &Path, command: SeCommand) -> CliResult<()> {
         SeCommand::Trigger {
             queue_id,
             button_or_asset_id,
-        } => send_live_ipc_or_ok(IpcRequest::SeEnqueue {
-            queue_id,
-            button_or_asset_id,
-        }),
-        SeCommand::Clear { queue_id } => send_live_ipc_or_ok(IpcRequest::SeClearQueue { queue_id }),
+        } => send_playback(
+            path,
+            IpcRequest::SeEnqueue {
+                queue_id,
+                button_or_asset_id,
+            },
+        ),
+        SeCommand::Clear { queue_id } => send_playback(path, IpcRequest::SeClearQueue { queue_id }),
         SeCommand::Status { queue } => {
-            #[cfg(all(unix, not(target_arch = "wasm32")))]
-            {
-                let sock = voxid::engine::engine_endpoint(&voxid::engine::default_runtime_dir());
-                match voxid::engine::send_ipc_request(
-                    &sock,
-                    &IpcRequest::SeQueueStatus {
-                        queue_id: queue.clone(),
-                    },
-                ) {
-                    Ok(IpcResponse::SeQueueStatus(entries)) => {
-                        for entry in entries {
-                            println!(
-                                "{}\t{}\tactive={}\tqueued={}/{}\trejected={}",
-                                entry.queue_id,
-                                entry.name,
-                                entry.active,
-                                entry.queued,
-                                entry.capacity,
-                                entry.rejected
-                            );
-                        }
-                        Ok(())
-                    }
-                    Ok(IpcResponse::Error { code, message }) => {
-                        Err(format!("{code}: {message}").into())
-                    }
-                    Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
-                    Err(voxid::engine::EngineError::NotRunning) => {
-                        let (config, _) = load_or_default(path)?;
-                        for q in &config.se_queues {
-                            if queue.as_deref().is_none_or(|id| id == q.id) {
-                                println!(
-                                    "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
-                                    q.id, q.name, q.max_queue_len
-                                );
-                            }
-                        }
-                        Ok(())
-                    }
-                    Err(err) => Err(err.into()),
+            #[cfg(any(unix, windows))]
+            if voxid::player::service::is_running(&voxid::engine::default_runtime_dir()) {
+                let request = IpcRequest::SeQueueStatus { queue_id: queue };
+                let IpcResponse::SeQueueStatus(entries) = player_desk::play(path, &request)? else {
+                    return Err("unexpected answer of the voxid player".into());
+                };
+                for entry in entries {
+                    println!(
+                        "{}\t{}\tactive={}\tqueued={}/{}\trejected={}",
+                        entry.queue_id,
+                        entry.name,
+                        entry.active,
+                        entry.queued,
+                        entry.capacity,
+                        entry.rejected
+                    );
+                }
+                return Ok(());
+            }
+            let (config, _) = load_or_default(path)?;
+            for q in &config.se_queues {
+                if queue.as_deref().is_none_or(|id| id == q.id) {
+                    println!(
+                        "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
+                        q.id, q.name, q.max_queue_len
+                    );
                 }
             }
-            #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
-            {
-                let (config, _) = load_or_default(path)?;
-                for q in &config.se_queues {
-                    if queue.as_deref().is_none_or(|id| id == q.id) {
-                        println!(
-                            "{}\t{}\tactive=0\tqueued=0/{}\trejected=0 (offline)",
-                            q.id, q.name, q.max_queue_len
-                        );
-                    }
-                }
-                Ok(())
-            }
+            Ok(())
         }
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-fn send_live_ipc_or_ok(req: IpcRequest) -> CliResult<()> {
-    let sock = voxid::engine::engine_endpoint(&voxid::engine::default_runtime_dir());
-    match voxid::engine::send_ipc_request(&sock, &req) {
-        Ok(IpcResponse::Ok) => Ok(()),
-        Ok(IpcResponse::Error { code, message }) => Err(format!("{code}: {message}").into()),
-        Ok(other) => Err(format!("unexpected IPC response: {other:?}").into()),
-        Err(err) => Err(err.into()),
+/// Sends a request that changes no file to the player.
+#[cfg(any(unix, windows))]
+fn send_playback(path: &Path, request: IpcRequest) -> CliResult<()> {
+    let is_stop = matches!(
+        request,
+        IpcRequest::BgmStop { .. }
+            | IpcRequest::FoleyPlay { playing: false, .. }
+            | IpcRequest::SeClearQueue { .. }
+    );
+    if is_stop && !voxid::player::service::is_running(&voxid::engine::default_runtime_dir()) {
+        // Nothing plays without a player.
+        return Ok(());
     }
+    player_desk::play(path, &request).map(drop)
 }
 
-#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
-fn send_live_ipc_or_ok(_req: IpcRequest) -> CliResult<()> {
+#[cfg(not(any(unix, windows)))]
+fn send_playback(_path: &Path, _request: IpcRequest) -> CliResult<()> {
     Err("live IPC is not supported on this target".into())
 }
 
@@ -874,7 +860,7 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
         ),
         DevicesCommand::Rename { target, name } => {
             let lock = lock_config(path)?;
-            let (config, _) = load_or_default(path)?;
+            let config = lock.load_config()?.unwrap_or_default();
             let kind_opt = target.kind.map(Into::into);
             let next = edit::rename_device(&config, kind_opt, &target.id, &name)?;
             let resolved_kind = match kind_opt {
@@ -1225,11 +1211,14 @@ fn discover_devices(json: bool) -> CliResult<()> {
     Ok(())
 }
 
+/// The configuration to show, with the items of the decks. Not to be saved.
 fn load_or_default(path: &Path) -> CliResult<(VoxidConfig, bool)> {
-    Ok(match vfs::load_config(path)? {
-        Some(config) => (config, true),
-        None => (VoxidConfig::default(), false),
-    })
+    let config = vfs::load_config(path)?;
+    let exists = config.is_some();
+    let config = config.unwrap_or_default();
+    #[cfg(any(unix, windows))]
+    let config = player_desk::shown_config(path, config)?;
+    Ok((config, exists))
 }
 
 fn render_status(
@@ -1342,7 +1331,7 @@ fn parse_recording_target(raw: &str) -> CliResult<RecordingTarget> {
 
 fn save_recording_dir(path: &Path, output_dir: Option<String>) -> CliResult<()> {
     let lock = lock_config(path)?;
-    let (mut config, _) = load_or_default(path)?;
+    let mut config = lock.load_config()?.unwrap_or_default();
     config.recording.output_dir = output_dir;
     Ok(lock.save_config(&config)?)
 }
