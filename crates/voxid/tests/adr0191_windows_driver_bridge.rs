@@ -515,4 +515,66 @@ mod windows_only {
         backend.process_audio_block(&mut slice);
         assert!(slice.samples.iter().all(|&s| s == 0.0_f32));
     }
+
+    /// The I/O driver uses `virtual_slot_map` as its routes, and the kernel driver uses the
+    /// `slot_index` that the bridge gets.
+    #[test]
+    fn adr0288_i1_i2_bridge_gets_the_slots_of_the_routes() {
+        use voxid::config::{
+            InputDevice, InputSourceKind, OutputDevice, OutputTargetKind, VoxidConfig,
+        };
+        use voxid::engine::{AudioEngineRuntime, RuntimeMode, VirtualSlotTable};
+
+        let config = |outputs: &[&str]| {
+            let mut config = VoxidConfig::default();
+            let mut input = InputDevice::new("in-1", "in-1");
+            input.source_kind = InputSourceKind::Virtual;
+            config.inputs.push(input);
+            for id in outputs {
+                let mut output = OutputDevice::new(*id, *id);
+                output.target_kind = OutputTargetKind::Virtual;
+                config.outputs.push(output);
+            }
+            config
+        };
+        let state = Arc::new(Mutex::new(MockWindowsDriverBridgeState {
+            version_info: Some(matching_version()),
+            ..Default::default()
+        }));
+        let backend = WindowsVirtualAudioBackend::with_mapping_name_and_bridge(
+            format!("Local\\voxid-adr0288-{}", std::process::id()),
+            Box::new(MockWindowsDriverBridge::new(Arc::clone(&state))),
+        )
+        .unwrap()
+        .with_slots_from_device_ids();
+        assert!(backend.is_driver_attached());
+        let mut runtime = AudioEngineRuntime::new_in_process(
+            config(&["out-3", "out-4"]),
+            RuntimeMode::HeadlessDaemon,
+        )
+        .unwrap();
+        runtime.attach_virtual_backend_with_slots(Box::new(backend), VirtualSlotTable::default());
+        for outputs in [["out-3", "out-4"], ["out-4", "out-5"]] {
+            runtime.reload_config(config(&outputs)).unwrap();
+            assert_eq!(runtime.take_backend_warnings(), Vec::<String>::new());
+            let routes = runtime.virtual_slot_map();
+            assert_eq!(routes.len(), 3);
+            let state = state.lock().unwrap();
+            for ((_, id), slot) in &routes {
+                let request = state
+                    .synced_devices
+                    .iter()
+                    .rev()
+                    .find(|request| {
+                        &request.name_utf8[..request.name_len as usize] == id.as_bytes()
+                    })
+                    .expect("published");
+                assert_eq!(request.slot_index as usize, *slot, "{id}");
+            }
+        }
+        let output = |id: &str| (DeviceDirection::Output, id.to_string());
+        let routes = runtime.virtual_slot_map();
+        assert_eq!(routes[&output("out-4")], SHM_ARENA_INPUT_SLOTS + 1);
+        assert_eq!(routes[&output("out-5")], SHM_ARENA_INPUT_SLOTS + 2);
+    }
 }

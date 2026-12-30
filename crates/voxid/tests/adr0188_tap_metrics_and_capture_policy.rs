@@ -144,6 +144,8 @@ fn adr0188_i2_a2_capture_latency_report_warns_on_mismatch_and_short_cycle() {
         voxid::engine::EngineCommandQueue::new(voxid::engine::DEFAULT_COMMAND_QUEUE_CAPACITY);
     let (wf_tx, _wf_rx) = voxid::ui_state::WaveformRing::new(16);
     let graph = voxid::engine::AudioGraph::from_config(&cfg, rx, wf_tx).expect("graph");
+    #[cfg(unix)]
+    driver.set_virtual_slots(voxid::engine::VirtualSlotTable::default().assign(&cfg));
     driver
         .start_timer_fallback(graph, &cfg)
         .map_err(|(_, err)| err)

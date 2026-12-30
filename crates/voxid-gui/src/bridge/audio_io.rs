@@ -730,7 +730,17 @@ impl GuiEngineBridge {
             if let Some(w) = warning {
                 self.backend_warnings.push(w);
             }
-            self.attach_virtual_backend(Box::new(backend));
+            let Some(rt) = &mut self.runtime else {
+                return;
+            };
+            // Only the daemon writes the slots (root ADR 0288).
+            let (slots, warnings) = voxid::engine::read_virtual_slots(&self.config_path);
+            self.backend_warnings.extend(warnings);
+            rt.attach_virtual_backend_with_slots(
+                Box::new(backend.with_slots_from_device_ids()),
+                slots,
+            );
+            self.backend_warnings.extend(rt.take_backend_warnings());
         }
     }
 

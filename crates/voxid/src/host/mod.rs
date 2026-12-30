@@ -18,6 +18,7 @@ mod dispatch;
 mod io_health;
 mod logger;
 mod preview;
+mod virtual_slots;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -48,6 +49,7 @@ use io_health::{
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
+use virtual_slots::VirtualSlots;
 
 /// Result type of the engine host entry points.
 pub type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -293,6 +295,10 @@ pub fn run_headless_daemon_with(
     let mut runtime = AudioEngineRuntime::new_in_process(config, RuntimeMode::HeadlessDaemon)?;
     #[cfg(not(target_os = "macos"))]
     let _ = virtual_shm_file;
+    #[cfg(not(target_os = "windows"))]
+    let mut virtual_slots = VirtualSlots::default();
+    #[cfg(target_os = "windows")]
+    let mut virtual_slots;
     #[cfg(target_os = "macos")]
     let virtual_shm_arena: Option<crate::backend::SharedShmArena> = {
         let opened = match virtual_shm_file {
@@ -302,7 +308,8 @@ pub fn run_headless_daemon_with(
         match opened {
             Ok(backend) => {
                 let arena = crate::backend::SharedShmArena::Unix(backend.shared_arena());
-                runtime.attach_virtual_backend(Box::new(backend));
+                let backend = Box::new(backend.with_slots_from_device_ids());
+                virtual_slots = VirtualSlots::attach(path, &mut runtime, backend, &mut logger);
                 for warning in runtime.take_backend_warnings() {
                     logger.warn("backend", &warning);
                 }
@@ -344,7 +351,8 @@ pub fn run_headless_daemon_with(
         let arena = backend
             .shared_arena()
             .map(crate::backend::SharedShmArena::Windows);
-        runtime.attach_virtual_backend(Box::new(backend));
+        let backend = Box::new(backend.with_slots_from_device_ids());
+        virtual_slots = VirtualSlots::attach(path, &mut runtime, backend, &mut logger);
         for w in runtime.take_backend_warnings() {
             logger.warn("backend", &w);
         }
@@ -379,6 +387,8 @@ pub fn run_headless_daemon_with(
     io_driver.set_process_taps_enabled(process_taps);
     #[cfg(not(target_os = "macos"))]
     let _ = process_taps;
+    #[cfg(any(unix, target_os = "windows"))]
+    io_driver.set_virtual_slots(runtime.virtual_slot_map());
     if let Some(graph) = runtime.take_graph() {
         let outcome = io_driver.start_with_config_and_fallback(
             graph,
@@ -594,8 +604,10 @@ pub fn run_headless_daemon_with(
                 .or(turn.restart)
                 .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
             if let Some(trigger) = trigger
-                && let Some(driver) = io_driver_opt.take()
+                && let Some(mut driver) = io_driver_opt.take()
             {
+                #[cfg(any(unix, target_os = "windows"))]
+                driver.set_virtual_slots(runtime.virtual_slot_map());
                 faults_before_restart = driver.faulted_devices().to_vec();
                 pending_recovery = Some((trigger, Instant::now()));
                 io_restart_rx = Some(spawn_io_restart(driver, runtime.config().clone()));
@@ -792,6 +804,7 @@ pub fn run_headless_daemon_with(
 
         // Every way to change the configuration in this loop has run by now.
         sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
+        virtual_slots.save(&runtime, &mut logger);
         // And every way to load files.
         if let Some(report) = runtime.clip_lock_report() {
             log_clip_locks(report, &mut logged_clip_locks, &mut logger);

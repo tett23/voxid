@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::backend::{AudioBackend, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec};
+use super::virtual_slots::{VirtualSlotMap, VirtualSlotTable};
+use crate::backend::{
+    AudioBackend, AudioBackendError, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec,
+};
 use crate::clip_lock::{ClipLockCandidate, ClipLockReport, ClipLocks};
 use crate::config::{
     AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind,
@@ -500,6 +503,8 @@ pub struct AudioEngineRuntime {
     profiler_aggregator: ProfilerAggregator,
     virtual_backend: Option<Box<dyn AudioBackend>>,
     virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
+    /// Set when the backend takes the `DeviceId` as the slot number (root ADR 0288).
+    virtual_slots: Option<VirtualSlotTable>,
     backend_warnings: Vec<String>,
     file_source_faults: Vec<super::FaultedDeviceEntry>,
     /// Set only in the macOS daemon (root ADR 0250).
@@ -610,6 +615,7 @@ impl AudioEngineRuntime {
             profiler_aggregator,
             virtual_backend: None,
             virtual_backend_devices: BTreeMap::new(),
+            virtual_slots: None,
             backend_warnings: Vec::new(),
             file_source_faults: Vec::new(),
             clip_locks: None,
@@ -1531,10 +1537,44 @@ impl AudioEngineRuntime {
     /// Attaches an OS virtual device backend on a non-audio control thread and syncs
     /// configured `Virtual` devices to it. Failures are recorded as non-fatal warnings.
     pub fn attach_virtual_backend(&mut self, backend: Box<dyn AudioBackend>) {
+        self.attach_backend(backend, None);
+    }
+
+    /// Like [`Self::attach_virtual_backend`], for a backend that takes the `DeviceId` as the slot
+    /// number. The devices get their slots from `slots` (root ADR 0288).
+    pub fn attach_virtual_backend_with_slots(
+        &mut self,
+        backend: Box<dyn AudioBackend>,
+        slots: VirtualSlotTable,
+    ) {
+        self.attach_backend(backend, Some(slots));
+    }
+
+    fn attach_backend(&mut self, backend: Box<dyn AudioBackend>, slots: Option<VirtualSlotTable>) {
         self.virtual_backend = Some(backend);
         self.virtual_backend_devices.clear();
+        self.virtual_slots = slots;
         let cfg = self.config.clone();
         self.sync_virtual_device_names_to_backend(&cfg);
+    }
+
+    /// The slots given out so far, if the backend takes them from a table (root ADR 0288).
+    #[must_use]
+    pub const fn virtual_slots(&self) -> Option<&VirtualSlotTable> {
+        self.virtual_slots.as_ref()
+    }
+
+    /// Slots of the devices that the backend has published. The I/O driver moves their sound
+    /// through the same slots (root ADR 0288).
+    #[must_use]
+    pub fn virtual_slot_map(&self) -> VirtualSlotMap {
+        if self.virtual_slots.is_none() {
+            return VirtualSlotMap::new();
+        }
+        self.virtual_backend_devices
+            .iter()
+            .map(|(device, id)| (device.clone(), id.0 as usize))
+            .collect()
     }
 
     /// Records an external non-fatal OS virtual device backend warning.
@@ -1584,6 +1624,7 @@ impl AudioEngineRuntime {
         if self.virtual_backend.is_none() {
             return;
         }
+        let slots = self.virtual_slots.as_mut().map(|table| table.assign(norm));
         let mut desired: Vec<(DeviceDirection, String, String, bool)> = Vec::new();
         for input in &norm.inputs {
             if input.source_kind == InputSourceKind::Virtual {
@@ -1645,7 +1686,19 @@ impl AudioEngineRuntime {
                     }
                 }
             } else {
-                let dev_id = self.allocate_virtual_device_id(dir);
+                let dev_id = match &slots {
+                    None => self.allocate_virtual_device_id(dir),
+                    Some(slots) => match slots.get(&key) {
+                        Some(&slot) => DeviceId(slot as u32),
+                        None => {
+                            let err = AudioBackendError::CapacityExceeded(dir);
+                            self.backend_warnings.push(format!(
+                                "virtual device `{cfg_id}` OS registration failed: {err}"
+                            ));
+                            continue;
+                        }
+                    },
+                };
                 let spec = VirtualDeviceSpec {
                     id: dev_id,
                     name,
@@ -2377,6 +2430,8 @@ pub fn commit_config_on_runtime_with_crossfade(
                     if let Some(graph) = runtime.take_graph() {
                         #[cfg(target_os = "linux")]
                         driver.set_virtual_device_ids(runtime.virtual_backend_device_ids().clone());
+                        #[cfg(any(unix, target_os = "windows"))]
+                        driver.set_virtual_slots(runtime.virtual_slot_map());
                         if let Err((graph, err)) =
                             driver.start_with_config_recoverable(graph, &norm)
                         {

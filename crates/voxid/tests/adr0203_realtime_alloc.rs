@@ -149,7 +149,11 @@ fn adr0203_i6_a5_rt_xrun_isolation_and_startup_gate_zero_alloc() {
                 .unwrap();
         }
         let arena = Arc::new(ShmArena::open_existing_file(&shm_path).expect("shm arena"));
-        proc.set_virtual_shm_arena(Arc::clone(&arena), &vcfg);
+        proc.set_virtual_shm_arena(
+            Arc::clone(&arena),
+            &voxid::engine::VirtualSlotTable::default().assign(&vcfg),
+            &vcfg,
+        );
         let active_samples = vec![0.25_f32; block * 2];
         assert_eq!(arena.slot(1).unwrap().write_frames(&active_samples), block);
 

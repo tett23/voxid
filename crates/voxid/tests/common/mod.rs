@@ -37,7 +37,11 @@ pub fn isolate_processor(
     config: &voxid::config::VoxidConfig,
 ) {
     #[cfg(unix)]
-    processor.set_virtual_shm_arena(private_arena(), config);
+    processor.set_virtual_shm_arena(
+        private_arena(),
+        &voxid::engine::VirtualSlotTable::default().assign(config),
+        config,
+    );
     #[cfg(not(unix))]
     let _ = (processor, config);
 }

@@ -173,6 +173,7 @@ fn adr0173_i2_i4_virtual_shm_arena_survives_restart_and_transfers_pcm() {
     let mut driver = PlatformAudioIoDriver::new(128);
     common::isolate_driver(&mut driver);
     driver.set_virtual_shm_arena(Arc::clone(&arena));
+    driver.set_virtual_slots(voxid::engine::VirtualSlotTable::default().assign(&cfg));
     assert!(
         driver
             .virtual_shm_arena()

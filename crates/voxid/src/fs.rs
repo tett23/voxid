@@ -1378,7 +1378,7 @@ pub fn import_external_assets(
     Ok(report)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, bytes, &mut File::options())
 }
 

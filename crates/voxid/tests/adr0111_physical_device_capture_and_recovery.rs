@@ -85,6 +85,8 @@ fn adr0111_i2_capture_open_failure_surfaces_warning() {
         .into_graph();
     let mut driver_ok = PlatformAudioIoDriver::new(256);
     common::isolate_driver(&mut driver_ok);
+    #[cfg(unix)]
+    driver_ok.set_virtual_slots(voxid::engine::VirtualSlotTable::default().assign(&cfg_ok));
     driver_ok
         .start_with_config_recoverable(graph_ok, &cfg_ok)
         .map_err(|(_, e)| e)

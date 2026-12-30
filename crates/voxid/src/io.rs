@@ -631,7 +631,7 @@ fn validate_io_device_counts(config: &VoxidConfig) -> Result<(), EngineError> {
 fn record_virtual_shm_truncation(warnings: &mut Vec<String>, truncated: usize) {
     if truncated > 0 {
         warnings.push(format!(
-            "virtual SHM I/O truncated {truncated} route(s) exceeding arena or I/O slot limits"
+            "virtual SHM I/O left out {truncated} device(s) without a slot"
         ));
     }
 }
@@ -681,65 +681,74 @@ struct VirtualShmIo {
 
 #[cfg(any(unix, target_os = "windows"))]
 impl VirtualShmIo {
+    /// A device gets a route only through its slot in `slots`. Also returns the number of virtual
+    /// devices without a route (root ADR 0288).
     fn new(
         arena: crate::backend::SharedShmArena,
+        slots: &crate::engine::VirtualSlotMap,
         config: &VoxidConfig,
         max_frames: usize,
         pool: &CaptureBridgePool,
         input_enabled_flags: &[Option<Arc<AtomicBool>>],
         enable_fades: bool,
     ) -> (Self, usize) {
+        let slot_of = |direction, bus_idx: usize, id: &str| {
+            let slot = slots.get(&(direction, id.to_string())).copied()?;
+            (bus_idx < MAX_IO_SLOTS).then_some(slot)
+        };
+        let mut skipped = 0usize;
         let mut inputs = Vec::new();
-        let mut in_slot = 0usize;
-        let mut truncated = 0usize;
         for (bus_idx, inp) in config.inputs.iter().enumerate() {
-            if inp.source_kind == InputSourceKind::Virtual {
-                if bus_idx < MAX_IO_SLOTS && in_slot < crate::backend::SHM_ARENA_INPUT_SLOTS {
-                    let enabled = input_enabled_flags
-                        .get(bus_idx)
-                        .and_then(Clone::clone)
-                        .unwrap_or_else(|| Arc::new(AtomicBool::new(inp.enabled)));
-                    let reset_generation = pool
-                        .slot_reset_handle(bus_idx)
-                        .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
-                    let observed_generation = reset_generation.load(Ordering::Acquire);
-                    inputs.push(VirtualShmRoute {
-                        bus_idx,
-                        shm_slot_idx: in_slot,
-                        producer: pool.producer(bus_idx),
-                        enabled,
-                        reset_generation,
-                        observed_generation,
-                        first_write_pos: arena
-                            .slot(in_slot)
-                            .map_or(0, |slot| slot.header.write_pos.load(Ordering::Acquire)),
-                    });
-                } else {
-                    truncated = truncated.saturating_add(1);
-                }
-                in_slot += 1;
+            if inp.source_kind != InputSourceKind::Virtual {
+                continue;
             }
+            let Some(shm_slot_idx) =
+                slot_of(crate::backend::DeviceDirection::Input, bus_idx, &inp.id)
+            else {
+                skipped += 1;
+                continue;
+            };
+            let enabled = input_enabled_flags
+                .get(bus_idx)
+                .and_then(Clone::clone)
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(inp.enabled)));
+            let reset_generation = pool
+                .slot_reset_handle(bus_idx)
+                .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+            let observed_generation = reset_generation.load(Ordering::Acquire);
+            inputs.push(VirtualShmRoute {
+                bus_idx,
+                shm_slot_idx,
+                producer: pool.producer(bus_idx),
+                enabled,
+                reset_generation,
+                observed_generation,
+                first_write_pos: arena
+                    .slot(shm_slot_idx)
+                    .map_or(0, |slot| slot.header.write_pos.load(Ordering::Acquire)),
+            });
         }
 
         let mut outputs = Vec::new();
-        let mut out_slot = 0usize;
         for (bus_idx, out) in config.outputs.iter().enumerate() {
-            if out.target_kind == OutputTargetKind::Virtual {
-                if bus_idx < MAX_IO_SLOTS && out_slot < crate::backend::SHM_ARENA_OUTPUT_SLOTS {
-                    outputs.push(VirtualShmRoute {
-                        bus_idx,
-                        shm_slot_idx: crate::backend::SHM_ARENA_INPUT_SLOTS + out_slot,
-                        producer: None,
-                        enabled: Arc::new(AtomicBool::new(out.enabled)),
-                        reset_generation: Arc::new(AtomicU64::new(0)),
-                        observed_generation: 0,
-                        first_write_pos: 0,
-                    });
-                } else {
-                    truncated = truncated.saturating_add(1);
-                }
-                out_slot += 1;
+            if out.target_kind != OutputTargetKind::Virtual {
+                continue;
             }
+            let Some(shm_slot_idx) =
+                slot_of(crate::backend::DeviceDirection::Output, bus_idx, &out.id)
+            else {
+                skipped += 1;
+                continue;
+            };
+            outputs.push(VirtualShmRoute {
+                bus_idx,
+                shm_slot_idx,
+                producer: None,
+                enabled: Arc::new(AtomicBool::new(out.enabled)),
+                reset_generation: Arc::new(AtomicU64::new(0)),
+                observed_generation: 0,
+                first_write_pos: 0,
+            });
         }
 
         (
@@ -750,7 +759,7 @@ impl VirtualShmIo {
                 scratch: vec![0.0_f32; max_frames.max(64) * 2],
                 enable_fades,
             },
-            truncated,
+            skipped,
         )
     }
 
@@ -985,42 +994,6 @@ impl VirtualRingIo {
     }
 }
 
-#[cfg(any(unix, target_os = "windows"))]
-fn open_default_virtual_shm(config: &VoxidConfig) -> Option<crate::backend::SharedShmArena> {
-    #[cfg(unix)]
-    {
-        let needs_virtual = config
-            .inputs
-            .iter()
-            .any(|i| i.source_kind == InputSourceKind::Virtual)
-            || config
-                .outputs
-                .iter()
-                .any(|o| o.target_kind == OutputTargetKind::Virtual);
-        if !needs_virtual {
-            return None;
-        }
-        let opened = crate::backend::ShmArena::open_existing_owned(crate::backend::SHM_ARENA_NAME)
-            .or_else(|_| {
-                crate::backend::ShmArena::open_existing_file(crate::backend::SHM_FILE_FALLBACK_PATH)
-            });
-
-        let arena = opened.ok()?;
-        let hdr = arena.header();
-        if hdr.magic != crate::backend::SHM_ARENA_MAGIC
-            || hdr.protocol_version != crate::driver::SHM_PROTOCOL_VERSION
-        {
-            return None;
-        }
-        Some(crate::backend::SharedShmArena::Unix(Arc::new(arena)))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = config;
-        None
-    }
-}
-
 /// Zero-allocation, lock-free audio callback processor driven directly from an OS
 /// output or full-duplex hardware callback (ADR 0022).
 pub struct DirectCallbackProcessor {
@@ -1197,21 +1170,6 @@ impl DirectCallbackProcessor {
 
         #[cfg(unix)]
         let virtual_input_enabled = build_virtual_input_enabled_flags(config);
-        #[cfg(unix)]
-        let (virtual_shm, virtual_shm_truncated) = match open_default_virtual_shm(config) {
-            Some(arena) => {
-                let (vshm, truncated) = VirtualShmIo::new(
-                    arena,
-                    config,
-                    n,
-                    &pool,
-                    &virtual_input_enabled,
-                    apply_startup_fade,
-                );
-                (Some(vshm), truncated)
-            }
-            None => (None, 0),
-        };
 
         Self {
             graph,
@@ -1231,26 +1189,29 @@ impl DirectCallbackProcessor {
             stop_fade: SmoothedParam::new(1.0),
             stop_fade_started: false,
             #[cfg(unix)]
-            virtual_shm,
+            virtual_shm: None,
             #[cfg(unix)]
             virtual_input_enabled,
             #[cfg(unix)]
-            virtual_shm_truncated,
+            virtual_shm_truncated: 0,
             #[cfg(unix)]
             enable_fades: apply_startup_fade,
         }
     }
 
-    /// Overrides the shared-memory arena used for virtual audio I/O (ADR 0125).
+    /// Sets the shared-memory arena for virtual audio I/O (ADR 0125), and the slot of each virtual
+    /// device in there (root ADR 0288). Without it, virtual devices stay silent.
     #[cfg(unix)]
     pub fn set_virtual_shm_arena(
         &mut self,
         arena: Arc<crate::backend::ShmArena>,
+        slots: &crate::engine::VirtualSlotMap,
         config: &VoxidConfig,
     ) {
         self.virtual_input_enabled = build_virtual_input_enabled_flags(config);
         let (vshm, truncated) = VirtualShmIo::new(
             crate::backend::SharedShmArena::Unix(arena),
+            slots,
             config,
             self.max_block_frames,
             &self.pool,
@@ -1895,6 +1856,8 @@ pub struct PlatformAudioIoDriver {
     extra_output_enabled: Vec<Arc<AtomicBool>>,
     #[cfg(any(unix, target_os = "windows"))]
     virtual_shm_arena: Option<crate::backend::SharedShmArena>,
+    #[cfg(any(unix, target_os = "windows"))]
+    virtual_slots: crate::engine::VirtualSlotMap,
     #[cfg(target_os = "linux")]
     virtual_ring_arena: Option<Arc<crate::backend::VirtualRingArena>>,
     #[cfg(target_os = "linux")]
@@ -1962,6 +1925,8 @@ impl PlatformAudioIoDriver {
             extra_output_enabled: Vec::new(),
             #[cfg(any(unix, target_os = "windows"))]
             virtual_shm_arena: None,
+            #[cfg(any(unix, target_os = "windows"))]
+            virtual_slots: crate::engine::VirtualSlotMap::new(),
             #[cfg(target_os = "linux")]
             virtual_ring_arena: None,
             #[cfg(target_os = "linux")]
@@ -2006,6 +1971,13 @@ impl PlatformAudioIoDriver {
     #[cfg(any(unix, target_os = "windows"))]
     pub fn set_shared_shm_arena(&mut self, arena: crate::backend::SharedShmArena) {
         self.virtual_shm_arena = Some(arena);
+    }
+
+    /// Sets the slots of the published virtual devices, for the next start of the streams. A
+    /// virtual device that is not in there is neither read nor written (root ADR 0288).
+    #[cfg(any(unix, target_os = "windows"))]
+    pub fn set_virtual_slots(&mut self, slots: crate::engine::VirtualSlotMap) {
+        self.virtual_slots = slots;
     }
 
     /// Returns the attached unified virtual audio shared-memory arena, if any (ADR 0191).
@@ -3075,7 +3047,7 @@ impl PlatformAudioIoDriver {
         if let Some(ref arena) = self.virtual_shm_arena
             && let Some(unix_arena) = arena.as_unix()
         {
-            processor.set_virtual_shm_arena(Arc::clone(unix_arena), config);
+            processor.set_virtual_shm_arena(Arc::clone(unix_arena), &self.virtual_slots, config);
         }
         let truncated = processor.take_virtual_shm_truncated();
         record_virtual_shm_truncation(&mut self.warnings, truncated);
@@ -3600,16 +3572,19 @@ impl PlatformAudioIoDriver {
         };
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         #[cfg(any(unix, target_os = "windows"))]
-        let virtual_shm = self
-            .virtual_shm_arena
-            .clone()
-            .or_else(|| open_default_virtual_shm(config))
-            .map(|arena| {
-                let (vshm, truncated) =
-                    VirtualShmIo::new(arena, config, n, &pool, &virtual_input_enabled, true);
-                record_virtual_shm_truncation(&mut self.warnings, truncated);
-                vshm
-            });
+        let virtual_shm = self.virtual_shm_arena.clone().map(|arena| {
+            let (vshm, truncated) = VirtualShmIo::new(
+                arena,
+                &self.virtual_slots,
+                config,
+                n,
+                &pool,
+                &virtual_input_enabled,
+                true,
+            );
+            record_virtual_shm_truncation(&mut self.warnings, truncated);
+            vshm
+        });
         #[cfg(target_os = "linux")]
         let virtual_ring = self.virtual_ring_arena.clone().map(|arena| {
             let (vring, truncated) = VirtualRingIo::new(
@@ -4024,7 +3999,11 @@ mod tests {
             128,
             IoClockMode::OutputCallbackDirect,
         );
-        processor.set_virtual_shm_arena(Arc::clone(&arena_for_proc), &cfg);
+        processor.set_virtual_shm_arena(
+            Arc::clone(&arena_for_proc),
+            &crate::engine::VirtualSlotTable::default().assign(&cfg),
+            &cfg,
+        );
 
         // Write non-zero PCM into virtual input slot 0 (enough blocks to prime ASRC bridge).
         let in_slot = arena_for_proc.slot(0).expect("input slot 0");
@@ -4052,6 +4031,7 @@ mod tests {
         let graph2 = processor.into_graph();
         let mut driver = PlatformAudioIoDriver::new(128);
         driver.set_virtual_shm_arena(Arc::clone(&arena_for_proc));
+        driver.set_virtual_slots(crate::engine::VirtualSlotTable::default().assign(&cfg));
         driver
             .start_with_config_recoverable(graph2, &cfg)
             .map_err(|(_, e)| e)
@@ -4414,32 +4394,6 @@ mod tests {
     }
 
     #[test]
-    fn adr0147_i2_a2_open_default_virtual_shm_prefers_posix_arena() {
-        if !crate::default_shm::default_shm_allowed("adr0147_i2") {
-            return;
-        }
-        let _backend = MacOsShmAudioBackend::open_named(crate::backend::SHM_ARENA_NAME)
-            .expect("open_named POSIX SHM_ARENA_NAME");
-
-        let mut cfg = VoxidConfig::default();
-        assert!(
-            open_default_virtual_shm(&cfg).is_none(),
-            "open_default_virtual_shm must return None when no virtual device is configured"
-        );
-
-        let mut inp = InputDevice::new("in-virt", "Virtual In");
-        inp.source_kind = InputSourceKind::Virtual;
-        inp.enabled = true;
-        cfg.inputs.push(inp);
-
-        let arena = open_default_virtual_shm(&cfg).expect("open_default_virtual_shm");
-        let hdr = arena.header();
-        assert_eq!(hdr.magic, crate::backend::SHM_ARENA_MAGIC);
-        assert_eq!(hdr.protocol_version, crate::driver::SHM_PROTOCOL_VERSION);
-        assert_eq!(hdr.engine_pid.load(Ordering::Acquire), std::process::id());
-    }
-
-    #[test]
     fn adr0160_duplicate_master_output_skips_extra_output_ring() {
         let mut cfg = VoxidConfig {
             monitor_device: Some("System Default".to_string()),
@@ -4515,7 +4469,11 @@ mod tests {
             std::env::temp_dir().join(format!("voxid-adr0180-i3-{}.shm", std::process::id()));
         let backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
         let _ = std::fs::remove_file(&path);
-        proc.set_virtual_shm_arena(backend.shared_arena(), &cfg);
+        proc.set_virtual_shm_arena(
+            backend.shared_arena(),
+            &crate::engine::VirtualSlotTable::default().assign(&cfg),
+            &cfg,
+        );
 
         // Simulate `processed == 0` in `process_single_chunk`.
         proc.pool.set_max_block_frames_for_test(0);
@@ -4560,12 +4518,12 @@ mod tests {
 
         let mut cfg = VoxidConfig::default();
         for i in 0..(crate::backend::SHM_ARENA_INPUT_SLOTS + 2) {
-            let mut inp = InputDevice::new(format!("in-{i}"), format!("In {i}"));
+            let mut inp = InputDevice::new(format!("in-{i:02}"), format!("In {i}"));
             inp.source_kind = InputSourceKind::Virtual;
             cfg.inputs.push(inp);
         }
         for i in 0..(crate::backend::SHM_ARENA_OUTPUT_SLOTS + 1) {
-            let mut out = OutputDevice::new(format!("out-{i}"), format!("Out {i}"));
+            let mut out = OutputDevice::new(format!("out-{i:02}"), format!("Out {i}"));
             out.target_kind = OutputTargetKind::Virtual;
             cfg.outputs.push(out);
         }
@@ -4574,6 +4532,7 @@ mod tests {
         let flags = build_virtual_input_enabled_flags(&cfg);
         let (vshm, truncated) = VirtualShmIo::new(
             crate::backend::SharedShmArena::Unix(Arc::clone(&arena)),
+            &crate::engine::VirtualSlotTable::default().assign(&cfg),
             &cfg,
             128,
             &pool,
@@ -4635,7 +4594,11 @@ mod tests {
             Arc::new(crate::diagnostics::CaptureDiagnosticCounters::default()),
             false,
         );
-        proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+        proc.set_virtual_shm_arena(
+            Arc::clone(&arena),
+            &crate::engine::VirtualSlotTable::default().assign(&cfg),
+            &cfg,
+        );
 
         // Producer must already be resolved during initialization (not lazily in pump_inputs).
         {

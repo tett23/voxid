@@ -4413,7 +4413,11 @@ mod tests {
                 128,
                 IoClockMode::OutputCallbackDirect,
             );
-            processor.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+            processor.set_virtual_shm_arena(
+                Arc::clone(&arena),
+                &crate::engine::VirtualSlotTable::default().assign(&cfg),
+                &cfg,
+            );
             (Self { arena, path }, processor)
         }
 
