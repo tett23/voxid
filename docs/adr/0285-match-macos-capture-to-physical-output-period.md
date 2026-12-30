@@ -1,6 +1,6 @@
 # ADR 0285: macOS の Match Output で物理出力の周期にキャプチャを合わせる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
