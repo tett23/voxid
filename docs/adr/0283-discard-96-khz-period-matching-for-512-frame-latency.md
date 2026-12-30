@@ -1,6 +1,6 @@
 # ADR 0283: 96 kHz の実周期に入力を合わせる試行
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 
