@@ -277,38 +277,44 @@ fn adr0164_i2_a1_all_tray_svgs_valid_and_template_distinguishable() {
 #[test]
 fn adr0164_i3_a1_format_tray_header_boundaries() {
     let none_nan = format_tray_header(TrayIconState::Disconnected, None, Some(f32::NAN));
-    assert_eq!(none_nan, "DISCONNECTED | -- kHz | --f | -- ms");
+    assert_eq!(none_nan, "DISCONNECTED | -- kHz | --f | Est. latency —");
     assert!(!none_nan.contains("NaN"));
     assert!(!none_nan.contains("CPU"));
 
     let mut zero_sr = base_status();
     zero_sr.sample_rate_hz = 0;
     let zero_inf = format_tray_header(TrayIconState::Active, Some(&zero_sr), Some(f32::INFINITY));
-    assert_eq!(zero_inf, "ACTIVE | -- kHz | 64f | 3.2 ms");
+    assert_eq!(zero_inf, "ACTIVE | -- kHz | 64f | Est. latency —");
     assert!(!zero_inf.contains("inf"));
     assert!(!zero_inf.contains("CPU"));
 
     let mut sr_44100 = base_status();
     sr_44100.sample_rate_hz = 44_100;
     let header_44100 = format_tray_header(TrayIconState::Active, Some(&sr_44100), Some(2.54));
-    assert_eq!(header_44100, "ACTIVE | 44.1 kHz | 64f | 3.2 ms | CPU 2.5%");
+    assert_eq!(
+        header_44100,
+        "ACTIVE | 44.1 kHz | 64f | Est. latency 3.2 ms | CPU 2.5%"
+    );
 
     let header_48000 = format_tray_header(
         TrayIconState::MasterBypassed,
         Some(&base_status()),
         Some(2.54),
     );
-    assert_eq!(header_48000, "BYPASSED | 48 kHz | 64f | 3.2 ms | CPU 2.5%");
+    assert_eq!(
+        header_48000,
+        "BYPASSED | 48 kHz | 64f | Est. latency 3.2 ms | CPU 2.5%"
+    );
 
     let header_rec = format_tray_header(TrayIconState::Recording, Some(&base_status()), None);
-    assert_eq!(header_rec, "RECORDING | 48 kHz | 64f | 3.2 ms");
+    assert_eq!(header_rec, "RECORDING | 48 kHz | 64f | Est. latency 3.2 ms");
 
     let header_deg = format_tray_header(
         TrayIconState::Degraded,
         Some(&base_status()),
         Some(f32::NEG_INFINITY),
     );
-    assert_eq!(header_deg, "DEGRADED | 48 kHz | 64f | 3.2 ms");
+    assert_eq!(header_deg, "DEGRADED | 48 kHz | 64f | Est. latency 3.2 ms");
 }
 
 #[gpui::test]
