@@ -32,11 +32,15 @@ use crate::recording::{
 };
 #[cfg(feature = "fs")]
 use crate::recording::{RECORDING_WAVEFORM_RING_BUCKETS, RecordingSummary, RecordingWriter};
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+use crate::stream_shm::{INPUT_ID_BYTES, StreamRegion};
 use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, WaveformRing};
 
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+use super::graph::stream_input::{StreamBindings, StreamSlots};
 use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry, TrackListState};
 use super::howling_guard::HowlingGuardTelemetry;
 use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
@@ -180,6 +184,20 @@ const SE_FIXED_SLOT_CAPACITY: usize = 256;
 /// Track list swaps that may be on the way to the audio thread and back (root ADR 0252).
 const TRACK_LIST_RETURN_CAPACITY: usize = 32;
 
+/// Stream binding swaps that may be on the way to the audio thread and back (root ADR 0262).
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+const STREAM_RETURN_CAPACITY: usize = 4;
+
+/// Streams of the player, and what the graph and the table know about them (root ADR 0262).
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+struct StreamInputs {
+    region: Arc<StreamRegion>,
+    slots: StreamSlots,
+    /// Slots and graph generation of the last bindings queued for the graph.
+    bound: Option<(StreamSlots, u64)>,
+    published: Option<StreamSlots>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileSourceCacheKey {
     canonical_path: PathBuf,
@@ -305,6 +323,13 @@ pub struct AudioEngineRuntime {
     track_list_seq: u64,
     /// Swaps queued and not yet returned.
     track_lists_in_flight: usize,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_inputs: Option<StreamInputs>,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_return_rx: GraphReturnConsumer<Box<StreamBindings>>,
+    /// Binding swaps queued and not yet returned.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_swaps_in_flight: usize,
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     /// Buckets of the running or last recording (root ADR 0237).
@@ -356,6 +381,12 @@ impl AudioEngineRuntime {
         let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
         graph.set_graph_return_producer(return_tx);
         graph.set_track_list_return_producer(track_list_return_tx);
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        let stream_return_rx = {
+            let (tx, rx) = GraphReturnQueue::new(STREAM_RETURN_CAPACITY);
+            graph.set_stream_return_producer(tx);
+            rx
+        };
         graph.set_file_return_producer(file_return_tx);
         graph.set_recording_producer(rec_tx);
         let howling_telemetry = graph.howling_telemetry();
@@ -406,6 +437,12 @@ impl AudioEngineRuntime {
             track_list_return_rx,
             track_list_seq: 0,
             track_lists_in_flight: 0,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_inputs: None,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_return_rx,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_swaps_in_flight: 0,
             file_return_rx,
             wf_rx,
             recording_wf_rx: None,
@@ -1169,6 +1206,56 @@ impl AudioEngineRuntime {
             }
         }
         self.se_button_clip_map = build_se_button_clip_map(norm, &self.se_slot_assignments);
+        Ok(())
+    }
+
+    /// Uses the streams of `region` from the next [`Self::sync_stream_inputs`] on.
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub fn attach_stream_region(&mut self, region: Arc<StreamRegion>) {
+        self.stream_inputs = Some(StreamInputs {
+            region,
+            slots: StreamSlots::default(),
+            bound: None,
+            published: None,
+        });
+    }
+
+    /// Connects the enabled deck inputs of the current configuration to their streams, and lists
+    /// them for the player. Does nothing when nothing changed. After an error, the next call tries
+    /// again (root ADR 0262).
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub fn sync_stream_inputs(&mut self) -> Result<(), EngineError> {
+        self.stream_swaps_in_flight -= self.stream_return_rx.drain_drop();
+        let Some(streams) = &mut self.stream_inputs else {
+            return Ok(());
+        };
+        let decks = self.config.inputs.iter().filter(|input| {
+            input.enabled && input.source_kind.is_deck() && input.id.len() <= INPUT_ID_BYTES
+        });
+        streams.slots = streams
+            .slots
+            .relist(decks.map(|input| input.id.as_str()), |index| {
+                let stream = streams.region.stream(index);
+                stream.is_some_and(|stream| stream.header.idle.load(Ordering::Acquire))
+            });
+        let wanted = (streams.slots.clone(), self.graph_generation);
+        if streams.bound.as_ref() != Some(&wanted) {
+            if self.stream_swaps_in_flight >= STREAM_RETURN_CAPACITY {
+                return Err(EngineError::CommandQueueFull);
+            }
+            let bindings = StreamBindings::new(Arc::clone(&streams.region), streams.slots.listed());
+            self.cmd_tx
+                .push(EngineCommand::SwapStreamInputs(Box::new(bindings)))?;
+            self.stream_swaps_in_flight += 1;
+            streams.bound = Some(wanted);
+        }
+        if streams.published.as_ref() != Some(&streams.slots) {
+            streams
+                .region
+                .replace_input_ids(&streams.slots.table())
+                .map_err(|err| EngineError::Ipc(format!("stream input table: {err}")))?;
+            streams.published = Some(streams.slots.clone());
+        }
         Ok(())
     }
 

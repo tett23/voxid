@@ -451,6 +451,7 @@ pub fn run_headless_daemon_with(
     let mut unsaved_edits = UnsavedEdits::new(runtime.config().clone());
     let mut preview = PreviewHost::new();
     let mut logged_clip_locks = ClipLockReport::default();
+    let mut logged_stream_error = None;
 
     // A front end takes over what the first `GetConfig` returns, so a save during the start must be
     // in there (root ADR 0260 I5).
@@ -640,7 +641,12 @@ pub fn run_headless_daemon_with(
                 }
             ) {
                 if stream_region.is_none() {
-                    stream_region = open_stream_region(&runtime_dir, &mut logger);
+                    stream_region = open_stream_region(&runtime_dir, &mut logger).map(Arc::new);
+                    if let Some(region) = &stream_region {
+                        runtime.attach_stream_region(Arc::clone(region));
+                        // The peer finds the inputs in the table when it opens the region.
+                        sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
+                    }
                 }
                 stream_region
                     .as_ref()
@@ -784,7 +790,9 @@ pub fn run_headless_daemon_with(
             };
         }
 
-        // Every way to load files in this loop has run by now.
+        // Every way to change the configuration in this loop has run by now.
+        sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
+        // And every way to load files.
         if let Some(report) = runtime.clip_lock_report() {
             log_clip_locks(report, &mut logged_clip_locks, &mut logger);
         }
@@ -930,6 +938,25 @@ fn log_clip_locks(report: &ClipLockReport, logged: &mut ClipLockReport, logger: 
         );
     }
     *logged = report.clone();
+}
+
+/// Follows a change of the deck inputs, and logs an error that differs from the last one. A full
+/// queue is no fault; the next turn tries again.
+fn sync_stream_inputs(
+    runtime: &mut AudioEngineRuntime,
+    logged: &mut Option<String>,
+    logger: &mut DaemonLogger,
+) {
+    let error = match runtime.sync_stream_inputs() {
+        Ok(()) | Err(crate::engine::EngineError::CommandQueueFull) => None,
+        Err(err) => Some(err.to_string()),
+    };
+    if let Some(message) = error.as_deref()
+        && error != *logged
+    {
+        logger.warn("stream_shm", message);
+    }
+    *logged = error;
 }
 
 /// The legacy daemon does not create a stream mapping until a local peer asks for one.

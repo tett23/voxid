@@ -241,8 +241,8 @@ impl Shared {
             IpcRequest::Status => IpcResponse::Status(self.status()),
             IpcRequest::GetConfig => {
                 if take_one(&self.late_configs) {
-                    // Longer than the client waits.
-                    sleep(Duration::from_millis(5_500));
+                    // The client waits 5 s, but its timeout may fire over half a second late.
+                    sleep(Duration::from_secs(7));
                 }
                 let answer = IpcResponse::Config(self.config());
                 if take_one(&self.edits_after_reads) {

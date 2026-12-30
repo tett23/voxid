@@ -326,6 +326,10 @@ pub enum EngineCommand {
     /// Replaces the BGM and foley track lists (root ADR 0252).
     #[serde(skip)]
     SwapTrackLists(Box<graph::TrackListState>),
+    /// Connects the deck inputs to the streams of the player (root ADR 0262).
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    #[serde(skip)]
+    SwapStreamInputs(Box<graph::stream_input::StreamBindings>),
     SetGraphNodeEnabled {
         node_index: usize,
         enabled: bool,
