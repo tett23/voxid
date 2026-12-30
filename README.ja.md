@@ -54,7 +54,7 @@ BGM デッキの曲、フォーリーループ、SE パッドは、デーモン�
 
 `voxid player status` は、プレーヤーが動いているか、読めないファイル、HTTP の口を表示する。
 HTTP での再生は、デーモンの口ではなく、プレーヤーの口（既定のポートは 19841）で受ける。デーモンの口は再生を断り、新しいアドレスを示す。
-口は `player.toml` の `[http]` の `enabled`、`port`、`auth_token` で設定する。ポートとトークンは、プレーヤーを次に起動したときから効く。`[local_bridge]` の設定とトークンは、一度だけここに写る。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status` が表示する。
+口は `player.toml` の `[http]` の `enabled`、`port`、`auth_token` で設定する。ポートとトークンは、プレーヤーを次に起動したときから効く。`[local_bridge]` の設定とトークンは、一度だけここに写る。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status --show-token` が表示する。
 
 前の版に戻すには、次のように行う。
 

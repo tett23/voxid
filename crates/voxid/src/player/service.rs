@@ -11,7 +11,9 @@ use super::library::{FileState, Library};
 use super::link::{Link, LinkEvent};
 use super::migrate::migrate_files;
 use super::render::{RenderStatus, Renderer};
-use super::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
+use super::request::{
+    HttpState, HttpToken, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus,
+};
 use super::sound::{ItemKey, SoundOp, SoundStatus, TrackItem};
 use crate::clip_lock::{ClipLockCandidate, ClipLocks};
 use crate::config::{AudioTrackConfig, BgmDeckConfig, BgmTransitionMode};
@@ -148,7 +150,7 @@ struct Service {
     link: PlayerLink,
     is_stopping: bool,
     http: HttpState,
-    http_token: Option<String>,
+    http_token: Option<HttpToken>,
     build: Option<String>,
 }
 
@@ -320,7 +322,7 @@ impl Service {
         match LocalBridgeServer::start_with_token(config.port, config.auth_token.as_deref()) {
             Ok(server) => {
                 self.http = HttpState::Listening(server.local_addr().to_string());
-                self.http_token = Some(server.auth_token().to_string());
+                self.http_token = Some(server.auth_token().to_string().into());
                 Some(server)
             }
             Err(err) => {

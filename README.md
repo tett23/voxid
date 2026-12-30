@@ -65,7 +65,7 @@ Its files are listed in `player.toml` next to `config.toml`. The first start of 
 
 `voxid player status` shows whether the player runs, which files it cannot read, and its HTTP port.
 Playback over HTTP now goes to that port (19841 by default) instead of the port of the daemon, which refuses it and names the new address.
-Set `enabled`, `port`, and `auth_token` under `[http]` in `player.toml`; the port and token take effect when the player starts again. The settings and the token of `[local_bridge]` are copied there once. Without an `auth_token`, a new token is made at every start, and `voxid player status` shows it.
+Set `enabled`, `port`, and `auth_token` under `[http]` in `player.toml`; the port and token take effect when the player starts again. The settings and the token of `[local_bridge]` are copied there once. Without an `auth_token`, a new token is made at every start, and `voxid player status --show-token` shows it.
 
 To go back to an earlier version:
 

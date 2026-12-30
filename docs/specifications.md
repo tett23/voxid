@@ -103,7 +103,7 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 
 プレーヤーのサービスは、`voxid daemon install` がデーモンのサービスと一緒に登録し、`voxid daemon uninstall` と `voxid uninstall` が消し、`voxid daemon stop` が止める。プレーヤーだけを扱うときは、`voxid player install`、`uninstall`、`stop` を使う。名前は、macOS が `com.voxid.player`、Linux が `voxid-player.service`、Windows が `VoxidPlayer` である。サービスは、ロックが空くまで待ち、落ちるとデーモンのサービスと同じ条件で戻り、`config.toml` が無い間は起動しない（Windows のタスクには、ファイルを見る条件が無い）。macOS のパッケージは更新の前に両方を止め、`scripts/macos/uninstall-voxid.sh` は両方を消す。
 
-`player.toml` の `http` を有効にすると、プレーヤーは、デーモンのローカルブリッジと同じ認証と制限を持つ口を、別のポート（既定 19841）で開く。受けるのは再生の要求と再生状態だけで、設定の変更と終了は断る。既定では開かない。ポートが使われていれば、口だけを諦めて診断に示し、再生は続ける。移行は、`config.toml` の `local_bridge` の有効・無効と `auth_token` をこの口に写す。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status` がアドレスと一緒に表示する。デーモンの口は再生の要求を断り、この口のアドレスを示す。
+`player.toml` の `http` を有効にすると、プレーヤーは、デーモンのローカルブリッジと同じ認証と制限を持つ口を、別のポート（既定 19841）で開く。受けるのは再生の要求と再生状態だけで、設定の変更と終了は断る。既定では開かない。ポートが使われていれば、口だけを諦めて診断に示し、再生は続ける。移行は、`config.toml` の `local_bridge` の有効・無効と `auth_token` をこの口に写す。`auth_token` が無ければ起動のたびに新しいトークンを作り、`voxid player status` はアドレスだけを表示し、トークンは `--show-token` を付けたときだけ表示する。`PlayerStatus` のデバッグ出力ではトークンを伏せる。デーモンの口は再生の要求を断り、この口のアドレスを示す。
 
 デーモンが止まるか入れ替わると、すべてのデッキを止め、戻っても自動では鳴らさない。デーモンの構成プロファイルが替わると一覧も替え、`id` とパスが同じ曲だけを鳴らし続ける。プレーヤーが落ちると、書いてある分の後に無音になる。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)、[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md)、[root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 

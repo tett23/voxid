@@ -48,7 +48,13 @@ pub enum PlayerCommand {
     #[command(
         about = "Show whether the player runs, its files, and its port for playback over HTTP"
     )]
-    Status,
+    Status {
+        #[arg(
+            long,
+            help = "Show the token of the HTTP port, which lets others control playback"
+        )]
+        show_token: bool,
+    },
 }
 
 /// Runs `voxid player`.
@@ -86,11 +92,11 @@ pub fn run(config_path: &Path, command: &PlayerCommand) -> ExitCode {
             }
             Err(code) => code,
         },
-        PlayerCommand::Status => {
+        PlayerCommand::Status { show_token } => {
             let client = PlayerClient::new(config_path, &default_runtime_dir());
             match client.status(STATUS_WAIT) {
                 Ok(status) => {
-                    print!("{}", describe(&status));
+                    print!("{}", describe(&status, *show_token));
                     ExitCode::SUCCESS
                 }
                 Err(EngineError::NotRunning) => {
@@ -106,7 +112,7 @@ pub fn run(config_path: &Path, command: &PlayerCommand) -> ExitCode {
     }
 }
 
-fn describe(status: &PlayerStatus) -> String {
+fn describe(status: &PlayerStatus, shows_token: bool) -> String {
     let daemon = match &status.link {
         PlayerLink::NotRunning => "not running".to_string(),
         PlayerLink::Refused(reason) => format!("gives no audio streams ({reason}); restart it"),
@@ -122,6 +128,11 @@ fn describe(status: &PlayerStatus) -> String {
         status.pid, status.config_path
     );
     if let Some(token) = &status.http_token {
+        let token = if shows_token {
+            token.reveal()
+        } else {
+            "hidden (--show-token shows it)"
+        };
         text += &format!("http token: {token}\n");
     }
     for path in &status.loading {

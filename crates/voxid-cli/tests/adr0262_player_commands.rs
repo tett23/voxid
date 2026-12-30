@@ -277,7 +277,8 @@ fn adr0262_status_shows_the_port_and_its_token() {
     assert!(!case.is_player_running(), "looking starts nothing");
 
     case.ok(&["bgm", "add-track", "--file", "a.mp3"]);
-    let (text, _) = case.ok(&["player", "status"]);
+    let (hidden, _) = case.ok(&["player", "status"]);
+    let (text, _) = case.ok(&["player", "status", "--show-token"]);
     let value = |name: &str| {
         let mut lines = text.lines();
         let line = lines.find_map(|line| line.strip_prefix(name));
@@ -287,5 +288,8 @@ fn adr0262_status_shows_the_port_and_its_token() {
     };
     assert_eq!(value("daemon:"), "not running");
     assert_eq!(value("http:"), format!("127.0.0.1:{port}"));
-    assert!(value("http token:").len() >= 16, "{text}");
+    let token = value("http token:");
+    assert!(token.len() >= 16, "{text}");
+    assert!(!hidden.contains(&token), "{hidden}");
+    assert!(hidden.contains("--show-token"), "{hidden}");
 }
