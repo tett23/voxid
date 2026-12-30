@@ -1379,6 +1379,18 @@ pub fn import_external_assets(
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, bytes, &mut File::options())
+}
+
+/// Same as [`write_atomic`], but only the user can read the file.
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_atomic_with(path, bytes, &mut options)
+}
+
+fn write_atomic_with(path: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let dir = base_dir(path);
     let file_name = path
         .file_name()
@@ -1389,7 +1401,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id()
     ));
     let result = (|| {
-        let mut file = fs::File::create(&tmp)?;
+        let mut file = options.write(true).create(true).truncate(true).open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&tmp, path)
