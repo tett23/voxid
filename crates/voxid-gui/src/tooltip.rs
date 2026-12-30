@@ -273,6 +273,13 @@ pub fn context_abbreviated_tooltip(element_id: &str, label: &str) -> Option<Tool
         return None;
     }
 
+    if label == "BYP" && element_id.starts_with("group-byp-") {
+        return Some(TooltipContent::new(
+            "Node Group Bypass",
+            "Pass audio straight through without processing the group",
+        ));
+    }
+
     if matches!(label, "ON" | "OFF") {
         if element_id.starts_with("ch-en-") {
             return Some(TooltipContent::new(
