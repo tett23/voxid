@@ -1,5 +1,6 @@
 //! `geometry` submodule of the node editor (root ADR 0178).
 
+use super::edge_lanes::{EdgeEnds, EdgeRun, edge_lane_segments, edge_runs};
 use super::*;
 
 /// The node editor view. Only this type converts between world coordinates (saved positions) and
@@ -180,28 +181,58 @@ impl GraphRenderCache {
             let row = ports.iter().position(|name| *name == reference.port)?;
             Some(card.port(direction, row, &reference.port).0)
         };
+        // Sorted by the ports, so that the lines do not depend on the order of the edges.
+        let links: BTreeSet<(&GraphPortRef, &GraphPortRef)> = graph
+            .edges
+            .iter()
+            .map(|edge| (&edge.from, &edge.to))
+            .collect();
         let mut routed_edges = BTreeMap::new();
-        for edge in &graph.edges {
-            let (Some(from), Some(to)) = (
-                port_center(&edge.from, PortChipDirection::Output),
-                port_center(&edge.to, PortChipDirection::Input),
+        let mut taken: Vec<(&GraphPortRef, &GraphPortRef, EdgeRun)> = Vec::new();
+        for (from, to) in links {
+            let (Some(start), Some(end), Some(from_card), Some(to_card)) = (
+                port_center(from, PortChipDirection::Output),
+                port_center(to, PortChipDirection::Input),
+                cards.get(&from.node_id),
+                cards.get(&to.node_id),
             ) else {
                 continue;
             };
             let excluded_refs: Vec<&str> = edge_exclusions
-                .get(&(edge.from.node_id.clone(), edge.to.node_id.clone()))
+                .get(&(from.node_id.clone(), to.node_id.clone()))
                 .map(|ids| ids.iter().map(String::as_str).collect())
                 .unwrap_or_default();
-            let segments = edge_routed_segments(
-                from,
-                0.0,
-                to,
-                (0.0, 0.0),
-                scale,
-                &edge_obstacles,
-                &excluded_refs,
-            );
-            routed_edges.insert((edge.from.clone(), edge.to.clone()), segments);
+            let between: Vec<RectF32> = edge_obstacles
+                .iter()
+                .filter(|obstacle| !excluded_refs.contains(&obstacle.id.as_str()))
+                .map(|obstacle| obstacle.rect)
+                .collect();
+            // Lines of one port may share a height (root ADR 0297).
+            let others: Vec<EdgeRun> = taken
+                .iter()
+                .filter(|(other_from, other_to, _)| *other_from != from && *other_to != to)
+                .map(|(_, _, run)| *run)
+                .collect();
+            let ends = EdgeEnds {
+                start,
+                end,
+                from_right: from_card.rect.0 + from_card.rect.2,
+                to_left: to_card.rect.0,
+            };
+            let segments = edge_lane_segments(ends, &between, &others, scale)
+                .inspect(|lane| taken.extend(edge_runs(lane).map(|run| (from, to, run))))
+                .unwrap_or_else(|| {
+                    edge_routed_segments(
+                        start,
+                        0.0,
+                        end,
+                        (0.0, 0.0),
+                        scale,
+                        &edge_obstacles,
+                        &excluded_refs,
+                    )
+                });
+            routed_edges.insert((from.clone(), to.clone()), segments);
         }
         Self {
             #[cfg(test)]
@@ -216,6 +247,29 @@ impl GraphRenderCache {
             routed_edges,
         }
     }
+}
+
+/// Squared distance from `point` to a curve drawn as 24 straight pieces. Measuring to the pieces
+/// and not to their ends finds long curves everywhere.
+fn distance_sq_to_quad(point: (f32, f32), (p0, p1, p2, p3): BezierQuad) -> f32 {
+    let mut start = p0;
+    let mut nearest = f32::MAX;
+    for step in 1..=24 {
+        let end = eval_cubic_bezier(p0, p1, p2, p3, step as f32 / 24.0);
+        let along = (end.0 - start.0, end.1 - start.1);
+        let length_sq = along.0 * along.0 + along.1 * along.1;
+        let t = if length_sq > 0.0 {
+            let dot = (point.0 - start.0) * along.0 + (point.1 - start.1) * along.1;
+            (dot / length_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dx = start.0 + along.0 * t - point.0;
+        let dy = start.1 + along.1 * t - point.1;
+        nearest = nearest.min(dx * dx + dy * dy);
+        start = end;
+    }
+    nearest
 }
 
 pub(crate) fn hit_test_edge_with_cache(
@@ -234,26 +288,16 @@ pub(crate) fn hit_test_edge_with_cache(
         if segments.is_empty() {
             continue;
         }
-        let mut min_d2 = f32::MAX;
-        for &(p0, p1, p2, p3) in segments {
-            for step in 0..=24 {
-                let t = step as f32 / 24.0;
-                let pt = eval_cubic_bezier(p0, p1, p2, p3, t);
-                let dx = pt.0 - cursor.0;
-                let dy = pt.1 - cursor.1;
-                min_d2 = min_d2.min(dx * dx + dy * dy);
-            }
-        }
+        let min_d2 = segments
+            .iter()
+            .map(|&quad| distance_sq_to_quad(cursor, quad))
+            .fold(f32::MAX, f32::min);
         if min_d2 <= best_dist_sq {
             best_dist_sq = min_d2;
             let mid = match segments.len() {
-                1 => {
-                    let (p0, p1, p2, p3) = segments[0];
-                    eval_cubic_bezier(p0, p1, p2, p3, 0.5)
-                }
                 2 => segments[0].3,
-                _ => {
-                    let (p0, p1, p2, p3) = segments[1];
+                count => {
+                    let (p0, p1, p2, p3) = segments[count / 2];
                     eval_cubic_bezier(p0, p1, p2, p3, 0.5)
                 }
             };
