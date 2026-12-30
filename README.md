@@ -51,6 +51,9 @@ When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` a
 When the GUI starts before the daemon answers, it connects by itself once the daemon does (`root ADR 0253`). Changes made in the GUI before that are not kept.
 To reduce CPU load when running alongside OBS or other capture software (`root ADR 0222`), waveform-only updates redraw just the waveform tracks, and `Settings -> Appearance -> Waveform refresh rate` lowers the waveform redraw rate from the default `30 fps` to `15 fps` or `10 fps` (persisted as `[ui_layout].waveform_refresh_rate`).
 
+Long recordings automatically continue in numbered WAV files before a file reaches 4 GiB.
+The first file keeps its usual name, and later files end in `-part-0002.wav`, `-part-0003.wav`, and so on.
+
 While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
 To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
 
@@ -62,6 +65,11 @@ In the node editor, groups with both `in` and `out` use `BYP` to pass audio thro
 Groups with a port on only one side use `ON` and `OFF`.
 A divider separates the group header from its ports, and gray edges show disabled connections or connections directly attached to a port stopped by its settings.
 [Node group controls](docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md)
+
+### macOS Match Output
+
+For high-rate physical outputs, Match Output uses the shorter playback period to size capture and ASRC buffering. At 192 kHz, a 512-frame hardware buffer maps to 128 frames at the engine's 48 kHz rate.
+[Match Output period conversion](docs/adr/0285-match-macos-capture-to-physical-output-period.md)
 
 ### Linux real-time scheduling with RTKit
 

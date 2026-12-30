@@ -444,6 +444,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 `voxid perf` サブコマンド群は、[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md) および [ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md) に従い `status`、`enable`、`disable`、`reset`、`report`、および `bench` を提供し、`--format text|json|chrome-trace`、`--top <N>`、`--out <PATH>`、および `--snapshot` を受け付け、テキスト出力と JSON 出力に `p99_upper_ns` と `rt_schedule` を含める。
 
 `voxid record` サブコマンド群は、[ADR 0026](adr/0026-audio-recording-and-output-directory.md) に従い `start [--target <monitor|input:<id>|bus:<id>>]`、`stop`、および `dir [<PATH> | --reset]` を提供し、32-bit IEEE float WAV（`format_tag = 3`、2 チャンネル、48,000 Hz）での録音開始・停止と保存先ディレクトリの参照・変更・既定復帰を行う。また、`voxid status` は `recording_active`、`recording_elapsed_ms`、および `recording_output_dir` を出力する。
+録音ファイルのパスや録音エラーがあるときは、それぞれ `recording_output_path` と `recording_error` を出力する。
 
 `voxid record repair [--write] <FILE>...` は、異常終了で長さが実際より短く記録された録音を直す（[root ADR 0233](adr/0233-crash-safe-recording-wav-header.md)）。
 既定では診断だけを 1 ファイル 1 行で表示し、`--write` を付けたときだけヘッダーの `RIFF` と `data` のサイズ欄を書き直す。サンプルとファイルの長さは変えない。
@@ -560,6 +561,10 @@ SE Queues は常にキュー状態とボタンを表示し、旧設定の `se_pa
 `InputSourceKind`（`Virtual`、`PhysicalDevice`、`Application`、`SystemAudio`、`SeQueue`、`BgmDeck`、`FoleyLoops`、および古い設定の読み込みだけに使う `LoopAudio` と `OneShotAudio`）と `OutputTargetKind`（`Virtual`、`PhysicalDevice`）は省略時に `Virtual` として後方互換を保ち、`Application` は `AppAudioSelector`（非空の `bundle_id` または `process_name`）を必須とし、`BgmDeck` と `FoleyLoops` の入力はそれぞれ 1 件までとする（[root ADR 0223](adr/0223-bgm-and-se-assets-play-through-deck-inputs.md)）。
 実デバイスおよびアプリ・システム音声の取り込みは事前確保済み SPSC ロックフリーリングバッファ経由で行い、抜線・アプリ終了・音源ファイル読み込み失敗時は該当チャンネルのみを `DeviceLifecycleState::Faulted` として無音縮退させ、`PreflightReport` はマイク権限に加えて `SystemAudioPermission` を報告し、アンダーラン時は不足フレームを無音で補完して `xrun_count` を加算する。macOS の `SystemAudio` 入力は Voxid 自身を除外してシステム全体をタップし（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)、[ADR 0132](adr/0132-os-output-mute-and-system-audio-tap-mute.md)）、自プロセスの CoreAudio プロセスオブジェクトを 50 ms 間隔で最大 20 回問い合わせても特定できないときは、除外なしでは開かずエラーを返して該当入力だけを `Faulted` にする。
 異種クロック入力間のクロックドリフトによる遅延肥大化と xrun を防ぐため、非ダイレクト入力キャプチャの既定ブロック長は `CaptureBlockPolicy::MatchOutput`（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）により `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` の範囲で出力ブロック長に合わせ、`build_asrc_slot_configs_for_policy` が `DEFAULT_MAX_TARGET_FILL_FRAMES` 上限を掛けない `AsrcConfig::for_matched_io_block_frames` を選択する（`config.toml` または GUI `Settings -> Audio` で `capture_block_policy = "decoupled128"` を明示指定した場合のみ `DEFAULT_CAPTURE_BLOCK_FRAMES = 128` へ分離する、[ADR 0188](adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md)）。`CaptureProducer` はリング充填残量の目標値 `target_fill_frames`（`Decoupled128` 時は `input_block_frames.min(256)`、`MatchOutput` 時は `input_block_frames`、高水位 `high_watermark_frames >= (target_fill_frames + output_block_frames.max(input_block_frames) + input_block_frames * 2).min(ring_capacity_frames)`、倍率およびフレーム数上書きは上限なし）に鋸歯状消費補償 `sawtooth_offset_frames` を加えた参照値に対する誤差を EMA 平滑化と PI 制御で `rate_adjust`（`±0.05%` = `±500 ppm` 上限）へ反映して 48,000 Hz 入力を含む全入力を適応リサンプリングし、`CaptureBridgePool` は初回読み出し時および高水位 `high_watermark_frames` 超過時に過剰滞留を除去して読み出し後残量が `target_fill_frames` になるよう目標充填レベルへ復帰させる（[ADR 0025](adr/0025-adaptive-asrc-for-async-inputs.md)、[ADR 0108](adr/0108-latency-reduction-and-dsp-bottleneck-optimization.md)、[ADR 0112](adr/0112-cap-asrc-target-fill-and-vc-burst-optimization.md)、[ADR 0123](adr/0123-fix-buf-512-crackling-and-low-latency.md)）。また、`CaptureBridgePool` は `SeQueue` / `BgmDeck` / `FoleyLoops`（`uses_capture_ring == false`）、動的 `enabled_flag == false` の無効スロット、および一度も供給を受けていない未供給アイドルスロット（`!has_streamed && !active && avail == 0`）を空読みせず無音出力とし、xrun を増加させない（未供給スキップは `inactive_skips` に計上）。あわせて、実機出力開始前の過剰蓄積を防ぐため、`PlatformAudioIoDriver` は `CaptureBridgePool::enable_startup_gate()` により初回 `consume_slots` 到達まで `CaptureProducer` の書き込みを待機させる（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
+macOS の出力コールバック駆動で `Match Output` を使う場合、物理出力の実周期をエンジンのフレーム数に換算する。換算値が設定上のブロック長より短い場合は、その値を入力要求と ASRC 目標に使う。
+たとえば物理出力が 192 kHz・512 フレームなら、48 kHz のエンジンでは128フレーム分の周期になる。
+物理出力のバッファー要求とサンプルレートは、それぞれの設定で決まる（[root ADR 0285](adr/0285-match-macos-capture-to-physical-output-period.md)）。
+
 `decoupled128` を指定していて取り込みが出力より短い周期で動くとき、エンジンは `capture_block_policy = "match_output"` を勧める警告を出す。GUI はこの警告を `Details / Advanced` にだけ示し、これだけで `DEGRADED` にはしない（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
 定常状態の ASRC スロット（`slot.initialized && slot.asrc.enabled`）では、リング境界やバースト投入に伴うプチノイズを抑えるため、事前確保した固定長バッファと `RING_CROSSFADE_MS`（`3.0 ms`、`48,000 Hz` で `144` フレーム、`ring_crossfade_samples_for_rate` で算出）を用いて半余弦クロスフェードおよびフェードアウト・フェードインをゼロアロケーション・ロックフリーで適用する（[ADR 0183](adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md)）。高水位超過による破棄時は先頭 `crossfade_frames.min(excess).min(avail)` フレームを退避して残余のみ `SharedRing::discard_frames` で除去し、旧ストリーム末尾と新ストリーム先頭を半余弦で合成する（多重破棄時は進行中クロスフェードを打ち切って全量除去し、`last_output_frame` からの復帰フェードインへ遷移する）。アンダーラン時は低レベル `SharedRing::read_frames` の無音埋め契約を維持したまま `CaptureBridgePool::consume_slots` 側で `prime_fade` 適用後の `last_output_frame` から `[0.0, 0.0]` へ半余弦減衰し、復帰時は減衰後の `last_output_frame` から新データへ半余弦フェードインする（`asrc.enabled == false` のスロットは [ADR 0140](adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md) のとおりフェードしない）。また、`CaptureProducer::push_interleaved_frames` は `256` フレーム分割ループの前に `update_rate_adjust` を高々 `1` 回だけ実行して全チャンクへ同一の `step` を適用し（`!asrc.enabled && source_sample_rate_hz == 48_000` の直接コピー分岐を維持）、`update_rate_adjust` は `xrun_count` 変化時に `smoothed_error` と `integral` を `ASRC_XRUN_SOFT_RESET_FACTOR`（`0.5`）倍へソフトリセットした上で、1 回の更新あたりの `rate_adjust` 変化量を `ASRC_MAX_RATE_ADJUST_SLEW_PER_UPDATE`（`2.0e-5` = `±20 ppm`）以内に制限する（[ADR 0183](adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md)）。
 `AudioIoDriver`（テスト用合成ドライバ `MemoryIoDriver` およびネイティブ駆動 `PlatformAudioIoDriver`）は `AudioGraph` の所有権を受け取ってブロック処理を駆動し、ファイル音源は制御スレッドの `WavFileDecoder` で 48,000 Hz ステレオ `Arc<[StereoFrame]>` へ事前デコードしたうえで トラックのスロットと返却リング `FileClipReturnQueue` によりゼロアロケーションで再生および解放する（[ADR 0015](adr/0015-realtime-audio-io-and-file-sources.md)）。
@@ -604,8 +609,21 @@ BGM Deck の切り替え方（`Instant` か `Fade`）とフェードの長さは
 - 前回の同期から 480,000 フレーム（10 秒）以上を書いた後、リングが空になった時点でヘッダーを書き直して `sync_data` を呼ぶ。1 回の同期に 1 秒以上かかったら、その録音では以後の定期の同期をやめる。
 - 定期の更新か同期が失敗しても録音を続け、`RecordingSummary::checkpoint_failures` に数え、録音ごとに最初の 1 回だけ標準エラーへ警告する。書き込み位置をデータの末尾へ戻せないときは、録音をエラーで終える。
 - サンプルの書き込みが失敗したときは、書き終えたフレーム数でヘッダーを更新してから、元のエラーを返す。
-- サイズ欄は `MAX_WAV_DATA_BYTES`（4,294,967,256 バイト、536,870,907 フレーム、約 3 時間 6 分）で止める。その後のサンプルもファイルへ書き続け、上限に達したときに一度だけ標準エラーへ警告する。
 - GUI の波形エディタは、録音中のファイルを開かず、録音中である旨を `recording_status_notice` に表示する。
+
+長時間の録音は、各 WAV がヘッダー込みで 4 GiB に達する前に、フレーム境界で次の WAV に切り替わる（[root ADR 0270](adr/0270-roll-over-recording-wav-at-four-gib.md)）。
+先頭ファイルは通常の名前で保存し、2 ファイル目からは同じ名前の末尾に `-part-0002` からの連番を付ける。
+既存のファイルがある番号は飛ばす。
+現在のファイルを同期して確定した後、残りのフレームがあるときに次のファイルを作る。
+切り替えに失敗したときは録音エラーを通知し、確定済みのファイルを保持する。
+異常終了後は `voxid record repair` でファイルごとに診断して修復できる。
+
+ファイルが切り替わっても録音時間、ドロップ数、ライブ波形は同じ録音として続く。
+ステータスは書き込み中のファイルのパスを返す。
+GUI は開始時のファイルのパスを使い、デーモンとの再接続後も同じ録音に保留中の停止操作を送る。
+開始時のパスを返さない旧デーモンでは、従来の出力パスで照合する。
+旧クライアントにも書き込み中のパスを返す。
+分割をまたいで波形履歴と保留中の停止操作を引き継ぐには、開始時のパスを受け取れる GUI が必要である。
 
 録音中の波形は、書き出しスレッドが WAV に書いたサンプルから作る（[root ADR 0237](adr/0237-live-recording-waveform-row.md)）。
 

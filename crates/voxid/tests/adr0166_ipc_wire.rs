@@ -413,6 +413,8 @@ fn adr0166_i4_roundtrip_all_live_commands_and_status() {
         recording_elapsed_ms: 12_345,
         recording_dropped_frames: 7,
         recording_output_path: None,
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 999,
     };
     let st_frame = encode_status_frame(&status_none).unwrap();

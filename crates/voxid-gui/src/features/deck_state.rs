@@ -93,9 +93,9 @@ pub struct DeckState {
     se_search_query: String,
     se_search_focused: bool,
     se_page_index: usize,
-    pub(crate) bgm_list_scroll: gpui::ScrollHandle,
-    pub(crate) foley_list_scroll: gpui::ScrollHandle,
-    pub(crate) se_list_scroll: gpui::ScrollHandle,
+    bgm_list_scroll: gpui::ScrollHandle,
+    foley_list_scroll: gpui::ScrollHandle,
+    se_list_scroll: gpui::ScrollHandle,
     cached_se_queue_statuses: Vec<SeQueueStatusEntry>,
     last_se_queue_poll_ms: Option<u64>,
     #[cfg(not(target_family = "wasm"))]
@@ -133,6 +133,18 @@ impl DeckState {
             #[cfg(not(target_family = "wasm"))]
             check_audio_file: Arc::new(decode_audio_file),
         }
+    }
+
+    pub(crate) fn bgm_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.bgm_list_scroll
+    }
+
+    pub(crate) fn foley_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.foley_list_scroll
+    }
+
+    pub(crate) fn se_list_scroll(&self) -> &gpui::ScrollHandle {
+        &self.se_list_scroll
     }
 
     /// Takes the selection of the BGM deck from `deck` again, for a new engine. The view of the
