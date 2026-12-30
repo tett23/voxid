@@ -10,10 +10,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use super::discard_unread;
 use crate::backend::{
-    AudioBackendError, CHANNELS, SAMPLE_RATE_HZ, SHARED_RING_MAGIC, SHARED_RING_VERSION,
-    SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_TOTAL_SLOTS, SHM_HEADER_FLAG_WORLD_RW,
-    SHM_SLOT_FRAMES, ShmArena, ShmArenaHeader, ShmArenaLayout, ShmSlotRegion,
+    AudioBackendError, CHANNELS, DeviceDirection, SAMPLE_RATE_HZ, SHARED_RING_MAGIC,
+    SHARED_RING_VERSION, SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_TOTAL_SLOTS,
+    SHM_HEADER_FLAG_WORLD_RW, SHM_SLOT_FRAMES, ShmArena, ShmArenaHeader, ShmArenaLayout,
+    ShmSlotRegion,
 };
 use crate::driver::SHM_PROTOCOL_VERSION;
 
@@ -139,23 +141,13 @@ fn hide_devices(arena: &mut ShmArena, _pid: u32) {
 
 fn skip_unread_input(arena: &mut ShmArena, _pid: u32) {
     for slot in input_slots(arena) {
-        let write_pos = slot.header.write_pos.load(Ordering::Acquire);
-        slot.header.read_pos.store(write_pos, Ordering::Release);
+        discard_unread(DeviceDirection::Input, slot);
     }
 }
 
-/// The `Release` stores of `publish_owner` and of the device names make the silence visible.
 fn silence_unread_output(arena: &mut ShmArena, _pid: u32) {
     for (_, slot) in output_slots(arena) {
-        let read_pos = slot.header.read_pos.load(Ordering::Acquire);
-        let write_pos = slot.header.write_pos.load(Ordering::Acquire);
-        let channels = usize::from(CHANNELS);
-        for pos in read_pos..write_pos {
-            let first = (pos as usize % SHM_SLOT_FRAMES) * channels;
-            for sample in &slot.samples_bits[first..first + channels] {
-                sample.store(0, Ordering::Relaxed);
-            }
-        }
+        discard_unread(DeviceDirection::Output, slot);
     }
 }
 

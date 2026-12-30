@@ -23,6 +23,7 @@ pub mod reverb;
 pub mod runtime;
 pub mod smoothing;
 pub mod telemetry_shm;
+pub mod virtual_slots;
 pub mod voice_conversion;
 pub mod voice_isolation;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
@@ -184,6 +185,9 @@ pub use telemetry_shm::{
 };
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 pub use telemetry_shm::{TelemetryShmReader, TelemetryShmWriter};
+#[cfg(feature = "fs")]
+pub use virtual_slots::{VirtualSlotFile, read_virtual_slots, virtual_slots_path};
+pub use virtual_slots::{VirtualSlotMap, VirtualSlotTable};
 pub use voice_conversion::{VoiceConversionProcessor, calibrate_speaker_baseline};
 pub use voice_isolation::{
     VOICE_ISOLATION_FRAME_SAMPLES, VOICE_ISOLATION_MAX_DELAY_MS, VoiceIsolationProcessor,

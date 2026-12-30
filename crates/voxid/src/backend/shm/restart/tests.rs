@@ -575,3 +575,100 @@ fn adr0292_i6_arena_made_after_the_look_is_not_initialized_again() {
         "the arena of the other daemon changed"
     );
 }
+
+#[test]
+fn adr0288_i5_device_id_is_the_slot_or_an_error() {
+    let dir = Dir::new("pinned");
+    let mut daemon = dir.start_alone(OLD).with_slots_from_device_ids();
+    for (direction, id) in [
+        (DeviceDirection::Input, 32),
+        (DeviceDirection::Output, 31),
+        (DeviceDirection::Output, 64),
+    ] {
+        assert!(daemon.add_device(device(direction, id)).is_err(), "{id}");
+    }
+    daemon
+        .add_device(device(DeviceDirection::Input, 5))
+        .unwrap();
+    daemon
+        .add_device(device(DeviceDirection::Output, 40))
+        .unwrap();
+    assert!(
+        daemon
+            .add_device(device(DeviceDirection::Output, 40))
+            .is_err()
+    );
+    let published: Vec<usize> = (0..SHM_ARENA_TOTAL_SLOTS)
+        .filter(|idx| is_present(daemon.arena(), *idx))
+        .collect();
+    assert_eq!(published, [5, 40]);
+}
+
+#[test]
+fn adr0288_i6_a_full_ring_is_silent_for_the_next_device() {
+    let dir = Dir::new("full");
+    let mut daemon = dir.start_alone(OLD).with_slots_from_device_ids();
+    let slot = daemon.shared_arena();
+    let slot = slot.slot(OUTPUT).unwrap();
+    set_positions(daemon.arena(), OUTPUT, START, START);
+    slot.write_frames(&vec![0.9; SHM_SLOT_FRAMES * usize::from(CHANNELS)]);
+    daemon
+        .add_device(device(DeviceDirection::Output, OUTPUT as u32))
+        .unwrap();
+    assert_eq!(
+        positions(daemon.arena(), OUTPUT),
+        (START + SHM_SLOT_FRAMES as u64, START)
+    );
+    let mut heard = vec![1.0; SHM_SLOT_FRAMES * usize::from(CHANNELS)];
+    slot.read_frames_or_silence(&mut heard);
+    assert!(heard.iter().all(|sample| *sample == 0.0));
+}
+
+/// Two daemons with different runtime directories share the arena (root ADR 0292).
+#[test]
+fn adr0288_i1_i7_second_daemon_leaves_the_devices_of_the_first_alone() {
+    let dir = Dir::new("second");
+    let mut first = dir.start_alone(OLD).with_slots_from_device_ids();
+    first.add_device(device(DeviceDirection::Input, 0)).unwrap();
+    first.set_device_enabled(DeviceId(0), false).unwrap();
+    first.arena().slot(1).unwrap().write_frames(&tone(0.7));
+    let before = bytes(first.arena());
+
+    let running = [(OLD, "voxid"), (NEW, "voxid")];
+    let start = || {
+        let second = dir.start(NEW, &running).expect("shared");
+        second.with_slots_from_device_ids()
+    };
+    let mut second = start();
+    assert!(
+        second
+            .add_device(device(DeviceDirection::Input, 0))
+            .is_err()
+    );
+    assert!(
+        bytes(first.arena()) == before,
+        "a refused device changed the arena"
+    );
+    drop(second);
+    assert!(bytes(first.arena()) == before, "the end changed the arena");
+
+    // It can use the other slots, again after each end, and does not touch their sound.
+    for _ in 0..2 {
+        let mut second = start();
+        second
+            .add_device(device(DeviceDirection::Input, 1))
+            .unwrap();
+        assert!(is_present(first.arena(), 1));
+        assert_eq!(positions(first.arena(), 1), (FRAMES as u64, 0));
+        assert!(first.add_device(device(DeviceDirection::Input, 1)).is_err());
+        drop(second);
+        assert!(!is_present(first.arena(), 1));
+        assert!(is_present(first.arena(), 0));
+    }
+}
+
+fn is_present(arena: &ShmArena, idx: usize) -> bool {
+    let name = arena.device_name_slot(idx).unwrap();
+    name.read_device_meta()
+        .is_some_and(|(_, present, ..)| present)
+}

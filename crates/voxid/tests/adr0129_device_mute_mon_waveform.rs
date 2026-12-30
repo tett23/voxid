@@ -259,7 +259,11 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
         })
         .unwrap();
     let arena = Arc::new(ShmArena::open_existing_file(&shm_path).expect("shm arena"));
-    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    proc.set_virtual_shm_arena(
+        Arc::clone(&arena),
+        &voxid::engine::VirtualSlotTable::default().assign(&cfg),
+        &cfg,
+    );
 
     // Write audio into virtual input SHM slot 0
     let virt_samples = vec![0.4_f32; 64 * 2];

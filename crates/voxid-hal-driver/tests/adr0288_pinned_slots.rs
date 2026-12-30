@@ -11,7 +11,8 @@ use voxid::backend::{MacOsShmAudioBackend, SHM_ARENA_OUTPUT_SLOTS, ShmArena};
 use voxid::config::{
     InputDevice, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind, SendTap, VoxidConfig,
 };
-use voxid::engine::{AudioEngineRuntime, RuntimeMode, commit_config_on_runtime};
+use voxid::engine::virtual_slots::ParsedSlots;
+use voxid::engine::{AudioEngineRuntime, RuntimeMode, VirtualSlotTable, commit_config_on_runtime};
 use voxid::io::{AudioIoDriver, PlatformAudioIoDriver};
 use voxid_hal_driver::macos::{
     AudioObjectID, AudioObjectPropertyAddress, AudioServerPlugInDriverInterface, CFUUIDBytes,
@@ -171,15 +172,18 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn start(shm_name: &str, config: &VoxidConfig) -> Self {
+    fn start(shm_name: &str, slots: VirtualSlotTable, config: &VoxidConfig) -> Self {
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::HeadlessDaemon)
                 .expect("runtime");
-        let backend = MacOsShmAudioBackend::open_named(shm_name).expect("open_named");
+        let backend = MacOsShmAudioBackend::open_named(shm_name)
+            .expect("open_named")
+            .with_slots_from_device_ids();
         let arena = backend.shared_arena();
-        runtime.attach_virtual_backend(Box::new(backend));
+        runtime.attach_virtual_backend_with_slots(Box::new(backend), slots);
         let mut io = PlatformAudioIoDriver::new(FRAMES);
         io.set_virtual_shm_arena(arena);
+        io.set_virtual_slots(runtime.virtual_slot_map());
         let graph = runtime.take_graph().expect("graph");
         io.start_with_config_recoverable(graph, runtime.config())
             .map_err(|(_, err)| err)
@@ -229,44 +233,44 @@ fn uids_with_sound(driver: &Driver) -> BTreeSet<String> {
 
 #[test]
 fn adr0288_a2_a3_unchanged_driver_keeps_the_uid_and_the_sound_of_each_output() {
-    let shm_name = format!("/voxid-adr0288-{}", std::process::id());
-    let _ = ShmArena::unlink(&shm_name);
-    let mut daemon = Daemon::start(&shm_name, &config(&["out-3", "out-4", "out-5"], "out-4"));
-    let driver = Driver::new(&shm_name);
-    driver.poll();
-    let before = driver.uids();
-    assert_eq!(before.len(), 3);
-
     let remaining = ["out-4", "out-5"];
-    let expected: BTreeMap<String, String> = remaining
-        .iter()
-        .map(|id| ((*id).to_string(), before[*id].clone()))
-        .collect();
     for target in remaining {
-        daemon.commit(&config(&remaining, target));
+        let shm_name = format!("/voxid-adr0288-{}", std::process::id());
+        let _ = ShmArena::unlink(&shm_name);
+        let all = config(&["out-3", "out-4", "out-5"], target);
+        let mut daemon = Daemon::start(&shm_name, VirtualSlotTable::default(), &all);
+        let driver = Driver::new(&shm_name);
+        driver.poll();
+        let before = driver.uids();
+        assert_eq!(before.len(), 3);
+        let expected: BTreeMap<String, String> = remaining
+            .iter()
+            .map(|id| ((*id).to_string(), before[*id].clone()))
+            .collect();
+        let sound = BTreeSet::from([expected[target].clone()]);
+
+        let config = config(&remaining, target);
+        daemon.commit(&config);
         driver.poll();
         assert_eq!(driver.uids(), expected, "after the removal");
         assert_eq!(
             uids_with_sound(&driver),
-            BTreeSet::from([expected[target].clone()]),
-            "sound of {target} after the removal"
+            sound,
+            "{target} after the removal"
         );
-    }
-    daemon.end();
-    driver.poll();
 
-    for target in remaining {
-        let daemon = Daemon::start(&shm_name, &config(&remaining, target));
-        driver.poll();
-        assert_eq!(driver.uids(), expected, "after the start");
-        assert_eq!(
-            uids_with_sound(&driver),
-            BTreeSet::from([expected[target].clone()]),
-            "sound of {target} after the start"
-        );
+        let saved = daemon.runtime.virtual_slots().unwrap().to_toml().unwrap();
         daemon.end();
         driver.poll();
+        let ParsedSlots::Read { table, .. } = VirtualSlotTable::from_toml(&saved) else {
+            panic!("{saved}");
+        };
+        let daemon = Daemon::start(&shm_name, table, &config);
+        driver.poll();
+        assert_eq!(driver.uids(), expected, "after the start");
+        assert_eq!(uids_with_sound(&driver), sound, "{target} after the start");
+        daemon.end();
+        drop(driver);
+        let _ = ShmArena::unlink(&shm_name);
     }
-    drop(driver);
-    let _ = ShmArena::unlink(&shm_name);
 }

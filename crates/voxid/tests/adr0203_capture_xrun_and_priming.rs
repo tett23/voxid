@@ -212,7 +212,11 @@ fn adr0203_i2_a2_virtual_shm_skips_unfed_slot_without_xrun() {
         })
         .unwrap();
     let arena = Arc::new(ShmArena::open_existing_file(&shm_path).expect("shm arena"));
-    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    proc.set_virtual_shm_arena(
+        Arc::clone(&arena),
+        &voxid::engine::VirtualSlotTable::default().assign(&cfg),
+        &cfg,
+    );
 
     let active_samples = vec![0.4_f32; block * 2];
     for _ in 0..8 {
@@ -290,7 +294,11 @@ fn adr0292_adr0203_i2_taken_over_shm_slot_is_unfed_until_someone_writes() {
     let arena = Arc::new(ShmArena::open_existing_file(&shm_path).expect("shm arena"));
     let slot = arena.slot(0).unwrap();
     assert_eq!(slot.header.write_pos.load(Ordering::Acquire), START);
-    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    proc.set_virtual_shm_arena(
+        Arc::clone(&arena),
+        &voxid::engine::VirtualSlotTable::default().assign(&cfg),
+        &cfg,
+    );
     for _ in 0..8 {
         let _ = proc.process_single_chunk(None, block);
     }
@@ -311,7 +319,11 @@ fn adr0292_adr0203_i2_taken_over_shm_slot_is_unfed_until_someone_writes() {
 
     // Sound that waits when the route is made is still read.
     assert_eq!(slot.write_frames(&samples), block);
-    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    proc.set_virtual_shm_arena(
+        Arc::clone(&arena),
+        &voxid::engine::VirtualSlotTable::default().assign(&cfg),
+        &cfg,
+    );
     let _ = proc.process_single_chunk(None, block);
     assert_eq!(
         slot.header.read_pos.load(Ordering::Acquire),

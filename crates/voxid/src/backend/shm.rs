@@ -6,16 +6,17 @@ pub use voxid_shm::shm::*;
 #[cfg(unix)]
 mod restart;
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 use core::sync::atomic::Ordering;
 #[cfg(unix)]
 use std::sync::Arc;
 
 #[cfg(unix)]
 use super::{
-    AudioBackend, AudioBackendError, AudioFormat, BackendCapabilities, DeviceDirection, DeviceId,
-    DeviceLifecycleState, VirtualDeviceSpec,
+    AudioBackend, AudioFormat, BackendCapabilities, DeviceLifecycleState, VirtualDeviceSpec,
 };
+#[cfg(any(unix, target_os = "windows"))]
+use super::{AudioBackendError, CHANNELS, DeviceDirection, DeviceId};
 
 /// Non-destructive read-only snapshot of an existing shared memory arena.
 #[cfg(unix)]
@@ -36,6 +37,53 @@ pub struct MacOsShmAudioBackend {
     slots: [Option<(DeviceDirection, DeviceId, String, bool)>; SHM_ARENA_TOTAL_SLOTS],
     /// PID of the daemon that this backend belongs to.
     pid: u32,
+    slots_from_device_ids: bool,
+}
+
+/// Slots of `direction` in the arena.
+#[cfg(any(unix, target_os = "windows"))]
+pub(super) const fn slot_range(direction: DeviceDirection) -> core::ops::Range<usize> {
+    match direction {
+        DeviceDirection::Input => 0..SHM_ARENA_INPUT_SLOTS,
+        DeviceDirection::Output => SHM_ARENA_INPUT_SLOTS..SHM_ARENA_TOTAL_SLOTS,
+    }
+}
+
+/// Slot number that `id` means in a backend that takes the `DeviceId` as the slot number.
+#[cfg(any(unix, target_os = "windows"))]
+pub(super) fn slot_of_device_id(
+    direction: DeviceDirection,
+    id: DeviceId,
+) -> Result<usize, AudioBackendError> {
+    let idx = id.0 as usize;
+    if slot_range(direction).contains(&idx) {
+        Ok(idx)
+    } else {
+        Err(AudioBackendError::IpcError(format!(
+            "slot {idx} is not for {direction:?} devices"
+        )))
+    }
+}
+
+/// Makes the sound in `slot` unreadable, before a device is published there. `read_pos` of an
+/// output belongs to the driver, which may be at the end of a read, so the samples are replaced.
+/// The `Release` stores that publish the device make the silence visible.
+#[cfg(any(unix, target_os = "windows"))]
+pub(super) fn discard_unread(direction: DeviceDirection, slot: &ShmSlotRegion) {
+    let write_pos = slot.header.write_pos.load(Ordering::Acquire);
+    match direction {
+        DeviceDirection::Input => slot.header.read_pos.store(write_pos, Ordering::Release),
+        DeviceDirection::Output => {
+            let read_pos = slot.header.read_pos.load(Ordering::Acquire);
+            let channels = usize::from(CHANNELS);
+            for pos in read_pos.max(write_pos.saturating_sub(SHM_SLOT_FRAMES as u64))..write_pos {
+                let first = (pos as usize % SHM_SLOT_FRAMES) * channels;
+                for sample in &slot.samples_bits[first..first + channels] {
+                    sample.store(0, Ordering::Relaxed);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -147,7 +195,16 @@ impl MacOsShmAudioBackend {
             arena: Arc::new(arena),
             slots: core::array::from_fn(|_| None),
             pid,
+            slots_from_device_ids: false,
         }
+    }
+
+    /// Takes the `DeviceId` of a new device as its slot number (`0..SHM_ARENA_TOTAL_SLOTS`, the
+    /// inputs first) instead of looking for a free slot (root ADR 0288).
+    #[must_use]
+    pub fn with_slots_from_device_ids(mut self) -> Self {
+        self.slots_from_device_ids = true;
+        self
     }
 
     /// Returns a shared reference to the underlying [`ShmArena`].
@@ -171,11 +228,33 @@ impl MacOsShmAudioBackend {
     }
 
     fn allocate_slot_index(&self, direction: DeviceDirection) -> Option<usize> {
-        let range = match direction {
-            DeviceDirection::Input => 0..SHM_ARENA_INPUT_SLOTS,
-            DeviceDirection::Output => SHM_ARENA_INPUT_SLOTS..SHM_ARENA_TOTAL_SLOTS,
-        };
-        range.into_iter().find(|&idx| self.slots[idx].is_none())
+        slot_range(direction).find(|&idx| self.slots[idx].is_none())
+    }
+
+    fn slot_for(&self, spec: &VirtualDeviceSpec) -> Result<usize, AudioBackendError> {
+        if !self.slots_from_device_ids {
+            return self
+                .allocate_slot_index(spec.direction)
+                .ok_or(AudioBackendError::CapacityExceeded(spec.direction));
+        }
+        let idx = slot_of_device_id(spec.direction, spec.id)?;
+        // `spec.id` is not registered here, so a daemon with another runtime directory uses it.
+        let is_taken = self
+            .arena
+            .device_name_slot(idx)
+            .and_then(|name| name.read_device_meta())
+            .is_some_and(|(_, present, ..)| present);
+        if is_taken {
+            return Err(AudioBackendError::IpcError(format!(
+                "slot {idx} has a device of another daemon"
+            )));
+        }
+        Ok(idx)
+    }
+
+    /// Whether no other living daemon owns the arena (root ADR 0292).
+    fn is_owner(&self) -> bool {
+        self.arena.header().engine_pid.load(Ordering::Acquire) == self.pid
     }
 }
 
@@ -196,11 +275,12 @@ impl AudioBackend for MacOsShmAudioBackend {
         if self.find_slot_index(spec.id).is_some() {
             return Err(AudioBackendError::DuplicateDeviceId(spec.id));
         }
-        let idx = self
-            .allocate_slot_index(spec.direction)
-            .ok_or(AudioBackendError::CapacityExceeded(spec.direction))?;
+        let idx = self.slot_for(&spec)?;
         self.slots[idx] = Some((spec.direction, spec.id, spec.name.clone(), spec.enabled));
         if let Some(slot) = self.arena.slot(idx) {
+            if self.is_owner() {
+                discard_unread(spec.direction, slot);
+            }
             slot.header.active.store(spec.enabled, Ordering::Release);
             slot.header.peer_alive.store(true, Ordering::Release);
         }
@@ -283,9 +363,9 @@ impl AudioBackend for MacOsShmAudioBackend {
 impl Drop for MacOsShmAudioBackend {
     fn drop(&mut self) {
         // Another daemon may own the arena, and its devices must stay.
-        let header = self.arena.header();
-        let is_owner = header.engine_pid.load(Ordering::Acquire) == self.pid;
+        let is_owner = self.is_owner();
         if is_owner {
+            let header = self.arena.header();
             header.peer_alive.store(false, Ordering::Release);
         }
         for (idx, published) in self.slots.iter().enumerate() {
@@ -293,6 +373,10 @@ impl Drop for MacOsShmAudioBackend {
                 && let Some(slot) = self.arena.slot(idx)
             {
                 slot.header.active.store(false, Ordering::Release);
+            }
+            // The owner keeps the arena alive, so the slot would stay taken.
+            if !is_owner && self.slots_from_device_ids && published.is_some() {
+                self.arena.write_device_meta(idx, false, false, "");
             }
         }
     }

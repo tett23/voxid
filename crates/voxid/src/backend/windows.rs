@@ -488,6 +488,7 @@ pub struct WindowsVirtualAudioBackend {
     slots: [Option<(DeviceDirection, DeviceId)>; SHM_ARENA_TOTAL_SLOTS],
     shm: Option<Arc<WindowsShmArena>>,
     bridge: Option<Box<dyn WindowsDriverBridge>>,
+    slots_from_device_ids: bool,
 }
 
 impl WindowsVirtualAudioBackend {
@@ -507,6 +508,7 @@ impl WindowsVirtualAudioBackend {
                     slots: [None; SHM_ARENA_TOTAL_SLOTS],
                     shm: Some(Arc::new(WindowsShmArena { mapping })),
                     bridge: None,
+                    slots_from_device_ids: false,
                 },
                 Some(
                     "Windows virtual audio driver is not installed; running in degraded in-memory mode"
@@ -521,6 +523,7 @@ impl WindowsVirtualAudioBackend {
                     slots: [None; SHM_ARENA_TOTAL_SLOTS],
                     shm: None,
                     bridge: None,
+                    slots_from_device_ids: false,
                 },
                 Some(format!(
                     "Windows shared memory unavailable ({err}); running in degraded in-memory mode"
@@ -549,6 +552,7 @@ impl WindowsVirtualAudioBackend {
                         slots: [None; SHM_ARENA_TOTAL_SLOTS],
                         shm: Some(arena),
                         bridge: Some(bridge),
+                        slots_from_device_ids: false,
                     },
                     warning,
                 )
@@ -561,6 +565,7 @@ impl WindowsVirtualAudioBackend {
                     slots: [None; SHM_ARENA_TOTAL_SLOTS],
                     shm: None,
                     bridge: Some(bridge),
+                    slots_from_device_ids: false,
                 },
                 Some(format!(
                     "Windows shared memory unavailable ({err}); running in degraded in-memory mode"
@@ -581,6 +586,7 @@ impl WindowsVirtualAudioBackend {
             slots: [None; SHM_ARENA_TOTAL_SLOTS],
             shm: Some(Arc::new(WindowsShmArena { mapping })),
             bridge: None,
+            slots_from_device_ids: false,
         })
     }
 
@@ -601,7 +607,16 @@ impl WindowsVirtualAudioBackend {
             slots: [None; SHM_ARENA_TOTAL_SLOTS],
             shm: Some(arena),
             bridge: Some(bridge),
+            slots_from_device_ids: false,
         })
+    }
+
+    /// Takes the `DeviceId` of a new device as its slot number (`0..SHM_ARENA_TOTAL_SLOTS`, the
+    /// inputs first) instead of looking for a free slot (root ADR 0288).
+    #[must_use]
+    pub fn with_slots_from_device_ids(mut self) -> Self {
+        self.slots_from_device_ids = true;
+        self
     }
 
     /// Returns whether the Windows virtual audio driver is attached.
@@ -706,10 +721,7 @@ impl WindowsVirtualAudioBackend {
         {
             return Some(idx);
         }
-        let range = match direction {
-            DeviceDirection::Input => 0..SHM_ARENA_INPUT_SLOTS,
-            DeviceDirection::Output => SHM_ARENA_INPUT_SLOTS..SHM_ARENA_TOTAL_SLOTS,
-        };
+        let range = slot_range(direction);
         self.slots[range.clone()]
             .iter()
             .position(Option::is_none)
@@ -744,9 +756,18 @@ impl AudioBackend for WindowsVirtualAudioBackend {
         let enabled = spec.enabled;
         let safe_name =
             truncate_utf8_bytes(spec.name.trim(), SHM_DEVICE_NAME_MAX_BYTES).to_string();
-        let slot_idx = self.allocate_slot_index(direction, id);
+        let slot_idx = if self.slots_from_device_ids {
+            Some(slot_of_device_id(direction, id)?)
+        } else {
+            self.allocate_slot_index(direction, id)
+        };
 
+        // An ID in use is an error here, and so is its slot.
         self.inner.add_device(spec.clone())?;
+
+        if let Some(slot) = slot_idx.and_then(|idx| self.shm.as_ref()?.slot(idx)) {
+            discard_unread(direction, slot);
+        }
 
         if self.driver_attached
             && let Some(idx) = slot_idx
