@@ -4,10 +4,10 @@
 
 use std::marker::PhantomData;
 
-/// Whether `version` of the manifest is written in it, not inherited from the workspace.
-fn has_own_version(manifest: &str) -> bool {
+/// `version` of the manifest if it is written in it, not inherited from the workspace.
+fn own_version(manifest: &str) -> Option<String> {
     let manifest: toml::Table = manifest.parse().expect("manifest must be TOML");
-    manifest["package"]["version"].is_str()
+    manifest["package"]["version"].as_str().map(str::to_string)
 }
 
 #[test]
@@ -19,10 +19,13 @@ fn adr0249_i2_driver_crates_have_their_own_versions() {
             include_str!("../../voxid-hal-driver/Cargo.toml"),
         ),
     ] {
-        assert!(has_own_version(manifest), "{name}");
-        let inherited = manifest.replace("version = \"0.1.0\"", "version.workspace = true");
+        let version = own_version(manifest).expect(name);
+        let inherited = manifest.replace(
+            &format!("version = \"{version}\""),
+            "version.workspace = true",
+        );
         assert_ne!(inherited, manifest, "{name}");
-        assert!(!has_own_version(&inherited), "{name}");
+        assert_eq!(own_version(&inherited), None, "{name}");
     }
 }
 
