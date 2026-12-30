@@ -91,6 +91,10 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 
 共有メモリを作った後のデーモンは、有効なデッキの入力の `id` を対応表に載せ、その番号の流れを音声グラフの同じ `id` の入力に足す。設定が変わるたびに両方を合わせ、機器のストリームは開き直さない。音声グラフへの受け渡しは指令の列で行い、音声スレッドはヒープの確保も解放もしない。入力の番号は、無効にして戻しても変わらない。番号を別の入力に使い回すのは、使ったことのない番号が無くなった後の、空きの流れに限る。前の入力の読み残しを鳴らさないためである。流れを書くプレーヤーはまだ無いので、すべての流れは空きのままで、出力は変わらない。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
 
+`voxid::player` モジュール（`fs` feature）は、段階 2 で使うプレーヤーの設定 `player.toml` と、そこへの移行を提供する。まだどの製品のコードからも呼ばないので、`player.toml` は作られず、`config.toml` も変わらない。`player.toml` は `config.toml` の隣に置き、曲、フォーリーループ、SE キュー、SE パッドを構成プロファイルごとと、構成プロファイルが無いときの一組に、アセットの一覧と再生の HTTP の口を全体で一つ持つ。トークンを含みうるので、利用者だけが読める。
+
+移行 `player::migrate::migrate` は設定ロックを持って動き、`player.toml` が無ければ、`config.toml` と `config-profiles/` の控えを `.pre-adr0262.bak` を足した名前で残してから `player.toml` を書き、最後に移した項目を元のファイルから消す。どの段で止まっても、次の実行が残りを行う。内容の違う控えがすでにあれば、番号を足した名前に退ける。使用中の構成プロファイルの項目は、`config.toml` のものを使う。古い版が後から書き戻した項目は消して結果に示し、古い版が作った構成プロファイルは取りこむ。`config.toml` か `player.toml` が読めなければ何も変えない。読めない構成プロファイルはそのまま残して結果に示し、読めるようになった後の実行で取りこむ。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)
+
 流れは最大 32 本で、各流れには 96,000 ステレオフレームの面が二つある。古い面の再利用は、読み手が `ack_switch` で切り替え値の読了を知らせ、`read_pos` が切り替え位置に達してから行う。現在の面は未読のスロットを上書きせず、空いた位置の範囲で補充する。書き込み位置と読了位置は Release と Acquire で公開し、値を受け取った側だけが対応する範囲を扱う。共有メモリの固定が不足した場合は、固定できたバイト数と未固定ページがあることをデーモンのログに記録する。既定のデッキ再生はデーモン内の経路を使う。[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md) [root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 
 `voxid::driver` モジュールは、ネイティブ仮想音声ドライバの導入計画と削除計画、共有メモリプロトコルの互換性判定、およびマイクとシステム音声の権限状態に応じた入力ライフサイクル評価を提供する（[ADR 0008](adr/0008-native-driver-install-and-permissions.md)、[ADR 0014](adr/0014-gui-driver-install-and-permission-actions.md)、[ADR 0189](adr/0189-macos-app-bundle-driver-packaging-and-gui-uninstall.md)）。
