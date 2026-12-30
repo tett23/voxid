@@ -123,7 +123,7 @@ jobs:
         run: bash scripts/ci-headless-audio.sh
       - name: Test every package except voxid-gui
         if: matrix.part == 'workspace'
-        run: cargo test --workspace --exclude voxid-gui
+        run: cargo test --workspace --exclude voxid-gui --no-fail-fast
       - name: Test native-pipewire feature on live headless PipeWire daemon
         if: matrix.part == 'pipewire'
         run: |
@@ -182,7 +182,7 @@ jobs:
         shell: bash
         run: |
           targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid-gui)
-          cargo test -p voxid-gui $targets -- --test-threads=1
+          cargo test -p voxid-gui $targets --no-fail-fast -- --test-threads=1
       - name: Run voxid-gui doctests
         if: strategy.job-index == 0
         run: cargo test -p voxid-gui --doc -- --test-threads=1
@@ -286,7 +286,7 @@ jobs:
         shell: bash
         run: |
           targets=$(bash scripts/ci-test-shard.sh ${{ strategy.job-index }} ${{ strategy.job-total }} voxid voxid-cli voxid-shm)
-          cargo test -p voxid -p voxid-cli -p voxid-shm $targets
+          cargo test -p voxid -p voxid-cli -p voxid-shm $targets --no-fail-fast
       # The same packages as above, so that no dependency is rebuilt with other features.
       - name: Run voxid doctests on Windows
         if: strategy.job-index == 0
