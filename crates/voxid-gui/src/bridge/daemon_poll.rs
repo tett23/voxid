@@ -390,6 +390,12 @@ impl GuiEngineBridge {
         self.poll.catalog_outdated = true;
     }
 
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_listing_devices_for_test(&self) -> bool {
+        self.poll.is_waiting_for(PollKind::Catalog)
+    }
+
     /// Whether to list the devices now. Stays due while the daemon cannot be asked or still owes
     /// an earlier list.
     pub(super) fn take_catalog_outdated(&mut self) -> bool {
