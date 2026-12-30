@@ -60,6 +60,7 @@ impl Library {
             id: id.to_string(),
             name: id.to_string(),
             path: path.into(),
+            playback_mode: Default::default(),
         });
         self
     }
