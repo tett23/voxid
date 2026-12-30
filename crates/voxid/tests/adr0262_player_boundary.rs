@@ -1,6 +1,9 @@
 //! Root ADR 0262: until stage 2 switches the GUI and the CLI over at once, no product code may use
 //! the player, because it would then write a second configuration file. The daemon never may.
 
+// The sources are not reachable from WASI.
+#![cfg(not(target_family = "wasm"))]
+
 use std::path::{Path, PathBuf};
 
 /// Files outside `src/player` that may name the player.
