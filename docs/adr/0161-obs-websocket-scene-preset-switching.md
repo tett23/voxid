@@ -1,6 +1,6 @@
 # ADR 0161: OBS WebSocket v5 連携によるシーン連動プリセット切替
 
-Status: accepted {"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3. Reconciler 経由のクリックレス切替と切断時保護","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"復旧中に断られたシーンは、最後の一つを覚え、復旧の後に適用する。"}],"depends":["docs/adr/0158-declarative-state-reconciler-architecture.md"]}
 
 ## 文脈
 

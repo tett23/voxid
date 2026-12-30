@@ -1,6 +1,6 @@
 # ADR 0287: 音声の復旧中に受けた ON/OFF と OBS のシーンを、復旧の後に効かせる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0124-coreaudiod-restart-io-recovery.md","docs/adr/0161-obs-websocket-scene-preset-switching.md","docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0247-lock-config-read-modify-write.md","docs/adr/0259-mute-and-reopen-lost-audio-devices.md","docs/adr/0278-apply-device-changes-off-ui-thread.md"]}
 
 ## 文脈
 

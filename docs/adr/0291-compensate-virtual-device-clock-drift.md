@@ -1,6 +1,6 @@
 # ADR 0291: 仮想機器の時計の差を補正して、リングの遅れを減らす
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md","docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md","docs/adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md"]}
 
 ## 文脈
 

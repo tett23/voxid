@@ -1,6 +1,6 @@
 # ADR 0289: 復旧に失敗して音声グラフを失ったら、デーモンの中で作り直す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0124-coreaudiod-restart-io-recovery.md","docs/adr/0255-force-restart-unresponsive-daemon.md","docs/adr/0259-mute-and-reopen-lost-audio-devices.md","docs/adr/0278-apply-device-changes-off-ui-thread.md"]}
 
 ## 文脈
 

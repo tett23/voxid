@@ -1,6 +1,6 @@
 # ADR 0288: 仮想入出力と共有メモリのスロットの対応を固定する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md","docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md","docs/adr/0191-windows-virtual-audio-driver-and-terminal-free-installer.md"]}
 
 ## 文脈
 

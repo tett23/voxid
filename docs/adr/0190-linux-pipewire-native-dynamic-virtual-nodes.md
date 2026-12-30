@@ -1,6 +1,6 @@
 # ADR 0190: Linux PipeWire ネイティブ動的仮想ノード生成とリアルタイム音声ブリッジ
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 4-3. 音声データ経路","by":["docs/adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md"],"kind":"supplement","note":"経路の ON/OFF はスロットの状態を見て決め、200 ms 以上読まれなかった後の古い音を無音に替える。"}],"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0050-sync-virtual-device-name-to-os.md","docs/adr/0107-sync-virtual-devices-linux-and-windows-ci.md","docs/adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md","docs/adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md"]}
 
 ## 文脈
 

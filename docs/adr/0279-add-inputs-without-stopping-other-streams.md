@@ -1,6 +1,6 @@
 # ADR 0279: 入力の追加と削除で、ほかの音声機器を止めない
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md","docs/adr/0158-declarative-state-reconciler-architecture.md","docs/adr/0252-swap-track-lists-without-reopening-audio-devices.md","docs/adr/0259-mute-and-reopen-lost-audio-devices.md","docs/adr/0278-apply-device-changes-off-ui-thread.md","docs/adr/0286-model-check-input-topology-swap.md","docs/adr/0287-apply-changes-made-during-io-recovery.md","docs/adr/0289-rebuild-audio-after-lost-recovery.md"]}
 
 ## 文脈
 

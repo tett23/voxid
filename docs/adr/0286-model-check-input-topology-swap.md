@@ -1,6 +1,6 @@
 # ADR 0286: 入力の差し替えの手順を TLA+ で検査してから実装する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

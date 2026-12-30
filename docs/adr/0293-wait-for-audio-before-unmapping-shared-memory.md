@@ -1,6 +1,6 @@
 # ADR 0293: ドライバーは、音声の処理が終わってから共有メモリを外す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md","docs/adr/0248-skip-reinstalling-identical-hal-driver.md"]}
 
 ## 文脈
 
