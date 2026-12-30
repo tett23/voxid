@@ -1,6 +1,6 @@
 # ADR 0284: 192 kHz の実周期に入力を合わせる512フレーム試行
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
