@@ -235,7 +235,7 @@ fn root_adr0278_i6_i9_a3_silences_go_first_and_labels_follow(cx: &mut TestAppCon
         driver.app.toggle_foley_loop("2");
         assert_eq!(
             driver.app.last_error.take().as_deref(),
-            Some("Audio devices are still being changed. Try again in a moment.")
+            Some("IPC error: Audio devices are still being changed. Try again in a moment.")
         );
         driver.tick_at(since + 499);
         assert_eq!(labels(driver.app), [None; 3]);

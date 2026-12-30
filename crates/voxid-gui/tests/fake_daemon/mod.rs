@@ -618,6 +618,13 @@ pub fn with_app_of(
 ) {
     let dir = TempDir::new(cfg);
     let daemon = FakeDaemon::start(&dir.0, cfg.clone());
+    daemon
+        .shared
+        .catalog
+        .lock()
+        .unwrap()
+        .capabilities
+        .supports_physical_inputs = true;
     *daemon.shared.recording.lock().unwrap() = Some(RECORDING.to_string());
     let (app, cx) = open_app(cx, &dir);
     app.update(cx, |app, _| {

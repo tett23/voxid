@@ -613,14 +613,17 @@ impl GuiEngineBridge {
     }
 
     /// Whether the daemon may still play something that the screen shows as off, muted or removed.
+    /// It may already run what was sent, such as a device that was turned on and then off again.
     pub(crate) fn is_silencing(&self) -> bool {
         self.background_commit.as_ref().is_some_and(|commit| {
-            commit_steps::removed_devices(&commit.settled, &self.config)
-                .next()
-                .is_some()
-                || silences(&commit.settled, &self.config)
-                    .iter()
-                    .any(|silence| !commit.refused_silences.contains(silence))
+            [&commit.settled, commit.sent()].into_iter().any(|daemon| {
+                commit_steps::removed_devices(daemon, &self.config)
+                    .next()
+                    .is_some()
+                    || silences(daemon, &self.config)
+                        .iter()
+                        .any(|silence| !commit.refused_silences.contains(silence))
+            })
         })
     }
 
