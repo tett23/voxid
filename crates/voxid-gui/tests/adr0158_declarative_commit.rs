@@ -110,6 +110,7 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
     d1.graph.as_mut().unwrap().node_groups[0].bypass = true;
 
     bridge.commit(d1.clone()).unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d1.normalized());
     // The output driver toggle runs in the daemon (root ADR 0226); the daemon config shows it.
@@ -120,6 +121,7 @@ fn adr0158_a2_bridge_commit_live_preserves_stream_and_notifies_drivers() {
     d2.graph.as_mut().unwrap().node_groups[0].enabled = false;
 
     bridge.commit(d2.clone()).unwrap();
+    bridge.finish_background_commit_for_test().unwrap();
     assert_eq!(bridge.structural_graph_swap_count(), initial_swaps);
     assert_eq!(bridge.committed_config(), &d2.normalized());
     assert!(!bridge.runtime_config_for_test().unwrap().outputs[0].enabled);
@@ -203,7 +205,9 @@ fn adr0158_i4_a3_in_process_and_attached_client_converge_to_same_config() {
     step1.graph.as_mut().unwrap().node_groups[0].bypass = true;
 
     attached.commit(step1.clone()).unwrap();
+    attached.finish_background_commit_for_test().unwrap();
     embedded.commit(step1.clone()).unwrap();
+    embedded.finish_background_commit_for_test().unwrap();
     assert_eq!(attached.committed_config(), &step1.normalized());
     assert_eq!(embedded.committed_config(), &step1.normalized());
     assert_eq!(
