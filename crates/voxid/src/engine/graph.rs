@@ -9,7 +9,8 @@ mod stream_input;
 use stream_input::GraphStreamInput;
 
 use crate::config::{
-    AudioTrackConfig, HowlingGuardConfig, InputChannelMode, InputSourceKind, VoxidConfig,
+    AudioTrackConfig, FoleyPlaybackMode, HowlingGuardConfig, InputChannelMode, InputSourceKind,
+    VoxidConfig,
 };
 use crate::file_source::{
     BgmDeckProcessor, DecodedAudioClip, FileClipReturnProducer, FilePlaybackMode, FilePlaybackSlot,
@@ -463,7 +464,9 @@ impl TrackIndexMap {
         new_bgm.take_over_playback(old_bgm, |old| self.bgm.get(old).copied().flatten());
         for (old, new) in old_foley.iter_mut().zip(&self.foley) {
             if let Some(slot) = new.and_then(|idx| new_foley.get_mut(idx)) {
+                let mode = slot.mode;
                 *slot = std::mem::take(old);
+                slot.mode = mode;
             }
         }
     }
@@ -512,7 +515,7 @@ impl TrackListState {
         Self {
             seq,
             bgm_deck: new_bgm_deck(next),
-            foley_slots: vec![FilePlaybackSlot::default(); foley_tracks.len()],
+            foley_slots: new_foley_slots(&foley_tracks),
             bgm_tracks,
             foley_tracks,
             deck_playback: Arc::new(deck_playback),
@@ -523,6 +526,19 @@ impl TrackListState {
     pub(super) fn deck_playback(&self) -> Arc<DeckPlaybackTelemetry> {
         Arc::clone(&self.deck_playback)
     }
+}
+
+fn new_foley_slots(tracks: &[AudioTrackConfig]) -> Vec<FilePlaybackSlot> {
+    tracks
+        .iter()
+        .map(|track| FilePlaybackSlot {
+            mode: match track.playback_mode {
+                FoleyPlaybackMode::Loop => FilePlaybackMode::Loop,
+                FoleyPlaybackMode::OneShot => FilePlaybackMode::OneShot,
+            },
+            ..FilePlaybackSlot::default()
+        })
+        .collect()
 }
 
 fn new_bgm_deck(config: &VoxidConfig) -> BgmDeckProcessor {
@@ -630,7 +646,7 @@ impl AudioGraph {
         graph.bgm_tracks.clone_from(&config.bgm_deck.tracks);
         graph.bgm_deck = new_bgm_deck(config);
         graph.foley_tracks.clone_from(&config.foley_loops.tracks);
-        graph.foley_slots = vec![FilePlaybackSlot::default(); graph.foley_tracks.len()];
+        graph.foley_slots = new_foley_slots(&graph.foley_tracks);
         graph.deck_playback = Arc::new(DeckPlaybackTelemetry::new(
             &graph.bgm_tracks,
             &graph.foley_tracks,
@@ -2048,7 +2064,7 @@ impl AudioGraph {
                 }
                 EngineCommand::FoleyLoadClip { track_idx, clip } => {
                     let returned = match self.foley_slots.get_mut(track_idx) {
-                        Some(slot) => slot.load_loop_clip(clip),
+                        Some(slot) => slot.replace_clip_preserving_playback(slot.mode, clip),
                         None => Some(clip),
                     };
                     if let Some(old_clip) = returned
@@ -2059,7 +2075,11 @@ impl AudioGraph {
                 }
                 EngineCommand::FoleyLoopPlay { track_idx, playing } => {
                     if let Some(slot) = self.foley_slots.get_mut(track_idx) {
-                        slot.set_loop_playing(playing);
+                        if !playing {
+                            slot.stop();
+                        } else if !slot.playing {
+                            slot.trigger_one_shot();
+                        }
                     }
                 }
                 EngineCommand::SetHowlingProtectionMode(mode) => {
