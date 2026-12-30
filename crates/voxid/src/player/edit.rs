@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::config::{DeckSet, PlayerConfig, PlayerProfile};
 use crate::config::{
-    AudioAssetCategory, AudioTrackConfig, BgmTransitionMode, ManualAudioAsset, SeButtonConfig,
-    SeQueueConfig, is_valid_config_profile_id,
+    AudioAssetCategory, AudioAssetLibraryConfig, AudioTrackConfig, BgmTransitionMode,
+    ManualAudioAsset, SeButtonConfig, SeQueueConfig, is_valid_config_profile_id,
 };
 
 /// Deck of a track in a [`PlayerEdit`].
@@ -121,34 +121,32 @@ impl Item for SeQueueConfig {
     }
 }
 
-impl<T: Item> ItemOp<T> {
-    fn apply(&self, items: &mut Vec<T>, id: &str) -> Result<(), EditRefusal> {
-        if let Self::Add(item) | Self::Update(item) = self
-            && item.id() != id
-        {
-            return Err(EditRefusal(format!(
-                "the change of `{id}` carries `{}`",
-                item.id()
-            )));
-        }
-        let place = items.iter().position(|item| item.id() == id);
-        match (self, place) {
-            (Self::Add(item), None) => items.push(item.clone()),
-            (Self::Update(item), Some(place)) => items[place] = item.clone(),
-            (Self::MoveTo(target), Some(place)) => {
-                let item = items.remove(place);
-                items.insert((*target).min(items.len()), item);
-            }
-            (Self::Remove, Some(place)) => {
-                items.remove(place);
-            }
-            (Self::Add(_), Some(_)) | (Self::Remove, None) => {}
-            (Self::Update(_) | Self::MoveTo(_), None) => {
-                return Err(EditRefusal(format!("`{id}` does not exist")));
-            }
-        }
-        Ok(())
+fn apply_op<T: Item>(op: &ItemOp<T>, items: &mut Vec<T>, id: &str) -> Result<(), EditRefusal> {
+    if let ItemOp::Add(item) | ItemOp::Update(item) = op
+        && item.id() != id
+    {
+        return Err(EditRefusal(format!(
+            "the change of `{id}` carries `{}`",
+            item.id()
+        )));
     }
+    let place = items.iter().position(|item| item.id() == id);
+    match (op, place) {
+        (ItemOp::Add(item), None) => items.push(item.clone()),
+        (ItemOp::Update(item), Some(place)) => items[place] = item.clone(),
+        (ItemOp::MoveTo(target), Some(place)) => {
+            let item = items.remove(place);
+            items.insert((*target).min(items.len()), item);
+        }
+        (ItemOp::Remove, Some(place)) => {
+            items.remove(place);
+        }
+        (ItemOp::Add(_), Some(_)) | (ItemOp::Remove, None) => {}
+        (ItemOp::Update(_) | ItemOp::MoveTo(_), None) => {
+            return Err(EditRefusal(format!("`{id}` does not exist")));
+        }
+    }
+    Ok(())
 }
 
 impl PlayerEdit {
@@ -167,21 +165,21 @@ impl PlayerEdit {
                 let decks = decks_mut(&mut next, profile)?;
                 match deck {
                     EditDeck::Bgm => {
-                        op.apply(&mut decks.bgm_deck.tracks, id)?;
+                        apply_op(op, &mut decks.bgm_deck.tracks, id)?;
                         let active = decks.bgm_deck.active_track_id.as_deref();
                         if active.is_some_and(|active| !decks.bgm_deck.has_track(active)) {
                             decks.bgm_deck.active_track_id = None;
                         }
                     }
-                    EditDeck::Foley => op.apply(&mut decks.foley_loops.tracks, id)?,
+                    EditDeck::Foley => apply_op(op, &mut decks.foley_loops.tracks, id)?,
                 }
             }
             Self::SeButton { id, op } => {
-                op.apply(&mut decks_mut(&mut next, profile)?.se_buttons, id)?;
+                apply_op(op, &mut decks_mut(&mut next, profile)?.se_buttons, id)?;
             }
             Self::SeQueue { id, op } => {
                 let decks = decks_mut(&mut next, profile)?;
-                op.apply(&mut decks.se_queues, id)?;
+                apply_op(op, &mut decks.se_queues, id)?;
                 if matches!(op, ItemOp::Remove) {
                     decks.se_buttons.retain(|button| button.queue_id != *id);
                 }
@@ -220,22 +218,27 @@ fn unknown_profile(id: &str) -> EditRefusal {
     EditRefusal(format!("the player has no profile `{id}`"))
 }
 
+fn dirs_of(assets: &mut AudioAssetLibraryConfig, category: AudioAssetCategory) -> &mut Vec<String> {
+    match category {
+        AudioAssetCategory::Bgm => &mut assets.asset_dirs.bgm,
+        AudioAssetCategory::Sfx => &mut assets.asset_dirs.sfx,
+        AudioAssetCategory::Recorded => &mut assets.asset_dirs.recorded,
+    }
+}
+
 impl AssetsEdit {
     fn apply(&self, config: &mut PlayerConfig) {
         let assets = &mut config.assets;
-        let mut dirs_of = |category: &AudioAssetCategory| match category {
-            AudioAssetCategory::Bgm => &mut assets.asset_dirs.bgm,
-            AudioAssetCategory::Sfx => &mut assets.asset_dirs.sfx,
-            AudioAssetCategory::Recorded => &mut assets.asset_dirs.recorded,
-        };
         match self {
             Self::AddDir { category, dir } => {
-                let dirs = dirs_of(category);
+                let dirs = dirs_of(assets, *category);
                 if !dirs.contains(dir) {
                     dirs.push(dir.clone());
                 }
             }
-            Self::RemoveDir { category, dir } => dirs_of(category).retain(|known| known != dir),
+            Self::RemoveDir { category, dir } => {
+                dirs_of(assets, *category).retain(|known| known != dir)
+            }
             Self::Register(asset) => {
                 let known = &mut assets.manual_assets;
                 match known.iter_mut().find(|known| known.path == asset.path) {
