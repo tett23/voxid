@@ -577,8 +577,8 @@ fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_mat
             assert_eq!(this.last_error, None);
             assert_eq!(this.state.audio_status.block_size_frames, 256);
 
-            // Config is 256, target is 128 -> the attached daemon applies the switch
-            // synchronously; the async worker existed only for the in-process engine
+            // Config is 256, target is 128 -> the attached daemon applies the switch in the
+            // background (root ADR 0278); the async worker existed only for the in-process engine
             // (root ADR 0226).
             this.apply_buffer_frames(128);
             assert!(!this.is_buffer_switch_in_progress());
@@ -597,8 +597,10 @@ fn adr0119_i5_apply_buffer_frames_short_circuits_only_when_config_and_status_mat
     while std::time::Instant::now() < deadline {
         let done = window
             .update(&mut vcx, |this, _, _| {
-                let _ = this.tick_loading();
+                let _ = this.tick_ui_outcome();
                 !this.is_buffer_switch_in_progress()
+                    && !this.is_applying_changes()
+                    && this.state.audio_status.block_size_frames == 128
             })
             .unwrap();
         if done {

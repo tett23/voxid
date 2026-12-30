@@ -980,7 +980,7 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 - 機器の変更（[root ADR 0278](adr/0278-apply-device-changes-off-ui-thread.md)）: デーモンに機器のストリームを開くか閉じさせるもの。入力と出力の追加、削除、差し替え、並べ替え、ON/OFF、モニター機器、サンプルレート、バッファサイズ、SE キューの構成を含む。`ReconcilePlan::opens_or_closes_devices` が判定する。
 
 どちらも、取り消しとやり直しを含み、構成プロファイルの切り替えと、外で変わった `config.toml` の取り込みを含まない。
-`crates/voxid-gui/src/bridge/deck_commit.rs` のスレッド（`voxid-deck-commit`）が、両方を合わせて一度に一つだけ送り、返事を 60 秒まで待つ。
+`crates/voxid-gui/src/bridge/deck_commit.rs` のスレッド（`voxid-commit`）が、両方を合わせて一度に一つだけ送り、返事を 60 秒まで待つ。
 `LiveCommit` で表せる変更は `LiveCommit` で送り、ほかは `Status` で版番号を確かめてから、別の新しい接続の `CommitConfig` で送る。
 
 変更を送ってから、結果が決まり、その間に溜めた変更と停止も送り終えるまでの間を「返事待ち」と呼ぶ。

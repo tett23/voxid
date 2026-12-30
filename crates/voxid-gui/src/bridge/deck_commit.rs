@@ -1040,7 +1040,8 @@ impl GuiEngineBridge {
         news
     }
 
-    /// Returns after the daemon has taken every change, or the reason why it refused one. For tests that have no ticks and whose daemon answers.
+    /// Returns after the daemon has taken every change, or the reason why it refused one. For tests
+    /// that have no ticks and whose daemon answers.
     #[doc(hidden)]
     pub fn finish_background_commit_for_test(&mut self) -> Result<(), EngineError> {
         let deadline = Instant::now() + Duration::from_secs(60);
