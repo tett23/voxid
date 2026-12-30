@@ -88,6 +88,8 @@ fn adr0020_i5_a3_a4_external_drop_category_and_non_blocking_loading() {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            recording_start_path: None,
+            recording_error: None,
             config_revision: 0,
         },
     );

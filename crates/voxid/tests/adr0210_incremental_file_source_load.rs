@@ -124,6 +124,7 @@ fn add_foley_track(cfg: &mut VoxidConfig, id: &str, path: &Path) {
         });
     }
     cfg.foley_loops.tracks.push(AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path: path.display().to_string(),

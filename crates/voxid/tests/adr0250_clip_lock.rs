@@ -517,6 +517,7 @@ impl AudioFileDecoder for LengthDecoder {
 
 fn track(id: &str, path: String) -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path,

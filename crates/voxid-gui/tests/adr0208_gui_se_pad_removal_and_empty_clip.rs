@@ -182,6 +182,7 @@ fn adr0208_i4_a2_remove_se_button_action_supports_undo_and_persistence(
             this.has_pending_save(),
             "remove_se_button must mark config dirty for debounced save"
         );
+        this.finish_loading_audio_for_test();
         this.flush_pending_save().unwrap();
     });
 
@@ -266,7 +267,6 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
 
     // 1. SeQueuesHeader stays within its density budget (<= 2 always-visible controls).
     let header_candidates = [
-        "se-panel-collapse",
         "se-queues-more-trigger",
         "se-bridge-status",
         "se-deck-add-queue",

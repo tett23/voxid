@@ -244,6 +244,7 @@ pub fn run_headless_daemon_with(
             None
         }
     };
+    let mut stream_region = None;
     let initial_epoch = telemetry_writer.as_ref().map_or(1, |w| w.epoch());
     let telemetry_shm_name = telemetry_writer.as_ref().map(|w| w.shm_name());
     let mut telemetry_history = crate::engine::TelemetryHistoryBuffer::new(
@@ -469,6 +470,9 @@ pub fn run_headless_daemon_with(
                     let (trigger_desc, elapsed_ms) = match recovery_info {
                         Some((trigger, started_at)) => (
                             match trigger {
+                                crate::diagnostics::IoRecoveryTrigger::OutputTimingChanged => {
+                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
+                                }
                                 crate::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
                                     from,
                                     to,
@@ -582,12 +586,32 @@ pub fn run_headless_daemon_with(
 
         let telemetry_ctx = DaemonTelemetryContext {
             shm_name: telemetry_shm_name.as_deref(),
+            stream_shm: None,
             history: &telemetry_history,
         };
         // The front end saves an edit before it sends the next one, so looking at the files
         // before each request keeps that save from undoing the next edit later.
         let mut config_adopted = false;
         let _ = server.poll(|req| {
+            let stream_shm = if matches!(
+                req,
+                crate::engine::IpcRequest::Hello {
+                    protocol_version: crate::engine::STREAM_HELLO_PROTOCOL_VERSION,
+                }
+            ) {
+                if stream_region.is_none() {
+                    stream_region = open_stream_region(&runtime_dir, &mut logger);
+                }
+                stream_region
+                    .as_ref()
+                    .map(|region| (region.name(), region.epoch()))
+            } else {
+                None
+            };
+            let ipc_context = DaemonTelemetryContext {
+                stream_shm,
+                ..telemetry_ctx
+            };
             config_adopted |= observe_config_files(
                 path,
                 &mut config_watch,
@@ -602,7 +626,7 @@ pub fn run_headless_daemon_with(
                 io_driver_opt.as_mut(),
                 req,
                 &stop_flag,
-                &telemetry_ctx,
+                &ipc_context,
                 &mut unsaved_edits,
                 Instant::now(),
                 &mut logger,
@@ -640,6 +664,9 @@ pub fn run_headless_daemon_with(
         // After both request sources, so a `PreviewStatus` that waited behind a long pause of
         // this loop renews the lease before it is checked (root ADR 0230).
         preview.tick(&mut runtime, Instant::now());
+        if let Some(err) = runtime.poll_recording_failure() {
+            logger.warn("recording", &err.to_string());
+        }
         if let Some(ref client) = obs_client {
             let mut events = Vec::new();
             client.poll(|ev| events.push(ev));
@@ -814,6 +841,34 @@ fn log_clip_locks(report: &ClipLockReport, logged: &mut ClipLockReport, logger: 
     *logged = report.clone();
 }
 
+/// The legacy daemon does not create a stream mapping until a local peer asks for one.
+fn open_stream_region(
+    runtime_dir: &Path,
+    logger: &mut DaemonLogger,
+) -> Option<crate::stream_shm::StreamRegion> {
+    match crate::stream_shm::StreamRegion::create_for_daemon(runtime_dir) {
+        Ok(region) => {
+            if region.locked_bytes() < region.byte_len() {
+                logger.warn(
+                    "stream_shm",
+                    &format!(
+                        "locked {} bytes of stream shared memory; remaining pages are unlocked",
+                        region.locked_bytes(),
+                    ),
+                );
+            }
+            Some(region)
+        }
+        Err(error) => {
+            logger.warn(
+                "stream_shm",
+                &format!("could not create stream shared memory: {error}"),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,6 +977,67 @@ mod tests {
                 .any(|w| crate::diagnostics::is_file_source_warning(w)),
             "rebuild warnings must reach recent_io_warnings: {recent:?}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0192_file_warnings_list_each_current_failure_once() {
+        use crate::config::{InputDevice, OutputDevice};
+        use crate::edit::TrackDeck;
+        use crate::host::io_health::build_io_diagnostics_snapshot;
+
+        let dir = std::env::temp_dir().join(format!("vx192-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = VoxidConfig::default();
+        cfg.inputs.push(InputDevice::new("mic", "Mic"));
+        cfg.outputs.push(OutputDevice::new("out", "Out"));
+        let mut cfg = cfg.normalized();
+        for name in ["one", "two"] {
+            let missing = dir.join(format!("{name}.wav")).display().to_string();
+            cfg = crate::edit::add_track(&cfg, TrackDeck::Bgm, name, &missing)
+                .unwrap()
+                .0;
+        }
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut logger = DaemonLogger::open(&cfg, Some(&dir.join("logs")));
+        let mut edits = UnsavedEdits::new(cfg.clone());
+        let mut recent = VecDeque::from(["another warning".to_string()]);
+        let mut reload = |runtime: &mut AudioEngineRuntime, n: u32| {
+            // A new input rebuilds the graph, which loads the files again.
+            let id = format!("mic{n}");
+            cfg.inputs.push(InputDevice::new(&id, &id));
+            crate::fs::save_config(&path, &cfg).unwrap();
+            let now = Instant::now();
+            reload_from_disk(
+                &path,
+                runtime,
+                None,
+                &mut edits,
+                now,
+                &mut recent,
+                &mut logger,
+            )
+            .unwrap();
+            build_io_diagnostics_snapshot(runtime, None, &recent).recent_warnings
+        };
+
+        let mut warnings = Vec::new();
+        for n in 1..=3 {
+            warnings = reload(&mut runtime, n);
+        }
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings[0], "another warning");
+        assert!(warnings[1].contains("one.wav") && warnings[2].contains("two.wav"));
+
+        let mut wav = crate::recording::write_wav_header_bytes(8 * 480).to_vec();
+        wav.extend([0; 8 * 480]);
+        fs::write(dir.join("one.wav"), wav).unwrap();
+        let warnings = reload(&mut runtime, 4);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("two.wav"));
         let _ = fs::remove_dir_all(&dir);
     }
 

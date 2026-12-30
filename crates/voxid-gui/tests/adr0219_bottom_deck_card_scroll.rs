@@ -1,7 +1,5 @@
 //! GUI integration tests for root ADR 0219: bottom deck card border clipping,
-//! conditional internal vertical scrolling (`deck_card_container`), `se-pad-list`
-//! single-scroll consolidation, `deck-left-stacked-col` height constraint, and
-//! narrow/single-column double-scroll prevention.
+//! bounded deck-card scrolling, reachable SE pads, and stacked and narrow layouts.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod deck_support;
@@ -83,8 +81,12 @@ fn scroll_selector_vertical(vcx: &mut VisualTestContext, selector: &'static str,
     let bounds = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"));
+    scroll_at(vcx, bounds.center(), delta_y);
+}
+
+fn scroll_at(vcx: &mut VisualTestContext, position: gpui::Point<Pixels>, delta_y: f32) {
     vcx.simulate_event(ScrollEvent {
-        position: bounds.center(),
+        position,
         delta: ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
@@ -163,7 +165,7 @@ fn scroll_until_center_visible(
     scroll_container: &'static str,
     target_selector: &'static str,
 ) -> (Bounds<Pixels>, Bounds<Pixels>) {
-    for _ in 0..20 {
+    for _ in 0..64 {
         let container = vcx
             .debug_bounds(scroll_container)
             .unwrap_or_else(|| panic!("missing `{scroll_container}`"));
@@ -241,8 +243,13 @@ fn adr0219_i1_i2_a1_se_empty_states_clip_within_card_and_scroll_to_all_actions(
             f32::from(grid.size.height)
         );
 
-        let (card_after, add_btn) =
-            scroll_until_center_visible(&mut vcx, "se-queues-card", "se-empty-add-queue");
+        let viewport = if deck_h == DECK_HEIGHT_DEFAULT_PX {
+            "se-content-scroll"
+        } else {
+            "se-queues-card"
+        };
+        let (_, add_btn) = scroll_until_center_visible(&mut vcx, viewport, "se-empty-add-queue");
+        let card_after = vcx.debug_bounds("se-queues-card").unwrap();
         let open_btn = vcx
             .debug_bounds("se-empty-open-assets")
             .expect("se-empty-open-assets must render");
@@ -658,14 +665,8 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
         })
         .unwrap();
 
-    // 5. Static contracts: unified `deck_card_container(id, internal_scroll)`,
-    //    no direct `.hover(`, and unchanged REGION_DENSITY_BUDGETS.
+    // 5. Static contracts: shared card container, hover style, and density budgets.
     let bgm_se_src = include_str!("../src/app/views/bgm_se.rs");
-    assert!(
-        bgm_se_src.contains("fn deck_card_container(")
-            && bgm_se_src.contains("internal_scroll: bool"),
-        "deck_card_container must take `internal_scroll: bool`"
-    );
     assert_eq!(
         bgm_se_src.matches("Self::deck_card_container(").count(),
         3,
@@ -687,4 +688,201 @@ fn adr0219_i3_i4_i5_a2_narrow_reflow_single_scroll_stacked_left_and_drop_noninte
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn root_adr0271_i3_i4_a2_a3_registered_rows_scroll_without_moving_headers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = temp_dir("many-items");
+    let wav = dir.join("tone.wav");
+    write_test_wav(&wav);
+    let mut cfg = VoxidConfig::default();
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    let mut queue = InputDevice::new("se", "SE");
+    queue.source_kind = InputSourceKind::SeQueue;
+    cfg.inputs.push(queue);
+    cfg.se_queues.push(SeQueueConfig {
+        id: "se".into(),
+        name: "SE".into(),
+        max_queue_len: 8,
+    });
+    let long_name = "Long sound name ".repeat(15);
+    for i in 1..=30 {
+        deck_support::add_bgm_track(
+            &mut cfg,
+            format!("bgm-{i}"),
+            long_name.clone(),
+            wav.display().to_string(),
+        );
+        deck_support::add_foley_track(
+            &mut cfg,
+            format!("foley-{i}"),
+            long_name.clone(),
+            wav.display().to_string(),
+        );
+        cfg.se_buttons.push(SeButtonConfig {
+            id: format!("pad-{i}"),
+            label: long_name.clone(),
+            queue_id: "se".into(),
+            asset_path: wav.display().to_string(),
+            shortcut: None,
+        });
+    }
+    cfg.ui_layout.deck_height_px = 260.0;
+    cfg.ui_layout.se_panel_collapsed = true;
+    let config_path = dir.join("config.toml");
+    save_config(&config_path, &cfg).unwrap();
+    let window = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, config_path.clone(), dir.join("run"))
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("se-panel-collapse").is_none());
+    assert!(vcx.debug_bounds("se-queues-status-row").is_some());
+    let cards = [
+        (
+            "bgm-deck-card",
+            "bgm-deck-header",
+            "bgm-track-scroll",
+            "bgm-track-bgm-30",
+        ),
+        (
+            "foley-loops-card",
+            "foley-loops-header",
+            "foley-track-scroll",
+            "foley-play-foley-30",
+        ),
+        (
+            "se-queues-card",
+            "se-queues-header",
+            "se-content-scroll",
+            "se-pad-pad-30",
+        ),
+    ];
+    let bgm_control = vcx.debug_bounds("bgm-deck-play").unwrap();
+    let se_toolbar = vcx.debug_bounds("se-pads-toolbar").unwrap();
+    for (card, header, list, end) in cards {
+        let card_before = vcx.debug_bounds(card).unwrap();
+        let header_before = vcx.debug_bounds(header).unwrap();
+        let (viewport, tail) = scroll_until_center_visible(&mut vcx, list, end);
+        assert_center_within_vertical(end, tail, list, viewport);
+        assert_eq!(vcx.debug_bounds(card).unwrap(), card_before);
+        assert_eq!(vcx.debug_bounds(header).unwrap(), header_before);
+        assert!(tail.right() <= card_before.right() + px(1.0));
+        click_selector(&mut vcx, end);
+    }
+    assert_eq!(vcx.debug_bounds("bgm-deck-play").unwrap(), bgm_control);
+    assert_eq!(vcx.debug_bounds("se-pads-toolbar").unwrap(), se_toolbar);
+    window
+        .update(&mut vcx, |app, _, _| {
+            assert!(app.deck_playback().is_bgm_playing());
+            assert!(app.deck_playback().is_foley_playing("foley-30"));
+            assert_eq!(app.last_error, None);
+        })
+        .unwrap();
+    let wide_card_bounds = cards.map(|(card, _, _, _)| vcx.debug_bounds(card).unwrap());
+    let mut twenty_cfg = cfg.clone();
+    twenty_cfg.bgm_deck.tracks.truncate(20);
+    twenty_cfg.foley_loops.tracks.truncate(20);
+    twenty_cfg.se_buttons.truncate(20);
+    let twenty_path = dir.join("twenty.toml");
+    save_config(&twenty_path, &twenty_cfg).unwrap();
+    let twenty = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, twenty_path, dir.join("twenty"))
+    });
+    let mut vcx = VisualTestContext::from_window(twenty.into(), cx);
+    vcx.run_until_parked();
+    for (((card, _, list, _), before), end) in cards.into_iter().zip(wide_card_bounds).zip([
+        "bgm-track-bgm-20",
+        "foley-play-foley-20",
+        "se-pad-pad-20",
+    ]) {
+        assert_eq!(vcx.debug_bounds(card).unwrap(), before);
+        let (viewport, tail) = scroll_until_center_visible(&mut vcx, list, end);
+        assert_center_within_vertical(end, tail, list, viewport);
+        click_selector(&mut vcx, end);
+    }
+
+    let narrow = cx.open_window(size(px(320.0), px(640.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(
+            cx,
+            config_path.clone(),
+            dir.join("narrow"),
+        )
+    });
+    let mut vcx = VisualTestContext::from_window(narrow.into(), cx);
+    narrow
+        .update(&mut vcx, |app, _, cx| {
+            app.layout_mut_for_test()
+                .select_narrow_pane(NarrowReflowPane::Deck);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
+    let outer = vcx.debug_bounds("bottom-bgm-se-deck").unwrap();
+    for (card, header, list, end) in cards {
+        // Scroll in the deck padding so the containing deck moves instead of the list.
+        for _ in 0..16 {
+            let bounds = vcx.debug_bounds(card).unwrap();
+            if bounds.bottom() <= outer.bottom() + px(1.0) {
+                break;
+            }
+            scroll_at(
+                &mut vcx,
+                point(outer.left() + px(2.0), outer.center().y),
+                -48.0,
+            );
+        }
+        let header_before = vcx.debug_bounds(header).unwrap();
+        let (viewport, tail) = scroll_until_center_visible(&mut vcx, list, end);
+        assert_center_within_vertical(end, tail, list, viewport);
+        assert_center_within_vertical(end, tail, "bottom-bgm-se-deck", outer);
+        assert_eq!(vcx.debug_bounds(header).unwrap(), header_before);
+        click_selector(&mut vcx, end);
+        if card == "bgm-deck-card" {
+            // Once the inner list reaches its end, continuing the same gesture moves the deck.
+            let before = vcx.debug_bounds(header).unwrap();
+            for _ in 0..4 {
+                if vcx.debug_bounds(header).unwrap().top() < before.top() {
+                    break;
+                }
+                scroll_selector_vertical(&mut vcx, list, -48.0);
+            }
+            assert!(vcx.debug_bounds(header).unwrap().top() < before.top());
+        }
+    }
+    assert!(
+        narrow
+            .update(&mut vcx, |app, _, _| app
+                .deck_playback()
+                .is_foley_playing("foley-30"))
+            .unwrap()
+    );
+
+    for i in 31..=33 {
+        cfg.se_buttons.push(SeButtonConfig {
+            id: format!("pad-{i}"),
+            label: format!("Pad {i}"),
+            queue_id: "se".into(),
+            asset_path: wav.display().to_string(),
+            shortcut: None,
+        });
+    }
+    let paged_config = dir.join("paged.toml");
+    save_config(&paged_config, &cfg).unwrap();
+    let paged = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
+        VoxidApp::new_with_config_and_runtime_dir_for_test(cx, paged_config, dir.join("paged"))
+    });
+    let mut vcx = VisualTestContext::from_window(paged.into(), cx);
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("se-pad-pad-33").is_none());
+    click_selector(&mut vcx, "se-page-next");
+    let (viewport, tail) =
+        scroll_until_center_visible(&mut vcx, "se-content-scroll", "se-pad-pad-33");
+    assert_center_within_vertical("se-pad-pad-33", tail, "se-content-scroll", viewport);
+    click_selector(&mut vcx, "se-pad-pad-33");
+
+    let _ = fs::remove_dir_all(dir);
 }

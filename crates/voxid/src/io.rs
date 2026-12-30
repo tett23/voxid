@@ -134,6 +134,24 @@ pub fn capture_block_frames_for_policy(block_frames: usize, policy: CaptureBlock
     }
 }
 
+/// Keeps the configured period unless hardware reports a shorter output period.
+#[cfg(any(target_os = "macos", test))]
+fn matched_output_period_frames(
+    configured_frames: usize,
+    physical_timing: Option<(u32, u32)>,
+) -> usize {
+    let Some((physical_frames, physical_rate)) = physical_timing else {
+        return configured_frames;
+    };
+    if physical_rate <= crate::backend::SAMPLE_RATE_HZ || physical_frames == 0 {
+        return configured_frames;
+    }
+    let engine_frames = (u64::from(physical_frames) * u64::from(crate::backend::SAMPLE_RATE_HZ))
+        .div_ceil(u64::from(physical_rate));
+    let engine_frames = engine_frames.min(configured_frames as u64) as usize;
+    capture_block_frames_for_policy(engine_frames, CaptureBlockPolicy::MatchOutput)
+}
+
 /// Legacy compatibility wrapper returning the decoupled `<= 128` capture block size (ADR 0123 / ADR 0188).
 #[inline]
 #[must_use]
@@ -149,7 +167,17 @@ pub fn build_asrc_slot_configs_for_policy(
     enable_fades: bool,
     policy: CaptureBlockPolicy,
 ) -> Vec<CaptureSlotConfig> {
-    let input_block_frames = capture_block_frames_for_policy(block_frames, policy);
+    build_asrc_slot_configs_with_period(config, block_frames, block_frames, enable_fades, policy)
+}
+
+fn build_asrc_slot_configs_with_period(
+    config: &VoxidConfig,
+    block_frames: usize,
+    capture_period_frames: usize,
+    enable_fades: bool,
+    policy: CaptureBlockPolicy,
+) -> Vec<CaptureSlotConfig> {
+    let input_block_frames = capture_block_frames_for_policy(capture_period_frames, policy);
     let actual_in_block = input_block_frames.max(DEFAULT_MAX_CAPTURE_BURST);
     let ring_capacity = (block_frames * 16).max(actual_in_block * 8).max(4096);
     config
@@ -176,7 +204,7 @@ pub fn build_asrc_slot_configs_for_policy(
                 CaptureBlockPolicy::MatchOutput => {
                     crate::capture::AsrcConfig::for_matched_io_block_frames(
                         input_block_frames,
-                        block_frames,
+                        capture_period_frames,
                         ring_capacity,
                     )
                 }
@@ -928,8 +956,39 @@ impl DirectCallbackProcessor {
         capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
         apply_startup_fade: bool,
     ) -> Self {
+        Self::from_plan_with_capture_period(
+            graph,
+            config,
+            block_frames,
+            block_frames,
+            clock_mode,
+            plan,
+            callbacks_processed,
+            capture_counters,
+            apply_startup_fade,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_plan_with_capture_period(
+        graph: AudioGraph,
+        config: &VoxidConfig,
+        block_frames: usize,
+        capture_period_frames: usize,
+        clock_mode: IoClockMode,
+        plan: &IoClockPlan,
+        callbacks_processed: Arc<AtomicU64>,
+        capture_counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
+        apply_startup_fade: bool,
+    ) -> Self {
         let n = block_frames.max(64);
-        let slot_configs = build_asrc_slot_configs(config, n, apply_startup_fade);
+        let slot_configs = build_asrc_slot_configs_with_period(
+            config,
+            n,
+            capture_period_frames.max(64),
+            apply_startup_fade,
+            config.audio.capture_block_policy,
+        );
         let pool = CaptureBridgePool::new_with_counters(&slot_configs, n, capture_counters);
         let out_count = config.outputs.len().clamp(1, MAX_IO_SLOTS);
         let mut extra_output_rings = Vec::with_capacity(out_count);
@@ -1618,6 +1677,10 @@ pub struct PlatformAudioIoDriver {
     clock_mode: IoClockMode,
     latency_metrics: DeviceLatencyMetrics,
     capture_block_policy: CaptureBlockPolicy,
+    #[cfg(target_os = "macos")]
+    capture_period_frames: usize,
+    #[cfg(target_os = "macos")]
+    output_timing_checked: std::cell::Cell<Option<Instant>>,
     capture_stream_metrics: Vec<CaptureStreamLatencyReport>,
     backend: IoDriverBackend,
     warnings: Vec<String>,
@@ -1675,6 +1738,10 @@ impl PlatformAudioIoDriver {
                 ..Default::default()
             },
             capture_block_policy: CaptureBlockPolicy::default(),
+            #[cfg(target_os = "macos")]
+            capture_period_frames: clamped,
+            #[cfg(target_os = "macos")]
+            output_timing_checked: std::cell::Cell::new(None),
             capture_stream_metrics: Vec::new(),
             backend: IoDriverBackend::Idle,
             warnings: Vec::new(),
@@ -2422,10 +2489,13 @@ impl PlatformAudioIoDriver {
             block_frames: n as u32,
             rt_priority: 70,
         };
+        #[cfg(not(target_os = "linux"))]
         let mut _rt_guard = None;
 
         let mut monitor = vec![[0.0_f32, 0.0_f32]; n];
         let mut out_bufs = vec![vec![[0.0_f32, 0.0_f32]; n]; out_count];
+        #[cfg(target_os = "linux")]
+        let _rt_guard = crate::rt_workgroup::enter_linux_timer(&rt_cfg);
         let mut next_tick = std::time::Instant::now();
         while !stop.load(Ordering::Acquire) {
             let mut out_slices: [&mut [StereoFrame]; MAX_IO_SLOTS] =
@@ -2464,18 +2534,12 @@ impl PlatformAudioIoDriver {
                 vring.write_outputs_from_slices(&out_bufs, n);
             }
             callbacks.fetch_add(1, Ordering::Relaxed);
+            #[cfg(not(target_os = "linux"))]
             if _rt_guard.is_none() {
                 #[cfg(target_os = "macos")]
                 {
                     _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
                         crate::rt_workgroup::MacOsAudioWorkgroup::new(None),
-                        &rt_cfg,
-                    ));
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    _rt_guard = Some(crate::rt_workgroup::RtWorkgroupGuard::enter(
-                        crate::rt_workgroup::LinuxAudioWorkgroup::new(),
                         &rt_cfg,
                     ));
                 }
@@ -2561,14 +2625,36 @@ impl PlatformAudioIoDriver {
                 #[cfg(target_os = "macos")]
                 {
                     let n = self.block_frames;
-                    let mut processor = DirectCallbackProcessor::from_plan_with_counters(
+                    let direct_device =
+                        (plan.mode == IoClockMode::OutputCallbackDirect).then(|| {
+                            crate::io_macos::MacOsDirectOutputDevice::prepare(
+                                plan.master_output_uid.as_deref(),
+                                n as u32,
+                            )
+                        });
+                    self.capture_period_frames =
+                        if self.capture_block_policy == CaptureBlockPolicy::MatchOutput {
+                            matched_output_period_frames(
+                                n,
+                                direct_device
+                                    .as_ref()
+                                    .and_then(|device| device.as_ref().ok())
+                                    .and_then(crate::io_macos::MacOsDirectOutputDevice::timing),
+                            )
+                        } else {
+                            n
+                        };
+                    self.output_timing_checked.set(None);
+                    let mut processor = DirectCallbackProcessor::from_plan_with_capture_period(
                         graph,
                         config,
                         n,
+                        self.capture_period_frames,
                         plan.mode,
                         &plan,
                         Arc::clone(&self.callbacks_processed),
                         Arc::clone(&self.capture_counters),
+                        true,
                     );
                     processor.enable_startup_gate();
                     if let Some(ref arena) = self.virtual_shm_arena
@@ -2595,9 +2681,10 @@ impl PlatformAudioIoDriver {
                         ) && !processor.is_direct_input_slot(idx)
                             && let Some(producer) = processor.input_producer(idx)
                         {
-                            let capture_frames =
-                                capture_block_frames_for_policy(n, self.capture_block_policy)
-                                    as u32;
+                            let capture_frames = capture_block_frames_for_policy(
+                                self.capture_period_frames,
+                                self.capture_block_policy,
+                            ) as u32;
                             match open_macos_capture_stream(
                                 &self.input_to_open(inp),
                                 producer,
@@ -2893,6 +2980,11 @@ impl PlatformAudioIoDriver {
         self.capture_block_policy = config.audio.capture_block_policy;
         self.capture_stream_metrics.clear();
         let n = self.block_frames;
+        #[cfg(target_os = "macos")]
+        {
+            self.capture_period_frames = n;
+            self.output_timing_checked.set(None);
+        }
         let slot_configs = build_asrc_slot_configs(config, n, true);
         let pool = CaptureBridgePool::new_with_counters(
             &slot_configs,
@@ -4390,5 +4482,46 @@ mod tests {
         driver.clear_faulted_device("in-1", FaultedSourceKind::Input);
         driver.clear_faulted_device("in-2", FaultedSourceKind::Input);
         assert_eq!(driver.stats().faulted_slots, 0);
+    }
+}
+
+#[cfg(test)]
+mod match_output_period_tests {
+    use super::*;
+
+    #[test]
+    fn match_output_uses_negotiated_period_without_expanding_the_configured_block() {
+        assert_eq!(matched_output_period_frames(512, Some((512, 192_000))), 128);
+        assert_eq!(matched_output_period_frames(512, Some((512, 96_000))), 256);
+        assert_eq!(matched_output_period_frames(512, Some((257, 96_000))), 129);
+        assert_eq!(matched_output_period_frames(512, Some((256, 48_000))), 512);
+        assert_eq!(matched_output_period_frames(512, Some((512, 48_000))), 512);
+        assert_eq!(matched_output_period_frames(512, Some((2048, 96_000))), 512);
+        assert_eq!(matched_output_period_frames(512, Some((512, 44_100))), 512);
+        assert_eq!(matched_output_period_frames(512, Some((512, 0))), 512);
+        assert_eq!(matched_output_period_frames(512, None), 512);
+    }
+
+    #[test]
+    fn matched_period_configures_asrc_without_shrinking_the_ring() {
+        let config = crate::config::VoxidConfig {
+            inputs: vec![crate::config::InputDevice::new("source", "Source")],
+            ..Default::default()
+        };
+        let period = matched_output_period_frames(512, Some((512, 192_000)));
+        let slots = build_asrc_slot_configs_with_period(
+            &config,
+            512,
+            period,
+            true,
+            CaptureBlockPolicy::MatchOutput,
+        );
+        assert_eq!(
+            capture_block_frames_for_policy(period, CaptureBlockPolicy::MatchOutput),
+            128
+        );
+        assert_eq!(slots[0].asrc.target_fill_frames, 128);
+        assert_eq!(slots[0].asrc.sawtooth_offset_frames, 0);
+        assert!(slots[0].ring_capacity_frames >= 512 * 16);
     }
 }

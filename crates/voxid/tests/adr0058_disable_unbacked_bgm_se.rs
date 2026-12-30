@@ -16,6 +16,7 @@ fn make_empty_config() -> VoxidConfig {
 
 fn bgm_track() -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: "bgm-1".to_string(),
         name: "BGM 1".to_string(),
         path: "bgm1.wav".to_string(),

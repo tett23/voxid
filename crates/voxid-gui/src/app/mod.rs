@@ -137,6 +137,8 @@ mod bridge_link;
 mod bridge_link_adapter;
 mod channels;
 mod config_profile_form;
+#[cfg(not(target_family = "wasm"))]
+mod deck_commit_adapter;
 mod driver_assets;
 mod driver_setup_adapter;
 mod form_drafts;
@@ -341,7 +343,9 @@ pub struct VoxidApp {
     layout: LayoutState,
     node_editor: NodeEditorState,
     pub inline_rename: Option<InlineRenameState>,
-    audio_file_picker: Box<dyn AudioFilePicker>,
+    audio_file_picker: std::sync::Arc<dyn AudioFilePicker>,
+    #[cfg(not(target_family = "wasm"))]
+    audio_loading: deck_commit_adapter::AudioLoading,
     pub picker_search_query: String,
     pub picker_focus: gpui::FocusHandle,
     pub root_focus: gpui::FocusHandle,
@@ -1123,6 +1127,8 @@ impl VoxidApp {
                 recording_elapsed_ms: 0,
                 recording_dropped_frames: 0,
                 recording_output_path: None,
+                recording_start_path: None,
+                recording_error: None,
                 config_revision: 0,
             },
         );
@@ -1140,6 +1146,11 @@ impl VoxidApp {
                 let updated = this.update(cx, |app, cx| {
                     let outcome = app.tick_ui_outcome();
                     app.apply_tick_outcome(outcome, cx);
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(outcome) = app.take_quit_outcome() {
+                        let is_tray_active = app.resident.is_tray_active();
+                        quit_controller::handle_quit_request_outcome(outcome, is_tray_active, cx);
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -1293,6 +1304,7 @@ impl VoxidApp {
         );
 
         let mut app = Self {
+            recording_status_notice: state.audio_status.recording_error.clone(),
             state,
             trial_banner,
             monitor_devices,
@@ -1307,7 +1319,9 @@ impl VoxidApp {
             layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
             node_editor: NodeEditorState::new(),
             inline_rename: None,
-            audio_file_picker: Box::new(SystemAudioFilePicker),
+            audio_file_picker: std::sync::Arc::new(SystemAudioFilePicker),
+            #[cfg(not(target_family = "wasm"))]
+            audio_loading: deck_commit_adapter::AudioLoading::default(),
             picker_search_query: String::new(),
             picker_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -1331,7 +1345,6 @@ impl VoxidApp {
                 recording_dir_input,
                 recording_target_draft,
             ),
-            recording_status_notice: None,
             monitor_device_switch_op_id: None,
             profile_form: ConfigProfileForm::default(),
             chain_export: crate::chain_ui::ChainExportDialogState::default(),
@@ -1692,7 +1705,9 @@ impl VoxidApp {
         dirty |= self.poll_external_asset_import();
         #[cfg(not(target_family = "wasm"))]
         {
+            dirty |= self.poll_audio_file_choice();
             dirty |= self.poll_deck_add();
+            dirty |= self.poll_deck_commit();
         }
         dirty |= self.poll_driver_install();
         dirty |= self.poll_driver_uninstall();
@@ -1732,7 +1747,11 @@ impl VoxidApp {
             let _ = self.poll_daemon_restart();
             let _ = self.poll_config_watch();
             #[cfg(not(target_family = "wasm"))]
-            let _ = self.poll_deck_add();
+            {
+                let _ = self.poll_audio_file_choice();
+                let _ = self.poll_deck_add();
+                let _ = self.poll_deck_commit();
+            }
             let _ = self.dispatch_effect(BridgeEffect::FlushDebouncedSave);
             return UiTickOutcome::default();
         }
@@ -2002,3 +2021,15 @@ pub(in crate::app) use self::views::waveform::{
     classify_waveform_scroll, format_meter_readout, primary_waveform_scroll_delta,
     scroll_waveform_zoom, waveform_amplitude_ratio,
 };
+
+/// The browser opens no file dialog and has no daemon to wait for.
+#[cfg(target_family = "wasm")]
+impl VoxidApp {
+    pub(crate) const fn is_choosing_audio_file(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn is_recording_stop_held(&self) -> bool {
+        false
+    }
+}

@@ -48,6 +48,7 @@ impl Assets {
             std::fs::write(&path, bytes).unwrap();
         }
         AudioTrackConfig {
+            playback_mode: Default::default(),
             id: id.to_string(),
             name: format!("Name {id}"),
             path: path.display().to_string(),
@@ -660,4 +661,106 @@ fn adr0252_i1_driver_keeps_running() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(rt.playback_snapshot().bgm_track_id.as_deref(), Some("a"));
+}
+
+/// Files that went missing and came back under another path fail and load by their own path, and
+/// no track takes the clip of another one.
+#[test]
+fn adr0252_moved_files_never_swap_tracks() {
+    let assets = Assets::new();
+    let mut rig = Rig::new(&assets, &["a", "b"], &[], false);
+    let moved = |id: &str| assets.0.join(format!("moved-{id}.wav"));
+    for id in ["a", "b"] {
+        std::fs::rename(assets.0.join(format!("{id}.wav")), moved(id)).unwrap();
+    }
+    // The paths of `a` and `b` are changed in turn, each time from the old configuration.
+    for (chosen, failing) in [("a", "b"), ("b", "a"), ("a", "b")] {
+        let next = rig.edited(|cfg| {
+            for track in tracks_mut(cfg, TrackDeck::Bgm) {
+                let path = if track.id == chosen {
+                    moved(chosen)
+                } else {
+                    assets.0.join(format!("{}.wav", track.id))
+                };
+                track.path = path.display().to_string();
+            }
+        });
+        commit_config_on_runtime(&mut rig.rt, next, None).unwrap();
+        let faults = rig.rt.file_source_faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].device_id, failing);
+        rig.switch(chosen, Instant);
+        rig.render(1);
+        assert_eq!(rig.heard(&["a", "b"]), [chosen]);
+        rig.stop(Instant);
+        rig.render(1);
+    }
+}
+
+#[test]
+fn root_adr0271_i1_a1_foley_mode_defaults_and_round_trips() {
+    use voxid::config::FoleyPlaybackMode::{Loop, OneShot};
+
+    let assets = Assets::new();
+    let default = config(&assets, &["a"], &["f1", "f2"], false);
+    let old_toml = default.to_toml_string().unwrap();
+    assert!(!old_toml.contains("playback_mode"));
+    let old = VoxidConfig::from_toml_str(&old_toml).unwrap();
+    assert_eq!(old.foley_loops.tracks[0].playback_mode, Loop);
+
+    let changed = edit::set_foley_playback_mode(&old, "f1", OneShot).unwrap();
+    let new_toml = changed.to_toml_string().unwrap();
+    assert!(new_toml.contains("playback_mode = \"one_shot\""));
+    let restored = VoxidConfig::from_toml_str(&new_toml).unwrap();
+    assert_eq!(restored.foley_loops.tracks[0].playback_mode, OneShot);
+    assert_eq!(restored.foley_loops.tracks[1].playback_mode, Loop);
+    assert_eq!(restored.bgm_deck, old.bgm_deck);
+}
+
+#[test]
+fn root_adr0271_i2_a1_foley_single_play_preserves_other_track_and_cursor() {
+    use voxid::config::FoleyPlaybackMode::OneShot;
+
+    let assets = Assets::new();
+    for node_graph in [false, true] {
+        let mut rig = Rig::new(&assets, &[], &["f1", "f2"], node_graph);
+        rig.rt.foley_play("f1", true).unwrap();
+        rig.rt.foley_play("f2", true).unwrap();
+        rig.render(1);
+
+        let next = edit::set_foley_playback_mode(rig.rt.config(), "f1", OneShot).unwrap();
+        assert!(!reopens(rig.rt.config(), &next));
+        commit_config_on_runtime(&mut rig.rt, next, None).unwrap();
+        assert!(rig.rt.take_backend_warnings().is_empty());
+        assert_eq!(rig.rt.last_file_source_load_stats().decoded_tracks, 0);
+
+        let f1 = clip_frames("f1");
+        let f2 = clip_frames("f2");
+        let rendered = rig.render(CLIP_FRAMES.div_ceil(BLOCK));
+        for i in BLOCK..CLIP_FRAMES + BLOCK {
+            let j = i - BLOCK;
+            let sample = rendered[j / BLOCK * BLOCK * 2 + j % BLOCK][0];
+            let a = f1.get(i).map_or(0.0, |f| f[0]);
+            let b = f2[i % CLIP_FRAMES][0];
+            assert!(
+                (sample - a - b - MIC[0]).abs() < 1e-5,
+                "frame {i}: {sample}"
+            );
+        }
+        let snapshot = rig.rt.playback_snapshot();
+        assert!(!snapshot.foley_playing.iter().any(|id| id == "f1"));
+        assert!(snapshot.foley_playing.iter().any(|id| id == "f2"));
+
+        rig.rt.foley_play("f2", false).unwrap();
+        rig.rt.foley_play("f1", true).unwrap();
+        assert!((rig.render(1)[0][0] - f1[0][0] - MIC[0]).abs() < 1e-5);
+        rig.render(CLIP_FRAMES.div_ceil(BLOCK));
+        assert!(
+            !rig.rt
+                .playback_snapshot()
+                .foley_playing
+                .iter()
+                .any(|id| id == "f1")
+        );
+    }
 }

@@ -66,6 +66,12 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str, button: M
     vcx.run_until_parked();
 }
 
+/// Waits for the daemon without ticks, which would ask it what is playing.
+fn finish_deck_commit(app: &mut VoxidApp) {
+    let bridge = app.bridge_mut_for_test().unwrap();
+    bridge.finish_deck_commit_for_test().unwrap();
+}
+
 #[gpui::test]
 fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistence(
     cx: &mut gpui::TestAppContext,
@@ -120,6 +126,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert!(this.has_pending_save());
 
             // 2. Removing the last track while it plays empties the selection.
+            finish_deck_commit(this);
             this.bgm_switch_track("bgm-2");
             assert!(this.deck_playback().is_bgm_playing());
             assert!(this.remove_bgm_track("bgm-2"));
@@ -140,6 +147,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
             assert_eq!(bgm_ids(this), ["bgm-1", "bgm-2"]);
 
             // 5. Removing a track that is not playing keeps playback going.
+            finish_deck_commit(this);
             this.bgm_switch_track("bgm-1");
             assert!(this.remove_bgm_track("bgm-2"));
             assert!(this.deck_playback().is_bgm_playing());
@@ -154,6 +162,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
                 }));
                 assert!(!this.deck_playback().is_bgm_playing());
             }
+            finish_deck_commit(this);
             this.bgm_switch_track("bgm-1");
             assert!(this.deck_playback().is_bgm_playing());
         })
@@ -195,6 +204,7 @@ fn adr0215_i2_i3_a2_remove_bgm_track_syncs_playback_supports_undo_and_persistenc
     window
         .update(&mut vcx, |app, _, _| {
             assert!(app.remove_bgm_track("bgm-1"));
+            finish_deck_commit(app);
             app.flush_pending_save().unwrap();
         })
         .unwrap();

@@ -109,6 +109,7 @@ fn adr0076_i1_a1_picker_adds_foley_loops_and_se_queue(cx: &mut gpui::TestAppCont
 
             // Add the Foley Loops input via picker helper
             app.add_picked_deck_input(TrackDeck::Foley);
+            app.finish_loading_audio_for_test();
             assert!(app.last_error.is_none());
 
             let _ = (window, cx);
@@ -167,6 +168,7 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
     window
         .update(cx, |app, _, _| {
             app.add_se_queue_from_deck();
+            app.finish_loading_audio_for_test();
             assert_eq!(app.se_deck_empty_state(), SeDeckContentState::NoSeButtons);
             assert_eq!(app.se_queue_statuses().len(), 1);
         })
@@ -186,6 +188,7 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
                 shortcut: None,
             });
             bridge.apply_structural_config_for_test(next).unwrap();
+            app.finish_loading_audio_for_test();
             assert_eq!(
                 app.se_deck_empty_state(),
                 SeDeckContentState::ButtonsVisible

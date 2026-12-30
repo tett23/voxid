@@ -444,7 +444,10 @@ pub(super) fn build_io_diagnostics_snapshot(
     IoDiagnosticsSnapshot {
         clock_mode,
         faulted_slots,
-        recent_warnings: recent_warnings.iter().cloned().collect(),
+        recent_warnings: crate::diagnostics::current_io_warnings(
+            recent_warnings,
+            runtime.file_source_faults(),
+        ),
         capture_stream_metrics,
         faulted_devices,
     }
@@ -536,6 +539,8 @@ mod tests {
             recording_elapsed_ms: 0,
             recording_dropped_frames: 0,
             recording_output_path: None,
+            recording_start_path: None,
+            recording_error: None,
             config_revision: 3,
         };
 

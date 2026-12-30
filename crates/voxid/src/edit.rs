@@ -10,11 +10,11 @@ use crate::asset_catalog::normalize_asset_path;
 use crate::config::{
     AudioAssetCategory, AudioAssetDirsConfig, AudioGraphConfig, AudioTrackConfig,
     BGM_DECK_INPUT_ID, BGM_DECK_INPUT_NAME, BuiltInVoicePreset, ChannelGroup, DuckingTarget,
-    FOLEY_LOOPS_INPUT_ID, FOLEY_LOOPS_INPUT_NAME, GraphEdgeConfig, GraphNodeConfig, GraphNodeKind,
-    GraphPortRef, GroupKind, InputChannelMode, InputDevice, InputSoloMode, InputSourceKind,
-    ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition, OutputDevice, SeButtonConfig,
-    SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline, ValidationError,
-    VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
+    FOLEY_LOOPS_INPUT_ID, FOLEY_LOOPS_INPUT_NAME, FoleyPlaybackMode, GraphEdgeConfig,
+    GraphNodeConfig, GraphNodeKind, GraphPortRef, GroupKind, InputChannelMode, InputDevice,
+    InputSoloMode, InputSourceKind, ManualAudioAsset, MixerSend, MixerSnapshot, NodePosition,
+    OutputDevice, SeButtonConfig, SeQueueConfig, SendTap, SidechainDuckingConfig, SpeakerBaseline,
+    ValidationError, VoiceProfileConfig, VoiceTuningMode, VoxidConfig, is_valid_profile_id,
     normalize_and_validate_asset_dir,
 };
 
@@ -398,11 +398,29 @@ pub fn add_track(
     let mut next = ensure_deck_input(config, deck)?;
     let id = deck.next_track_id(&next);
     deck.tracks_mut(&mut next).push(AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.clone(),
         name: name.to_string(),
         path: path.to_string(),
     });
     Ok((validated(next)?, id))
+}
+
+/// Changes how the Foley track ends while keeping its identity and audio file (root ADR 0271).
+pub fn set_foley_playback_mode(
+    config: &VoxidConfig,
+    id: &str,
+    mode: FoleyPlaybackMode,
+) -> Result<VoxidConfig, EditError> {
+    let mut next = config.clone();
+    let track = next
+        .foley_loops
+        .tracks
+        .iter_mut()
+        .find(|track| track.id == id)
+        .ok_or_else(|| EditError::TrackNotFound { id: id.to_string() })?;
+    track.playback_mode = mode;
+    validated(next)
 }
 
 fn take_track(
@@ -447,6 +465,7 @@ pub fn move_track(
     if to.tracks(&next).iter().any(|t| t.id == track.id) {
         track.id = to.next_track_id(&next);
     }
+    track.playback_mode = FoleyPlaybackMode::default();
     let id = track.id.clone();
     to.tracks_mut(&mut next).push(track);
     Ok((validated(next)?, id))

@@ -1,6 +1,6 @@
 # ADR 0233: 録音中の WAV ヘッダーの定期更新と、長さが壊れた録音の修復コマンド
 
-Status: accepted
+Status: superseded [{"part":"4. 4 GiB を超えたとき","by":["docs/adr/0270-roll-over-recording-wav-at-four-gib.md"]}]
 
 ## 文脈
 

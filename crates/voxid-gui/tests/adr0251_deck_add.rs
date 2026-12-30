@@ -266,6 +266,7 @@ fn adr0251_i3_profile_switched_during_the_check_gets_the_track(cx: &mut TestAppC
         app.save_config_profile_as("first", "First", false, false, false)
             .unwrap();
         assert!(app.remove_bgm_track("b"));
+        app.finish_loading_audio_for_test();
         app.save_config_profile_as("second", "Second", false, false, false)
             .unwrap();
         app.switch_config_profile("first", None).unwrap();
@@ -560,7 +561,11 @@ fn adr0251_refused_commit_goes_on_with_the_next_addition(cx: &mut TestAppContext
         app.last_error = None;
         daemon.commit_error.store(true, Ordering::SeqCst);
         finish.send(Ok(())).unwrap();
-        wait_until("the refusal", || app.poll_deck_add());
+        // The daemon answers after the addition has ended (root ADR 0263).
+        wait_until("the refusal", || {
+            tick_at(app, 10_000);
+            app.last_error.is_some()
+        });
         assert!(
             app.last_error
                 .as_deref()

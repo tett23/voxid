@@ -21,6 +21,7 @@ use super::{DaemonLogger, reload_from_disk};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct DaemonTelemetryContext<'a> {
     pub(super) shm_name: Option<&'a str>,
+    pub(super) stream_shm: Option<(&'a str, u64)>,
     pub(super) history: &'a crate::engine::TelemetryHistoryBuffer,
 }
 
@@ -59,10 +60,11 @@ pub(super) fn handle_ipc_request(
         );
     }
     match req {
-        IpcRequest::Hello { protocol_version } => crate::engine::negotiate_hello_response(
+        IpcRequest::Hello { protocol_version } => crate::engine::negotiate_stream_hello_response(
             protocol_version,
             telemetry.shm_name.map(str::to_string),
             runtime.config_revision(),
+            telemetry.stream_shm,
         ),
         IpcRequest::PollTelemetry {
             epoch,
@@ -225,7 +227,10 @@ pub(super) fn handle_ipc_request(
         }
         IpcRequest::StopRecording => match runtime.stop_recording() {
             Ok(_summary) => IpcResponse::Status(runtime.status()),
-            Err(err) => engine_err_response(err),
+            Err(err) => {
+                logger.warn("recording", &err.to_string());
+                engine_err_response(err)
+            }
         },
         IpcRequest::SetRecordingOutputDir { output_dir } => {
             match runtime.set_recording_output_dir(output_dir) {

@@ -334,6 +334,10 @@ fn device_uid(dev: AudioObjectID) -> Option<String> {
 }
 
 fn device_sample_rate(dev: AudioObjectID) -> u32 {
+    query_device_sample_rate(dev).unwrap_or(SAMPLE_RATE_HZ)
+}
+
+fn query_device_sample_rate(dev: AudioObjectID) -> Option<u32> {
     let addr = AudioObjectPropertyAddress {
         selector: K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE,
         scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
@@ -352,9 +356,9 @@ fn device_sample_rate(dev: AudioObjectID) -> u32 {
         )
     };
     if status == 0 && rate.is_finite() && rate > 0.0 {
-        rate.round() as u32
+        Some(rate.round() as u32)
     } else {
-        SAMPLE_RATE_HZ
+        None
     }
 }
 
@@ -2221,13 +2225,67 @@ unsafe fn set_hal_device_and_render_callback(
     Ok(())
 }
 
+/// The physical output and buffer negotiated before the capture rings are built.
+pub(crate) struct MacOsDirectOutputDevice {
+    id: AudioObjectID,
+    buffer_frames: Option<u32>,
+    rate_hz: Option<u32>,
+    latency_metrics: DeviceLatencyMetrics,
+}
+
+impl MacOsDirectOutputDevice {
+    pub(crate) fn prepare(uid: Option<&str>, requested_frames: u32) -> Result<Self, EngineError> {
+        let id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
+            EngineError::Ipc(format!(
+                "no macOS output device found for {}",
+                uid.unwrap_or("default")
+            ))
+        })?;
+        let latency_metrics =
+            configure_device_buffer_and_query_metrics(id, requested_frames, false);
+        Ok(Self {
+            id,
+            buffer_frames: Self::buffer_frames(id),
+            rate_hz: query_device_sample_rate(id),
+            latency_metrics,
+        })
+    }
+
+    fn buffer_frames(id: AudioObjectID) -> Option<u32> {
+        get_u32_property(
+            id,
+            K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+            K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        )
+        .filter(|&frames| frames != 0)
+    }
+
+    pub(crate) fn timing(&self) -> Option<(u32, u32)> {
+        Some((self.buffer_frames?, self.rate_hz?))
+    }
+
+    fn timing_changed(&self) -> bool {
+        match (
+            Self::buffer_frames(self.id),
+            query_device_sample_rate(self.id),
+            self.timing(),
+        ) {
+            (Some(frames), Some(rate), previous) => {
+                let was_high_rate = previous.is_some_and(|(_, rate)| rate > SAMPLE_RATE_HZ);
+                (was_high_rate || rate > SAMPLE_RATE_HZ) && Some((frames, rate)) != previous
+            }
+            _ => false,
+        }
+    }
+}
+
 /// CoreAudio AUHAL output stream that directly drives [`AudioGraph::process_block`]
 /// from the hardware render callback without an intermediate sleep thread (ADR 0022).
 pub struct MacOsDirectOutputDriver {
     unit: AudioUnit,
     watch: StreamWatch,
     state: Option<Box<DirectOutputCallbackState>>,
-    latency_metrics: DeviceLatencyMetrics,
+    device: MacOsDirectOutputDevice,
 }
 
 unsafe impl Send for MacOsDirectOutputDriver {}
@@ -2250,14 +2308,20 @@ impl MacOsDirectOutputDriver {
         processor: DirectCallbackProcessor,
         requested_buffer_frames: u32,
     ) -> Result<Self, (DirectCallbackProcessor, EngineError)> {
-        let Some(dev_id) = resolve_exact_audio_object_id(uid, false) else {
-            return Err((
-                processor,
-                EngineError::Ipc(format!(
-                    "no macOS output device found for {}",
-                    uid.unwrap_or("default")
-                )),
-            ));
+        Self::open_prepared(
+            MacOsDirectOutputDevice::prepare(uid, requested_buffer_frames),
+            processor,
+        )
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn open_prepared(
+        device: Result<MacOsDirectOutputDevice, EngineError>,
+        processor: DirectCallbackProcessor,
+    ) -> Result<Self, (DirectCallbackProcessor, EngineError)> {
+        let device = match device {
+            Ok(device) => device,
+            Err(err) => return Err((processor, err)),
         };
         let latency_metrics =
             configure_device_buffer_and_query_metrics(dev_id, requested_buffer_frames, false);
@@ -2309,7 +2373,7 @@ impl MacOsDirectOutputDriver {
             unit,
             watch,
             state: Some(state),
-            latency_metrics,
+            device,
         })
     }
 
@@ -2320,7 +2384,11 @@ impl MacOsDirectOutputDriver {
     /// Returns the measured hardware buffer size and device latency metrics (ADR 0023).
     #[must_use]
     pub const fn latency_metrics(&self) -> DeviceLatencyMetrics {
-        self.latency_metrics
+        self.device.latency_metrics
+    }
+
+    pub(crate) fn output_timing_changed(&self) -> bool {
+        self.device.timing_changed()
     }
 
     /// Stops the AUHAL stream and returns the owned [`AudioGraph`].
