@@ -214,6 +214,7 @@ pub struct CaptureSlotConfig {
     pub enabled: bool,
     pub startup_fade: bool,
     pub prime_wait: bool,
+    full_output_prime: bool,
     pub uses_capture_ring: bool,
 }
 
@@ -234,6 +235,7 @@ impl CaptureSlotConfig {
             enabled: true,
             startup_fade: false,
             prime_wait: false,
+            full_output_prime: false,
             uses_capture_ring: true,
         }
     }
@@ -254,6 +256,7 @@ impl CaptureSlotConfig {
             enabled: true,
             startup_fade: false,
             prime_wait: false,
+            full_output_prime: false,
             uses_capture_ring: true,
         }
     }
@@ -277,6 +280,13 @@ impl CaptureSlotConfig {
     pub const fn with_prime_wait(mut self, prime_wait: bool) -> Self {
         self.prime_wait = prime_wait;
         self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_output_request_priming(&mut self, capacity: usize, asrc: AsrcConfig) {
+        self.ring_capacity_frames = capacity;
+        self.asrc = asrc;
+        self.full_output_prime = true;
     }
 
     /// Sets whether this input slot is fed through the capture SPSC ring (ADR 0203).
@@ -540,6 +550,7 @@ struct CaptureSlot {
     has_streamed: bool,
     startup_fade: bool,
     prime_wait: bool,
+    full_output_prime: bool,
     ring: Arc<OwnedSharedRing>,
     read_scratch: Vec<f32>,
     stereo_scratch: Vec<StereoFrame>,
@@ -566,6 +577,7 @@ struct CaptureSlot {
 pub struct CaptureBridgePool {
     slots: Vec<CaptureSlot>,
     max_block_frames: usize,
+    output_request: Option<(usize, bool)>,
     counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
     consumer_ready: Arc<AtomicBool>,
 }
@@ -607,6 +619,7 @@ impl CaptureBridgePool {
                     has_streamed: false,
                     startup_fade: cfg.startup_fade,
                     prime_wait: cfg.prime_wait,
+                    full_output_prime: cfg.full_output_prime,
                     ring,
                     read_scratch: vec![0.0_f32; cap_frames * 2],
                     stereo_scratch: vec![[0.0, 0.0]; cap_frames],
@@ -638,6 +651,7 @@ impl CaptureBridgePool {
         Self {
             slots,
             max_block_frames: cap_frames,
+            output_request: None,
             counters,
             consumer_ready: Arc::new(AtomicBool::new(true)),
         }
@@ -802,6 +816,10 @@ impl CaptureBridgePool {
         self.slots.len()
     }
 
+    pub(crate) fn set_output_request(&mut self, request: Option<(usize, bool)>) {
+        self.output_request = request;
+    }
+
     fn consume_slots(&mut self, n: usize, direct_slots: &[bool], has_direct: bool) {
         self.consumer_ready.store(true, Ordering::Release);
         self.sync_reset_generations();
@@ -874,11 +892,19 @@ impl CaptureBridgePool {
             let was_initialized = slot.initialized;
             if !slot.initialized {
                 if slot.asrc.enabled {
-                    let target_before_read = slot.asrc.target_fill_frames.saturating_add(n);
-                    if slot.prime_wait
-                        && avail < target_before_read
-                        && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES
-                    {
+                    let (request, first_chunk) = if slot.full_output_prime {
+                        self.output_request.unwrap_or((n, true))
+                    } else {
+                        (n, true)
+                    };
+                    let target_before_read = slot.asrc.target_fill_frames.saturating_add(request);
+                    let waiting = if slot.full_output_prime {
+                        !first_chunk || avail < target_before_read
+                    } else {
+                        avail < target_before_read
+                            && slot.primed_frames_waited < MAX_PRIME_WAIT_FRAMES
+                    };
+                    if slot.prime_wait && waiting {
                         slot.primed_frames_waited = slot.primed_frames_waited.saturating_add(n);
                         slot.stereo_scratch[..n].fill([0.0, 0.0]);
                         slot.last_output_frame = [0.0, 0.0];
@@ -1235,5 +1261,46 @@ mod tests {
         producer.rate_adjust.set(-asrc.max_rate_adjust + 5.0e-6);
         let clamped_lo = producer.update_rate_adjust(&view);
         assert!((clamped_lo + asrc.max_rate_adjust).abs() < 1e-15);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod validated_output_priming_tests {
+    use super::*;
+
+    #[test]
+    fn validated_prime_waits_for_entire_hardware_request_at_its_first_chunk() {
+        for requested in [557, 558] {
+            for (extra, first_chunk, should_prime) in [
+                (-1, true, false),
+                (0, false, false),
+                (0, true, true),
+                (1, true, true),
+            ] {
+                let asrc = AsrcConfig {
+                    target_fill_frames: 64,
+                    high_watermark_frames: 2048,
+                    sawtooth_offset_frames: 263,
+                    ..AsrcConfig::default()
+                };
+                let mut slot =
+                    CaptureSlotConfig::new("tap", SAMPLE_RATE_HZ, 8192).with_prime_wait(true);
+                slot.set_output_request_priming(8192, asrc);
+                let mut pool = CaptureBridgePool::new(&[slot], 512);
+                let frames = ((requested + 64) as isize + extra) as usize;
+                let ring = Arc::clone(&pool.slots[0].ring);
+                let view = ring.as_view();
+                view.header().peer_alive.store(true, Ordering::Release);
+                view.header().active.store(true, Ordering::Release);
+                assert_eq!(view.write_frames(&vec![0.25; frames * 2]), frames);
+                pool.set_output_request(Some((requested, first_chunk)));
+                pool.consume_slots(512, &[], false);
+                assert_eq!(pool.slots[0].initialized, should_prime);
+                assert_eq!(
+                    pool.slot_available_frames(0),
+                    Some(frames - if should_prime { 512 } else { 0 })
+                );
+            }
+        }
     }
 }

@@ -308,8 +308,12 @@ fn cfstring_to_string(cf: *const c_void) -> Option<String> {
 }
 
 fn device_uid(dev: AudioObjectID) -> Option<String> {
+    device_string_property(dev, K_AUDIO_DEVICE_PROPERTY_DEVICE_UID)
+}
+
+fn device_string_property(dev: AudioObjectID, selector: u32) -> Option<String> {
     let addr = AudioObjectPropertyAddress {
-        selector: K_AUDIO_DEVICE_PROPERTY_DEVICE_UID,
+        selector,
         scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
         element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
     };
@@ -325,7 +329,7 @@ fn device_uid(dev: AudioObjectID) -> Option<String> {
             (&raw mut cf).cast::<c_void>(),
         )
     };
-    if status != 0 || cf.is_null() {
+    if status != 0 || size != size_of::<*const c_void>() as u32 || cf.is_null() {
         return None;
     }
     let s = cfstring_to_string(cf);
@@ -338,6 +342,10 @@ fn device_sample_rate(dev: AudioObjectID) -> u32 {
 }
 
 fn query_device_sample_rate(dev: AudioObjectID) -> Option<u32> {
+    query_nominal_sample_rate(dev).map(|rate| rate.round() as u32)
+}
+
+fn query_nominal_sample_rate(dev: AudioObjectID) -> Option<f64> {
     let addr = AudioObjectPropertyAddress {
         selector: K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE,
         scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
@@ -355,8 +363,8 @@ fn query_device_sample_rate(dev: AudioObjectID) -> Option<u32> {
             (&raw mut rate).cast::<c_void>(),
         )
     };
-    if status == 0 && rate.is_finite() && rate > 0.0 {
-        Some(rate.round() as u32)
+    if status == 0 && size == size_of::<f64>() as u32 && rate.is_finite() && rate > 0.0 {
+        Some(rate)
     } else {
         None
     }
@@ -616,7 +624,13 @@ impl CoreAudioPropertyDispatch for RealCoreAudioPropertyDispatch {
                 (&raw mut val).cast::<c_void>(),
             )
         };
-        if status == 0 { Ok(val) } else { Err(status) }
+        if status != 0 {
+            Err(status)
+        } else if size != size_of::<u32>() as u32 {
+            Err(-1)
+        } else {
+            Ok(val)
+        }
     }
 
     fn set_u32_property(
@@ -2096,6 +2110,7 @@ impl Drop for MacOsOutputStream {
 }
 
 struct DirectOutputCallbackState {
+    published: Arc<AtomicBool>,
     processor: DirectCallbackProcessor,
     gate: Arc<DeviceGate>,
     stop: Arc<AtomicBool>,
@@ -2131,7 +2146,7 @@ unsafe extern "C" fn direct_output_render_callback(
     let Some(dst) = (unsafe { stereo_f32_output_slice_mut(buf, in_number_frames) }) else {
         return 0;
     };
-    if state.stop.load(Ordering::Acquire) {
+    if state.stop.load(Ordering::Acquire) || !state.published.load(Ordering::Acquire) {
         dst.fill(0.0);
         return 0;
     }
@@ -2225,6 +2240,192 @@ unsafe fn set_hal_device_and_render_callback(
     Ok(())
 }
 
+const IO_CYCLE_USAGE: AudioObjectPropertyAddress = AudioObjectPropertyAddress {
+    selector: u32::from_be_bytes(*b"ncyc"),
+    scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+    element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+};
+
+pub(crate) struct MacOsCycleUsage {
+    id: AudioObjectID,
+    uid: String,
+    original: f32,
+    changed: bool,
+}
+
+impl MacOsCycleUsage {
+    const TARGET: f32 = 0.125;
+
+    pub(crate) fn prepare(id: AudioObjectID, uid: String) -> Result<Self, EngineError> {
+        let observed = device_uid(id);
+        Self::prepare_with(&RealCoreAudioPropertyDispatch, id, uid, observed.as_deref())
+    }
+
+    fn prepare_with(
+        dispatch: &impl CoreAudioPropertyDispatch,
+        id: AudioObjectID,
+        uid: String,
+        observed: Option<&str>,
+    ) -> Result<Self, EngineError> {
+        let mut guard = Self {
+            id,
+            uid,
+            original: 0.0,
+            changed: false,
+        };
+        guard.check_identity(observed)?;
+        if !dispatch.is_property_settable(
+            id,
+            IO_CYCLE_USAGE.selector,
+            IO_CYCLE_USAGE.scope,
+            IO_CYCLE_USAGE.element,
+        ) {
+            return Err(EngineError::Ipc(format!(
+                "device {id}: I/O cycle usage is not settable"
+            )));
+        }
+        guard.original = guard.read_with(dispatch)?;
+        Ok(guard)
+    }
+
+    fn check_identity(&self, observed: Option<&str>) -> Result<(), EngineError> {
+        if observed != Some(self.uid.as_str()) {
+            return Err(EngineError::Ipc(format!(
+                "device {}: physical output UID no longer matches",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
+    fn read_with(&self, dispatch: &impl CoreAudioPropertyDispatch) -> Result<f32, EngineError> {
+        // CoreAudio's property is a Float32. The shared dispatch copies the same
+        // four native-endian bytes, so decode the bit pattern rather than cast it.
+        let value = dispatch
+            .get_u32_property(
+                self.id,
+                IO_CYCLE_USAGE.selector,
+                IO_CYCLE_USAGE.scope,
+                IO_CYCLE_USAGE.element,
+            )
+            .map(f32::from_bits)
+            .map_err(|status| {
+                EngineError::Ipc(format!(
+                    "device {}: I/O cycle usage read failed ({status})",
+                    self.id
+                ))
+            })?;
+        if !(0.0..=1.0).contains(&value) {
+            return Err(EngineError::Ipc(format!(
+                "device {}: invalid I/O cycle usage {value}",
+                self.id
+            )));
+        }
+        Ok(value)
+    }
+
+    fn write_with(
+        &self,
+        dispatch: &impl CoreAudioPropertyDispatch,
+        value: f32,
+    ) -> Result<(), EngineError> {
+        dispatch
+            .set_u32_property(
+                self.id,
+                IO_CYCLE_USAGE.selector,
+                IO_CYCLE_USAGE.scope,
+                IO_CYCLE_USAGE.element,
+                value.to_bits(),
+            )
+            .map_err(|status| {
+                EngineError::Ipc(format!(
+                    "device {}: I/O cycle usage write {value} failed ({status})",
+                    self.id
+                ))
+            })
+    }
+
+    pub(crate) fn activate(&mut self) -> Result<(), EngineError> {
+        let observed = device_uid(self.id);
+        self.activate_with(&RealCoreAudioPropertyDispatch, observed.as_deref())
+    }
+
+    fn activate_with(
+        &mut self,
+        dispatch: &impl CoreAudioPropertyDispatch,
+        observed: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.check_identity(observed)?;
+        self.changed = true;
+        self.write_with(dispatch, Self::TARGET)?;
+        self.verify_value(dispatch, Self::TARGET)
+    }
+
+    fn verify(&self) -> Result<(), EngineError> {
+        self.check_identity(device_uid(self.id).as_deref())?;
+        self.verify_value(&RealCoreAudioPropertyDispatch, Self::TARGET)
+    }
+
+    fn verify_value(
+        &self,
+        dispatch: &impl CoreAudioPropertyDispatch,
+        expected: f32,
+    ) -> Result<(), EngineError> {
+        let actual = self.read_with(dispatch)?;
+        if actual != expected {
+            return Err(EngineError::Ipc(format!(
+                "device {}: I/O cycle usage requested {expected}, read back {actual}",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn diagnostic(&self) -> String {
+        format!(
+            "device {}: validated System Audio, I/O cycle usage 0.125 verified (original {})",
+            self.id, self.original
+        )
+    }
+
+    pub(crate) fn restored_diagnostic(&self) -> String {
+        format!(
+            "device {}: I/O cycle usage restored and verified at {}",
+            self.id, self.original
+        )
+    }
+
+    pub(crate) fn restore(&mut self) -> Result<(), EngineError> {
+        if self.changed {
+            let observed = device_uid(self.id);
+            self.restore_with(&RealCoreAudioPropertyDispatch, observed.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn restore_with(
+        &mut self,
+        dispatch: &impl CoreAudioPropertyDispatch,
+        observed: Option<&str>,
+    ) -> Result<(), EngineError> {
+        if self.changed {
+            self.check_identity(observed)?;
+            self.write_with(dispatch, self.original)?;
+            self.verify_value(dispatch, self.original)?;
+            self.changed = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MacOsCycleUsage {
+    fn drop(&mut self) {
+        if let Err(err) = self.restore() {
+            eprintln!("validated System Audio restore failed: {err}");
+        }
+    }
+}
+
 /// The physical output and buffer negotiated before the capture rings are built.
 pub(crate) struct MacOsDirectOutputDevice {
     id: AudioObjectID,
@@ -2234,49 +2435,92 @@ pub(crate) struct MacOsDirectOutputDevice {
 }
 
 impl MacOsDirectOutputDevice {
-    pub(crate) fn prepare(uid: Option<&str>, requested_frames: u32) -> Result<Self, EngineError> {
-        let id = resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
+    fn resolve(uid: Option<&str>) -> Result<AudioObjectID, EngineError> {
+        resolve_exact_audio_object_id(uid, false).ok_or_else(|| {
             EngineError::Ipc(format!(
                 "no macOS output device found for {}",
                 uid.unwrap_or("default")
             ))
-        })?;
+        })
+    }
+
+    pub(crate) fn prepare(uid: Option<&str>, requested_frames: u32) -> Result<Self, EngineError> {
+        let id = Self::resolve(uid)?;
         let latency_metrics =
             configure_device_buffer_and_query_metrics(id, requested_frames, false);
-        Ok(Self {
+        Ok(Self::with_metrics(id, latency_metrics))
+    }
+
+    pub(crate) fn probe(uid: Option<&str>) -> Result<Self, EngineError> {
+        let id = Self::resolve(uid)?;
+        let mut device = Self::with_metrics(id, query_device_buffer_and_latency_metrics(id, false));
+        device.rate_hz = query_nominal_sample_rate(id)
+            .filter(|rate| rate.fract() == 0.0)
+            .map(|rate| rate as u32);
+        Ok(device)
+    }
+
+    fn with_metrics(id: AudioObjectID, latency_metrics: DeviceLatencyMetrics) -> Self {
+        Self {
             id,
             buffer_frames: Self::buffer_frames(id),
             rate_hz: query_device_sample_rate(id),
             latency_metrics,
-        })
+        }
     }
 
     fn buffer_frames(id: AudioObjectID) -> Option<u32> {
-        get_u32_property(
-            id,
-            K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
-            K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
-        )
-        .filter(|&frames| frames != 0)
+        RealCoreAudioPropertyDispatch
+            .get_u32_property(
+                id,
+                K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+                K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+            )
+            .ok()
+            .filter(|&frames| frames != 0)
     }
 
     pub(crate) fn timing(&self) -> Option<(u32, u32)> {
         Some((self.buffer_frames?, self.rate_hz?))
     }
 
-    fn timing_changed(&self) -> bool {
-        match (
-            Self::buffer_frames(self.id),
-            query_device_sample_rate(self.id),
-            self.timing(),
-        ) {
-            (Some(frames), Some(rate), previous) => {
-                let was_high_rate = previous.is_some_and(|(_, rate)| rate > SAMPLE_RATE_HZ);
-                (was_high_rate || rate > SAMPLE_RATE_HZ) && Some((frames, rate)) != previous
-            }
-            _ => false,
+    pub(crate) fn validated_identity(&self) -> Option<(AudioObjectID, String)> {
+        let model = device_string_property(self.id, u32::from_be_bytes(*b"muid"));
+        let maker = device_string_property(self.id, u32::from_be_bytes(*b"lmak"));
+        if !is_validated_output_model(model.as_deref(), maker.as_deref()) {
+            return None;
         }
+        device_uid(self.id).map(|uid| (self.id, uid))
     }
+
+    fn timing_changed(&self, validated_active: bool) -> bool {
+        let previous = self.timing();
+        let rate = if validated_active {
+            query_nominal_sample_rate(self.id)
+                .filter(|rate| *rate == 44_100.0)
+                .map(|_| 44_100)
+        } else {
+            query_device_sample_rate(self.id)
+        };
+        let current = Self::buffer_frames(self.id).zip(rate);
+        if previous == current {
+            return false;
+        }
+        if validated_active {
+            return true;
+        }
+        let Some(current) = current else { return false };
+        if previous.is_some_and(|(_, rate)| rate > SAMPLE_RATE_HZ) || current.1 > SAMPLE_RATE_HZ {
+            return true;
+        }
+        (previous == Some((512, 44_100)) || current == (512, 44_100))
+            && self.validated_identity().is_some()
+    }
+}
+
+fn is_validated_output_model(model: Option<&str>, manufacturer: Option<&str>) -> bool {
+    model == Some("FOSTEX USB AUDIO HP-A4:1019:0011") && manufacturer == Some("FOSTEX")
 }
 
 /// CoreAudio AUHAL output stream that directly drives [`AudioGraph::process_block`]
@@ -2311,6 +2555,8 @@ impl MacOsDirectOutputDriver {
         Self::open_prepared(
             MacOsDirectOutputDevice::prepare(uid, requested_buffer_frames),
             processor,
+            None,
+            || Ok(()),
         )
     }
 
@@ -2318,6 +2564,8 @@ impl MacOsDirectOutputDriver {
     pub(crate) fn open_prepared(
         device: Result<MacOsDirectOutputDevice, EngineError>,
         processor: DirectCallbackProcessor,
+        usage: Option<&MacOsCycleUsage>,
+        verify_capture: impl FnOnce() -> Result<(), EngineError>,
     ) -> Result<Self, (DirectCallbackProcessor, EngineError)> {
         let device = match device {
             Ok(device) => device,
@@ -2346,7 +2594,9 @@ impl MacOsDirectOutputDriver {
             }
         }
 
+        let published = Arc::new(AtomicBool::new(usage.is_none()));
         let mut state = Box::new(DirectOutputCallbackState {
+            published: Arc::clone(&published),
             processor,
             gate: Arc::clone(&watch.gate),
             stop: Arc::new(AtomicBool::new(false)),
@@ -2368,6 +2618,28 @@ impl MacOsDirectOutputDriver {
             return Err((state.processor, err));
         }
 
+        if let Some(usage) = usage {
+            let verified = usage
+                .verify()
+                .and_then(|()| {
+                    if MacOsDirectOutputDevice::buffer_frames(dev_id) == Some(512)
+                        && query_nominal_sample_rate(dev_id) == Some(44_100.0)
+                    {
+                        Ok(())
+                    } else {
+                        Err(EngineError::Ipc(
+                            "validated System Audio output timing changed at start".into(),
+                        ))
+                    }
+                })
+                .and_then(|()| verify_capture());
+            if let Err(err) = verified {
+                state.stop.store(true, Ordering::Release);
+                close_audio_unit(unit, &mut watch);
+                return Err((state.processor, err));
+            }
+            published.store(true, Ordering::Release);
+        }
         Ok(Self {
             unit,
             watch,
@@ -2386,8 +2658,15 @@ impl MacOsDirectOutputDriver {
         self.device.latency_metrics
     }
 
-    pub(crate) fn output_timing_changed(&self) -> bool {
-        self.device.timing_changed()
+    pub(crate) fn validated_output(&self) -> (bool, Option<(u32, u32)>) {
+        (
+            self.device.validated_identity().is_some(),
+            self.device.timing(),
+        )
+    }
+
+    pub(crate) fn output_timing_changed(&self, validated_active: bool) -> bool {
+        self.device.timing_changed(validated_active)
     }
 
     /// Stops the AUHAL stream and returns the owned [`AudioGraph`].
@@ -3164,12 +3443,77 @@ pub struct MacOsProcessTapStream {
 
 unsafe impl Send for MacOsProcessTapStream {}
 
+fn verify_tap_buffer(id: AudioObjectID, requested: u32, phase: &str) -> Result<u32, EngineError> {
+    let actual = MacOsDirectOutputDevice::buffer_frames(id);
+    if actual == Some(requested) {
+        Ok(requested)
+    } else {
+        Err(EngineError::Ipc(format!(
+            "validated System Audio tap: requested {requested} frames, read back {actual:?} {phase}"
+        )))
+    }
+}
+
+fn set_validated_tap_buffer(id: AudioObjectID, frames: u32) -> Result<(), EngineError> {
+    let address = AudioObjectPropertyAddress {
+        selector: K_AUDIO_DEVICE_PROPERTY_BUFFER_FRAME_SIZE,
+        scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            id,
+            &address,
+            0,
+            ptr::null(),
+            size_of::<u32>() as u32,
+            (&raw const frames).cast(),
+        )
+    };
+    if status != 0 {
+        return Err(EngineError::Ipc(format!(
+            "validated System Audio tap: setting {frames} frames failed ({status})"
+        )));
+    }
+    verify_tap_buffer(id, frames, "before start").map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+enum TapBufferRequest {
+    Preferred(Option<u32>),
+    Required(u32),
+}
+
 impl MacOsProcessTapStream {
     /// Opens a global stereo system-audio tap (`InputSourceKind::SystemAudio`) that excludes
     /// Voxid itself, or returns an error when Voxid's process object stays unknown.
     pub fn open_system_audio(
         producer: CaptureProducer,
         requested_buffer_frames: Option<u32>,
+        mute_system_output: bool,
+    ) -> Result<Self, EngineError> {
+        Self::open_system_audio_inner(
+            producer,
+            TapBufferRequest::Preferred(requested_buffer_frames),
+            mute_system_output,
+        )
+    }
+
+    pub(crate) fn open_validated_system_audio(
+        producer: CaptureProducer,
+        frames: u32,
+        mute_system_output: bool,
+    ) -> Result<Self, EngineError> {
+        Self::open_system_audio_inner(
+            producer,
+            TapBufferRequest::Required(frames),
+            mute_system_output,
+        )
+    }
+
+    fn open_system_audio_inner(
+        producer: CaptureProducer,
+        buffer: TapBufferRequest,
         mute_system_output: bool,
     ) -> Result<Self, EngineError> {
         open_excluding_own_process_with(
@@ -3181,7 +3525,7 @@ impl MacOsProcessTapStream {
                     None,
                     Some(own_process),
                     producer.clone(),
-                    requested_buffer_frames,
+                    buffer,
                     mute_system_output,
                 )
             },
@@ -3200,7 +3544,7 @@ impl MacOsProcessTapStream {
             Some(target_proc),
             None,
             producer,
-            requested_buffer_frames,
+            TapBufferRequest::Preferred(requested_buffer_frames),
             false,
         )
     }
@@ -3209,7 +3553,7 @@ impl MacOsProcessTapStream {
         include_proc: Option<AudioObjectID>,
         exclude_proc: Option<AudioObjectID>,
         mut producer: CaptureProducer,
-        requested_buffer_frames: Option<u32>,
+        buffer: TapBufferRequest,
         mute_system_output: bool,
     ) -> Result<Self, EngineError> {
         let fns = ProcessTapSymbols::load()?;
@@ -3227,7 +3571,7 @@ impl MacOsProcessTapStream {
             include_proc,
             exclude_proc,
             &mut producer,
-            requested_buffer_frames,
+            buffer,
             mute_system_output,
         );
         unsafe { objc_autoreleasePoolPop(pool) };
@@ -3270,15 +3614,23 @@ impl MacOsProcessTapStream {
             )));
         }
 
-        Ok(Self {
+        let mut stream = Self {
             tap_id,
             aggregate_device_id,
             ioproc_id: Some(ioproc_id),
             state,
             fns,
             latency_metrics,
-            requested_buffer_frames,
-        })
+            requested_buffer_frames: match buffer {
+                TapBufferRequest::Preferred(frames) => frames,
+                TapBufferRequest::Required(frames) => Some(frames),
+            },
+        };
+        if let TapBufferRequest::Required(frames) = buffer {
+            stream.latency_metrics.actual_buffer_frames =
+                verify_tap_buffer(aggregate_device_id, frames, "after start")?;
+        }
+        Ok(stream)
     }
 
     fn open_tap_in_pool(
@@ -3287,7 +3639,7 @@ impl MacOsProcessTapStream {
         include_proc: Option<AudioObjectID>,
         exclude_proc: Option<AudioObjectID>,
         producer: &mut CaptureProducer,
-        requested_buffer_frames: Option<u32>,
+        buffer: TapBufferRequest,
         mute_system_output: bool,
     ) -> Result<(AudioObjectID, AudioObjectID, DeviceLatencyMetrics), EngineError> {
         unsafe {
@@ -3413,10 +3765,21 @@ impl MacOsProcessTapStream {
                 )));
             }
 
-            let latency_metrics = if let Some(frames) = requested_buffer_frames {
-                configure_device_buffer_and_query_metrics(agg_device_id, frames, true)
-            } else {
-                query_device_buffer_and_latency_metrics(agg_device_id, true)
+            let latency_metrics = match buffer {
+                TapBufferRequest::Required(frames) => {
+                    if let Err(err) = set_validated_tap_buffer(agg_device_id, frames) {
+                        (fns.destroy_aggregate_device)(agg_device_id);
+                        (fns.destroy_process_tap)(tap_id);
+                        return Err(err);
+                    }
+                    query_device_buffer_and_latency_metrics(agg_device_id, true)
+                }
+                TapBufferRequest::Preferred(Some(frames)) => {
+                    configure_device_buffer_and_query_metrics(agg_device_id, frames, true)
+                }
+                TapBufferRequest::Preferred(None) => {
+                    query_device_buffer_and_latency_metrics(agg_device_id, true)
+                }
             };
             let dev_rate = device_sample_rate(agg_device_id);
             producer.set_source_sample_rate_hz(dev_rate);
@@ -3451,6 +3814,15 @@ pub enum MacOsCaptureStream {
 }
 
 impl MacOsCaptureStream {
+    pub(crate) fn verify_validated_tap(&self, frames: u32) -> Result<(), EngineError> {
+        let Self::ProcessTap(tap) = self else {
+            return Err(EngineError::Ipc(
+                "validated System Audio input is not a process tap".into(),
+            ));
+        };
+        verify_tap_buffer(tap.aggregate_device_id, frames, "after output start").map(|_| ())
+    }
+
     /// Returns the measured hardware buffer and latency metrics for this stream (ADR 0188).
     #[must_use]
     pub const fn latency_metrics(&self) -> DeviceLatencyMetrics {
@@ -3500,6 +3872,23 @@ pub fn mac_os_process_tap_stream_metrics_for_test(
     latency_metrics: DeviceLatencyMetrics,
     requested_buffer_frames: Option<u32>,
 ) -> (DeviceLatencyMetrics, u32, u32) {
+    let cfg = crate::capture::CaptureSlotConfig::new("tap-test", SAMPLE_RATE_HZ, 1024);
+    let pool = crate::capture::CaptureBridgePool::new(&[cfg], 128);
+    let producer = pool.producer(0).expect("producer");
+    let stream = simulated_process_tap(producer, latency_metrics, requested_buffer_frames);
+    let _ = stream.requested_buffer_frames();
+    (
+        stream.latency_metrics(),
+        stream.actual_buffer_frames(),
+        stream.device_latency_frames(),
+    )
+}
+
+pub(crate) fn simulated_process_tap(
+    producer: CaptureProducer,
+    latency_metrics: DeviceLatencyMetrics,
+    requested_buffer_frames: Option<u32>,
+) -> MacOsCaptureStream {
     unsafe extern "C" fn noop_create_tap(_desc: *mut c_void, _out: *mut AudioObjectID) -> OSStatus {
         0
     }
@@ -3512,10 +3901,7 @@ pub fn mac_os_process_tap_stream_metrics_for_test(
     ) -> OSStatus {
         0
     }
-    let cfg = crate::capture::CaptureSlotConfig::new("tap-test", SAMPLE_RATE_HZ, 1024);
-    let pool = crate::capture::CaptureBridgePool::new(&[cfg], 128);
-    let producer = pool.producer(0).expect("producer");
-    let stream = MacOsCaptureStream::ProcessTap(MacOsProcessTapStream {
+    MacOsCaptureStream::ProcessTap(MacOsProcessTapStream {
         tap_id: 0,
         aggregate_device_id: 0,
         ioproc_id: None,
@@ -3531,13 +3917,7 @@ pub fn mac_os_process_tap_stream_metrics_for_test(
         },
         latency_metrics,
         requested_buffer_frames,
-    });
-    let _ = stream.requested_buffer_frames();
-    (
-        stream.latency_metrics(),
-        stream.actual_buffer_frames(),
-        stream.device_latency_frames(),
-    )
+    })
 }
 
 /// Streams without an audio unit, for tests of the driver.
@@ -3592,6 +3972,7 @@ impl MacOsDirectOutputDriver {
         Self {
             unit: ptr::null_mut(),
             state: Some(Box::new(DirectOutputCallbackState {
+                published: Arc::new(AtomicBool::new(true)),
                 processor,
                 gate: Arc::clone(&watch.gate),
                 stop: Arc::new(AtomicBool::new(false)),
@@ -4054,6 +4435,7 @@ mod tests {
 
     fn direct_output_state(processor: DirectCallbackProcessor) -> Box<DirectOutputCallbackState> {
         Box::new(DirectOutputCallbackState {
+            published: Arc::new(AtomicBool::new(true)),
             processor,
             gate: Arc::new(DeviceGate::new(7)),
             stop: Arc::new(AtomicBool::new(false)),
@@ -4242,6 +4624,94 @@ mod tests {
 
     /// A watched stream on a made-up device and audio unit. The watch itself does not know the
     /// unit, so it never gives it to CoreAudio.
+    #[test]
+    fn validated_identity_requires_the_model_and_manufacturer() {
+        let model = "FOSTEX USB AUDIO HP-A4:1019:0011";
+        assert!(is_validated_output_model(Some(model), Some("FOSTEX")));
+        assert!(!is_validated_output_model(Some(model), None));
+        assert!(!is_validated_output_model(Some(model), Some("other")));
+        assert!(!is_validated_output_model(Some("HP-A4"), Some("FOSTEX")));
+    }
+
+    #[test]
+    fn validated_cycle_property_handles_failures_and_recycled_device_id() {
+        use std::cell::Cell;
+        struct Property {
+            value: Cell<f32>,
+            settable: bool,
+            fail_get: Cell<bool>,
+            fail_set: Cell<bool>,
+            mismatch: Cell<bool>,
+            writes: Cell<u32>,
+        }
+        impl CoreAudioPropertyDispatch for Property {
+            fn is_property_settable(&self, _: u32, selector: u32, _: u32, _: u32) -> bool {
+                assert_eq!(selector, u32::from_be_bytes(*b"ncyc"));
+                self.settable
+            }
+            fn get_u32_property(&self, _: u32, _: u32, _: u32, _: u32) -> Result<u32, i32> {
+                if self.fail_get.get() {
+                    Err(-1)
+                } else {
+                    Ok(self.value.get().to_bits())
+                }
+            }
+            fn set_u32_property(
+                &self,
+                _: u32,
+                _: u32,
+                _: u32,
+                _: u32,
+                value: u32,
+            ) -> Result<(), i32> {
+                self.writes.set(self.writes.get() + 1);
+                self.value.set(if self.mismatch.get() {
+                    0.25
+                } else {
+                    f32::from_bits(value)
+                });
+                if self.fail_set.get() { Err(-2) } else { Ok(()) }
+            }
+        }
+        let mut property = Property {
+            value: Cell::new(1.0),
+            settable: false,
+            fail_get: Cell::new(false),
+            fail_set: Cell::new(false),
+            mismatch: Cell::new(false),
+            writes: Cell::new(0),
+        };
+        let prepare =
+            |p: &Property| MacOsCycleUsage::prepare_with(p, 7, "device".into(), Some("device"));
+        assert!(prepare(&property).is_err());
+        property.settable = true;
+        property.fail_get.set(true);
+        assert!(prepare(&property).is_err());
+        assert_eq!(property.writes.get(), 0);
+        property.fail_get.set(false);
+        for (fail_set, mismatch) in [(true, false), (false, true), (false, false)] {
+            let mut guard = prepare(&property).unwrap();
+            property.fail_set.set(fail_set);
+            property.mismatch.set(mismatch);
+            assert_eq!(
+                guard.activate_with(&property, Some("device")).is_ok(),
+                !fail_set && !mismatch
+            );
+            assert!(guard.changed);
+            let writes = property.writes.get();
+            assert!(guard.restore_with(&property, Some("replacement")).is_err());
+            assert!(guard.restore_with(&property, None).is_err());
+            assert_eq!(property.writes.get(), writes);
+            property.fail_set.set(false);
+            property.mismatch.set(true);
+            assert!(guard.restore_with(&property, Some("device")).is_err());
+            property.mismatch.set(false);
+            guard.restore_with(&property, Some("device")).unwrap();
+            assert_eq!(property.value.get(), 1.0);
+            assert!(!guard.changed);
+        }
+    }
+
     fn with_fake_stream(device: AudioObjectID, unit: usize, test: impl FnOnce(&StreamWatch)) {
         let watch = StreamWatch::register(device, Some(format!("uid-{device}")));
         watch.publish_unit(ptr::without_provenance_mut(unit));

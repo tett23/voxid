@@ -1,0 +1,32 @@
+{
+  "device_positions": [
+    "output",
+    "physical_input_1",
+    "physical_input_2"
+  ],
+  "columns": [
+    "buffer_frames",
+    "nominal_rate_hz"
+  ],
+  "before": [
+    512,
+    44100,
+    512,
+    44100,
+    512,
+    44100
+  ],
+  "after": [
+    512,
+    44100,
+    512,
+    44100,
+    512,
+    44100
+  ],
+  "production_running_before": true,
+  "production_running_after": true,
+  "recording_inactive_after": true,
+  "differences_from_preceding_audio_config": 0,
+  "production_config_hash_match": true
+}

@@ -824,6 +824,7 @@ pub fn run_headless_daemon_with(
         if let Ok(Some(graph)) = io_driver.stop() {
             runtime.restore_graph(graph);
         }
+        drain_io_driver_warnings(Some(&mut io_driver), &mut recent_io_warnings, &mut logger);
     }
     let _ = runtime.drain_returned_clips();
     runtime.stop();
