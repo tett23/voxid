@@ -369,9 +369,8 @@ fn adr0288_i1_i2_i8_slots_stay_while_the_file_is_bad_or_not_writable() {
         let dir = TempDir::new("bad-file");
         let path = dir.0.join("virtual-slots.toml");
         if text == "directory" {
-            // Neither readable nor replaceable by a file: its old copy is not empty.
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::create_dir_all(dir.0.join("virtual-slots.toml.invalid/full")).unwrap();
+            // It can neither be read nor be replaced by a file.
+            std::fs::create_dir(&path).unwrap();
         } else {
             std::fs::write(&path, text).unwrap();
         }

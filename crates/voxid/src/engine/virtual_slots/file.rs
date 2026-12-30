@@ -24,9 +24,13 @@ pub fn read_virtual_slots(config_path: &Path) -> (VirtualSlotTable, Vec<String>)
             VirtualSlotTable::default(),
             vec![other_version_warning(&path, version)],
         ),
-        Ok(Some(ParsedSlots::Unreadable(reason))) | Err(reason) => (
+        Ok(Some(ParsedSlots::Unreadable(reason))) => (
             VirtualSlotTable::default(),
             vec![format!("{} is unreadable: {reason}", path.display())],
+        ),
+        Err(err) => (
+            VirtualSlotTable::default(),
+            vec![format!("{} cannot be read: {err}", path.display())],
         ),
     }
 }
@@ -42,8 +46,8 @@ pub struct VirtualSlotFile {
 }
 
 impl VirtualSlotFile {
-    /// Opens the file next to `config_path`, and returns its slots and warnings. A file that is
-    /// not readable is put aside.
+    /// Opens the file next to `config_path`, and returns its slots and warnings. A file
+    /// whose text is not that of slots is put aside.
     #[must_use]
     pub fn open(config_path: &Path) -> (Self, VirtualSlotTable, Vec<String>) {
         let path = virtual_slots_path(config_path);
@@ -58,7 +62,15 @@ impl VirtualSlotFile {
                 let warning = other_version_warning(&path, version);
                 (false, None, empty, vec![warning])
             }
-            Ok(Some(ParsedSlots::Unreadable(reason))) | Err(reason) => {
+            // Its slots may be fine, so it stays for the next start.
+            Err(err) => {
+                let warning = format!(
+                    "{} cannot be read: {err}; it stays as it is, and the slots are not saved",
+                    path.display()
+                );
+                (false, None, empty, vec![warning])
+            }
+            Ok(Some(ParsedSlots::Unreadable(reason))) => {
                 let (is_aside, outcome) = put_aside(&path);
                 let warning = format!("{} is unreadable: {reason}; {outcome}", path.display());
                 (is_aside, Some(empty.clone()), empty, vec![warning])
@@ -85,11 +97,14 @@ impl VirtualSlotFile {
 }
 
 /// `None` when there is no file.
-fn read(path: &Path) -> Result<Option<ParsedSlots>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(VirtualSlotTable::from_toml(&text))),
+fn read(path: &Path) -> io::Result<Option<ParsedSlots>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(match std::str::from_utf8(&bytes) {
+            Ok(text) => VirtualSlotTable::from_toml(text),
+            Err(err) => ParsedSlots::Unreadable(err.to_string()),
+        })),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(err),
     }
 }
 

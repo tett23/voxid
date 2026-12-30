@@ -64,8 +64,9 @@ impl VirtualSlotTable {
             .filter_map(|record| record.released)
             .max()
             .map_or(1, |last| last.saturating_add(1));
-        release_missing(&mut self.inputs, &inputs, &mut next_release);
-        release_missing(&mut self.outputs, &outputs, &mut next_release);
+        // Before any new device looks for a slot, so that it cannot take one that is wanted again.
+        mark_released(&mut self.inputs, &inputs, &mut next_release);
+        mark_released(&mut self.outputs, &outputs, &mut next_release);
 
         let mut slots = VirtualSlotMap::new();
         for (direction, records, ids) in [
@@ -152,9 +153,12 @@ const fn slot_count(direction: DeviceDirection) -> u8 {
     }
 }
 
-fn release_missing(records: &mut [SlotRecord], ids: &BTreeSet<&str>, next_release: &mut u64) {
+/// Marks the records of the devices that left, and clears the mark of those that are back.
+fn mark_released(records: &mut [SlotRecord], ids: &BTreeSet<&str>, next_release: &mut u64) {
     for record in records {
-        if record.released.is_none() && !ids.contains(record.id.as_str()) {
+        if ids.contains(record.id.as_str()) {
+            record.released = None;
+        } else if record.released.is_none() {
             record.released = Some(*next_release);
             *next_release = next_release.saturating_add(1);
         }
@@ -162,8 +166,7 @@ fn release_missing(records: &mut [SlotRecord], ids: &BTreeSet<&str>, next_releas
 }
 
 fn take_slot(records: &mut Vec<SlotRecord>, id: &str, count: u8) -> Option<u8> {
-    if let Some(record) = records.iter_mut().find(|record| record.id == id) {
-        record.released = None;
+    if let Some(record) = records.iter().find(|record| record.id == id) {
         return Some(record.slot);
     }
     let never_used = (0..count).find(|slot| records.iter().all(|record| record.slot != *slot));
