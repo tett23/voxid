@@ -1,6 +1,6 @@
 # ADR 0299: 検証済みの macOS システム音声向け低遅延構成を適用する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
