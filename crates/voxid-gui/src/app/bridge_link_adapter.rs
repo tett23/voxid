@@ -271,6 +271,7 @@ impl VoxidApp {
                 _ => {}
             }
             if let Some(status) = bridge.last_attached_status() {
+                self.recording_status_notice = status.recording_error.clone();
                 self.state.audio_status = status;
             }
             self.show_bridge_config();

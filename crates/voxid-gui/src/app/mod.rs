@@ -1137,6 +1137,8 @@ impl VoxidApp {
                 recording_elapsed_ms: 0,
                 recording_dropped_frames: 0,
                 recording_output_path: None,
+                recording_start_path: None,
+                recording_error: None,
                 config_revision: 0,
             },
         );
@@ -1312,6 +1314,7 @@ impl VoxidApp {
         );
 
         let mut app = Self {
+            recording_status_notice: state.audio_status.recording_error.clone(),
             state,
             trial_banner,
             monitor_devices,
@@ -1355,7 +1358,6 @@ impl VoxidApp {
                 recording_dir_input,
                 recording_target_draft,
             ),
-            recording_status_notice: None,
             monitor_device_switch_op_id: None,
             profile_form: ConfigProfileForm::default(),
             chain_export: crate::chain_ui::ChainExportDialogState::default(),

@@ -246,6 +246,8 @@ fn adr0233_i10_active_recording_is_found_through_other_paths() {
         recording_elapsed_ms: 0,
         recording_dropped_frames: 0,
         recording_output_path: Some(path.display().to_string()),
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 0,
     };
 

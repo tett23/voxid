@@ -504,6 +504,9 @@ pub fn run_headless_daemon_with(
                     let (trigger_desc, elapsed_ms) = match recovery_info {
                         Some((trigger, started_at)) => (
                             match trigger {
+                                crate::diagnostics::IoRecoveryTrigger::OutputTimingChanged => {
+                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
+                                }
                                 crate::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
                                     from,
                                     to,
@@ -553,13 +556,22 @@ pub fn run_headless_daemon_with(
             && let Some(driver) = io_driver_opt.as_ref()
         {
             let stats = driver.stats();
-            if let Some(trigger) = io_stall_monitor.evaluate_with_reason(
-                stats.clock_mode,
-                stats.callbacks_processed,
-                crate::io::coreaudio_restart_generation(),
-                Instant::now(),
-                false,
-            ) && let Some(driver) = io_driver_opt.take()
+            let now = Instant::now();
+            let recovery = io_stall_monitor
+                .evaluate_with_reason(
+                    stats.clock_mode,
+                    stats.callbacks_processed,
+                    crate::io::coreaudio_restart_generation(),
+                    now,
+                    false,
+                )
+                .or_else(|| {
+                    driver
+                        .output_timing_changed(now)
+                        .then_some(crate::diagnostics::IoRecoveryTrigger::OutputTimingChanged)
+                });
+            if let Some(trigger) = recovery
+                && let Some(driver) = io_driver_opt.take()
             {
                 pending_recovery = Some((trigger, Instant::now()));
                 io_restart_rx = Some(spawn_io_restart(driver, runtime.config().clone()));
@@ -689,6 +701,9 @@ pub fn run_headless_daemon_with(
         // After both request sources, so a `PreviewStatus` that waited behind a long pause of
         // this loop renews the lease before it is checked (root ADR 0230).
         preview.tick(&mut runtime, Instant::now());
+        if let Some(err) = runtime.poll_recording_failure() {
+            logger.warn("recording", &err.to_string());
+        }
         if let Some(ref client) = obs_client {
             let mut events = Vec::new();
             client.poll(|ev| events.push(ev));
