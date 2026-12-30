@@ -74,6 +74,11 @@ At low zoom levels, the node editor uses a compact view when the full controls n
 An orange outline shows which node or group is selected.
 [Node editor zoom](docs/adr/0273-keep-node-editor-cards-disjoint-when-zoomed-out.md)
 
+### macOS Match Output
+
+For high-rate physical outputs, Match Output uses the shorter playback period to size capture and ASRC buffering. At 192 kHz, a 512-frame hardware buffer maps to 128 frames at the engine's 48 kHz rate.
+[Match Output period conversion](docs/adr/0285-match-macos-capture-to-physical-output-period.md)
+
 ### Linux real-time scheduling with RTKit
 
 For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.
