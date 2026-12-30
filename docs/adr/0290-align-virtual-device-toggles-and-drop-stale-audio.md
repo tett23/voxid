@@ -1,6 +1,6 @@
 # ADR 0290: 仮想機器の ON/OFF を公開の状態と音の経路にそろえる
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md","docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md"]}
+Status: accepted {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md","docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md","docs/adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md","docs/adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md"]}
 
 ## 文脈
 

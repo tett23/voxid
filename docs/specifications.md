@@ -289,7 +289,8 @@ macOS の HAL ドライバーは、共有メモリをつなぎ直すとき、音
 監視スレッドは、番地を空にし、すぐに名前から開き直す。古い対応づけは、すべてのスロットで処理中の数が 0 になったのを一度ずつ見てから外す。確認は、つなぎ直しの直後と、その後の 50 ms ごとに行い、時間が過ぎたことを理由には外さない。
 次のつなぎ直しは、直前の対応づけが外れるまで、監視 20 回（1 秒）を限りに待つ。外すのを待つ対応づけは 8 個までで、8 個のときは、一つ外れるまで今の対応づけを使い続け、記録を一度だけ残す。
 
-`AudioEngineRuntime::sync_virtual_device_names_to_backend` は、`attach_virtual_backend` で接続されたバックエンドに対して仮想入出力の追加、削除、名前変更（[ADR 0050](adr/0050-sync-virtual-device-name-to-os.md)）に加え、`set_device_enabled` による有効状態の同期を実行し、失敗時は `backend_warnings` に警告を記録してエンジン動作を継続する（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。
+`AudioEngineRuntime::sync_virtual_device_names_to_backend` は、`attach_virtual_backend` で接続されたバックエンドに対して仮想入出力の追加、削除、名前変更（[ADR 0050](adr/0050-sync-virtual-device-name-to-os.md)）を実行し、失敗時は `backend_warnings` に警告を記録してエンジン動作を継続する（[ADR 0107](adr/0107-sync-virtual-devices-linux-and-windows-ci.md)）。
+仮想機器の ON/OFF は、`AudioEngineRuntime::sync_virtual_toggles` が `set_device_enabled` でバックエンドの有効の印に反映する（[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）。ON は設定を変えたときにすぐ、OFF は 1 秒後もまだ OFF なら反映する。バスのフェードを切らないためである。デーモンはホストのループで、GUI の中で動くランタイムは GUI のポーリングで、時間が来た OFF を調べる。失敗したら警告を記録し、設定の変更は取り消さない。OFF にしても、OS から見た機器、名前、スロット、UID は変わらない。
 
 macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス文字列（`$TMPDIR` や `/tmp` 配下であること）による SHM 隔離判定を行わず、常に `MacOsShmAudioBackend::open_default()` でシステム既定の POSIX `/voxid-shm-v1` を開く（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
 ファイルベースの隔離 SHM は、`cfg!(test)`、テスト専用コンストラクタ（`GuiEngineBridge::startup_for_test` / `VoxidApp::new_with_config_and_runtime_dir_for_test`）、または環境変数 `VOXID_TEST_SHM_FILE` が明示指定された場合のみ使用する。
@@ -337,7 +338,14 @@ macOS と Windows のデーモンは、仮想機器の `id` ごとに共有メ�
 
 GUI の中で動く Windows のランタイムは、このファイルを読むだけで、書かない。Linux は読まず、書かない。
 
-また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読込と `xrun_count` 加算回避、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
+仮想機器のリングに残る古い音は、位置を動かさずに無音に替える（[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）。遅れ（最大 8,192 フレーム、約 171 ms）と、不足の起きる時刻は変わらない。`read_pos` は読む側だけが、`write_pos` は書く側だけが動かす。
+
+- 仮想入力では、経路を作った時と、OFF から ON に変えた時より前に書かれた音を、同じ速さで読み、グラフには無音を渡す。
+- 仮想出力では、有効の印が偽の間、デーモンもリングに書かない。このため、OFF の間に遅れは増えない。
+- 仮想出力の `read_pos` が 200 ms（9,600 フレーム）動かず、リングが満ちていれば、その時に残っていた音を、音声コールバックが古い方から 0 で上書きする。1 回のコールバックで上書きするのは、仮想出力 1 つにつき、そのコールバックのフレーム数までである。上書きの直前に `read_pos` を読み、それより前には書かない。
+- Linux では、読む側もデーモンの中にある。仮想出力のストリームが 200 ms 以上呼ばれなかった後は、その時に残っていた音を、読みながら無音に替える。
+
+また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読み書きと `xrun_count` 加算回避（仮想出力はスロットの状態で判定する。[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 `GuiEngineBridge::startup` および `voxid-cli` の `prepare_daemon_io_driver` は `io_driver` 起動前に `PipeWireBackend::virtual_ring_arena()` と `virtual_backend_device_ids()` を接続し、設定再読込・バッファサイズ変更・構造変更・モニタ障害復旧再起動の全経路で再接続する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 
 環境と時間に依存するテストは、次の規則で書く（[root ADR 0258](adr/0258-align-nightly-tests-with-ci-and-report-failures.md)）。
