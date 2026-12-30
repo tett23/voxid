@@ -525,7 +525,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 詳細では、出力バッファー、出力デバイス、安全オフセット、グラフ、入力デバイス、ASRC バッファー目標の 6 項目をフレーム数とミリ秒で示す。
 推定値には複数入力の最大値や ASRC の目標値が含まれる（[root ADR 0275](adr/0275-label-estimated-audio-latency.md)）。
 
-診断ロジックは `crates/voxid-gui/src/degraded.rs`（`diagnose_degraded_status`、`describe_faulted_device`、および `voxid::diagnostics::redact_log_message` へ委譲する `redact_diagnostic_text`）に分離し、見出しと件数要約と各カードの見出しが重複しない平易な表示を提供する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。主画面には失敗デバイスやファイルソースごとの平易なカードと 1 クリック復旧アクション（`Turn Off "<name>"` は `Input` と `OutputBus` のみ、`Choose Another Device` は既存チャンネルを置換、`Choose Audio File` は `AudioFilePicker` 経由で再選択、`Use Safer Buffer (512)` は `configured_buffer_frames < 512` かつバッファ関連劣化時のみ表示、権限不足は `os_settings_supported` 対応時のみ設定ボタンを表示、`Retry` / `Reconnect Audio Service`、`Install Audio Driver` / `Update Audio Driver`）を配置し、開発者向けの操作と技術情報（`Restart Daemon` / `Retry Audio I/O`、`Open Driver Settings`、`Open Logs`、`Copy Diagnostic Summary`、およびマスク済み `raw_error`・`device_id`・`driver_device`）は初期折りたたみの `Details / Advanced` セクションへ格納する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
+診断ロジックは `crates/voxid-gui/src/degraded.rs`（`diagnose_degraded_status`、`describe_faulted_device`、および `voxid::diagnostics::redact_log_message` へ委譲する `redact_diagnostic_text`）に分離し、見出しと件数要約と各カードの見出しが重複しない平易な表示を提供する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。主画面には失敗デバイスやファイルソースごとの平易なカードと 1 クリック復旧アクション（`Turn Off "<name>"` は `Input` と `OutputBus` のみ、`Choose Another Device` は既存チャンネルを置換、`Choose Audio File` は `AudioFilePicker` 経由で再選択、`Use Found Files`、`Remove from Deck`、`Remove Pad` は[移した音声ファイルのつなぎ直し](#移した音声ファイルのつなぎ直し)のとおり、`Use Safer Buffer (512)` は `configured_buffer_frames < 512` かつバッファ関連劣化時のみ表示、権限不足は `os_settings_supported` 対応時のみ設定ボタンを表示、`Retry` / `Reconnect Audio Service`、`Install Audio Driver` / `Update Audio Driver`）を配置し、開発者向けの操作と技術情報（`Restart Daemon` / `Retry Audio I/O`、`Open Driver Settings`、`Open Logs`、`Copy Diagnostic Summary`、およびマスク済み `raw_error`・`device_id`・`driver_device`）は初期折りたたみの `Details / Advanced` セクションへ格納する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 診断モーダルのカードは、幅が文字の倍率に比例し（倍率 1.0 で `540.0 px`、ウィンドウの幅まで）、高さが `640.0 px` とウィンドウの高さから余白を引いた値の小さいほうを超えない。警告が増えても、見出しと閉じるボタン、直前の操作の結果、操作ボタン（`Details / Advanced` を開いている間は開発者向けのボタンも含む）は動かず、その間の文の並び（`degraded-diagnosis-scroll`）がスクロールする。`320 × 640 px` に文字の倍率 2.0 のように、ボタンが収まらない大きさでは、カードの全体がスクロールする（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
 `IoDiagnosticsSnapshot` は `#[serde(default)]` 付き `faulted_devices: Vec<FaultedDeviceEntry>` を備え、`PlatformAudioIoDriver` のキャプチャ・追加出力・マスター出力の開通失敗および `AudioEngineRuntime::load_file_sources` の BGM トラック（`BgmTrack`）・フォーリーループ（`FoleyTrack`）・SE ボタンのファイル欠損を構造化して `IpcRequest::IoDiagnostics` 経由で返却する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。`AttachedClient` モードでは 70 バイトの `StatusResp` と `IPC_PROTOCOL_VERSION = 1` を変更せず、オンデマンドの `IpcRequest::IoDiagnostics` と `GuiEngineBridge` 内の `last_attached_status`・`last_attached_io_diagnostics` キャッシュ（最大 32 件の `recent_io_warnings` リング保持を含む）を用いて描画パスでの同期 IPC なしに `DEGRADED` 判定と詳細診断を行い、`faulted_devices` を欠く旧デーモン応答でもエラーにならず平易な案内と `Retry` を提示する（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)、[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 `recent_warnings` に入る音声ファイルの読み込みの警告は、最後の読み込みで失敗したものだけを 1 回ずつ含む。読み直して読めたファイルの警告は消える。`Details / Advanced` では、`faulted_devices` の行と同じ失敗の警告を重ねて出さない（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）。
@@ -790,6 +790,36 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 ブラウザ環境では仮想音声デバイス登録、OBS 連携、物理出力、他アプリ音声、OS システム音声、およびローカル設定ファイル同期が利用できないため、上部バーに試用モード通知を表示し、非対応カテゴリおよびモニター出力先選択を「ネイティブ版限定」として無効化する（[ADR 0013](adr/0013-physical-device-app-and-system-audio-capture.md)）。
 
 ヘッドレス検証向けの `wasm32-wasip2` ビルドでは、`voxid` の `MemoryAudioBackend` 単体テストおよび `voxid-cli` の `--help` 表示が `wasmtime` ランナー上で動作する。
+
+#### 移した音声ファイルのつなぎ直し
+
+診断モーダルを開いている間に、BGM、フォーリー、SE パッドの `FileMissing` があると、GUI は裏のスレッド（`voxid-missing-files`）で、移したファイルを名前で探す（[root ADR 0261](adr/0261-relink-moved-audio-files.md)）。
+探すのは、開くたびに一度だけである。閉じるとやめさせて結果を捨て、そのスレッドが終わるまで次は始めない。`wasm32` では探さない。
+探す処理は `voxid::missing_files::MissingFileSearch::run` にあり、デーモンからは呼ばず、設定もファイルも変えない。
+
+- 対象: 登録した絶対パスに、ファイルが無いと確かめられた音源。相対パスの音源、有無を確かめられない音源、あるのに読めないファイルは対象にしない。
+- 場所: `assets.asset_dirs` の `bgm`、`sfx`、`recorded` と、欠けた音源の元のフォルダー。元のフォルダーが、無いときと、シンボリックリンクのときは飛ばす。リンクで飛ばしたときは `incomplete` が真になる。ルート、ホームディレクトリ、ホームディレクトリより上のときは、直下のファイルだけを見る。
+- 順と除外: 浅いフォルダーから見る。名前が `.` で始まるものと、シンボリックリンクは見ない。`asset_dirs` に書いたフォルダー自身は、リンクでもたどる。
+- macOS で許可の問いが出るフォルダー: ホームの `Desktop`、`Documents`、`Downloads`、`Library`、`Pictures` と、`/Volumes`、`/System/Volumes` には、外からは入らず、`incomplete` を真にする。上の場所がその中にあるときは探すので、診断を開いたときに macOS が許可を求めることがある。
+- 上限: 場所ごとに 8 段下のフォルダーまで、全体で 50,000 件、10 秒。上限で打ち切るか、読めないフォルダーがあると、`incomplete` が真になる。
+- 一致: 対応する拡張子の通常のファイルのうち、NFC に揃えた名前が、拡張子を含めて、大文字と小文字の区別つきで等しいもの。同じ実体は一つに数える。
+
+結果（`MissingFileResult`）は、次のように決まる。
+
+| 結果 | 場合 |
+| --- | --- |
+| `Found` | 候補が一つだけある。元のパスが同じ音源が二つ以上あれば、どれも同じ候補になる |
+| `Ambiguous` | 候補が二つ以上ある、名前が同じで元のパスが違う欠けた音源がほかにある、または、欠けていない別の音源が候補をすでに指している |
+| `NotFound` | 候補が無い |
+
+探している間は `Looking for moved files...` を出す。
+`Found` があると、名前と元のパスと新しいパスの一覧、主ボタン `Use Found Files (<件数>)` を、カードの上に出す。
+`Ambiguous` と `NotFound` は、その音源のカードに理由を示し、`Ambiguous` では候補の件数とパス（最大 3 件）も示す。`incomplete` のときは、全部は探していないことを示す。
+
+ボタンを押すと、裏のスレッド（`voxid-found-files`）で、元のファイルがまだ無いこと、候補がまだ在ること、候補をほかの音源が使っていないことを確かめ直す。確かめる間のボタンは `Checking files...` になる。
+合わなくなった音源は外す。残りが無ければ、何も変えずに、探し直すように案内する。
+残りがあれば、`StateAction::RelinkAudioFiles` が、今のパスが探したときと同じ音源だけのパスを、一つの変更と一つの取り消しの記録で書き換える。
+この変更と、`Remove from Deck` と `Remove Pad` による登録の削除は、[デッキの変更](#デッキの変更の送信)として専用のスレッドがデーモンへ送り、デーモンが受けた後に保存する（[root ADR 0263](adr/0263-send-audio-file-changes-off-ui-thread.md)）。削除は確認を出さず、ファイルは消さず、`Cmd+Z` で戻せる。
 
 ### 宣言的状態同期、セキュリティ強化、レガシー EQ 可視化、重複出力抑止
 

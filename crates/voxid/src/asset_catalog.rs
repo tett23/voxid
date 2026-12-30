@@ -318,7 +318,7 @@ fn sort_entries(entries: &mut [AudioAssetEntry]) {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn resolve_asset_dir(base_dir: Option<&Path>, raw_dir: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_asset_dir(base_dir: Option<&Path>, raw_dir: &str) -> Option<PathBuf> {
     let trimmed = raw_dir.trim();
     if trimmed.is_empty() {
         return None;
