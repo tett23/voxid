@@ -2996,6 +2996,8 @@ pub enum Collection {
     SeButtons,
     BgmTracks,
     FoleyTracks,
+    /// Profiles of the player (root ADR 0262).
+    PlayerProfiles,
 }
 
 impl fmt::Display for Collection {
@@ -3009,6 +3011,7 @@ impl fmt::Display for Collection {
             Collection::SeButtons => "se_buttons",
             Collection::BgmTracks => "bgm_deck.tracks",
             Collection::FoleyTracks => "foley_loops.tracks",
+            Collection::PlayerProfiles => "profiles",
         })
     }
 }
@@ -3939,7 +3942,9 @@ pub fn normalize_and_validate_asset_dir(raw_dir: &str) -> Result<String, &'stati
     Ok(normalized)
 }
 
-fn check_asset_dirs_config(asset_dirs: &AudioAssetDirsConfig) -> Result<(), ValidationError> {
+pub(crate) fn check_asset_dirs_config(
+    asset_dirs: &AudioAssetDirsConfig,
+) -> Result<(), ValidationError> {
     for (category, dirs) in [
         (AudioAssetCategory::Bgm, &asset_dirs.bgm),
         (AudioAssetCategory::Sfx, &asset_dirs.sfx),
@@ -4093,7 +4098,7 @@ fn check_ducking_rules(
     Ok(())
 }
 
-fn check_bgm_and_se_config(
+pub(crate) fn check_bgm_and_se_config(
     bgm_deck: &BgmDeckConfig,
     foley_loops: &FoleyLoopsConfig,
     se_queues: &[SeQueueConfig],
@@ -4156,7 +4161,7 @@ fn check_bgm_and_se_config(
     Ok(())
 }
 
-fn check_schema_version(found: u32) -> Result<(), ValidationError> {
+pub(crate) fn check_schema_version(found: u32) -> Result<(), ValidationError> {
     if found == SCHEMA_VERSION {
         Ok(())
     } else {
@@ -4164,7 +4169,7 @@ fn check_schema_version(found: u32) -> Result<(), ValidationError> {
     }
 }
 
-fn check_ids<'a>(
+pub(crate) fn check_ids<'a>(
     collection: Collection,
     ids: impl Iterator<Item = &'a str>,
 ) -> Result<BTreeSet<&'a str>, ValidationError> {

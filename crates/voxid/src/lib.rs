@@ -41,6 +41,8 @@ pub mod metering;
 #[cfg(not(target_family = "wasm"))]
 pub mod missing_files;
 pub mod mixer;
+#[cfg(feature = "fs")]
+pub mod player;
 pub mod profiler;
 pub mod recording;
 pub mod rt_workgroup;
