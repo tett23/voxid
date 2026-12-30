@@ -248,7 +248,7 @@ fn launch_agent_plist(
     let arguments: String = role
         .arguments()
         .iter()
-        .map(|argument| format!("    <string>{argument}</string>\n"))
+        .map(|argument| format!("<string>{argument}</string>\n"))
         .collect();
     let bin = xml_escape(&voxid_bin.display().to_string());
     let cfg = xml_escape(&config_path.display().to_string());
