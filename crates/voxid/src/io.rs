@@ -425,13 +425,20 @@ fn master_output_identity(config: &VoxidConfig, plan: &IoClockPlan) -> (String, 
     {
         return (out.id.clone(), out.name.clone());
     }
-    let name = plan
-        .master_output_uid
+    ("master-output".to_string(), monitor_display_name(config))
+}
+
+/// Name of the monitor device, as last seen while it was connected (root ADR 0254).
+#[cfg(any(target_os = "macos", test))]
+fn monitor_display_name(config: &VoxidConfig) -> String {
+    config
+        .monitor_device
         .as_deref()
+        .filter(|uid| !uid.is_empty() && *uid != "System Default")
         .map_or("Master Output", |uid| {
             config.saved_monitor_name(uid).unwrap_or(uid)
-        });
-    ("master-output".to_string(), name.to_string())
+        })
+        .to_string()
 }
 
 /// Computes the next [`IoClockPlan`] using `select_clock_plan_with_resolver` and
@@ -2833,7 +2840,7 @@ impl PlatformAudioIoDriver {
                             Ok(s) => s,
                             Err((proc_back, err)) => {
                                 self.record_master_output_fault(
-                                    config,
+                                    master_output_identity(config, &plan),
                                     plan.master_output_uid.clone(),
                                     err.to_string(),
                                 );
@@ -2861,7 +2868,7 @@ impl PlatformAudioIoDriver {
                             Ok(s) => s,
                             Err((proc_back, err)) => {
                                 self.record_master_output_fault(
-                                    config,
+                                    master_output_identity(config, &plan),
                                     plan.master_output_uid.clone(),
                                     err.to_string(),
                                 );
@@ -3853,6 +3860,31 @@ mod tests {
         stream.watch().lose();
         let later = start + Duration::from_secs(1);
         assert!(!driver.output_timing_changed_with(later, |_| panic!("asked a lost device")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0259_i11_lost_monitor_is_reported_by_its_saved_name() {
+        let mut cfg = physical_devices_config();
+        cfg.monitor_device = Some("dac".to_string());
+        cfg.last_monitor_device = Some(crate::config::MonitorDeviceMemo {
+            uid: "dac".to_string(),
+            name: "FOSTEX HP-A4".to_string(),
+        });
+        let mut driver = driver_with_open_devices(&cfg);
+        let IoDriverBackend::MacOsDirect { stream, .. } = &driver.backend else {
+            panic!("no master stream");
+        };
+        stream.watch().lose();
+        assert_eq!(driver.take_new_losses().len(), 1);
+        assert_eq!(driver.faulted_devices()[0].display_name, "FOSTEX HP-A4");
+
+        // The same card stays while the driver runs on the timer.
+        driver.faulted_devices.clear();
+        driver.record_master_output_missing(&cfg);
+        let card = &driver.faulted_devices()[0];
+        assert_eq!(card.device_id, "master-output");
+        assert_eq!(card.display_name, "FOSTEX HP-A4");
     }
 
     #[cfg(target_os = "macos")]

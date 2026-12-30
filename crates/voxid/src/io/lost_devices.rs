@@ -412,8 +412,8 @@ impl PlatformAudioIoDriver {
             (FaultedSourceKind::Input, None, _) => (id.to_string(), None),
             (_, _, Some(out)) => (out.name.clone(), out.driver_device.clone()),
             (_, _, None) => {
-                let setting = config.and_then(|c| c.monitor_device.clone());
-                (master_display_name(setting.as_deref()), setting)
+                let name = config.map_or_else(|| id.to_string(), super::monitor_display_name);
+                (name, config.and_then(|c| c.monitor_device.clone()))
             }
         };
         self.record_faulted_device(FaultedDeviceEntry {
@@ -437,26 +437,15 @@ impl PlatformAudioIoDriver {
         });
     }
 
-    /// Records that the master output of `config` could not be opened.
+    /// Records that the master output could not be opened.
     pub(super) fn record_master_output_fault(
         &mut self,
-        config: &VoxidConfig,
+        (device_id, display_name): (String, String),
         driver_device: Option<String>,
         raw_error: String,
     ) {
-        let Some(key) = master_output_key(config) else {
-            return;
-        };
-        let display_name = config
-            .outputs
-            .iter()
-            .find(|out| out.id == key.id)
-            .map_or_else(
-                || master_display_name(config.monitor_device.as_deref()),
-                |out| out.name.clone(),
-            );
         self.record_faulted_device(FaultedDeviceEntry {
-            device_id: key.id,
+            device_id,
             display_name,
             source_kind: FaultedSourceKind::MasterOutput,
             direction: Some(FaultedDeviceDirection::Output),
@@ -469,12 +458,23 @@ impl PlatformAudioIoDriver {
     /// Records the master output of `config` as missing when the driver runs on the timer
     /// without having tried to open it.
     pub(crate) fn record_master_output_missing(&mut self, config: &VoxidConfig) {
-        let driver_device = master_output_key(config).and_then(|key| self.waited_uid(config, &key));
+        let Some(key) = master_output_key(config) else {
+            return;
+        };
+        let display_name = config
+            .outputs
+            .iter()
+            .find(|out| out.id == key.id)
+            .map_or_else(
+                || super::monitor_display_name(config),
+                |out| out.name.clone(),
+            );
+        let driver_device = self.waited_uid(config, &key);
         let raw_error = format!(
             "no macOS output device found for {}",
             driver_device.as_deref().unwrap_or("default")
         );
-        self.record_master_output_fault(config, driver_device, raw_error);
+        self.record_master_output_fault((key.id, display_name), driver_device, raw_error);
     }
 
     /// Devices that the running configuration uses and that are lost or could not be opened.
@@ -604,12 +604,4 @@ impl PlatformAudioIoDriver {
             .find(|(key, _)| key.kind == kind && key.id == id)
             .map(|(_, uid)| uid.clone())
     }
-}
-
-#[cfg(target_os = "macos")]
-fn master_display_name(monitor_device: Option<&str>) -> String {
-    monitor_device
-        .filter(|uid| !is_default_device(Some(uid)))
-        .unwrap_or("Master Output")
-        .to_string()
 }
