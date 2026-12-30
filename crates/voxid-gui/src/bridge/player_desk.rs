@@ -238,6 +238,8 @@ pub(in crate::bridge) struct PlayerDesk {
     status: Option<PlayerStatus>,
     status_asked_at: Option<Instant>,
     next_status_at: Instant,
+    /// Statuses that have arrived.
+    status_count: u64,
     is_playback_asked: bool,
     playback: Option<Result<IpcResponse, EngineError>>,
     are_queues_asked: bool,
@@ -265,6 +267,7 @@ impl PlayerDesk {
             status: None,
             status_asked_at: None,
             next_status_at: now,
+            status_count: 0,
             is_playback_asked: false,
             playback: None,
             are_queues_asked: false,
@@ -502,7 +505,7 @@ impl PlayerDesk {
         if self.send(Job::Change(change.clone())) {
             self.sent = Some(change);
         } else {
-            self.refuse("could not start the thread that talks to the player".to_string());
+            self.refuse_all("could not start the thread that talks to the player".to_string());
         }
     }
 
@@ -602,10 +605,7 @@ impl PlayerDesk {
                 let expected = change.on(self.known.clone());
                 self.adopt(config, expected);
             }
-            Err(error @ (EngineError::InvalidConfig(_) | EngineError::NotRunning)) => {
-                let message = self.explain(error);
-                self.refuse(message);
-            }
+            Err(EngineError::InvalidConfig(message)) => self.refuse(&change, message),
             // The player may have it. It is asked once it answers again.
             Err(EngineError::Ipc(_)) if self.client.is_running() => {
                 self.is_known_old = true;
@@ -613,12 +613,29 @@ impl PlayerDesk {
             }
             Err(error) => {
                 let message = self.explain(error);
-                self.refuse(message);
+                self.refuse_all(message);
             }
         }
     }
 
-    fn refuse(&mut self, message: String) {
+    /// Undoes `change` and keeps what was changed later, as far as it goes without it.
+    fn refuse(&mut self, change: &Change, message: String) {
+        if self.profile_ops.front() == Some(change) {
+            // What follows may build on it.
+            self.refuse_all(message);
+            return;
+        }
+        let with_change = change.on(self.known.clone());
+        self.wanted = lay_over(&with_change, &self.wanted, &self.known);
+        if let PlayerEdit::SeQueue { id, .. } = &change.edit {
+            self.added_queues.retain(|added| added != id);
+        }
+        self.news.refused = Some(message);
+        self.news.changed = true;
+    }
+
+    /// Nobody takes changes, so the screen goes back to what the player had.
+    fn refuse_all(&mut self, message: String) {
         self.wanted.clone_from(&self.known);
         self.profile_ops.clear();
         self.added_queues.clear();
@@ -651,6 +668,7 @@ impl PlayerDesk {
 
     fn take_in_status(&mut self, answer: Result<PlayerStatus, EngineError>) {
         self.status_asked_at = None;
+        self.status_count += 1;
         let now = Instant::now();
         self.next_status_at = now + STATUS_INTERVAL;
         let was = (self.state, self.status.clone());
@@ -672,7 +690,7 @@ impl PlayerDesk {
                 }
                 self.status = Some(status);
             }
-            Err(EngineError::NotRunning) => self.stopped(),
+            Err(EngineError::NotRunning) if !self.client.is_running() => self.stopped(),
             Err(_) => self.state = PlayerState::NotResponding,
         }
         self.news.changed |= was != (self.state, self.status.clone());
@@ -716,6 +734,18 @@ impl PlayerDesk {
             std::thread::sleep(Duration::from_millis(2));
         }
         true
+    }
+
+    /// Asks for the status anew, and returns how many statuses have arrived when that answer has.
+    pub(in crate::bridge) fn ask_status_again(&mut self) -> u64 {
+        self.next_status_at = Instant::now();
+        // An answer on its way may be from before.
+        self.status_count + 1 + u64::from(self.status_asked_at.is_some())
+    }
+
+    /// Whether `count` statuses have arrived, and the items of the player are known.
+    pub(in crate::bridge) const fn has_settled(&self, count: u64) -> bool {
+        self.status_count >= count && !self.is_known_old && !self.is_config_asked
     }
 
     /// The client, for questions that may wait for the answer.

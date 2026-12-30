@@ -23,7 +23,6 @@ use voxid::engine::{
     AudioEngineRuntime, IpcRequest, IpcResponse, IpcServer, RuntimeLock, RuntimeMode,
     engine_endpoint, negotiate_hello_response,
 };
-use voxid::fs::{load_config, save_config};
 use voxid::recording::write_wav_header_bytes;
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
@@ -43,7 +42,7 @@ impl TempDir {
         let dir = PathBuf::from("/tmp").join(format!("vx251-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        save_config(&dir.join("config.toml"), cfg).unwrap();
+        deck_support::save_files(&dir.join("config.toml"), cfg);
         Self(dir)
     }
 
@@ -411,7 +410,7 @@ fn adr0251_closed_app_adds_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     finish.send(Ok(())).unwrap();
     sleep(Duration::from_millis(100));
-    let saved = load_config(&dir.config_path()).unwrap().unwrap();
+    let saved = deck_support::saved_files(&dir.config_path());
     assert_eq!(track_ids(&saved, TrackDeck::Bgm), ["a", "b"]);
 }
 

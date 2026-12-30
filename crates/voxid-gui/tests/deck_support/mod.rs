@@ -2,11 +2,13 @@
 //! the additions that run in the background (root ADR 0251).
 #![allow(dead_code)]
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{AudioTrackConfig, InputDevice, InputSourceKind, VoxidConfig};
 use voxid::edit::TrackDeck;
+use voxid::player::config::{DeckSet, PlayerConfig, PlayerProfile};
 use voxid_gui::app::{DeckAddTarget, VoxidApp};
 
 pub const BGM_INPUT: &str = "bgm-deck";
@@ -99,4 +101,56 @@ fn track(
         name: name.into(),
         path: path.into(),
     }
+}
+
+/// Writes `cfg` as the daemon and the player have it (root ADR 0262): the items of the decks go to
+/// `player.toml`, and the rest to `config.toml`.
+pub fn save_files(config_path: &Path, cfg: &VoxidConfig) {
+    let rest = cfg.clone().without_items();
+    voxid::fs::save_config(config_path, &rest).unwrap();
+    voxid::player::config::save_player_config(config_path, &items_of(cfg)).unwrap();
+}
+
+/// What the two files hold together.
+pub fn saved_files(config_path: &Path) -> VoxidConfig {
+    let config = voxid::fs::load_config(config_path).unwrap().unwrap();
+    let player = voxid::player::config::load_player_config(config_path).unwrap();
+    voxid::player::diff::with_items(&config, &player.unwrap_or_default())
+}
+
+/// Changes both files as `voxid` does: the player that runs in `runtime_dir` changes its own.
+pub fn change_files(config_path: &Path, runtime_dir: &Path, change: impl FnOnce(&mut VoxidConfig)) {
+    let before = saved_files(config_path);
+    let mut after = before.clone();
+    change(&mut after);
+    let split = voxid::player::diff::SplitChange::between(&before, &after);
+    let client = voxid::player::client::PlayerClient::new(config_path, runtime_dir);
+    let profile = after.active_config_profile.as_deref();
+    let edit = |edits: &[voxid::player::edit::PlayerEdit]| {
+        for edit in edits {
+            client.edit(profile, edit, Duration::from_secs(60)).unwrap();
+        }
+    };
+    edit(&split.first);
+    if let Some(config) = &split.config {
+        voxid::fs::save_config(config_path, config).unwrap();
+    }
+    edit(&split.last);
+}
+
+/// The items of `cfg` as the only set of the player, or as those of its configuration profile.
+fn items_of(cfg: &VoxidConfig) -> PlayerConfig {
+    let decks = DeckSet::from_config(cfg);
+    let mut player = PlayerConfig {
+        assets: cfg.assets.clone(),
+        ..PlayerConfig::default()
+    };
+    match &cfg.active_config_profile {
+        Some(id) => player.profiles.push(PlayerProfile {
+            id: id.clone(),
+            decks,
+        }),
+        None => player.decks = decks,
+    }
+    player
 }

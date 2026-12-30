@@ -234,6 +234,11 @@ pub fn run_headless_daemon_with(
     };
     let state_file = waited_state.unwrap_or_else(|| EngineStateFile::starting(&runtime_dir));
     let server = crate::engine::IpcServer::bind(crate::engine::engine_endpoint(&runtime_dir))?;
+    // Lets a test decide how long the start takes (root ADR 0260).
+    #[cfg(debug_assertions)]
+    if let Some(gate) = std::env::var_os("VOXID_TEST_START_GATE") {
+        let _ = fs::File::open(gate);
+    }
 
     let telemetry_spec = telemetry_shm_spec
         .or_else(|| {

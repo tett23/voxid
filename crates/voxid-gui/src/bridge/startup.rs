@@ -406,9 +406,7 @@ struct LoadedConfigFile {
 /// `config.toml` (root ADR 0262). When that fails, `config.toml` is only read.
 #[cfg(not(target_family = "wasm"))]
 fn move_items(config_path: &Path) -> (Option<voxid::player::config::PlayerConfig>, Vec<String>) {
-    let moved = vfs::ConfigLock::acquire(config_path, vfs::CONFIG_LOCK_WAIT)
-        .and_then(|lock| voxid::player::migrate::migrate(&lock));
-    match moved {
+    match voxid::player::migrate::migrate_files(config_path, vfs::CONFIG_LOCK_WAIT) {
         Ok(moved) => {
             let notices = moved.notices();
             (Some(moved.player), notices)

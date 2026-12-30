@@ -138,7 +138,12 @@ impl PlayerClient {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
-            if matches!(error, EngineError::NotRunning) && attempt < ATTEMPTS && self.can_start() {
+            // Nobody has got the request, so any may be sent again. A player that runs without
+            // taking connections is still starting.
+            if matches!(error, EngineError::NotRunning)
+                && attempt < ATTEMPTS
+                && (self.can_start() || self.is_running())
+            {
                 self.start()?;
                 if starts_sound(request) {
                     self.wait_until_ready();

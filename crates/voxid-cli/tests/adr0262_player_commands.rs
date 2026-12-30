@@ -231,7 +231,7 @@ fn adr0262_status_shows_the_port_and_its_token() {
         .port();
     fs::write(
         case.dir.join("player.toml"),
-        format!("[http]\nenabled = true\nport = {port}\n"),
+        format!("schema_version = 1\n\n[http]\nenabled = true\nport = {port}\n"),
     )
     .unwrap();
     let (stopped, _) = case.ok(&["player", "status"]);

@@ -124,7 +124,7 @@ fn adr0213_i4_a2_drag_drop_to_foley_card_and_recorded_plus_add_without_bgm_pollu
     write_test_wav(&rec_wav);
     fs::write(&zero_wav, write_wav_header_bytes(0)).unwrap();
 
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
 
     let window = cx.open_window(size(px(1360.0), px(1200.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -234,7 +234,7 @@ fn adr0213_i3_i5_a2_concurrent_foley_playing_and_move_between_decks_round_trip(
     deck_support::add_foley_track(&mut cfg, "f-2", "Wind", &path);
     deck_support::add_bgm_track(&mut cfg, "b-1", "BGM One", &path);
     deck_support::add_bgm_track(&mut cfg, "b-2", "BGM Two", &path);
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.open_window(size(px(1360.0), px(1000.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -318,7 +318,7 @@ fn adr0213_i6_a2_three_card_responsive_geometry_and_budget_constraints(
     write_test_wav(&wav);
     let mut cfg = base_config();
     deck_support::add_foley_track(&mut cfg, "f-1", "Rain", wav.to_string_lossy());
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     // 1. Wide (1280x800): 3 columns left-to-right.
     let w1 = cx.open_window(size(px(1280.0), px(800.0)), |_w, cx| {

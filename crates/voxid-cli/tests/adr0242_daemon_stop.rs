@@ -69,8 +69,12 @@ fn adr0242_i5_stop_ends_an_engine_the_service_did_not_start() {
     // The isolated plist is not the login user's, so macOS must not touch launchd (ADR 0224).
     let expected = match DaemonServiceKind::current() {
         DaemonServiceKind::MacOsLaunchAgent => "",
-        DaemonServiceKind::LinuxSystemdUser => "systemctl --user stop voxid-engine.service\n",
-        DaemonServiceKind::WindowsUserTask => "schtasks /End /TN VoxidEngine\n",
+        DaemonServiceKind::LinuxSystemdUser => {
+            "systemctl --user stop voxid-engine.service\nsystemctl --user stop voxid-player.service\n"
+        }
+        DaemonServiceKind::WindowsUserTask => {
+            "schtasks /End /TN VoxidEngine\nschtasks /End /TN VoxidPlayer\n"
+        }
     };
     assert_eq!(
         fs::read_to_string(service_command_log(&root)).unwrap_or_default(),

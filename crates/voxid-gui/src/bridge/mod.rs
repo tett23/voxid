@@ -717,7 +717,7 @@ impl GuiEngineBridge {
             self.drop_background_commit();
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
             self.finish_player_changes();
-            voxid::player::service::end_running(&self.runtime_dir);
+            voxid::player::service::end_running(&self.runtime_dir, Duration::ZERO);
             // The final save must not wait for an answer of the stopping daemon.
             self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         }

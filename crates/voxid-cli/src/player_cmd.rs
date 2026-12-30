@@ -20,6 +20,8 @@ use crate::daemon_cmd::{ServiceCommandMode, ServicePlace, service_command_log};
 
 /// How long `voxid player status` waits for the answer.
 const STATUS_WAIT: Duration = Duration::from_secs(5);
+/// How long a command waits for the player to end.
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Subcommand)]
 pub enum PlayerCommand {
@@ -157,5 +159,5 @@ fn play(config_path: &Path, wait_for_lock: bool) -> CliResultAlias<()> {
 
 /// Asks a running player to end, before its files are removed.
 pub fn end_running_player() {
-    voxid::player::service::end_running(&default_runtime_dir());
+    voxid::player::service::end_running(&default_runtime_dir(), STOP_WAIT);
 }

@@ -508,7 +508,7 @@ impl GuiEngineBridge {
         &mut self,
         next: VoxidConfig,
     ) -> Result<(), EngineError> {
-        self.apply_structural_config(next)
+        self.split_change(next, Self::apply_structural_config)
     }
 
     pub(super) fn ensure_bgm_deck_enabled(&self) -> Result<(), EngineError> {

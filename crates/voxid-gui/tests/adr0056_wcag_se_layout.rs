@@ -1,5 +1,7 @@
 //! Integration tests for WCAG 2.2 target size, contrast ratio, and SE header layout (ADR 0056).
 
+mod deck_support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,7 +159,7 @@ fn adr0056_i1_i2_empty_and_many_queue_app_state_with_se_filter(cx: &mut gpui::Te
     let empty_dir = temp_dir("empty");
     let empty_cfg = empty_dir.join("config.toml");
     let empty_rt = empty_dir.join("run");
-    save_config(&empty_cfg, &config_with_se_queues(0, 0)).unwrap();
+    deck_support::save_files(&empty_cfg, &config_with_se_queues(0, 0));
 
     let empty_app =
         cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, empty_cfg, empty_rt));
@@ -172,7 +174,7 @@ fn adr0056_i1_i2_empty_and_many_queue_app_state_with_se_filter(cx: &mut gpui::Te
     let many_dir = temp_dir("many-queues");
     let many_cfg = many_dir.join("config.toml");
     let many_rt = many_dir.join("run");
-    save_config(&many_cfg, &config_with_se_queues(8, 40)).unwrap();
+    deck_support::save_files(&many_cfg, &config_with_se_queues(8, 40));
 
     let many_app =
         cx.new(|ctx| VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, many_cfg, many_rt));

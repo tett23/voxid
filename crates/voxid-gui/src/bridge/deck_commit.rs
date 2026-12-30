@@ -1032,7 +1032,8 @@ impl GuiEngineBridge {
             refused = self.poll_background_commit(false).refused.or(refused);
             std::thread::sleep(Duration::from_millis(2));
         }
-        refused.map_or(Ok(()), |message| Err(EngineError::Ipc(message)))
+        let player = self.finish_player_changes_for_test();
+        refused.map_or(player, |message| Err(EngineError::Ipc(message)))
     }
 
     fn receive_results(&mut self) {

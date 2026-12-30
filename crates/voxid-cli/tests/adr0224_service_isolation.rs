@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use voxid::daemon::{DaemonServiceKind, daemon_service_path, windows_schtasks_create_args};
+use voxid::daemon::{DaemonServiceKind, ServiceRole, schtasks_create_args, service_path};
 use voxid::driver::EXIT_IOERR;
 use voxid::engine::{
     IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse, engine_endpoint, is_runtime_lock_held,
@@ -275,40 +275,60 @@ fn adr0224_i1_i5_a2_isolated_daemon_lifecycle_spawns_no_service_manager() {
     );
 
     let home = root.0.join("home");
-    let service_path = daemon_service_path(
-        kind,
-        home.join(".config").to_str(),
-        home.to_str(),
-        home.join("AppData").join("Roaming").to_str(),
-    )
-    .unwrap();
-    assert!(!service_path.exists());
-    let create = format!(
-        "schtasks {}",
-        windows_schtasks_create_args(&service_path).join(" ")
-    );
+    let path_of = |role| {
+        service_path(
+            role,
+            kind,
+            home.join(".config").to_str(),
+            home.to_str(),
+            home.join("AppData").join("Roaming").to_str(),
+        )
+        .unwrap()
+    };
+    let (daemon, player) = (path_of(ServiceRole::Daemon), path_of(ServiceRole::Player));
+    assert!(!daemon.exists() && !player.exists());
+    let create = |role, path: &Path| {
+        let args = schtasks_create_args(role, path);
+        format!("schtasks {}", args.join(" "))
+    };
+    let create_daemon = create(ServiceRole::Daemon, &daemon);
+    let create_player = create(ServiceRole::Player, &player);
+    // The service of the player goes with that of the daemon (root ADR 0262).
     let expected: &[&str] = match kind {
         DaemonServiceKind::MacOsLaunchAgent => &[],
         DaemonServiceKind::LinuxSystemdUser => &[
             "systemctl --user daemon-reload",
+            "systemctl --user enable voxid-player.service",
+            "systemctl --user daemon-reload",
             "systemctl --user enable voxid-engine.service",
+            "systemctl --user daemon-reload",
+            "systemctl --user enable --now voxid-player.service",
             "systemctl --user daemon-reload",
             "systemctl --user enable --now voxid-engine.service",
             "systemctl --user start voxid-engine.service",
             "systemctl --user stop voxid-engine.service",
+            "systemctl --user stop voxid-player.service",
             "systemctl --user restart voxid-engine.service",
             "systemctl --user stop voxid-engine.service",
+            "systemctl --user stop voxid-player.service",
+            "systemctl --user disable --now voxid-player.service",
+            "systemctl --user daemon-reload",
             "systemctl --user disable --now voxid-engine.service",
             "systemctl --user daemon-reload",
         ],
         DaemonServiceKind::WindowsUserTask => &[
-            &create,
-            &create,
+            &create_player,
+            &create_daemon,
+            &create_player,
+            &create_daemon,
             "schtasks /Run /TN VoxidEngine",
             "schtasks /End /TN VoxidEngine",
+            "schtasks /End /TN VoxidPlayer",
             "schtasks /End /TN VoxidEngine",
             "schtasks /Run /TN VoxidEngine",
             "schtasks /End /TN VoxidEngine",
+            "schtasks /End /TN VoxidPlayer",
+            "schtasks /Delete /TN VoxidPlayer /F",
             "schtasks /Delete /TN VoxidEngine /F",
         ],
     };

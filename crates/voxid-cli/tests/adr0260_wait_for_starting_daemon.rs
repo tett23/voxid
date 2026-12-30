@@ -1,6 +1,6 @@
 //! root ADR 0260: `voxid daemon restart` waits for a daemon that is still starting.
 //!
-//! The daemon opens the file of a BGM track while it starts. Here that is a FIFO, whose opening
+//! The daemon opens `VOXID_TEST_START_GATE` while it starts. Here that is a FIFO, whose opening
 //! waits for a writer, so the test decides when the start goes on.
 
 #![cfg(unix)]
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use voxid::config::{AudioTrackConfig, InputDevice, InputSourceKind, VoxidConfig};
+use voxid::config::{InputDevice, InputSourceKind, VoxidConfig};
 use voxid::engine::{
     DaemonPhase, EngineStateFile, IPC_PROTOCOL_VERSION, IpcRequest, IpcResponse,
     PersistentIpcClient, RuntimeLock, daemon_phase, engine_endpoint, engine_state_path,
@@ -39,25 +39,19 @@ impl TestRoot {
         let _ = fs::remove_dir_all(&root.0);
         fs::create_dir_all(&root.0).unwrap();
         let mut cfg = VoxidConfig::default();
+        let mut deck = InputDevice::new("bgm", "BGM");
+        deck.source_kind = InputSourceKind::BgmDeck;
+        cfg.inputs.push(deck);
         if is_held {
             let made = Command::new("mkfifo").arg(root.fifo()).status().unwrap();
             assert!(made.success());
-            cfg.bgm_deck.tracks.push(AudioTrackConfig {
-                id: "held".to_string(),
-                name: "Held".to_string(),
-                path: root.fifo().display().to_string(),
-                playback_mode: Default::default(),
-            });
-            let mut deck = InputDevice::new("bgm", "BGM");
-            deck.source_kind = InputSourceKind::BgmDeck;
-            cfg.inputs.push(deck);
         }
         voxid::fs::save_config(&root.0.join("config.toml"), &cfg).unwrap();
         root
     }
 
     fn fifo(&self) -> PathBuf {
-        self.0.join("held.wav")
+        self.0.join("held")
     }
 
     fn runtime_dir(&self) -> PathBuf {
@@ -73,6 +67,9 @@ impl TestRoot {
             )
             .arg("--config")
             .arg(self.0.join("config.toml"));
+        if self.fifo().exists() {
+            command.env("VOXID_TEST_START_GATE", self.fifo());
+        }
         command
     }
 

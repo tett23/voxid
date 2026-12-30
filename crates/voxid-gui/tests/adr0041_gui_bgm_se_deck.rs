@@ -11,7 +11,6 @@ use voxid::config::{
     BgmTransitionMode, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
     VoxidConfig,
 };
-use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{SE_COMPACT_LIST_THRESHOLD, SE_PAGE_SIZE, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -59,7 +58,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
     let dir = temp_dir("deck");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
-    save_config(&cfg_path, &sample_bgm_se_config(4)).unwrap();
+    deck_support::save_files(&cfg_path, &sample_bgm_se_config(4));
 
     let app = cx.new(|ctx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, cfg_path.clone(), rt_dir.clone())
@@ -103,7 +102,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
         this.flush_pending_save().unwrap();
     });
 
-    let saved = load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert_eq!(saved.bgm_deck.active_track_id.as_deref(), Some("bgm-2"));
     assert_eq!(saved.bgm_deck.transition_mode, BgmTransitionMode::Instant);
     assert!((saved.bgm_deck.fade_seconds - 0.1).abs() < 1e-6);
@@ -112,7 +111,7 @@ fn adr0041_i3_a3_gui_bgm_deck_and_se_shortcut_dispatch(cx: &mut gpui::TestAppCon
     let large_dir = temp_dir("large-se");
     let large_cfg_path = large_dir.join("config.toml");
     let large_rt_dir = large_dir.join("run");
-    save_config(&large_cfg_path, &sample_bgm_se_config(120)).unwrap();
+    deck_support::save_files(&large_cfg_path, &sample_bgm_se_config(120));
 
     let large_app = cx.new(|ctx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, large_cfg_path, large_rt_dir)

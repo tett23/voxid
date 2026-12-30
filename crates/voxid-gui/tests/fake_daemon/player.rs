@@ -182,6 +182,9 @@ impl PlayerShared {
             }),
             IpcRequest::SeQueueStatus { .. } => IpcResponse::SeQueueStatus(Vec::new()),
             IpcRequest::BgmPlay { .. } => self.playback("play bgm".to_string()),
+            IpcRequest::BgmSwitch { track_id, .. } => {
+                self.playback(format!("switch bgm {track_id}"))
+            }
             IpcRequest::BgmStop { .. } => self.playback("stop bgm".to_string()),
             IpcRequest::FoleyPlay { track_id, playing } => {
                 self.playback(format!("foley {track_id} {playing}"))

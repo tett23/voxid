@@ -491,7 +491,10 @@ impl ServicePlace {
         if is_installed {
             stop_installed_service(mode, self.role, self.kind, &self.service_path)?;
         }
-        voxid::player::service::end_running(&runtime_dir);
+        if !voxid::player::service::end_running(&runtime_dir, crate::player_cmd::STOP_WAIT) {
+            eprintln!("error: the player still runs");
+            return Err(ExitCode::from(EXIT_IOERR));
+        }
         Ok(is_running)
     }
 }

@@ -362,7 +362,7 @@ fn check_screen(
 fn adr0235_i4_i7_a1_screens_have_control_height(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("screens");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &screens_config()).unwrap();
+    deck_support::save_files(&cfg_path, &screens_config());
     let profile =
         voxid::edit::create_voice_profile("p1", Some("Profile 1"), VoiceTuningMode::Manual)
             .unwrap();

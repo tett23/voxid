@@ -127,7 +127,7 @@ fn assert_debounced_save<F>(
     assert!(!bridge.pending_save());
     assert_eq!(bridge.config_save_count(), before_count + 1);
 
-    let saved = vfs::load_config(cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(cfg_path);
     verify_saved(&saved);
 }
 
@@ -146,7 +146,7 @@ fn assert_saved_after_answer(
     bridge.finish_background_commit_for_test().unwrap();
     assert!(!bridge.pending_save());
     assert_eq!(bridge.config_save_count(), before_count + 1);
-    verify_saved(&vfs::load_config(cfg_path).unwrap().unwrap());
+    verify_saved(&deck_support::saved_files(cfg_path));
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     deck_support::add_bgm_track(&mut cfg, "z-bgm-2", "BGM 2", bgm_wav.display().to_string());
     // Inputs are ordered by id; keep the mic first.
     cfg.inputs.last_mut().unwrap().id = "z-bgm-deck".to_string();
-    vfs::save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir.clone()).unwrap();
     // Create a second profile so switch_profile has a valid target.
@@ -484,7 +484,7 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
 ) {
     let dir = temp_dir("i2-a2");
     let cfg_path = dir.join("config.toml");
-    vfs::save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir));
@@ -534,7 +534,7 @@ fn adr0072_i1_i2_a2_continuous_drag_trailing_debounce_and_no_mid_drag_io(
         assert_eq!(this.config_save_count(), 1);
         assert!(!this.has_pending_save());
 
-        let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+        let saved = deck_support::saved_files(&cfg_path);
         assert!((saved.inputs[0].gain_db - (-0.5)).abs() < 1e-4);
         assert!((saved.master_eq.bands[0].gain_db - (19.0 * 0.25)).abs() < 1e-4);
         let g = saved.graph.as_ref().unwrap();
@@ -551,14 +551,14 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         let dir = temp_dir("shutdown-embedded");
         let cfg_path = dir.join("config.toml");
         let rt_dir = dir.join("run");
-        vfs::save_config(&cfg_path, &sample_config()).unwrap();
+        deck_support::save_files(&cfg_path, &sample_config());
 
         let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
         bridge.set_input_gain_db(ChannelId(0), 2.5).unwrap();
         assert!(bridge.pending_save());
         bridge.shutdown().unwrap();
 
-        let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+        let saved = deck_support::saved_files(&cfg_path);
         assert!((saved.inputs[0].gain_db - 2.5).abs() < 1e-4);
     }
 
@@ -567,7 +567,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         let dir = temp_dir("drop-bridge");
         let cfg_path = dir.join("config.toml");
         let rt_dir = dir.join("run");
-        vfs::save_config(&cfg_path, &sample_config()).unwrap();
+        deck_support::save_files(&cfg_path, &sample_config());
 
         {
             let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
@@ -575,7 +575,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
             assert!(bridge.pending_save());
         }
 
-        let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+        let saved = deck_support::saved_files(&cfg_path);
         assert!(!saved.groups[0].enabled);
     }
 
@@ -585,7 +585,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         let cfg_path = dir.join("config.toml");
         let rt_dir = dir.join("run");
         let cfg = sample_config();
-        vfs::save_config(&cfg_path, &cfg).unwrap();
+        deck_support::save_files(&cfg_path, &cfg);
 
         let _daemon_lock = RuntimeLock::acquire(&rt_dir).unwrap();
         let sock_path = engine_endpoint(&rt_dir);
@@ -630,7 +630,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
         stop.store(true, std::sync::atomic::Ordering::Release);
         handle.join().unwrap();
 
-        let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+        let saved = deck_support::saved_files(&cfg_path);
         assert!((saved.inputs[0].gain_db - (-7.5)).abs() < 1e-4);
     }
 }
@@ -639,7 +639,7 @@ fn adr0072_i3_a3_shutdown_and_drop_flush_pending_edits() {
 fn adr0072_i3_a3_voxid_app_drop_and_window_close_flush(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("app-drop");
     let cfg_path = dir.join("config.toml");
-    vfs::save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let win = cx.add_window(|_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.clone())
@@ -655,13 +655,13 @@ fn adr0072_i3_a3_voxid_app_drop_and_window_close_flush(cx: &mut gpui::TestAppCon
     })
     .unwrap();
 
-    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - (-5.25)).abs() < 1e-4);
 
     // Also verify Drop / window removal flushes unsaved edits.
     let dir2 = temp_dir("app-drop2");
     let cfg_path2 = dir2.join("config.toml");
-    vfs::save_config(&cfg_path2, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path2, &sample_config());
 
     let win2 = cx.add_window(|_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path2.clone(), dir2.clone())
@@ -675,7 +675,7 @@ fn adr0072_i3_a3_voxid_app_drop_and_window_close_flush(cx: &mut gpui::TestAppCon
     .unwrap();
     cx.run_until_parked();
 
-    let saved2 = vfs::load_config(&cfg_path2).unwrap().unwrap();
+    let saved2 = deck_support::saved_files(&cfg_path2);
     assert!((saved2.inputs[0].gain_db - (-8.75)).abs() < 1e-4);
 }
 
@@ -686,7 +686,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     let rt_dir = dir.join("run");
     let wav_path = dir.join("asset.wav");
     create_dummy_wav(&wav_path);
-    vfs::save_config(&cfg_path, &sample_config()).unwrap();
+    deck_support::save_files(&cfg_path, &sample_config());
 
     let mut bridge = GuiEngineBridge::startup_for_test(cfg_path.clone(), rt_dir).unwrap();
 
@@ -697,7 +697,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
         .save_recording_settings(None, RecordingTarget::MonitorOutput)
         .unwrap();
     assert!(!bridge.pending_save());
-    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - 1.5).abs() < 1e-4);
 
     // 2. register_manual_asset persists immediately and clears pending_save.
@@ -711,7 +711,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
         )
         .unwrap();
     assert!(!bridge.pending_save());
-    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - 2.5).abs() < 1e-4);
     assert_eq!(saved.assets.manual_assets.len(), 1);
 
@@ -721,7 +721,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     bridge.set_buffer_frames(128).unwrap();
     bridge.finish_background_commit_for_test().unwrap();
     assert!(!bridge.pending_save());
-    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - 3.5).abs() < 1e-4);
     assert_eq!(saved.audio.buffer_frames, 128);
 
@@ -730,7 +730,7 @@ fn adr0072_i3_a3_explicit_saves_persist_immediately_and_clear_pending() {
     assert!(bridge.pending_save());
     bridge.save_config_now().unwrap();
     assert!(!bridge.pending_save());
-    let saved = vfs::load_config(&cfg_path).unwrap().unwrap();
+    let saved = deck_support::saved_files(&cfg_path);
     assert!((saved.inputs[0].gain_db - 4.5).abs() < 1e-4);
 
     bridge.shutdown().unwrap();

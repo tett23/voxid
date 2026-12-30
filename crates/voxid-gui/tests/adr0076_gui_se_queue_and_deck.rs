@@ -13,7 +13,6 @@ use voxid::config::{
     AudioAssetCategory, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
 };
 use voxid::edit::TrackDeck;
-use voxid::fs::{load_config, save_config};
 use voxid_gui::app::{DevicePicker, PickerKind, SeDeckContentState, VoxidApp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -68,7 +67,7 @@ fn adr0076_i1_a1_picker_adds_foley_loops_and_se_queue(cx: &mut gpui::TestAppCont
         }],
         ..VoxidConfig::default()
     };
-    save_config(&cfg_path, &initial).unwrap();
+    deck_support::save_files(&cfg_path, &initial);
 
     let window = cx.add_window(|_, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -116,7 +115,7 @@ fn adr0076_i1_a1_picker_adds_foley_loops_and_se_queue(cx: &mut gpui::TestAppCont
         })
         .unwrap();
 
-    let persisted = load_config(&cfg_path).unwrap().unwrap();
+    let persisted = deck_support::saved_files(&cfg_path);
     assert_eq!(persisted.se_queues.len(), 2);
     assert!(
         persisted
@@ -150,7 +149,7 @@ fn adr0076_i2_a2_bottom_se_deck_visibility_and_empty_states(cx: &mut gpui::TestA
         outputs: vec![OutputDevice::new("main", "Main")],
         ..VoxidConfig::default()
     };
-    save_config(&cfg_path, &empty_cfg).unwrap();
+    deck_support::save_files(&cfg_path, &empty_cfg);
 
     let window = cx.add_window(|_, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -224,7 +223,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
         outputs: vec![OutputDevice::new("main", "Main")],
         ..VoxidConfig::default()
     };
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.add_window(|_, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -298,7 +297,7 @@ fn adr0076_i3_a3_one_click_foley_asset_to_se_pad_and_immediate_trigger(
         })
         .unwrap();
 
-    let persisted = load_config(&cfg_path).unwrap().unwrap();
+    let persisted = deck_support::saved_files(&cfg_path);
     assert_eq!(persisted.se_queues.len(), 1);
     assert_eq!(persisted.se_buttons.len(), 3);
     let _ = fs::remove_dir_all(&dir);

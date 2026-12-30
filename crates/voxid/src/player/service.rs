@@ -3,13 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::config::{DeckSet, PlayerConfig, load_player_config, save_player_config};
 use super::edit::PlayerEdit;
 use super::library::{FileState, Library};
 use super::link::{Link, LinkEvent};
-use super::migrate::migrate;
+use super::migrate::migrate_files;
 use super::render::{RenderStatus, Renderer};
 use super::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use super::sound::{ItemKey, SoundOp, SoundStatus, TrackItem};
@@ -63,8 +63,7 @@ pub fn run(options: PlayerOptions, stop: &AtomicBool) -> Result<(), EngineError>
             err => err,
         })?
     };
-    let moved = ConfigLock::acquire(&config_path, CONFIG_LOCK_WAIT)
-        .and_then(|lock| migrate(&lock))
+    let moved = migrate_files(&config_path, CONFIG_LOCK_WAIT)
         .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
     for notice in moved.notices() {
         eprintln!("voxid: {notice}");
@@ -741,10 +740,18 @@ fn running_build() -> Option<String> {
     build_of(&std::env::current_exe().ok()?)
 }
 
-/// Asks a running player to end. Does nothing when there is none.
-pub fn end_running(runtime_dir: &Path) {
-    if is_running(runtime_dir) {
-        let _ =
-            crate::engine::send_ipc_request(player_endpoint(runtime_dir), &IpcRequest::Shutdown);
+/// Asks a running player to end, and returns whether none runs any more within `wait`.
+pub fn end_running(runtime_dir: &Path, wait: Duration) -> bool {
+    if !is_running(runtime_dir) {
+        return true;
     }
+    let _ = crate::engine::send_ipc_request(player_endpoint(runtime_dir), &IpcRequest::Shutdown);
+    let deadline = Instant::now() + wait;
+    while is_running(runtime_dir) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
 }

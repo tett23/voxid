@@ -312,18 +312,40 @@ impl GuiEngineBridge {
         player.client().ask(request, Duration::from_secs(2))
     }
 
+    /// Asks the player what it has now. [`Self::has_player_settled_for_test`] takes the result.
+    #[doc(hidden)]
+    pub fn ask_player_again_for_test(&mut self) -> Option<u64> {
+        let player = self.player.as_mut()?;
+        let is_there = player.client().is_running() || player.has_changes();
+        is_there.then(|| player.ask_status_again())
+    }
+
+    /// Whether the player has every change, has read every file, and has said so.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_player_settled_for_test(&self, asked: u64) -> bool {
+        let settled = |player: &PlayerDesk| player.has_settled(asked);
+        !self.is_player_busy() && self.player.as_ref().is_none_or(settled)
+    }
+
     /// Returns once the player has every change and has read every file, or the reason why it
     /// refused one. For tests that have no ticks.
     #[doc(hidden)]
     pub fn finish_player_changes_for_test(&mut self) -> Result<(), EngineError> {
         let deadline = Instant::now() + Duration::from_secs(60);
+        let Some(mut asked) = self.ask_player_again_for_test() else {
+            return Ok(());
+        };
         loop {
-            let news = self.poll_player();
-            if let Some(message) = news.refused {
+            let was_busy = self.is_player_busy();
+            if let Some(message) = self.poll_player().refused {
                 return Err(EngineError::Ipc(message));
             }
-            let is_known = self.player_state() == Some(PlayerState::Running);
-            if is_known && !self.is_player_busy() {
+            if was_busy && !self.is_player_busy() {
+                // The faults come with the status after the change.
+                asked = self.ask_player_again_for_test().unwrap_or(asked);
+            }
+            if self.has_player_settled_for_test(asked) {
                 return Ok(());
             }
             assert!(

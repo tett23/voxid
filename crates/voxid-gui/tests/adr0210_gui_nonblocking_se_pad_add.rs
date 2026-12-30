@@ -94,7 +94,7 @@ fn adr0210_i5_a4_async_se_pad_add_nonblocking_and_zero_frame_error(cx: &mut gpui
     write_wav(&wav_zero, &[]);
 
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
 
     let window = cx.open_window(size(px_1280(), px_800()), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("run"))
@@ -190,7 +190,7 @@ fn adr0210_i5_a5_duplicate_click_dedup_fifo_order_and_header_budget(cx: &mut gpu
     write_wav(&wav_other2, &[[0.3, 0.3]; 256]);
 
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
 
     let window = cx.open_window(size(px_1280(), px_800()), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("run"))

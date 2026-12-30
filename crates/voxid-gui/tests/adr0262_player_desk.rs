@@ -223,12 +223,9 @@ fn adr0262_a_file_that_is_loading_is_not_played(cx: &mut TestAppContext) {
         for kind in [BGM, FOLEY, SE] {
             driver.set_file(kind, "2", new("2"));
         }
-        change(driver, |cfg| {
-            cfg.bgm_deck.active_track_id = Some("2".to_string());
-        });
         let assert_refused = |driver: &mut Driver| {
             driver.app.last_error = None;
-            driver.app.bgm_play();
+            driver.app.bgm_switch_track("2");
             let error = driver.app.last_error.take().unwrap();
             assert!(error.contains(STILL_LOADING), "{error}");
             driver.app.toggle_foley_loop("2");
@@ -259,9 +256,9 @@ fn adr0262_a_file_that_is_loading_is_not_played(cx: &mut TestAppContext) {
         assert_refused(driver);
         driver.player.shared.loading.lock().unwrap().clear();
         driver.settle(dir);
-        driver.app.bgm_play();
+        driver.app.bgm_switch_track("2");
         assert_eq!(driver.app.last_error, None);
-        driver.player.wait_for("play bgm");
+        driver.player.wait_for("switch bgm 2");
     });
 }
 
@@ -326,6 +323,17 @@ fn add_queue(driver: &mut Driver) -> String {
     id
 }
 
+/// Takes out the queue `id` with its input and pads, as undoing its addition does.
+fn remove_queue(driver: &mut Driver, id: &str) {
+    change(driver, |cfg| {
+        cfg.inputs.retain(|input| input.id != id);
+        cfg.input_order.retain(|other| other != id);
+        cfg.sends.retain(|send| send.input_id != id);
+        cfg.se_queues.retain(|queue| queue.id != id);
+        cfg.se_buttons.retain(|pad| pad.queue_id != id);
+    });
+}
+
 fn has_input(cfg: &VoxidConfig, id: &str) -> bool {
     cfg.inputs.iter().any(|input| input.id == id)
 }
@@ -351,9 +359,7 @@ fn adr0262_a_queue_comes_before_its_input_and_goes_after_it(cx: &mut TestAppCont
         assert!(has_queue(&cfg, &id) && has_input(&cfg, &id));
 
         driver.daemon.hold();
-        let bridge = driver.app.bridge_mut_for_test().unwrap();
-        bridge.remove_device(&id).unwrap();
-        driver.app.sync_desired_from_bridge();
+        remove_queue(driver, &id);
         driver.wait_for_held_commit();
         for _ in 0..20 {
             driver.tick();
@@ -385,9 +391,7 @@ fn adr0262_a_refused_half_of_a_queue_takes_the_other_back(cx: &mut TestAppContex
 
         driver.daemon.hold();
         driver.daemon.plan([Commit::Refuse]);
-        let bridge = driver.app.bridge_mut_for_test().unwrap();
-        bridge.remove_device("queue").unwrap();
-        driver.app.sync_desired_from_bridge();
+        remove_queue(driver, "queue");
         driver.daemon.release();
         let cfg = driver.settle(dir);
         assert!(has_queue(&cfg, "queue") && has_input(&cfg, "queue"));

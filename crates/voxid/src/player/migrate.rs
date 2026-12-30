@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::config::{
     DEFAULT_PLAYER_HTTP_PORT, DeckSet, PlayerConfig, PlayerProfile, load_player_config,
@@ -39,6 +40,18 @@ pub struct PlayerMigration {
 }
 
 impl PlayerMigration {
+    /// There is nothing to move. The first change makes `player.toml`.
+    fn new_installation(unread_profiles: Vec<FsError>) -> Self {
+        Self {
+            player: PlayerConfig::default(),
+            is_first: true,
+            has_moved: false,
+            added_profiles: Vec::new(),
+            discarded_from: Vec::new(),
+            unread_profiles,
+        }
+    }
+
     /// What the user should know, once.
     #[must_use]
     pub fn notices(&self) -> Vec<String> {
@@ -84,6 +97,19 @@ pub fn migrate(lock: &ConfigLock) -> Result<PlayerMigration, FsError> {
     migrate_until(lock, |_| Ok(()))
 }
 
+/// Takes the lock and calls [`migrate`], unless there is no file yet. A new installation then gets
+/// neither a directory nor a lock file from being started (root ADR 0218).
+pub fn migrate_files(config_path: &Path, wait: Duration) -> Result<PlayerMigration, FsError> {
+    let has_file = config_path.exists()
+        || profiles_dir(config_path).exists()
+        || player_config_path(config_path).exists();
+    if has_file {
+        migrate(&ConfigLock::acquire(config_path, wait)?)
+    } else {
+        Ok(PlayerMigration::new_installation(Vec::new()))
+    }
+}
+
 /// `after` runs after each step, and an error from it ends the migration.
 fn migrate_until(
     lock: &ConfigLock,
@@ -95,15 +121,7 @@ fn migrate_until(
     let (profiles, unread_profiles) = read_profiles(config_path)?;
     let is_first = existing.is_none();
     if is_first && config.is_none() && profiles.is_empty() {
-        // A new installation. The first change makes the file.
-        return Ok(PlayerMigration {
-            player: PlayerConfig::default(),
-            is_first,
-            has_moved: false,
-            added_profiles: Vec::new(),
-            discarded_from: Vec::new(),
-            unread_profiles,
-        });
+        return Ok(PlayerMigration::new_installation(unread_profiles));
     }
 
     let mut player = match existing {

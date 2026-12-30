@@ -19,7 +19,6 @@ use voxid::config::{
     VoxidConfig,
 };
 use voxid::engine::SeQueueStatusEntry;
-use voxid::fs::{load_config, save_config};
 use voxid::ui_state::CenterPaneMode;
 use voxid_gui::app::{
     ContextMenuState, DeckPlayingSummary, NarrowReflowPane, SidebarTab, VoxidApp,
@@ -109,7 +108,7 @@ fn open_with(
     cfg: &VoxidConfig,
     viewport: (f32, f32),
 ) -> (WindowHandle<VoxidApp>, VisualTestContext) {
-    save_config(&dir.join("config.toml"), cfg).unwrap();
+    deck_support::save_files(&dir.join("config.toml"), cfg);
     open_window(cx, dir, viewport)
 }
 
@@ -244,7 +243,7 @@ fn adr0232_i1_i2_a1_toggle_hides_deck_and_returns_height(cx: &mut gpui::TestAppC
     // The visibility is saved and restored.
     click(&mut vcx, TOGGLE);
     update(&mut vcx, window, |app| app.flush_pending_save().unwrap());
-    let saved = load_config(&dir.join("config.toml")).unwrap().unwrap();
+    let saved = deck_support::saved_files(&dir.join("config.toml"));
     assert!(!saved.ui_layout.show_bottom_deck);
     let other = temp_dir("height-reopen");
     let (_, mut vcx) = open_with(cx, &other, &saved, (1360.0, 1100.0));

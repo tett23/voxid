@@ -126,7 +126,7 @@ pub fn modify_and_sync(
         }
         error
     };
-    edit(path, profile, &split.first).map_err(&take_back)?;
+    edit(path, profile, &split.first).map_err(take_back)?;
     if let Some(next) = &split.config {
         let base = before.clone().without_items();
         ConfigChange::apply(path, |lock, current| {
@@ -135,7 +135,7 @@ pub fn modify_and_sync(
             Ok(merged)
         })
         .and_then(|change| change.notify_or_undo(IpcRequest::ReloadConfig))
-        .map_err(&take_back)?;
+        .map_err(take_back)?;
     }
     edit(path, profile, &split.last)?;
     if request.is_playback() {

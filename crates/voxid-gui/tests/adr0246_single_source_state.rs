@@ -79,7 +79,7 @@ fn adr0246_i1_every_menu_opens_and_closes_through_workspace_state(cx: &mut gpui:
     let dir = std::env::temp_dir().join(format!("vxg-0246-i1-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let cfg_path = dir.join("config.toml");
-    voxid::fs::save_config(&cfg_path, &VoxidConfig::default()).unwrap();
+    deck_support::save_files(&cfg_path, &VoxidConfig::default());
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
 
@@ -179,7 +179,7 @@ fn adr0246_i1_overlay_kind_is_the_workspace_state(cx: &mut gpui::TestAppContext)
     let mut config = VoxidConfig::default();
     config.inputs.push(InputDevice::new("mic", "Mic"));
     config.outputs.push(OutputDevice::new("main", "Main"));
-    voxid::fs::save_config(&cfg_path, &config).unwrap();
+    deck_support::save_files(&cfg_path, &config);
     let app =
         cx.new(|cx| VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone()));
 
@@ -252,7 +252,7 @@ fn adr0246_i7_a1_deck_follows_external_bgm_settings(cx: &mut gpui::TestAppContex
     let mut config = VoxidConfig::default();
     config.outputs.push(OutputDevice::new("main", "Main"));
     deck_support::add_bgm_track(&mut config, "a", "A", "a.wav");
-    voxid::fs::save_config(&cfg_path, &config).unwrap();
+    deck_support::save_files(&cfg_path, &config);
     let window = cx.add_window(|_, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, dir.clone())
     });

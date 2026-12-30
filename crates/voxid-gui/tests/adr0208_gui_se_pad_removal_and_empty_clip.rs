@@ -17,7 +17,6 @@ use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeButtonConfig, SeQueueConfig,
     VoxidConfig,
 };
-use voxid::fs::{load_config, save_config};
 use voxid::recording::write_wav_header_bytes;
 use voxid_gui::app::{ContextMenuState, DeckAddTarget, SE_COMPACT_LIST_THRESHOLD, VoxidApp};
 use voxid_gui::state_actions::{StateAction, reduce};
@@ -87,7 +86,7 @@ fn adr0208_i2_a1_rejects_zero_frame_se_asset_and_sets_last_error(cx: &mut gpui::
     let zero_wav = dir.join("empty-se.wav");
     fs::write(&zero_wav, write_wav_header_bytes(0)).unwrap();
 
-    save_config(&cfg_path, &sample_se_config(Vec::new(), false)).unwrap();
+    deck_support::save_files(&cfg_path, &sample_se_config(Vec::new(), false));
 
     let app = cx.new(|ctx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(ctx, cfg_path.clone(), rt_dir.clone())
@@ -151,7 +150,7 @@ fn adr0208_i4_a2_remove_se_button_action_supports_undo_and_persistence(
         ],
         false,
     );
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     // Pure reducer rejects missing SE button ID.
     let err = reduce(
@@ -186,7 +185,7 @@ fn adr0208_i4_a2_remove_se_button_action_supports_undo_and_persistence(
         this.flush_pending_save().unwrap();
     });
 
-    let persisted = load_config(&cfg_path).unwrap().unwrap();
+    let persisted = deck_support::saved_files(&cfg_path);
     assert_eq!(persisted.se_buttons.len(), 1);
     assert_eq!(persisted.se_buttons[0].id, "se-2");
     assert_eq!(persisted.se_queues.len(), 2);
@@ -245,7 +244,7 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
         ],
         true,
     );
-    save_config(&cfg_path, &cfg).unwrap();
+    deck_support::save_files(&cfg_path, &cfg);
 
     let window = cx.open_window(
         gpui::size(gpui::px(1360.0), gpui::px(1100.0)),
@@ -456,7 +455,7 @@ fn adr0208_i5_a3_se_pad_context_menu_and_keyboard_delete_preserve_header_budget(
             shortcut: None,
         })
         .collect();
-    save_config(&compact_cfg_path, &sample_se_config(compact_buttons, false)).unwrap();
+    deck_support::save_files(&compact_cfg_path, &sample_se_config(compact_buttons, false));
     let compact_window = cx.open_window(
         gpui::size(gpui::px(1360.0), gpui::px(1100.0)),
         |_window, cx| {

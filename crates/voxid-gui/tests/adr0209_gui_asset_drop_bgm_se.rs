@@ -14,7 +14,6 @@ use voxid::asset_catalog::AudioAssetEntry;
 use voxid::config::{
     AudioAssetCategory, InputDevice, InputSourceKind, OutputDevice, SeQueueConfig, VoxidConfig,
 };
-use voxid::fs::{load_config, save_config};
 use voxid::recording::write_wav_header_bytes;
 use voxid_gui::app::{SidebarTab, VoxidApp};
 use voxid_gui::ui::ia::{UiRegionId, region_density_budget};
@@ -140,7 +139,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
     write_test_wav(&sfx_wav);
     write_test_wav(&rec_wav);
 
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
 
     let window = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -185,7 +184,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             );
             assert_eq!(app.undo_stack.len(), 1);
 
-            let disk = load_config(&cfg_path).unwrap().unwrap();
+            let disk = deck_support::saved_files(&cfg_path);
             assert_eq!(disk.bgm_deck.tracks.len(), 1);
         })
         .unwrap();
@@ -200,7 +199,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             app.finish_loading_audio_for_test();
             app.flush_pending_save().unwrap();
             assert!(!app.bridge().unwrap().pending_save());
-            let disk = load_config(&cfg_path).unwrap().unwrap();
+            let disk = deck_support::saved_files(&cfg_path);
             assert!(disk.inputs.is_empty());
             cx.notify();
         })
@@ -303,7 +302,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             app.bgm_play();
             assert_eq!(app.last_error, None);
             app.flush_pending_save().unwrap();
-            let disk = load_config(&cfg_path).unwrap().unwrap();
+            let disk = deck_support::saved_files(&cfg_path);
             assert_eq!(disk.bgm_deck.tracks.len(), 2);
             assert!(disk.bgm_deck.tracks.iter().any(|d| d.id == track2_id));
             assert!(!disk.bgm_deck.tracks.iter().any(|d| d.id == track3_id));
@@ -322,7 +321,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             app.bgm_play();
             assert_eq!(app.last_error, None);
             app.flush_pending_save().unwrap();
-            let disk = load_config(&cfg_path).unwrap().unwrap();
+            let disk = deck_support::saved_files(&cfg_path);
             assert_eq!(disk.bgm_deck.tracks.len(), 1);
         })
         .unwrap();
@@ -340,7 +339,7 @@ fn adr0209_i2_a2_drag_drop_asset_to_se_queue_pill_targets_queue_without_double_d
     let sfx_wav = dir.join("ding.wav");
     write_test_wav(&sfx_wav);
 
-    save_config(&cfg_path, &two_queue_config(true, true)).unwrap();
+    deck_support::save_files(&cfg_path, &two_queue_config(true, true));
 
     let window = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -405,7 +404,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     let sfx_wav = dir.join("pop.wav");
     write_test_wav(&sfx_wav);
 
-    save_config(&cfg_path, &base_config()).unwrap();
+    deck_support::save_files(&cfg_path, &base_config());
 
     let window = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -454,7 +453,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
                     .all(|s| s.active == 0 && s.queued == 0),
                 "drop onto empty SE card must not auto-trigger playback"
             );
-            let disk = load_config(&cfg_path).unwrap().unwrap();
+            let disk = deck_support::saved_files(&cfg_path);
             assert_eq!(disk.se_buttons.len(), 1);
             assert_eq!(app.undo_stack.len(), 1);
 
@@ -464,7 +463,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
             assert!(app.bridge().unwrap().pending_save());
             app.finish_loading_audio_for_test();
             app.flush_pending_save().unwrap();
-            let disk_after = load_config(&cfg_path).unwrap().unwrap();
+            let disk_after = deck_support::saved_files(&cfg_path);
             assert!(disk_after.se_buttons.is_empty());
             assert!(disk_after.se_queues.is_empty());
         })
@@ -478,7 +477,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     let sfx_wav2 = dir2.join("hit.wav");
     write_test_wav(&sfx_wav2);
 
-    save_config(&cfg_path2, &two_queue_config(false, false)).unwrap();
+    deck_support::save_files(&cfg_path2, &two_queue_config(false, false));
 
     let window2 = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path2.clone(), rt_dir2.clone())
@@ -531,7 +530,7 @@ fn adr0209_i3_i5_a2_a3_drag_drop_asset_to_se_card_expands_falls_back_and_support
     let sfx_wav3 = dir3.join("bell.wav");
     write_test_wav(&sfx_wav3);
 
-    save_config(&cfg_path3, &two_queue_config(true, true)).unwrap();
+    deck_support::save_files(&cfg_path3, &two_queue_config(true, true));
 
     let window3 = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path3.clone(), rt_dir3.clone())
@@ -592,7 +591,7 @@ fn adr0209_i4_a3_invalid_and_zero_frame_asset_drop_sets_last_error_without_mutat
     fs::write(&zero_wav, write_wav_header_bytes(0)).unwrap();
     fs::write(&corrupt_wav, b"not a wav file").unwrap();
 
-    save_config(&cfg_path, &two_queue_config(true, true)).unwrap();
+    deck_support::save_files(&cfg_path, &two_queue_config(true, true));
 
     let window = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())
@@ -670,7 +669,7 @@ fn adr0209_i6_a4_deck_drop_preserves_header_density_and_hover_constraints(
     let dir = temp_dir("density");
     let cfg_path = dir.join("config.toml");
     let rt_dir = dir.join("run");
-    save_config(&cfg_path, &two_queue_config(true, true)).unwrap();
+    deck_support::save_files(&cfg_path, &two_queue_config(true, true));
 
     let window = cx.open_window(size(px(1360.0), px(1100.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), rt_dir.clone())

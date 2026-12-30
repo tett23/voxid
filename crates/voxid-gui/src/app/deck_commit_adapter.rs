@@ -516,7 +516,20 @@ impl VoxidApp {
     #[doc(hidden)]
     pub fn finish_loading_audio_for_test(&mut self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while self.is_choosing_audio_file() || self.is_applying_changes() {
+        let mut asked = None;
+        loop {
+            if self.is_choosing_audio_file() || self.is_applying_changes() {
+                asked = None;
+            } else if let Some(bridge) = &mut self.bridge {
+                if asked.is_none() {
+                    asked = bridge.ask_player_again_for_test();
+                }
+                if asked.is_none_or(|asked| bridge.has_player_settled_for_test(asked)) {
+                    break;
+                }
+            } else {
+                break;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
                 "the changes are never applied"
