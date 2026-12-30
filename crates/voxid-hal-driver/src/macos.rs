@@ -580,6 +580,37 @@ struct PollOutcome {
     renamed_devices: Vec<AudioObjectID>,
 }
 
+/// Old mappings that may wait for audio operations at the same time.
+const MAX_RETIRED_ARENAS: usize = 8;
+/// Monitor polls for which a detach waits for the last one: 1 s at 50 ms.
+const MAX_DETACH_WAIT_TICKS: u8 = 20;
+const _: () = assert!(SHM_ARENA_TOTAL_SLOTS == u64::BITS as usize);
+
+/// A mapping that is no longer published, but that an audio operation may still use
+/// (docs/adr/0293-wait-for-audio-before-unmapping-shared-memory.md).
+struct RetiredArena {
+    #[expect(dead_code, reason = "kept only to unmap it on drop")]
+    arena: ShmArena,
+    /// Slots not yet seen with a count of 0. One bit for each slot.
+    waiting: u64,
+}
+
+/// Counts one audio operation from before it loads the mapping until it returns.
+struct IoInFlight<'a>(&'a AtomicU32);
+
+impl<'a> IoInFlight<'a> {
+    fn new(count: &'a AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for IoInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct HalNonRtMetadata {
     shm_name: String,
     display_names: BTreeMap<AudioObjectID, String>,
@@ -591,6 +622,9 @@ struct HalNonRtMetadata {
     last_engine_pid: u32,
     last_peer_alive: bool,
     last_attach_error: Option<String>,
+    /// Oldest first.
+    retired: Vec<RetiredArena>,
+    detach_wait_ticks: u8,
 }
 
 impl HalNonRtMetadata {
@@ -606,7 +640,68 @@ impl HalNonRtMetadata {
             last_engine_pid: 0,
             last_peer_alive: false,
             last_attach_error: None,
+            retired: Vec::with_capacity(MAX_RETIRED_ARENAS),
+            detach_wait_ticks: 0,
         }
+    }
+
+    /// Stops publishing the current mapping, and unmaps it once no audio operation can use it.
+    fn detach_arena(
+        &mut self,
+        rt_shm_arena: &AtomicPtr<ShmArenaLayout>,
+        io_in_flight: &[AtomicU32; SHM_ARENA_TOTAL_SLOTS],
+    ) {
+        let Some(arena) = self.shm_arena.take() else {
+            return;
+        };
+        // Clear the pointer before looking at the counts. Audio does the opposite: it counts, then
+        // loads. With `SeqCst` on all four, one of the two always sees the other.
+        rt_shm_arena.store(core::ptr::null_mut(), Ordering::SeqCst);
+        self.attached_via_file = false;
+        self.detach_wait_ticks = 0;
+        self.retired.push(RetiredArena {
+            arena,
+            waiting: u64::MAX,
+        });
+        self.unmap_unused(io_in_flight);
+    }
+
+    /// Unmaps the retired mappings for which every slot was seen idle once.
+    fn unmap_unused(&mut self, io_in_flight: &[AtomicU32; SHM_ARENA_TOTAL_SLOTS]) {
+        if self.retired.is_empty() {
+            return;
+        }
+        let idle = io_in_flight
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| count.load(Ordering::SeqCst) == 0)
+            .fold(0_u64, |bits, (slot, _)| bits | (1 << slot));
+        for retired in &mut self.retired {
+            retired.waiting &= !idle;
+        }
+        self.retired.retain(|retired| retired.waiting != 0);
+    }
+
+    /// Whether a needed detach may go on now. Call it once for each monitor poll.
+    fn may_detach(&mut self) -> bool {
+        // Older mappings never outlast newer ones, so any entry means that the last one is there.
+        if self.retired.is_empty() {
+            return true;
+        }
+        if self.detach_wait_ticks < MAX_DETACH_WAIT_TICKS {
+            self.detach_wait_ticks += 1;
+            return false;
+        }
+        if self.retired.len() < MAX_RETIRED_ARENAS {
+            return true;
+        }
+        if self.detach_wait_ticks == MAX_DETACH_WAIT_TICKS {
+            self.detach_wait_ticks += 1;
+            eprintln!(
+                "voxid-hal-driver: {MAX_RETIRED_ARENAS} old shm mappings are still in use; reattach waits"
+            );
+        }
+        false
     }
 
     fn present_device_ids(&self) -> Vec<AudioObjectID> {
@@ -719,6 +814,8 @@ pub struct VoxidHalDriverInstance {
     rt_shm_arena: AtomicPtr<ShmArenaLayout>,
     io_running_counts: [AtomicU32; SHM_ARENA_TOTAL_SLOTS],
     device_buffer_frames: [AtomicU32; SHM_ARENA_TOTAL_SLOTS],
+    /// Audio operations of each slot that may use the mapping.
+    io_in_flight: [AtomicU32; SHM_ARENA_TOTAL_SLOTS],
     non_rt: Mutex<HalNonRtMetadata>,
     stop_monitor: Arc<AtomicBool>,
     monitor_thread: Mutex<Option<JoinHandle<()>>>,
@@ -787,6 +884,7 @@ pub unsafe extern "C" fn voxid_hal_plugin_factory(
         rt_shm_arena: AtomicPtr::new(core::ptr::null_mut()),
         io_running_counts: core::array::from_fn(|_| AtomicU32::new(0)),
         device_buffer_frames: core::array::from_fn(|_| AtomicU32::new(DEFAULT_BUFFER_FRAMES)),
+        io_in_flight: core::array::from_fn(|_| AtomicU32::new(0)),
         non_rt: Mutex::new(HalNonRtMetadata::new()),
         stop_monitor: Arc::new(AtomicBool::new(false)),
         monitor_thread: Mutex::new(None),
@@ -971,10 +1069,17 @@ pub unsafe fn attach_shm_monitor(
         let mut guard = inst.non_rt.lock().map_err(|_| {
             voxid_shm::AudioBackendError::IpcError("non_rt lock poisoned".to_string())
         })?;
+        guard.unmap_unused(&inst.io_in_flight);
+        if guard.shm_arena.is_some() && guard.retired.len() >= MAX_RETIRED_ARENAS {
+            return Err(voxid_shm::AudioBackendError::IpcError(
+                "too many old shm mappings are still in use".to_string(),
+            ));
+        }
+        guard.detach_arena(&inst.rt_shm_arena, &inst.io_in_flight);
         guard.shm_name = shm_name.to_string();
         guard.shm_arena = Some(arena);
         guard.observed_generations = [0; SHM_ARENA_TOTAL_SLOTS];
-        inst.rt_shm_arena.store(layout_ptr, Ordering::Release);
+        inst.rt_shm_arena.store(layout_ptr, Ordering::SeqCst);
         guard.poll_shm_updates()
     };
     let host = inst.host.load(Ordering::Acquire);
@@ -1029,6 +1134,7 @@ unsafe fn poll_shm_names_inner(this: *mut c_void, emit_notifications: bool) -> V
     let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
     let outcome = match inst.non_rt.lock() {
         Ok(mut guard) => {
+            guard.unmap_unused(&inst.io_in_flight);
             let mut outcome = guard.poll_shm_updates();
             let should_reopen = if let Some(ref arena) = guard.shm_arena {
                 let hdr = arena.header();
@@ -1045,11 +1151,10 @@ unsafe fn poll_shm_names_inner(this: *mut c_void, emit_notifications: bool) -> V
                 false
             };
 
-            if should_reopen {
-                inst.rt_shm_arena
-                    .store(core::ptr::null_mut(), Ordering::Release);
-                guard.shm_arena = None;
-                guard.attached_via_file = false;
+            if !should_reopen {
+                guard.detach_wait_ticks = 0;
+            } else if guard.may_detach() {
+                guard.detach_arena(&inst.rt_shm_arena, &inst.io_in_flight);
             }
 
             if guard.shm_arena.is_none() {
@@ -1064,7 +1169,7 @@ unsafe fn poll_shm_names_inner(this: *mut c_void, emit_notifications: bool) -> V
                             guard.attached_via_file = via_file;
                             guard.observed_generations = [0; SHM_ARENA_TOTAL_SLOTS];
                             guard.last_attach_error = None;
-                            inst.rt_shm_arena.store(layout_ptr, Ordering::Release);
+                            inst.rt_shm_arena.store(layout_ptr, Ordering::SeqCst);
                             let next_outcome = guard.poll_shm_updates();
                             outcome.device_list_changed |= next_outcome.device_list_changed;
                             outcome.renamed_devices.extend(next_outcome.renamed_devices);
@@ -1114,6 +1219,26 @@ pub unsafe fn set_object_display_name(this: *mut c_void, object_id: AudioObjectI
     notify_properties_changed(host, object_id);
 }
 
+/// One 50 ms step of the monitor thread. Without a mapping, it looks for one every 0.5 s.
+///
+/// # Safety
+///
+/// `this` must be a valid pointer returned by [`voxid_hal_plugin_factory`].
+unsafe fn monitor_tick(this: *mut c_void, unattached_ticks: &mut u8) {
+    let inst = unsafe { &*(this.cast::<VoxidHalDriverInstance>()) };
+    let attached = !inst.rt_shm_arena.load(Ordering::Acquire).is_null();
+    if attached || *unattached_ticks == 0 {
+        let _ = unsafe { poll_shm_names_once(this) };
+    } else if let Ok(mut guard) = inst.non_rt.lock() {
+        guard.unmap_unused(&inst.io_in_flight);
+    }
+    *unattached_ticks = if attached {
+        0
+    } else {
+        (*unattached_ticks + 1) % 10
+    };
+}
+
 unsafe extern "C" fn initialize(this: *mut c_void, host: *mut c_void) -> OSStatus {
     if this.is_null() {
         return K_AUDIO_HARDWARE_UNKNOWN_PROPERTY_ERROR;
@@ -1137,18 +1262,7 @@ unsafe extern "C" fn initialize(this: *mut c_void, host: *mut c_void) -> OSStatu
             .spawn(move || {
                 let mut unattached_ticks: u8 = 0;
                 while !stop.load(Ordering::Acquire) {
-                    let inst_ref =
-                        unsafe { &*((inst_addr as *mut c_void).cast::<VoxidHalDriverInstance>()) };
-                    let attached = !inst_ref.rt_shm_arena.load(Ordering::Acquire).is_null();
-                    if attached {
-                        unattached_ticks = 0;
-                        let _ = unsafe { poll_shm_names_once(inst_addr as *mut c_void) };
-                    } else {
-                        if unattached_ticks == 0 {
-                            let _ = unsafe { poll_shm_names_once(inst_addr as *mut c_void) };
-                        }
-                        unattached_ticks = (unattached_ticks + 1) % 10;
-                    }
+                    unsafe { monitor_tick(inst_addr as *mut c_void, &mut unattached_ticks) };
                     std::thread::sleep(Duration::from_millis(50));
                 }
             })
@@ -2523,10 +2637,24 @@ unsafe extern "C" fn do_io_operation(
     let samples =
         unsafe { core::slice::from_raw_parts_mut(io_main_buffer.cast::<f32>(), sample_count) };
 
-    let arena_ptr = inst.rt_shm_arena.load(Ordering::Acquire);
-    if !arena_ptr.is_null() {
-        // SAFETY: `arena_ptr` points to a mapped `ShmArenaLayout` kept alive by `non_rt.shm_arena`
-        // until after `release` clears `rt_shm_arena`. All reads use atomic operations.
+    let slot = match classify_object_id(device_id) {
+        Some(HalObjectKind::InputDevice(slot)) => Some((slot, DeviceDirection::Input)),
+        Some(HalObjectKind::OutputDevice(slot)) => Some((slot, DeviceDirection::Output)),
+        _ => None,
+    };
+    // Count before the load; see `detach_arena` for the order.
+    let _in_flight = slot.map(|(slot_idx, _)| IoInFlight::new(&inst.io_in_flight[slot_idx]));
+    let arena_ptr = slot.map_or(core::ptr::null_mut(), |_| {
+        let arena_ptr = inst.rt_shm_arena.load(Ordering::SeqCst);
+        #[cfg(test)]
+        detach_tests::after_arena_load();
+        arena_ptr
+    });
+    if let Some((slot_idx, dir)) = slot
+        && !arena_ptr.is_null()
+    {
+        // SAFETY: `arena_ptr` points to a mapped `ShmArenaLayout`. The monitor thread does not
+        // unmap it while `_in_flight` counts this operation. All reads use atomic operations.
         let layout = unsafe { &*arena_ptr };
         if layout.header.magic != SHM_ARENA_MAGIC
             || layout.header.protocol_version != SHM_PROTOCOL_VERSION
@@ -2535,15 +2663,6 @@ unsafe extern "C" fn do_io_operation(
             samples.fill(0.0_f32);
             return K_AUDIO_HARDWARE_NO_ERROR;
         }
-        let slot_idx = match classify_object_id(device_id) {
-            Some(HalObjectKind::InputDevice(slot)) => Some((slot, DeviceDirection::Input)),
-            Some(HalObjectKind::OutputDevice(slot)) => Some((slot, DeviceDirection::Output)),
-            _ => None,
-        };
-        let Some((slot_idx, dir)) = slot_idx else {
-            samples.fill(0.0_f32);
-            return K_AUDIO_HARDWARE_NO_ERROR;
-        };
         let name_slot = &layout.device_names[slot_idx];
         if !name_slot.present.load(Ordering::Acquire) || !name_slot.enabled.load(Ordering::Acquire)
         {
@@ -2593,6 +2712,9 @@ unsafe extern "C" fn end_io_operation(
 ) -> OSStatus {
     K_AUDIO_HARDWARE_NO_ERROR
 }
+
+#[cfg(test)]
+mod detach_tests;
 
 #[cfg(test)]
 mod tests {
