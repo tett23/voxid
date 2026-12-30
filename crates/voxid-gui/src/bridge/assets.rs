@@ -115,12 +115,22 @@ impl GuiEngineBridge {
         self.refresh_local_catalog()
     }
 
+    /// Returns the sources to open a device picker with. An attached daemon lists them again, and
+    /// [`Self::poll_catalog`] returns its answer (root ADR 0278).
+    pub(crate) fn catalog_for_picker(&mut self) -> Result<CatalogSnapshot, EngineError> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.mode == RuntimeMode::AttachedClient && !self.catalog_overridden {
+            self.poll.catalog_wanted = true;
+            return self.initial_catalog();
+        }
+        self.refresh_catalog()
+    }
+
     /// Returns the devices of the attached daemon when they have been listed again, without
     /// waiting for them (root ADR 0254).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn poll_catalog(&mut self) -> Option<CatalogSnapshot> {
-        let due = self.take_catalog_outdated()
-            && crate::monitor_output::chosen_monitor_uid(&self.config).is_some();
+        let due = self.take_catalog_due();
         match self.exchange(PollKind::Catalog, due, || IpcRequest::CatalogList)? {
             Ok(IpcResponse::Catalog(snap)) if !self.catalog_overridden => {
                 self.last_catalog = Some(snap.clone());
@@ -157,10 +167,7 @@ impl GuiEngineBridge {
         driver_device: Option<String>,
         app_selector: Option<AppAudioSelector>,
     ) -> Result<(), EngineError> {
-        let snap = match self.last_catalog.clone() {
-            Some(s) => s,
-            None => self.refresh_catalog()?,
-        };
+        let snap = self.initial_catalog()?;
         let next = add_input_from_catalog(
             &self.config,
             &snap,
@@ -182,10 +189,7 @@ impl GuiEngineBridge {
         target_kind: OutputTargetKind,
         driver_device: Option<String>,
     ) -> Result<(), EngineError> {
-        let snap = match self.last_catalog.clone() {
-            Some(s) => s,
-            None => self.refresh_catalog()?,
-        };
+        let snap = self.initial_catalog()?;
         let next =
             add_output_from_catalog(&self.config, &snap, id, name, target_kind, driver_device)
                 .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -195,10 +199,7 @@ impl GuiEngineBridge {
     /// Adds a virtual input and a virtual output atomically in one structural config commit
     /// and save without adding any sends or graph edges, returning `(in_id, out_id)` (root ADR 0221).
     pub fn add_virtual_io_pair(&mut self) -> Result<(String, String), EngineError> {
-        let snap = match self.last_catalog.clone() {
-            Some(s) => s,
-            None => self.refresh_catalog()?,
-        };
+        let snap = self.initial_catalog()?;
         let (in_id, _) = next_unique_input_id_in(&self.config);
         let (out_id, _) = next_unique_output_id_in(&self.config);
         let (in_name, out_name) = next_unique_virtual_io_pair_names_in(&self.config);

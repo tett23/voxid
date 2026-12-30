@@ -521,7 +521,7 @@ impl VoxidApp {
                 .collect();
             let groups = self.state.groups.clone();
             let channels = self.state.channels.clone();
-            let monitor_label = monitor_output_label(&self.desired_config, &self.catalog_snapshot);
+            let monitor_label = monitor_output_label(&self.desired_config, self.latest_catalog());
 
             self.channel_row_bounds.borrow_mut().clear();
             let mut list = div().flex().flex_col().gap_1().p_2();

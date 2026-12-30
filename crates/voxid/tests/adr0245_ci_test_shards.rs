@@ -11,9 +11,29 @@ const SHARDED_JOBS: [(&str, &str, &[&str]); 3] = [
     ("wasi-test", "[1, 2]", &["voxid", "voxid-shm"]),
     (
         "windows-test",
-        "[1, 2]",
+        "[1, 2, 3]",
         &["voxid", "voxid-cli", "voxid-shm"],
     ),
+];
+
+/// Checks of `build-and-test`, and the part of the matrix that runs each one.
+const BUILD_CHECKS: [(&str, &str); 7] = [
+    ("cargo test --workspace --exclude voxid-gui", "workspace"),
+    (
+        "cargo test -p voxid-pipewire --features native-pipewire",
+        "pipewire",
+    ),
+    (
+        "cargo test -p voxid-cli --features native-pipewire",
+        "pipewire",
+    ),
+    (
+        "cargo clippy -p voxid-pipewire -p voxid-cli --features native-pipewire --all-targets -- -D warnings",
+        "pipewire",
+    ),
+    ("scripts/linux/build-deb.sh ", "pipewire"),
+    ("scripts/linux/build-rpm.sh ", "pipewire"),
+    ("scripts/linux/build-tarball.sh ", "pipewire"),
 ];
 
 /// Trimmed lines of one job of a workflow.
@@ -70,6 +90,40 @@ fn check_i2(yaml: &str, name: &str, shards: &str, packages: &[&str]) -> Result<(
     )
 }
 
+/// The parts of `build-and-test` together run every check once.
+fn check_build_parts(yaml: &str) -> Result<(), String> {
+    let lines = job_lines(yaml, "build-and-test");
+    let ensure = |ok: bool, message: String| ok.then_some(()).ok_or(message);
+
+    ensure(
+        lines.contains(&"fail-fast: false") && lines.contains(&"part: [workspace, pipewire]"),
+        "must run both parts without fail-fast".to_string(),
+    )?;
+    for (check, part) in BUILD_CHECKS {
+        let found: Vec<usize> = (0..lines.len())
+            .filter(|&at| {
+                let line = lines[at].strip_prefix("run: ").unwrap_or(lines[at]);
+                line.starts_with(check)
+            })
+            .collect();
+        ensure(
+            found.len() == 1,
+            format!("{check:?} must run once, found {}", found.len()),
+        )?;
+        let condition = lines[..found[0]]
+            .iter()
+            .rev()
+            .take_while(|line| !line.starts_with("- "))
+            .find_map(|line| line.strip_prefix("if: "));
+        let expected = format!("matrix.part == '{part}'");
+        ensure(
+            condition == Some(expected.as_str()),
+            format!("{check:?} must run in {part}, found {condition:?}"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Values of the `-p` options of a cargo command.
 fn tested_packages(command: &str) -> Vec<&str> {
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -112,6 +166,52 @@ fn adr0245_i2_sharded_jobs_use_strategy_context() {
                 "{name}: {from:?} -> {to:?} must be rejected"
             );
         }
+    }
+}
+
+#[test]
+fn build_and_test_parts_run_every_check_once() {
+    assert_eq!(check_build_parts(CI_WORKFLOW), Ok(()));
+
+    for (from, to) in [
+        ("part: [workspace, pipewire]", "part: [workspace]"),
+        (
+            "if: matrix.part == 'workspace'",
+            "if: matrix.part == 'pipewire'",
+        ),
+        ("cargo test --workspace --exclude voxid-gui", "true"),
+        ("          scripts/linux/build-deb.sh", "          true"),
+    ] {
+        let edited = CI_WORKFLOW.replacen(from, to, 1);
+        assert_ne!(edited, CI_WORKFLOW, "{from:?}");
+        assert!(check_build_parts(&edited).is_err(), "{from:?} -> {to:?}");
+    }
+}
+
+/// `ci` is the required check, so it waits for every other job and fails with each of them.
+#[test]
+fn ci_waits_for_every_job() {
+    let jobs: Vec<&str> = CI_WORKFLOW
+        .lines()
+        .skip_while(|line| *line != "jobs:")
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
+        .filter_map(|line| line.trim().strip_suffix(':'))
+        .filter(|name| *name != "ci")
+        .collect();
+    let lines = job_lines(CI_WORKFLOW, "ci");
+    let needs = format!("needs: [{}]", jobs.join(", "));
+    assert!(lines.contains(&needs.as_str()), "missing `{needs}`");
+    for name in jobs {
+        let result = format!("${{{{ needs.{name}.result }}}}");
+        let variable = lines
+            .iter()
+            .find_map(|line| line.strip_suffix(&result)?.strip_suffix(": "))
+            .unwrap_or_else(|| panic!("ci does not read the result of {name}"));
+        let is_checked = lines.iter().any(|line| {
+            line.contains(&format!("\"${variable}\" == \"success\" ]] || exit 1"))
+                || line.contains(&format!("\"${variable}\" != \"success\""))
+        });
+        assert!(is_checked, "ci does not check {variable}");
     }
 }
 

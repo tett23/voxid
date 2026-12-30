@@ -79,6 +79,12 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Two runners, because both parts together exceed the 5-minute budget
+    # (docs/adr/0027-standard-ci-duration-budget.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [workspace, pipewire]
     permissions:
       contents: read
     env:
@@ -93,6 +99,7 @@ jobs:
         run: bash scripts/ci-rust-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - id: packages
         run: bash scripts/ci-linux-packages.sh key >> "$GITHUB_OUTPUT"
@@ -114,13 +121,17 @@ jobs:
           key: ${{ steps.packages.outputs.key }}
       - name: Start headless audio daemon and virtual devices (Linux)
         run: bash scripts/ci-headless-audio.sh
-      - run: cargo test --workspace --exclude voxid-gui
+      - name: Test every package except voxid-gui
+        if: matrix.part == 'workspace'
+        run: cargo test --workspace --exclude voxid-gui
       - name: Test native-pipewire feature on live headless PipeWire daemon
+        if: matrix.part == 'pipewire'
         run: |
           cargo test -p voxid-pipewire --features native-pipewire
           cargo test -p voxid-cli --features native-pipewire
           cargo clippy -p voxid-pipewire -p voxid-cli --features native-pipewire --all-targets -- -D warnings
       - name: Verify installer scripts and Linux package metadata (ADR 0202)
+        if: matrix.part == 'pipewire'
         run: |
           sh -n scripts/macos/*.sh scripts/linux/*.sh
           mkdir -p target/adr0202-bin
@@ -255,7 +266,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     permissions:
       contents: read
     steps:

@@ -1,7 +1,93 @@
 //! `views/assets_sidebar` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use voxid::catalog::{CatalogAppEntry, CatalogDeviceEntry};
 use voxid::config::MonitorDeviceMemo;
+
+const SYSTEM_AUDIO_LABEL: &str = "System Audio (Loopback)";
+
+fn device_label(dev: &CatalogDeviceEntry) -> String {
+    format!("{} ({} Hz)", dev.name, dev.sample_rate_hz)
+}
+
+fn app_label(app: &CatalogAppEntry) -> String {
+    format!("{} (PID {})", app.name, app.pid)
+}
+
+// The rows of a device picker are named after what they choose, not after their place in the list,
+// which can change between the press and the release of the button (root ADR 0278).
+
+fn input_device_row(
+    dev: &CatalogDeviceEntry,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let (uid, name) = (dev.uid.clone(), dev.name.clone());
+    pill_button(format!("pick-phys-in-{uid}"), device_label(dev), false).on_click(cx.listener(
+        move |this, _, _, cx| {
+            let uid = Some(uid.clone());
+            this.add_picked_input(&name, InputSourceKind::PhysicalDevice, uid, None);
+            cx.notify();
+        },
+    ))
+}
+
+fn app_row(app: &CatalogAppEntry, cx: &mut Context<VoxidApp>) -> gpui::Stateful<gpui::Div> {
+    let id = format!(
+        "pick-app-{}-{}",
+        app.pid,
+        app.bundle_id.as_deref().unwrap_or_default()
+    );
+    let name = app.name.clone();
+    let selector = AppAudioSelector {
+        bundle_id: app.bundle_id.clone(),
+        process_name: Some(app.name.clone()),
+        pid: Some(app.pid),
+    };
+    pill_button(id, app_label(app), false).on_click(cx.listener(move |this, _, _, cx| {
+        let selector = Some(selector.clone());
+        this.add_picked_input(&name, InputSourceKind::Application, None, selector);
+        cx.notify();
+    }))
+}
+
+fn system_audio_row(cx: &mut Context<VoxidApp>) -> gpui::Stateful<gpui::Div> {
+    pill_button("pick-sys-audio", SYSTEM_AUDIO_LABEL, false).on_click(cx.listener(
+        |this, _, _, cx| {
+            this.add_picked_input("System Audio", InputSourceKind::SystemAudio, None, None);
+            cx.notify();
+        },
+    ))
+}
+
+fn output_device_row(
+    dev: &CatalogDeviceEntry,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let (uid, name) = (dev.uid.clone(), dev.name.clone());
+    pill_button(format!("pick-phys-out-{uid}"), device_label(dev), false).on_click(cx.listener(
+        move |this, _, _, cx| {
+            let uid = Some(uid.clone());
+            this.add_picked_output(&name, OutputTargetKind::PhysicalDevice, uid);
+            cx.notify();
+        },
+    ))
+}
+
+fn monitor_device_row(
+    dev: &CatalogDeviceEntry,
+    cx: &mut Context<VoxidApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let memo = MonitorDeviceMemo {
+        uid: dev.uid.clone(),
+        name: dev.name.clone(),
+    };
+    pill_button(format!("pick-mon-{}", dev.uid), dev.name.clone(), false).on_click(cx.listener(
+        move |this, _, _, cx| {
+            this.select_monitor_device(Some(memo.uid.clone()), Some(memo.clone()));
+            cx.notify();
+        },
+    ))
+}
 
 impl VoxidApp {
     pub(in crate::app) fn render_assets_sidebar_tab(
@@ -774,26 +860,10 @@ impl VoxidApp {
                         );
                     }
                     PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_inputs.iter().enumerate() {
-                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
-                            if !matches_query(&label) {
-                                continue;
+                        for dev in &self.catalog_snapshot.physical_inputs {
+                            if matches_query(&device_label(dev)) {
+                                list_body = list_body.child(input_device_row(dev, cx));
                             }
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            list_body = list_body.child(
-                                pill_button(format!("pick-phys-in-{idx}"), label, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                            None,
-                                        );
-                                        cx.notify();
-                                    }),
-                                ),
-                            );
                         }
                     }
                 }
@@ -825,30 +895,10 @@ impl VoxidApp {
                         );
                     }
                     PickerCategoryState::Available(_) => {
-                        for (idx, app) in self.catalog_snapshot.applications.iter().enumerate() {
-                            let label = format!("{} (PID {})", app.name, app.pid);
-                            if !matches_query(&label) {
-                                continue;
+                        for app in &self.catalog_snapshot.applications {
+                            if matches_query(&app_label(app)) {
+                                list_body = list_body.child(app_row(app, cx));
                             }
-                            let name = app.name.clone();
-                            let selector = AppAudioSelector {
-                                bundle_id: app.bundle_id.clone(),
-                                process_name: Some(app.name.clone()),
-                                pid: Some(app.pid),
-                            };
-                            list_body = list_body.child(
-                                pill_button(format!("pick-app-{idx}"), label, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.add_picked_input(
-                                            &name,
-                                            InputSourceKind::Application,
-                                            None,
-                                            Some(selector.clone()),
-                                        );
-                                        cx.notify();
-                                    }),
-                                ),
-                            );
                         }
                     }
                 }
@@ -878,19 +928,8 @@ impl VoxidApp {
                         ));
                     }
                     PickerCategoryState::Available(_) => {
-                        if matches_query("System Audio (Loopback)") {
-                            list_body = list_body.child(
-                                pill_button("pick-sys-audio", "System Audio (Loopback)", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.add_picked_input(
-                                            "System Audio",
-                                            InputSourceKind::SystemAudio,
-                                            None,
-                                            None,
-                                        );
-                                        cx.notify();
-                                    })),
-                            );
+                        if matches_query(SYSTEM_AUDIO_LABEL) {
+                            list_body = list_body.child(system_audio_row(cx));
                         }
                     }
                 }
@@ -1017,26 +1056,10 @@ impl VoxidApp {
                         );
                     }
                     PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let label = format!("{} ({} Hz)", dev.name, dev.sample_rate_hz);
-                            if !matches_query(&label) {
-                                continue;
+                        for dev in &self.catalog_snapshot.physical_outputs {
+                            if matches_query(&device_label(dev)) {
+                                list_body = list_body.child(output_device_row(dev, cx));
                             }
-                            let uid = dev.uid.clone();
-                            let name = dev.name.clone();
-                            list_body = list_body.child(
-                                pill_button(format!("pick-phys-out-{idx}"), label, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.add_picked_output(
-                                            &name,
-                                            OutputTargetKind::PhysicalDevice,
-                                            Some(uid.clone()),
-                                        );
-                                        cx.notify();
-                                    }),
-                                ),
-                            );
                         }
                     }
                 }
@@ -1085,30 +1108,52 @@ impl VoxidApp {
                         );
                     }
                     PickerCategoryState::Available(_) => {
-                        for (idx, dev) in self.catalog_snapshot.physical_outputs.iter().enumerate()
-                        {
-                            let label = dev.name.clone();
-                            if !matches_query(&label) {
-                                continue;
+                        for dev in &self.catalog_snapshot.physical_outputs {
+                            if matches_query(&dev.name) {
+                                list_body = list_body.child(monitor_device_row(dev, cx));
                             }
-                            let memo = MonitorDeviceMemo {
-                                uid: dev.uid.clone(),
-                                name: label.clone(),
-                            };
-                            list_body = list_body.child(
-                                pill_button(format!("pick-mon-{idx}"), label, false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select_monitor_device(
-                                            Some(memo.uid.clone()),
-                                            Some(memo.clone()),
-                                        );
-                                        cx.notify();
-                                    }),
-                                ),
-                            );
                         }
                     }
                 }
+            }
+        }
+        if !is_browser && let Some(found) = self.found_since_picker_opened() {
+            let caps = found.capabilities;
+            let mut rows = Vec::new();
+            match kind {
+                PickerKind::InputSource => {
+                    if caps.supports_physical_inputs {
+                        let devices = found.physical_inputs.iter();
+                        let devices = devices.filter(|dev| matches_query(&device_label(dev)));
+                        rows.extend(devices.map(|dev| input_device_row(dev, cx)));
+                    }
+                    if caps.supports_application_audio {
+                        let apps = found.applications.iter();
+                        let apps = apps.filter(|app| matches_query(&app_label(app)));
+                        rows.extend(apps.map(|app| app_row(app, cx)));
+                    }
+                    if caps.supports_system_audio
+                        && found.system_audio_available
+                        && matches_query(SYSTEM_AUDIO_LABEL)
+                    {
+                        rows.push(system_audio_row(cx));
+                    }
+                }
+                PickerKind::OutputTarget if caps.supports_physical_outputs => {
+                    let devices = found.physical_outputs.iter();
+                    let devices = devices.filter(|dev| matches_query(&device_label(dev)));
+                    rows.extend(devices.map(|dev| output_device_row(dev, cx)));
+                }
+                PickerKind::MonitorDevice if caps.supports_physical_outputs => {
+                    let devices = found.physical_outputs.iter();
+                    let devices = devices.filter(|dev| matches_query(&dev.name));
+                    rows.extend(devices.map(|dev| monitor_device_row(dev, cx)));
+                }
+                PickerKind::OutputTarget | PickerKind::MonitorDevice => {}
+            }
+            if !rows.is_empty() {
+                let heading = div().text_xs().text_color(rgb(TEXT_MUTED));
+                list_body = list_body.child(heading.child("Newly Found")).children(rows);
             }
         }
 
