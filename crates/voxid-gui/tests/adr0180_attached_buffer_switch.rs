@@ -288,15 +288,20 @@ fn adr0180_i6_a4_attached_status_formats_latency_breakdown_in_top_bar() {
     assert!((status.estimated_latency_ms - metrics.total_latency_ms(48_000)).abs() < 1e-3);
 
     let compact = format_compact_audio_status_label("ACTIVE", &status, Some(1.3));
-    assert_eq!(compact, "ACTIVE | 48 kHz | 13 ms | CPU: 1.3%");
+    assert_eq!(
+        compact,
+        "ACTIVE | 48 kHz | Est. latency 12.7 ms | CPU: 1.3%"
+    );
     for abbr in ["buf:", "dev:", "safe:", "graph:", "in_dev:", "asrc:"] {
         assert!(!compact.contains(abbr), "compact label must omit {abbr}");
     }
     let formatted = format_audio_status_label("ACTIVE", &status, Some(1.3));
     assert_eq!(formatted, compact);
     let details = format_audio_status_details(&status);
-    assert_eq!(
-        details,
-        "48000 Hz | 256 frames | 12.7 ms (buf:256 dev:48 safe:16 graph:128 in_dev:32 asrc:128)"
-    );
+    assert!(details.contains("Output buffer: 256 frames (5.3 ms)"));
+    assert!(details.contains("Output device: 48 frames (1.0 ms)"));
+    assert!(details.contains("Safety offset: 16 frames (0.3 ms)"));
+    assert!(details.contains("Graph: 128 frames (2.7 ms)"));
+    assert!(details.contains("Input device: 32 frames (0.7 ms)"));
+    assert!(details.contains("ASRC buffer target: 128 frames (2.7 ms)"));
 }

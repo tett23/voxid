@@ -144,6 +144,18 @@ fn sample_config() -> VoxidConfig {
     cfg.normalized()
 }
 
+fn assert_wcag_target(vcx: &mut VisualTestContext, id: &'static str) {
+    let size = vcx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing debug_bounds for `{id}`"))
+        .size;
+    assert!(
+        f32::from(size.width) >= WCAG_TARGET_MIN_PX - 1e-3
+            && f32::from(size.height) >= WCAG_TARGET_MIN_PX - 1e-3,
+        "`{id}` is smaller than {WCAG_TARGET_MIN_PX}: {size:?}"
+    );
+}
+
 #[gpui::test]
 fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppContext) {
     assert_eq!(PANE_DIVIDER_VISUAL_HEIGHT_PX, 6.0);
@@ -193,6 +205,25 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
         "eq-height-divider",
         "inspector-height-divider",
         "deck-height-divider",
+        "graph-node-dsp-bin",
+        "graph-node-dsp-gain",
+        "node-group-frame-grp-1",
+    ] {
+        assert_wcag_target(&mut vcx, id);
+    }
+    // The regular controls would be too small here, so the compact view hides them (root ADR 0273).
+    for id in ["card-en-dsp-gain", "card-byp-dsp-gain", "group-byp-grp-1"] {
+        assert!(vcx.debug_bounds(id).is_none(), "`{id}` in the compact view");
+    }
+
+    // Zoomed out, but still with the regular controls.
+    app.update(cx, |this, cx| {
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.graph_zoom = 0.85);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    for id in [
         "card-en-dsp-bin",
         "card-en-dsp-gain",
         "card-byp-dsp-gain",
@@ -201,23 +232,13 @@ fn adr0199_i1_a1_all_pointer_targets_meet_24px_minimum(cx: &mut gpui::TestAppCon
         "port-in-dsp-gain-in",
         "port-out-dsp-gain-out",
     ] {
-        let b = vcx
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing debug_bounds for `{id}`"));
-        assert!(
-            f32::from(b.size.width) >= WCAG_TARGET_MIN_PX - 1e-3,
-            "`{id}` width {:?} < {WCAG_TARGET_MIN_PX}",
-            b.size.width
-        );
-        assert!(
-            f32::from(b.size.height) >= WCAG_TARGET_MIN_PX - 1e-3,
-            "`{id}` height {:?} < {WCAG_TARGET_MIN_PX}",
-            b.size.height
-        );
+        assert_wcag_target(&mut vcx, id);
     }
 
     // Re-check composite boundary: graph_zoom = 0.5 && ui_text_scale = 2.0 (rem_size = 32 px).
     app.update(cx, |this, cx| {
+        this.layout_mut_for_test()
+            .edit_for_test(|c| c.graph_zoom = 0.5);
         this.set_ui_text_scale(2.0);
         cx.notify();
     });

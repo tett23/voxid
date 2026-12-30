@@ -102,7 +102,7 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
     let (backend, mock_state) = MockOsOutputMuteBackend::new(Some("BuiltInSpeaker"), true, false);
     window
         .update(&mut vcx, |this, _window, cx| {
-            let monitor_idx_before = this.selected_monitor_device_idx;
+            let monitor_before = this.desired_config.monitor_device.clone();
             let out_mon_before = this.output_monitor_enabled.clone();
             let ch_enabled_before = this.state.channel(ChannelId(0)).map(|c| c.enabled);
 
@@ -117,7 +117,7 @@ async fn adr0132_a1_top_bar_os_mute_toggle_and_unsupported_error(cx: &mut gpui::
             assert_eq!(this.last_error, None);
 
             // I3: internal monitor/mixer states are unchanged.
-            assert_eq!(this.selected_monitor_device_idx, monitor_idx_before);
+            assert_eq!(this.desired_config.monitor_device, monitor_before);
             assert_eq!(this.output_monitor_enabled, out_mon_before);
             assert_eq!(
                 this.state.channel(ChannelId(0)).map(|c| c.enabled),
