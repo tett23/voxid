@@ -274,7 +274,17 @@ fn adr0263_i1_i4_late_configuration_is_awaited_in_the_background(cx: &mut TestAp
         driver.set_file(BGM, "2", new("2"));
         let shown = driver.app.desired_config.clone();
         let mut times = Vec::new();
+        let deadline = Instant::now() + PATIENCE;
         while driver.daemon.shared.late_configs.load(Ordering::Relaxed) > 0 {
+            // It is asked for again only if the client gave up on the late answer.
+            assert!(
+                driver.app.is_loading_audio_files() && Instant::now() < deadline,
+                "the wait ends with {} late answers left; loading {}, error {:?}, received {:?}",
+                driver.daemon.shared.late_configs.load(Ordering::Relaxed),
+                driver.app.is_loading_audio_files(),
+                driver.app.last_error,
+                driver.daemon.shared.received()
+            );
             sleep(Duration::from_millis(10));
             times.push(driver.tick_at(driver.now_ms + 1));
             assert_eq!(driver.app.desired_config, shown);
