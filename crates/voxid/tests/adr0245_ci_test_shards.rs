@@ -192,10 +192,8 @@ fn build_and_test_parts_run_every_check_once() {
 #[test]
 fn ci_waits_for_every_job() {
     let jobs: Vec<&str> = CI_WORKFLOW
-        .split_once("\njobs:\n")
-        .unwrap()
-        .1
         .lines()
+        .skip_while(|line| *line != "jobs:")
         .filter(|line| line.starts_with("  ") && !line.starts_with("   "))
         .filter_map(|line| line.trim().strip_suffix(':'))
         .filter(|name| *name != "ci")
