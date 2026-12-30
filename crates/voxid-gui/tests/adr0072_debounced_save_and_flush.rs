@@ -207,7 +207,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
     );
 
     // Input edits.
-    assert_saved_after_answer(
+    assert_debounced_save(
         &mut bridge,
         &cfg_path,
         |b| b.set_input_enabled(ChannelId(0), false).unwrap(),
@@ -262,7 +262,7 @@ fn adr0072_i1_a1_all_edits_mark_dirty_and_debounce_five_seconds() {
 
     // Output bus and master EQ edits.
     let bus_cid = ChannelId(OUTPUT_CHANNEL_ID_OFFSET);
-    assert_saved_after_answer(
+    assert_debounced_save(
         &mut bridge,
         &cfg_path,
         |b| b.set_bus_enabled(bus_cid, false).unwrap(),

@@ -1071,6 +1071,17 @@ impl GuiEngineBridge {
         let mut refused = None;
         while self.is_background_commit_pending() {
             assert!(Instant::now() < deadline, "the commit never ends");
+            self.receive_daemon_answers_now();
+            let is_unknown = self
+                .background_commit
+                .as_ref()
+                .is_some_and(|commit| matches!(commit.state, CommitState::Unknown { .. }));
+            if is_unknown
+                && let Some(Ok(IpcResponse::Status(status))) =
+                    self.exchange(PollKind::Status, true, || IpcRequest::Status)
+            {
+                self.observe_ipc_answer(&status);
+            }
             refused = self.poll_background_commit(false).refused.or(refused);
             std::thread::sleep(Duration::from_millis(2));
         }

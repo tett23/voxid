@@ -379,6 +379,9 @@ impl GuiEngineBridge {
             return Err(EngineError::Ipc(message));
         }
         self.unsettled = None;
+        if let Ok(IpcResponse::Status(status)) = self.send_attached_request(&IpcRequest::Status) {
+            self.config_revision = status.config_revision;
+        }
         // The daemon may rebuild its I/O for the change (ADR 0111, root ADR 0226).
         let _ = self.refresh_io_diagnostics();
         Ok(())
