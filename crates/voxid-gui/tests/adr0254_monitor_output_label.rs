@@ -209,7 +209,8 @@ fn adr0254_i4_monitor_button_fits_the_sidebar(cx: &mut TestAppContext) {
         let mut cfg = config(Some(&long), None);
         cfg.inputs.push(InputDevice::new("mic", "Mic"));
         save_config(&dir.config_path(), &cfg).unwrap();
-        let window = cx.open_window(size(px(width), px(1600.0)), |_, cx| {
+        // At 320 px and scale 2 the button is about 1600 px from the top on macOS.
+        let window = cx.open_window(size(px(width), px(2400.0)), |_, cx| {
             VoxidApp::new_with_config_and_runtime_dir_for_test(cx, dir.config_path(), dir.0.clone())
         });
         let app = window.root(cx).unwrap();
@@ -266,6 +267,11 @@ fn adr0254_i4_monitor_button_fits_the_sidebar(cx: &mut TestAppContext) {
             // The tooltip shows the whole text only when it is cut.
             let phase = |vcx: &mut VisualTestContext| {
                 let name = bounds(vcx, "monitor-dev").center();
+                let viewport = vcx.update(|window, _| window.viewport_size());
+                assert!(
+                    name.y < viewport.height,
+                    "{at}: {name:?} is below the window {viewport:?}"
+                );
                 vcx.simulate_mouse_move(px_point(1.0, 1.0), None, Modifiers::default());
                 vcx.simulate_mouse_move(name, None, Modifiers::default());
                 vcx.update(|_, cx| app.read(cx).tooltip_state.phase().clone())
