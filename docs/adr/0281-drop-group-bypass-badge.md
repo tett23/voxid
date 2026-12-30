@@ -1,6 +1,6 @@
 # ADR 0281: グループの `BYP` バッジをやめ、押せる `BYP` トグルだけでバイパスを示す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md","docs/adr/0231-node-frame-on-state-and-meter-label-clipping.md","docs/adr/0269-group-port-divider-bypass-and-inactive-edges.md"]}
 
 ## 文脈
 

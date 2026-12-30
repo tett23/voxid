@@ -1,6 +1,6 @@
 # ADR 0278: 音声機器の一覧を取る間と、追加、削除、ON/OFF を適用する間、GUI を固まらせない
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0175-macos-cmd-q-and-quit-confirmation.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md","docs/adr/0243-poll-daemon-off-ui-thread.md","docs/adr/0254-show-monitor-device-by-name.md","docs/adr/0263-send-audio-file-changes-off-ui-thread.md"]}
 
 ## 文脈
 
