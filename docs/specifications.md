@@ -299,6 +299,16 @@ macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス�
 macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 
+Unix のデーモンは、起動のときに共有メモリを次のとおりに選ぶ（[root ADR 0292](adr/0292-keep-ring-positions-across-daemon-starts.md)）。
+
+- 無ければ作り、リングの位置を 0 にする。
+- 自分の UID のものでなければ、消さずにエラーにする。
+- 使えるなら、位置を戻さずに引き継ぐ。使えるのは、大きさ、`magic`、`SHM_PROTOCOL_VERSION`、権限、全スロットの固定の欄が今の版と合い、仮想出力の残り（`write_pos` から `read_pos` を引いた値）が 0 以上 8,192 以下のときである。引き継ぎは、機器を一覧から外し、仮想入力の `read_pos` を `write_pos` に合わせ、仮想出力の残りの音を 0 に替え、最後に `engine_pid` と `peer_alive` を書く。仮想出力の `read_pos` と仮想入力の `write_pos` は、ドライバーだけが書く。
+- 使えなければ、理由を記録し、古い共有メモリの `peer_alive` を偽にして名前を消し、新しく作る。ドライバーは古い方を離れ、名前から開き直す。
+
+`peer_alive` が真で、`engine_pid` が指す別のプロセスが動いていて、利用者とプロセスの名前が自分と同じなら、生きている持ち主がいるとみなす。このときは警告を記録し、版と固定の欄が合えば、位置、サンプル、`engine_pid`、名前の欄に触れずに一緒に使う。合わなければ、消さずにエラーにする。
+終了のとき、`engine_pid` が自分でなければ、`peer_alive` と、自分が公開していないスロットの欄を変えない。
+
 また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読込と `xrun_count` 加算回避、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 `GuiEngineBridge::startup` および `voxid-cli` の `prepare_daemon_io_driver` は `io_driver` 起動前に `PipeWireBackend::virtual_ring_arena()` と `virtual_backend_device_ids()` を接続し、設定再読込・バッファサイズ変更・構造変更・モニタ障害復旧再起動の全経路で再接続する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 
@@ -872,7 +882,7 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 エンジンおよび I/O 層に残存していた 5 件の不具合は [ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) により解消している。
 入出力デバイス上限は `MAX_MIXER_INPUTS = 32` および `MAX_MIXER_OUTPUTS = 32` として明示的に契約化し、`check_mixer_state`（超過時は `ValidationError::TooManyDevices`）、`mixer::MixerSnapshot::validate`（超過時は `MixerError::TooManyDevices`）、ならびに `PlatformAudioIoDriver::start_with_config_recoverable` および `start_timer_fallback`（超過時は `EngineError::InvalidConfig`）で 33 件目以降を拒否するとともに、`VirtualShmIo::new` の超過ルート切り捨て件数を `warnings` に記録する。
 サイドチェインダッキングの検出位置は `CompiledAudioGraph::process_block_pre_routed_with_ducking` により加工前 `inputs` へ統一し、`AudioGraph` のレガシー経路と `compiled_graph` 経路でトリガー感度を一致させる。
-`VirtualShmIo` は非リアルタイム初期化時に `pool.producer` と `Arc<AtomicBool>` 有効フラグおよび `reset_generation` を解決し、リアルタイムの `pump_inputs(&mut self, frames)` では無効入力、および `!peer_alive` または未書き込み（`write_pos == 0`）の SHM スロットの共有メモリ読込およびリング書込をスキップして世代変化時に `producer.reset_for_reconnect` を実行する（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
+`VirtualShmIo` は非リアルタイム初期化時に `pool.producer` と `Arc<AtomicBool>` 有効フラグおよび `reset_generation` を解決し、リアルタイムの `pump_inputs(&mut self, frames)` では無効入力、および `!peer_alive` または未供給（`write_pos` が経路を作った時の値のままで、残りが 0。引き継いだ領域では 0 とは限らない、[root ADR 0292](adr/0292-keep-ring-positions-across-daemon-starts.md)）の SHM スロットの共有メモリ読込およびリング書込をスキップして世代変化時に `producer.reset_for_reconnect` を実行する（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
 `PlatformAudioIoDriver::set_output_enabled` は `extra_output_enabled` で無効中の追加出力リング書込と `xrun_count` 増加を抑止し、再有効化前に `ring.reset(true)` を実行し、`MacOsOutputStream::open` 失敗時（起動時および動的切替時）は `extra_output_enabled` を `false` に保ち `warnings` 記録と `Err` 返却を行う。
 `PlatformAudioIoDriver::set_input_enabled` は `SharedRingHeader` の ABI レイアウトを変更せずプロセスローカルの `reset_generation` 通知によりコンシューマ側 `CaptureBridgePool::sync_reset_generations` の残留フレーム破棄と `CaptureSlot` 初期化（[ADR 0183](adr/0183-capture-ring-crossfade-and-asrc-burst-smoothing.md) の遷移状態を含む）およびプロデューサ側 `CaptureProducer::reset_for_reconnect` を実行し、`MacOsDirect` または `MacOsFullDuplex` 運転中に同一物理デバイスの直接入力が切り替わったときのみ `compute_updated_clock_plan` と `should_reconfigure_clock_plan` に従ってストリームを再構成する（`TimerThread` 運転中および非ダイレクト入力では既存ストリームを維持する）。
 

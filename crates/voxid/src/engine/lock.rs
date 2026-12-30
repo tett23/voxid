@@ -26,6 +26,13 @@ pub use holder::{LockHolder, end_daemon};
 #[cfg(feature = "ipc")]
 mod process;
 
+/// Name of the executable of the process `pid`, if it runs and belongs to this user.
+#[cfg(all(unix, feature = "ipc"))]
+pub(crate) fn name_of_own_process(pid: u32) -> Option<String> {
+    let facts = process::Process::open(pid).ok()?.facts().ok()?;
+    (facts.is_own_user && process::is_running(pid, Some(facts.started))).then_some(facts.name)
+}
+
 const LOCK_FILENAME: &str = "engine.lock";
 const SOCKET_FILENAME: &str = "engine.sock";
 const PLAYER_LOCK_FILENAME: &str = "player.lock";

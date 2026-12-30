@@ -249,6 +249,77 @@ fn adr0203_i2_a2_virtual_shm_skips_unfed_slot_without_xrun() {
     let _ = std::fs::remove_file(&shm_path);
 }
 
+#[cfg(unix)]
+#[test]
+fn adr0292_adr0203_i2_taken_over_shm_slot_is_unfed_until_someone_writes() {
+    use std::sync::atomic::AtomicU64;
+    use voxid::backend::{MacOsShmAudioBackend, ShmArena};
+    use voxid::io::{DirectCallbackProcessor, select_clock_plan_with_resolver};
+
+    const START: u64 = 1_000_000;
+    let block = 64usize;
+    let mut cfg = VoxidConfig::default();
+    cfg.audio.buffer_frames = block as u32;
+    cfg.inputs
+        .push(make_input("v-unfed", InputSourceKind::Virtual, true));
+    let mut out = OutputDevice::new("main", "Main");
+    out.target_kind = OutputTargetKind::Virtual;
+    cfg.outputs.push(out);
+    let plan = select_clock_plan_with_resolver(&cfg, |_| None);
+    let counters = Arc::new(CaptureDiagnosticCounters::default());
+    let mut proc = DirectCallbackProcessor::from_plan_with_counters(
+        make_graph(&cfg),
+        &cfg,
+        block,
+        plan.mode,
+        &plan,
+        Arc::new(AtomicU64::new(0)),
+        Arc::clone(&counters),
+    );
+
+    let shm_path =
+        std::env::temp_dir().join(format!("voxid-adr0292-unfed-{}.shm", std::process::id()));
+    let _ = std::fs::remove_file(&shm_path);
+    let crashed = MacOsShmAudioBackend::open_file(&shm_path).expect("first start");
+    let header = &crashed.arena().slot(0).unwrap().header;
+    header.write_pos.store(START, Ordering::Release);
+    header.read_pos.store(START, Ordering::Release);
+    std::mem::forget(crashed);
+
+    let _backend = MacOsShmAudioBackend::open_file(&shm_path).expect("second start");
+    let arena = Arc::new(ShmArena::open_existing_file(&shm_path).expect("shm arena"));
+    let slot = arena.slot(0).unwrap();
+    assert_eq!(slot.header.write_pos.load(Ordering::Acquire), START);
+    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    for _ in 0..8 {
+        let _ = proc.process_single_chunk(None, block);
+    }
+    assert_eq!(
+        slot.header.xrun_count.load(Ordering::Relaxed),
+        0,
+        "nobody has written since the start"
+    );
+    assert_eq!(counters.xruns.load(Ordering::Relaxed), 0);
+
+    let samples = vec![0.4_f32; block * 2];
+    assert_eq!(slot.write_frames(&samples), block);
+    let _ = proc.process_single_chunk(None, block);
+    assert_eq!(
+        slot.header.read_pos.load(Ordering::Acquire),
+        START + block as u64
+    );
+
+    // Sound that waits when the route is made is still read.
+    assert_eq!(slot.write_frames(&samples), block);
+    proc.set_virtual_shm_arena(Arc::clone(&arena), &cfg);
+    let _ = proc.process_single_chunk(None, block);
+    assert_eq!(
+        slot.header.read_pos.load(Ordering::Acquire),
+        START + 2 * block as u64
+    );
+    let _ = std::fs::remove_file(&shm_path);
+}
+
 #[test]
 fn adr0203_i3_a3_match_output_default_policy_and_explicit_decoupled_compat() {
     assert_eq!(
