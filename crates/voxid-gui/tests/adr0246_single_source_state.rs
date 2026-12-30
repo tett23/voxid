@@ -20,7 +20,7 @@ use voxid_gui::quit_guard::{
     QuitConfirmationState, QuitGuardReason, QuitRequestSource, QuitTargetMode,
     build_gui_restart_confirmation_plan, build_quit_confirmation_plan,
 };
-use voxid_gui::tray::RestartConfirmationState;
+use voxid_gui::tray::{ForceRestartConfirmationState, LastSeenRecording, RestartConfirmationState};
 
 fn port(node_id: &str, port: &str) -> GraphPortRef {
     GraphPortRef {
@@ -103,7 +103,7 @@ fn adr0246_i1_every_menu_opens_and_closes_through_workspace_state(cx: &mut gpui:
 }
 
 /// Every kind of overlay. `overlay_of` fails to compile when a kind is added.
-const OVERLAY_KINDS: [OverlayKind; 14] = [
+const OVERLAY_KINDS: [OverlayKind; 15] = [
     OverlayKind::None,
     OverlayKind::Settings,
     OverlayKind::ConfigProfileManage,
@@ -116,6 +116,7 @@ const OVERLAY_KINDS: [OverlayKind; 14] = [
     OverlayKind::Consent,
     OverlayKind::OnboardingWizard,
     OverlayKind::RestartConfirmation,
+    OverlayKind::ForceRestartConfirmation,
     OverlayKind::QuitConfirmation,
     OverlayKind::GuiRestartConfirmation,
 ];
@@ -149,6 +150,15 @@ fn overlay_of(kind: OverlayKind, preview: &ChainImportPreviewState) -> OverlaySt
         OverlayKind::RestartConfirmation => {
             OverlayState::RestartConfirmation(RestartConfirmationState {
                 recording_elapsed_ms: 1,
+            })
+        }
+        OverlayKind::ForceRestartConfirmation => {
+            OverlayState::ForceRestartConfirmation(ForceRestartConfirmationState {
+                daemon: voxid_gui::tray::RemainingDaemon {
+                    pid: None,
+                    identity: None,
+                },
+                recording: LastSeenRecording::Inactive,
             })
         }
         OverlayKind::QuitConfirmation => OverlayState::QuitConfirmation(QuitConfirmationState {

@@ -22,7 +22,7 @@ use voxid::engine::{
 };
 use voxid::ui_state::{AudioEngineStatus, ChannelId};
 use voxid_gui::app::{BridgeEffect, VoxidApp};
-use voxid_gui::bridge::DaemonRestartController;
+use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError};
 use voxid_gui::monitor_output::{MonitorOutputLabel, monitor_output_label};
 use voxid_gui::quit_guard::{
     QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
@@ -576,7 +576,12 @@ fn adr0243_quit_asks_about_the_recording_seen_last(cx: &mut TestAppContext) {
 struct HeldRestart(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldRestart {
-    fn restart_and_wait(&self, _config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         while !self.0.load(Ordering::Relaxed) {
             sleep(Duration::from_millis(5));
         }
