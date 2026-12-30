@@ -1,6 +1,6 @@
 //! Integration tests for ADR 0086: bottom BGM/SE deck two-column mockup card layout,
 //! narrow-width wrapping, Stream Deck Bridge status, always-visible SE search box,
-//! collapsible SE panel, and `deck-height-divider` drag preservation.
+//! always-open SE panel, and `deck-height-divider` drag preservation.
 
 mod deck_support;
 
@@ -28,27 +28,6 @@ fn temp_dir(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
-    let bounds = vcx
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"));
-    let center = bounds.center();
-    vcx.simulate_event(MouseDownEvent {
-        position: center,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 1,
-        first_mouse: false,
-    });
-    vcx.simulate_event(MouseUpEvent {
-        position: center,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 1,
-    });
-    vcx.run_until_parked();
 }
 
 fn allocate_ephemeral_port() -> u16 {
@@ -195,7 +174,6 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
         "bgm-mode-fade",
         "bgm-fade-dec",
         "bgm-fade-inc",
-        "se-panel-collapse",
         "se-queues-more-trigger",
         "se-filter-all",
         "se-pad-se-000",
@@ -240,7 +218,7 @@ fn adr0086_i1_i2_a1_a2_two_column_geometry_and_narrow_wrap_in_gpui(cx: &mut gpui
 }
 
 #[gpui::test]
-fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::TestAppContext) {
+fn adr0086_i2_i3_a2_a3_empty_compact_and_divider_drag(cx: &mut gpui::TestAppContext) {
     // 1. Empty configuration
     let empty_dir = temp_dir("empty");
     let empty_cfg_path = empty_dir.join("config.toml");
@@ -281,7 +259,7 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     assert!(empty_vcx.debug_bounds("se-search-box").is_some());
     assert!(empty_vcx.debug_bounds("se-queues-status-row").is_none());
 
-    // 2. Compact mode (36 buttons), collapse toggle, and deck-height-divider drag
+    // 2. Compact mode (36 buttons), legacy collapse setting, and deck-height-divider drag
     let compact_dir = temp_dir("compact");
     let compact_cfg_path = compact_dir.join("config.toml");
     save_config(&compact_cfg_path, &rich_deck_config(36, false)).unwrap();
@@ -301,15 +279,16 @@ fn adr0086_i2_i3_a2_a3_empty_compact_collapse_and_divider_drag(cx: &mut gpui::Te
     assert!(vcx.debug_bounds("se-page-next").is_some());
     assert!(vcx.debug_bounds("se-pad-list").is_some());
 
-    // Collapse SE panel
-    click_selector(&mut vcx, "se-panel-collapse");
-    assert!(vcx.debug_bounds("se-queues-header").is_some());
-    assert!(vcx.debug_bounds("se-queues-status-row").is_none());
-    assert!(vcx.debug_bounds("se-pads-toolbar").is_none());
-    assert!(vcx.debug_bounds("se-pad-list").is_none());
-
-    // Expand SE panel again
-    click_selector(&mut vcx, "se-panel-collapse");
+    // A configuration saved by an older GUI may still request a collapsed card.
+    compact_win
+        .update(&mut vcx, |app, _, cx| {
+            app.layout_mut_for_test()
+                .edit_for_test(|layout| layout.se_panel_collapsed = true);
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("se-panel-collapse").is_none());
     assert!(vcx.debug_bounds("se-queues-status-row").is_some());
     assert!(vcx.debug_bounds("se-pads-toolbar").is_some());
     assert!(vcx.debug_bounds("se-pad-list").is_some());

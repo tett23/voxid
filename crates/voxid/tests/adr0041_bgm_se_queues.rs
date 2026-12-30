@@ -48,6 +48,7 @@ fn make_bgm_se_config() -> VoxidConfig {
         });
     }
     let track = |id: &str, path: &str| AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path: path.to_string(),

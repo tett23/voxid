@@ -1,6 +1,6 @@
 # ADR 0271: フォーリーの再生方式と下部デッキのスクロール
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

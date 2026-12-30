@@ -435,10 +435,6 @@ impl LayoutState {
         self.se_panel_collapsed
     }
 
-    pub const fn toggle_se_panel(&mut self) {
-        self.se_panel_collapsed = !self.se_panel_collapsed;
-    }
-
     pub const fn expand_se_panel(&mut self) {
         self.se_panel_collapsed = false;
     }
