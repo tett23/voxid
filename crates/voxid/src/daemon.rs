@@ -458,6 +458,9 @@ pub fn render_service_definition_with_log_dir(
 /// A single platform-independent step in a graceful daemon restart plan (ADR 0174).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonRestartStep {
+    /// Wait while the running daemon is still starting. If it then answers, the restart is done
+    /// and the other steps do not run (root ADR 0260).
+    WaitForStartup,
     /// Send `IpcRequest::Shutdown` if the daemon IPC endpoint is reachable.
     SendIpcShutdown,
     /// Wait for lock/socket release or old daemon PID exit.
@@ -494,6 +497,7 @@ pub fn plan_daemon_restart_for_uid(
     uid: u32,
 ) -> Vec<DaemonRestartStep> {
     let mut steps = vec![
+        DaemonRestartStep::WaitForStartup,
         DaemonRestartStep::SendIpcShutdown,
         DaemonRestartStep::WaitForExit,
     ];

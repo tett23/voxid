@@ -126,7 +126,7 @@ impl CompactAudioStatus {
     pub fn new(state_label: &str, status: &AudioEngineStatus, cpu_usage_pct: Option<f32>) -> Self {
         let latency_status = (!matches!(
             state_label,
-            "STOPPED" | "NOT RESPONDING" | "DISCONNECTED" | "RESTARTING"
+            "STOPPED" | "NOT RESPONDING" | "STARTING" | "DISCONNECTED" | "RESTARTING"
         ))
         .then_some(status);
         Self::with_latency_status(state_label, status, latency_status, cpu_usage_pct)
@@ -402,6 +402,17 @@ mod tests {
             wall_time_ms: 2_000,
         };
         assert_eq!(compute_cpu_usage_pct(&prev, &curr, 0), Some(50.0));
+    }
+
+    /// The values of the last answer do not describe a daemon that is starting.
+    #[test]
+    fn adr0260_starting_daemon_has_no_estimated_latency() {
+        for state in ["STARTING", "NOT RESPONDING"] {
+            assert_eq!(
+                format_compact_audio_status_label(state, &sample_status(), None),
+                format!("{state} | 48 kHz | Est. latency —")
+            );
+        }
     }
 
     #[test]

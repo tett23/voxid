@@ -50,6 +50,10 @@ pub enum DaemonLifecycleState {
     Error {
         message: String,
     },
+    /// Holds the lock but does not answer yet (root ADR 0260).
+    Starting {
+        pid: Option<u32>,
+    },
     /// Connected, but without an answer for 3 seconds (root ADR 0243).
     NotResponding {
         pid: Option<u32>,
@@ -61,7 +65,10 @@ impl DaemonLifecycleState {
     pub const fn is_connected(&self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::Embedded | Self::NotResponding { .. }
+            Self::Running { .. }
+                | Self::Embedded
+                | Self::NotResponding { .. }
+                | Self::Starting { .. }
         )
     }
 
@@ -82,6 +89,7 @@ pub fn format_daemon_status_row(state: &DaemonLifecycleState) -> String {
         DaemonLifecycleState::Embedded => "Daemon: Embedded".to_string(),
         DaemonLifecycleState::Disconnected => "Daemon: Disconnected".to_string(),
         DaemonLifecycleState::NotResponding { .. } => "Daemon: Not responding".to_string(),
+        DaemonLifecycleState::Starting { .. } => "Daemon: Starting...".to_string(),
         DaemonLifecycleState::Error { message } => {
             let single_line = sanitize_single_line(message);
             if single_line.is_empty() {
@@ -151,7 +159,7 @@ impl TrayIconState {
         if !inputs.daemon_connected
             || matches!(
                 inputs.daemon_lifecycle,
-                DaemonLifecycleState::NotResponding { .. }
+                DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
             )
         {
             return Self::Disconnected;

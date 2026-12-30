@@ -87,6 +87,14 @@ impl Overlapped {
     }
 }
 
+/// Win32 `FILETIME`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
 /// Win32 `BY_HANDLE_FILE_INFORMATION`; each `FILETIME` is two `u32`.
 #[repr(C)]
 #[derive(Default)]
@@ -149,6 +157,13 @@ unsafe extern "system" {
         lpFileInformation: *mut ByHandleFileInformation,
     ) -> i32;
     pub(crate) fn GetCurrentProcess() -> HANDLE;
+    fn GetProcessTimes(
+        hProcess: HANDLE,
+        lpCreationTime: *mut FileTime,
+        lpExitTime: *mut FileTime,
+        lpKernelTime: *mut FileTime,
+        lpUserTime: *mut FileTime,
+    ) -> i32;
     pub(crate) fn LocalFree(hMem: *mut c_void) -> *mut c_void;
     pub(crate) fn OpenProcess(
         dwDesiredAccess: u32,
@@ -332,6 +347,24 @@ pub(crate) fn process_user_sid(process: HANDLE) -> io::Result<String> {
 pub(crate) fn current_process_user_sid() -> io::Result<String> {
     // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing.
     process_user_sid(unsafe { GetCurrentProcess() })
+}
+
+/// When process `pid` was created, in units of 100 ns.
+#[cfg(feature = "ipc")]
+pub(crate) fn process_creation_time(pid: u32) -> io::Result<u64> {
+    // SAFETY: `OpenProcess` has no pointer arguments; the handle is closed by the guard.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = HandleGuard(process);
+    let mut times = [FileTime::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: The handle is live, and each pointer refers to a live `FILETIME`.
+    if unsafe { GetProcessTimes(process.0, created, exited, kernel, user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(times[0].high) << 32 | u64::from(times[0].low))
 }
 
 /// Returns the string SID of the user owning process `pid`.
