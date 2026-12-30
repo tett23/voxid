@@ -1,6 +1,6 @@
 # ADR 0147: macOS 共有メモリの既定経路を POSIX `/voxid-shm-v1` に統一
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること / 2. `open_default_virtual_shm` と `voxid-hal-driver` の POSIX `/voxid-shm-v1` 統一（`open_default_virtual_shm` の部分）","by":["docs/adr/0288-pin-virtual-device-shared-memory-slots.md"],"kind":"replace","note":"`open_default_virtual_shm` を無くした。音声 I/O は、バックエンドが開いた共有メモリだけを使う。"},{"part":"不変条件 / I2","by":["docs/adr/0288-pin-virtual-device-shared-memory-slots.md"],"kind":"replace","note":"`open_default_virtual_shm` を無くした。音声 I/O は、バックエンドが開いた共有メモリだけを使う。"},{"part":"受けいれ条件 / A2","by":["docs/adr/0288-pin-virtual-device-shared-memory-slots.md"],"kind":"replace","note":"`open_default_virtual_shm` を無くした。音声 I/O は、バックエンドが開いた共有メモリだけを使う。"}]}
 
 ## 文脈
 
