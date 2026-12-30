@@ -35,8 +35,6 @@ pub(crate) struct EndpointZoomLayout {
     pub(crate) badge_pad_x: f32,
     pub(crate) badge_pad_bottom: f32,
     pub(crate) badge_font_size: f32,
-    pub(crate) ports_row_pad: f32,
-    pub(crate) ports_row_gap: f32,
     pub(crate) port_chip_min_w: f32,
     pub(crate) port_chip_min_h: f32,
     pub(crate) port_chip_pad_x: f32,
@@ -44,7 +42,6 @@ pub(crate) struct EndpointZoomLayout {
     pub(crate) port_chip_gap: f32,
     pub(crate) port_chip_font_size: f32,
     pub(crate) port_chip_icon_size: f32,
-    pub(crate) group_port_offset_x: f32,
 }
 
 impl EndpointZoomLayout {
@@ -59,8 +56,6 @@ impl EndpointZoomLayout {
             badge_pad_x: 8.0 * scale,
             badge_pad_bottom: 4.0 * scale,
             badge_font_size: 12.0 * scale,
-            ports_row_pad: 4.0 * scale,
-            ports_row_gap: 4.0 * scale,
             port_chip_min_w: WCAG_TARGET_MIN_PX,
             port_chip_min_h: WCAG_TARGET_MIN_PX,
             port_chip_pad_x: 4.0 * scale,
@@ -68,54 +63,161 @@ impl EndpointZoomLayout {
             port_chip_gap: 4.0 * scale,
             port_chip_font_size: 14.0 * scale,
             port_chip_icon_size: ICON_SIZE_XS_PX * scale,
-            group_port_offset_x: 4.0 * scale,
         }
     }
 }
 
-/// Vertical dimensions of a group frame in screen px (root ADR 0235).
+/// Geometry for a card and its port rows, shared by drawing, selection and routing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CardGeometry {
+    pub(crate) rect: RectF32,
+    pub(crate) compact: bool,
+    pub(crate) header_h: f32,
+    pub(crate) badge_h: f32,
+    pub(crate) port_h: f32,
+    port_top: f32,
+    port_gap: f32,
+    port_margin: f32,
+    text_scale: f32,
+    content_scale: f32,
+}
+
+impl CardGeometry {
+    /// Computes the center of the port and the width of the regular chip.
+    pub(crate) fn port(
+        self,
+        direction: PortChipDirection,
+        row: usize,
+        name: &str,
+    ) -> ((f32, f32), f32) {
+        let chip_w = (name.len() as f32 * 8.0 * self.text_scale + ICON_SIZE_XS_PX + 14.0)
+            * self.content_scale;
+        let chip_w = chip_w.max(WCAG_TARGET_MIN_PX);
+        let inset = if self.compact {
+            2.0 + COMPACT_PORT_DIAMETER / 2.0
+        } else {
+            self.port_margin + chip_w / 2.0
+        };
+        let (x, y, w, _) = self.rect;
+        let x = match direction {
+            PortChipDirection::Input => x + inset,
+            PortChipDirection::Output => x + w - inset,
+        };
+        let y = y + self.port_top + self.port_h / 2.0 + row as f32 * (self.port_h + self.port_gap);
+        ((x, y), chip_w)
+    }
+}
+
+pub(crate) const COMPACT_PORT_DIAMETER: f32 = 4.0;
+
+fn base_card_chrome(text_scale: f32) -> (f32, f32, f32) {
+    let text_scale = normalize_text_scale(text_scale);
+    let line = |font: f32| (font * text_scale * std::f32::consts::GOLDEN_RATIO).round();
+    let header = (control_height_px(1.0, text_scale) + 8.0).ceil();
+    let badge = (line(12.0) + 4.0).ceil();
+    let port = (line(14.0) + 6.0).max(WCAG_TARGET_MIN_PX).ceil();
+    (header, badge, port)
+}
+
+pub(crate) fn node_card_layout(
+    node: &GraphNodeConfig,
+    in_group: bool,
+    view: GraphView,
+) -> CardGeometry {
+    let (header, badge, port) = base_card_chrome(view.text_scale());
+    let badge = if dsp_node_param_summary(node).is_some() {
+        badge
+    } else {
+        0.0
+    };
+    let (inputs, outputs) = node.kind.ports();
+    let rows = if in_group {
+        0
+    } else {
+        inputs.len().max(outputs.len())
+    };
+    // Include a stable two-pixel border budget on each edge and the port row padding.
+    let base_h = if rows == 0 {
+        4.0 + header + badge
+    } else {
+        12.0 + header + badge + port * rows as f32 + 4.0 * (rows - 1) as f32
+    };
+    let base_h = base_h.max(node_card_height_for_group_state(node, in_group) * view.text_scale());
+    let (x, y) = view.point_to_canvas((node.position.x, node.position.y));
+    CardGeometry {
+        rect: (x, y, NODE_WIDTH * view.scale(), view.zoom_px(base_h)),
+        compact: CONTROL_HEIGHT_BASE_PX * view.scale() < WCAG_TARGET_MIN_PX
+            || (rows > 0 && view.zoom_px(port) < WCAG_TARGET_MIN_PX),
+        header_h: view.zoom_px(header),
+        badge_h: view.zoom_px(badge),
+        port_h: view.zoom_px(port),
+        port_top: view.zoom_px(6.0 + header + badge),
+        port_gap: view.zoom_px(4.0),
+        port_margin: view.zoom_px(6.0),
+        text_scale: view.text_scale(),
+        content_scale: normalize_layout_scale(view.zoom()),
+    }
+}
+
+/// Vertical dimensions of a group frame in screen px (root ADRs 0235, 0273).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GroupChromeMetrics {
-    /// Header height, which is also the port top measured from the inside of the border.
     pub(crate) header_h: f32,
     pub(crate) port_h: f32,
-    /// Distance from the frame top to the port center, where edges end. The cache does not know
-    /// the selection, so this assumes a border midway between 1 px and 2 px.
-    pub(crate) port_center_y: f32,
-    /// How far the frame grows upward to fit the header and the port row.
     pub(crate) extra_top: f32,
 }
 
 #[must_use]
-pub(crate) fn group_chrome_metrics(zoom: f32, text_scale: f32) -> GroupChromeMetrics {
-    const BORDER_MAX_PX: f32 = 2.0;
-    const BORDER_MID_PX: f32 = 1.5;
-    // GPUI's default line height.
-    const LINE_HEIGHT_RATIO: f32 = std::f32::consts::GOLDEN_RATIO;
-    let layout = EndpointZoomLayout::from_zoom(zoom);
-    let scale = GraphView::new((0.0, 0.0), zoom, text_scale).scale();
-    let header_h = (control_height_px(layout.scale, text_scale) + 2.0 * layout.header_pad_y).ceil();
-    let line =
-        (layout.port_chip_font_size * normalize_text_scale(text_scale) * LINE_HEIGHT_RATIO).round();
-    // The chip itself has a 1 px border on each side.
-    let port_h = (line + 2.0 * layout.port_chip_pad_y + 2.0)
-        .max(layout.port_chip_min_h)
-        .ceil();
+pub(crate) fn group_chrome_metrics(view: GraphView) -> GroupChromeMetrics {
+    let text_scale = view.text_scale();
+    let (header, _, port) = base_card_chrome(text_scale);
     GroupChromeMetrics {
-        header_h,
-        port_h,
-        port_center_y: BORDER_MID_PX + header_h + port_h / 2.0,
-        extra_top: (BORDER_MAX_PX + header_h + port_h - GROUP_PAD_TOP * scale).max(0.0),
+        header_h: view.zoom_px(header),
+        port_h: view.zoom_px(port),
+        extra_top: view.zoom_px((2.0 + header + port - GROUP_PAD_TOP * text_scale).max(0.0)),
     }
 }
 
-/// Maps `compute_group_bounds` output to the screen and grows its top by `extra_top`
-/// (root ADR 0235, root ADR 0239).
+/// Maps group bounds to the screen with projected group chrome.
 #[must_use]
 pub(crate) fn group_frame_rect_px(bounds_world: RectF32, view: GraphView) -> RectF32 {
     let (x, y, w, h) = view.rect_to_canvas(bounds_world);
-    let extra_top = group_chrome_metrics(view.zoom(), view.text_scale()).extra_top;
+    let extra_top = group_chrome_metrics(view).extra_top;
     (x, y - extra_top, w, h + extra_top)
+}
+
+pub(crate) fn group_card_layout(bounds_world: RectF32, view: GraphView) -> CardGeometry {
+    let chrome = group_chrome_metrics(view);
+    CardGeometry {
+        rect: group_frame_rect_px(bounds_world, view),
+        compact: CONTROL_HEIGHT_BASE_PX * view.scale() < WCAG_TARGET_MIN_PX
+            || chrome.port_h < WCAG_TARGET_MIN_PX,
+        header_h: chrome.header_h,
+        badge_h: 0.0,
+        port_h: chrome.port_h,
+        port_top: view.zoom_px(2.0) + chrome.header_h,
+        port_gap: 0.0,
+        port_margin: view.zoom_px(6.0),
+        text_scale: view.text_scale(),
+        content_scale: normalize_layout_scale(view.zoom()),
+    }
+}
+
+pub(crate) fn endpoint_canvas_rect(
+    graph: &AudioGraphConfig,
+    endpoint_id: &str,
+    view: GraphView,
+) -> Option<RectF32> {
+    if let Some(node) = graph.nodes.iter().find(|node| node.id == endpoint_id) {
+        let member = is_node_in_any_group(endpoint_id, &graph.node_groups);
+        return Some(node_card_layout(node, member, view).rect);
+    }
+    graph
+        .node_groups
+        .iter()
+        .find(|group| group.id == endpoint_id)
+        .and_then(|group| compute_group_bounds(group, &graph.nodes))
+        .map(|bounds| group_frame_rect_px(bounds, view))
 }
 
 /// Builds the next `AudioGraphConfig` after deleting `node_id`.
@@ -697,21 +799,6 @@ pub(crate) fn find_drop_target_group_id(
     find_drop_target_group_id_at(graph, prev_graph, node_id, None, 1.0)
 }
 
-pub(crate) fn rendered_group_bounds(
-    group: &NodeGroupConfig,
-    graph: &AudioGraphConfig,
-    prev_graph: Option<&AudioGraphConfig>,
-    dragging_node_id: Option<&str>,
-) -> Option<(f32, f32, f32, f32)> {
-    if let (Some(nid), Some(prev)) = (dragging_node_id, prev_graph)
-        && group.node_ids.iter().any(|id| id == nid)
-        && let Some(prev_group) = prev.node_groups.iter().find(|g| g.id == group.id)
-    {
-        return compute_group_bounds(prev_group, &prev.nodes);
-    }
-    compute_group_bounds(group, &graph.nodes)
-}
-
 /// Non-color text badge summarizing a node group frame's active state (root ADR 0198).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GroupStateBadge {
@@ -725,7 +812,6 @@ pub(crate) struct GroupStateBadge {
 #[must_use]
 pub(crate) fn group_frame_state_badge(
     drop_eval: Option<&DropTargetEvaluation>,
-    is_group_selected: bool,
     group: &NodeGroupConfig,
 ) -> Option<GroupStateBadge> {
     if let Some(eval) = drop_eval {
@@ -745,12 +831,7 @@ pub(crate) fn group_frame_state_badge(
             _ => {}
         }
     }
-    if is_group_selected {
-        Some(GroupStateBadge {
-            label: "SEL",
-            tone: BadgeTone::Info,
-        })
-    } else if group.enabled && group.bypass {
+    if group.enabled && group.bypass {
         Some(GroupStateBadge {
             label: "BYP",
             tone: BadgeTone::Warning,
