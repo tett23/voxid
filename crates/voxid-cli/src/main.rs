@@ -62,12 +62,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[cfg(any(unix, windows))]
-    #[command(about = "Run and look at the player of audio files")]
-    Player {
-        #[command(subcommand)]
-        command: player_cmd::PlayerCommand,
-    },
     #[command(about = "Show current configuration and device status")]
     Status,
     #[command(about = "Manage input and output devices")]
@@ -159,6 +153,12 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         command: daemon_cmd::DaemonCommand,
+    },
+    #[cfg(any(unix, windows))]
+    #[command(about = "Run and inspect the player of the audio files")]
+    Player {
+        #[command(subcommand)]
+        command: player_cmd::PlayerCommand,
     },
     #[command(about = "Low-level audio engine runtime commands")]
     Engine {

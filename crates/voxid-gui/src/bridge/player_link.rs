@@ -129,16 +129,16 @@ impl GuiEngineBridge {
 
     /// Sends and receives what is due, and follows it.
     pub(super) fn poll_player(&mut self) -> PlayerNews {
+        // `player` is out for as long as the inputs are looked at.
+        let Some(mut player) = self.player.take() else {
+            return PlayerNews::default();
+        };
         // The daemon may still have an input that the screen has not.
         let settled = self.config_of_pending_commit();
         let config = &self.config;
         let has_input = |id: &str| {
             has_queue_input(config, id)
                 || settled.is_some_and(|settled| has_queue_input(settled, id))
-        };
-        // `player` is out for as long as the inputs are looked at.
-        let Some(mut player) = self.player.take() else {
-            return PlayerNews::default();
         };
         let news = player.poll(has_input);
         let was_shown_changed = self.config.set_items(player.items().clone());
@@ -269,7 +269,10 @@ impl GuiEngineBridge {
     }
 
     /// The queues of the screen with `counts` of the player, which may not have all of them.
-    fn with_queues_of_screen(&self, counts: &[SeQueueStatusEntry]) -> Vec<SeQueueStatusEntry> {
+    pub(crate) fn with_queues_of_screen(
+        &self,
+        counts: &[SeQueueStatusEntry],
+    ) -> Vec<SeQueueStatusEntry> {
         let queues = self.config.shown().se_queues.iter();
         queues
             .map(|queue| {

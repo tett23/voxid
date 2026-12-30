@@ -321,7 +321,12 @@ impl GuiEngineBridge {
     /// before the next save or request to the daemon (root ADR 0247).
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn lock_config(&mut self) -> Result<ConfigLock, SaveError> {
-        let lock = ConfigLock::acquire(&self.config_path, SAVE_LOCK_WAIT).map_err(|err| {
+        self.lock_config_within(SAVE_LOCK_WAIT)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn lock_config_within(&mut self, wait: Duration) -> Result<ConfigLock, SaveError> {
+        let lock = ConfigLock::acquire(&self.config_path, wait).map_err(|err| {
             let message = EngineError::InvalidConfig(err.to_string());
             match err {
                 vfs::FsError::ConfigBusy { .. } => SaveError::Busy(message),
@@ -646,7 +651,9 @@ impl GuiEngineBridge {
         {
             return Err(EngineError::Ipc(message));
         }
-        (self.config, self.config_revision) = self.fetch_daemon_config()?;
+        let (config, revision) = self.fetch_daemon_config()?;
+        self.config.set(config);
+        self.config_revision = revision;
         self.unsettled = None;
         if let Some(target) = target {
             self.commit_now(target)?;

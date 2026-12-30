@@ -65,5 +65,8 @@ fn adr0262_macos_uninstaller_removes_the_player() {
 #[test]
 fn adr0262_macos_package_stops_the_player_before_the_update() {
     let text = fs::read_to_string(script("build-macos-pkg.sh")).unwrap();
-    assert!(text.contains("com.voxid.engine com.voxid.player"), "{text}");
+    assert!(
+        text.contains("for label in com.voxid.engine com.voxid.player; do"),
+        "{text}"
+    );
 }

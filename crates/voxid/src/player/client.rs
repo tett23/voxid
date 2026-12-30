@@ -203,20 +203,15 @@ impl PlayerClient {
     fn wait_until_ready(&self) {
         let deadline = Instant::now() + READY_WAIT;
         while Instant::now() < deadline {
-            let is_ready = self.status(Duration::from_secs(1)).is_ok_and(|status| {
-                let has_daemon = match status.link {
-                    PlayerLink::Connected => true,
-                    PlayerLink::Refused(_) => return true,
-                    // Nothing connects without one.
-                    PlayerLink::NotRunning => {
-                        if !crate::engine::is_runtime_lock_held(&self.runtime_dir) {
-                            return true;
+            let is_ready =
+                self.status(Duration::from_secs(1))
+                    .is_ok_and(|status| match status.link {
+                        PlayerLink::Connected => status.loading.is_empty(),
+                        PlayerLink::Refused(_) => true,
+                        PlayerLink::NotRunning => {
+                            !crate::engine::is_runtime_lock_held(&self.runtime_dir)
                         }
-                        false
-                    }
-                };
-                has_daemon && status.loading.is_empty()
-            });
+                    });
             if is_ready {
                 return;
             }

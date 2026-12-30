@@ -138,6 +138,7 @@ Commands:
   install         Inspect and verify Voxid installation and virtual audio I/O readiness
   uninstall       Uninstall Voxid, its virtual audio driver, and user-level daemon registration
   daemon          Manage the unprivileged user-level voxid audio daemon service
+  player          Run and inspect the player of the audio files
   engine          Low-level audio engine runtime commands
   service         Manage the systemd user unit for `voxid run` (Linux)
   perf            Inspect embedded profiler metrics, hotspots, and run offline benchmarks
@@ -360,11 +361,21 @@ enabled = true
     assert_success(&via_env);
     assert!(stdout(&via_env).contains("mic-main"));
 
-    // No temporary files are left next to config.toml. The lock file stays (root ADR 0247).
+    // No temporary files are left next to config.toml. The lock file stays (root ADR 0247), and so
+    // does what moving the audio files to the player writes (root ADR 0262).
     let leftovers: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !["config.toml", ".config.toml.lock", "snapshots"].contains(&name.as_str()))
+        .filter(|name| {
+            ![
+                "config.toml",
+                ".config.toml.lock",
+                "snapshots",
+                "player.toml",
+                "config.toml.pre-adr0262.bak",
+            ]
+            .contains(&name.as_str())
+        })
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }

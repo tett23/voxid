@@ -30,8 +30,6 @@ const STARTING_CHECK_INTERVAL_MS: u64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PollKind {
     Status,
-    SeQueues,
-    Playback,
     IoDiagnostics,
     Catalog,
     Telemetry,

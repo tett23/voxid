@@ -6,7 +6,6 @@
 mod deck_support;
 mod fake_daemon;
 
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,7 +16,7 @@ use std::time::{Duration, Instant};
 use gpui::TestAppContext;
 use voxid::engine::FaultedSourceKind;
 use voxid_gui::app::quit_controller::finalize_app_exit;
-use voxid_gui::app::{AudioFilePicker, DegradedRecoveryFeedback, VoxidApp};
+use voxid_gui::app::{AudioFilePicker, VoxidApp};
 use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError};
 use voxid_gui::degraded::DegradedAction;
 use voxid_gui::quit_guard::{
@@ -25,9 +24,6 @@ use voxid_gui::quit_guard::{
 };
 
 use fake_daemon::*;
-
-/// Something the user does. Returns why it was refused.
-type Operation = fn(&mut VoxidApp) -> Option<String>;
 
 /// Dialog that closes when the test sends a path or `None`.
 struct HeldPicker {

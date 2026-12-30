@@ -11,7 +11,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
-use voxid::config::{AudioTrackConfig, VoxidConfig};
+use voxid::config::{AudioTrackConfig, FoleyPlaybackMode, VoxidConfig};
 use voxid::edit::TrackDeck;
 use voxid::engine::FaultedSourceKind;
 use voxid_gui::app::VoxidApp;
@@ -43,6 +43,7 @@ fn track(id: &str) -> AudioTrackConfig {
         id: id.to_string(),
         name: id.to_string(),
         path: new(id),
+        playback_mode: FoleyPlaybackMode::default(),
     }
 }
 

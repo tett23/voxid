@@ -215,6 +215,11 @@ pub fn run_daemon_command(
             if let Some(warn) = &legacy_warning {
                 eprintln!("warning: {warn}");
             }
+            // The items leave `config.toml` when the player starts (root ADR 0262).
+            let code = player.install(mode, dry_run, !no_start);
+            if code != ExitCode::SUCCESS {
+                return code;
+            }
             place.install(mode, dry_run, !no_start)
         }
         DaemonCommand::Uninstall { dry_run } => {

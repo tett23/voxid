@@ -34,7 +34,7 @@ cargo run -p voxid-cli -- run
 cargo run -p voxid-cli -- daemon logs --lines 50
 ```
 
-The resident daemon can run as a user-level OS service (LaunchAgent, `systemd --user`, or a Windows task), installed with `voxid daemon install`.
+The resident daemon can run as a user-level OS service (LaunchAgent, `systemd --user`, or a Windows task), installed with `voxid daemon install`, together with the service of the player described below.
 Run `voxid daemon install` again after updating Voxid by any means other than the macOS `.pkg`, which does it for you, so that the service definition matches the new version.
 Updating with the macOS `.pkg` briefly interrupts all audio on the Mac only when the virtual audio driver has changed (`root ADR 0248`).
 `Stop Engine & Quit` in the tray menu and `voxid daemon stop` stop the service until the next login (`root ADR 0242`).
@@ -44,10 +44,10 @@ Resident daemon logs default to `~/Library/Logs/voxid/` on macOS, `$XDG_STATE_HO
 You can override the directory with `VOXID_LOG_DIR` or `[logging].dir` in `config.toml`, inspect logs with `voxid daemon logs` (`--lines`, `--follow`, `--bootstrap`, `--path`), or open them from the tray menu's `Open Logs` item.
 In the desktop GUI, the top-bar audio status pill (`ACTIVE`, `DEGRADED`, `STOPPED`, `NOT RESPONDING`, or `STARTING`) meets the 24 px minimum target height and adds a warning icon with a `Fix >` cue when attention is needed. Clicking it opens a plain-language diagnosis and recovery modal with per-device actions (`Turn Off`, `Choose Another Device`, `Choose Audio File`, `Use Safer Buffer (512)` when below 512 frames, and OS-aware permission actions), plus a collapsible `Details / Advanced` section containing redacted technical diagnostics, driver settings, logs, and summary copy.
 For accessibility (`root ADR 0199`, `root ADR 0200`), UI text scaling (`100%`–`200%`, persisted as `[ui_layout].ui_text_scale`) is available in `Settings -> Appearance` and via `Cmd/Ctrl + =/+`, `Cmd/Ctrl + -`, and `Cmd/Ctrl + 0`. Viewports narrower than `640 px` automatically reflow into a single-pane tabbed shell (`Channels`, `Workspace`, `Voice`, `BGM / SE`), and modals/toasts clamp and scroll inside the viewport. The GUI exposes window titles (`"Voxid"` / `"Voxid UI Catalog"`) and AccessKit roles/labels, supports `Tab`/`Shift+Tab` focus traversal with modal focus trapping and nested restoration, renders chain toasts inline so focused controls are never obscured, and provides single-pointer/keyboard alternatives for Foley selection ranges, pane splitters (`View` menu + arrow keys), channel ordering/grouping, and node editor panning/moving/grouping (context menus, `View` menu, and the single inline inspector).
-The `BGM Deck` and `Foley Loops` panels show what the daemon is playing, including playback started with `voxid bgm play` (`root ADR 0238`). They show `UNKNOWN` when the daemon is too old to report it; restart the daemon from the tray menu to update it.
+The `BGM Deck` and `Foley Loops` panels show what is playing, including playback started with `voxid bgm play` (`root ADR 0238`). They show `PLAYER STOPPED` with `Start Player` after the player has ended, and `DAEMON OUTDATED` with `Restart Daemon` when the daemon is too old for the player.
 Each Foley track can play once (`One Shot`) or repeat (`Loop`).
 The bottom deck keeps long lists within their cards, and SE Queues opens with its controls and pads visible.
-When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). While it loads audio files that you chose, added, or removed, the GUI keeps running and waits up to 60 seconds before showing `NOT RESPONDING`; other changes and stops made meanwhile take effect when loading ends (`root ADR 0263`). If it does not recover, use `Restart Daemon` in the tray menu. When the daemon does not stop within a few seconds, the GUI asks whether to force the restart, which ends the daemon at once; a running recording can lose up to about 5 seconds at its end, and `voxid record repair` can recover part of them. On a server without a screen, run `voxid daemon restart --force` as the user of the daemon, with the same `VOXID_RUNTIME_DIR` (`root ADR 0255`). While the daemon is still starting, which can take a minute on a busy computer, the pill shows `STARTING` instead; wait for it to finish. `Restart Daemon` and `voxid daemon restart` then wait too, and do not stop it (`root ADR 0260`).
+When the daemon does not answer for 3 seconds, the pill shows `NOT RESPONDING` and the GUI refuses changes until it answers again (`root ADR 0243`). While it opens or closes audio devices, the GUI keeps running and waits up to 60 seconds before showing `NOT RESPONDING`; other changes of the mixer made meanwhile take effect afterwards (`root ADR 0263`, `root ADR 0278`). If it does not recover, use `Restart Daemon` in the tray menu. When the daemon does not stop within a few seconds, the GUI asks whether to force the restart, which ends the daemon at once; a running recording can lose up to about 5 seconds at its end, and `voxid record repair` can recover part of them. On a server without a screen, run `voxid daemon restart --force` as the user of the daemon, with the same `VOXID_RUNTIME_DIR` (`root ADR 0255`). While the daemon is still starting, which can take a minute on a busy computer, the pill shows `STARTING` instead; wait for it to finish. `Restart Daemon` and `voxid daemon restart` then wait too, and do not stop it (`root ADR 0260`).
 When the GUI starts before the daemon answers, it connects by itself once the daemon does (`root ADR 0253`). Changes made in the GUI before that are not kept.
 To reduce CPU load when running alongside OBS or other capture software (`root ADR 0222`), waveform-only updates redraw just the waveform tracks, and `Settings -> Appearance -> Waveform refresh rate` lowers the waveform redraw rate from the default `30 fps` to `15 fps` or `10 fps` (persisted as `[ui_layout].waveform_refresh_rate`).
 
@@ -57,7 +57,26 @@ The first file keeps its usual name, and later files end in `-part-0002.wav`, `-
 While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
 To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
 
-For local player integrations, the daemon offers an opt-in shared-memory stream interface. Desktop playback uses the daemon’s existing decks. [Stream transport design](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)
+### Audio files and the player
+
+The tracks of the BGM deck, the foley loops, and the SE pads are played by a second program, the player, so that reading audio files never holds up the daemon ([root ADR 0262](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)).
+The GUI and the CLI start it when it is needed.
+Its files are listed in `player.toml` next to `config.toml`. The first start of this version moves them there and keeps copies of the old files, with `.pre-adr0262.bak` added to their names.
+
+`voxid player status` shows whether the player runs, which files it cannot read, and its HTTP port.
+Playback over HTTP now goes to that port (19841 by default) instead of the port of the daemon, which refuses it and names the new address.
+Set `enabled`, `port`, and `auth_token` under `[http]` in `player.toml`; the port and token take effect when the player starts again. The settings and the token of `[local_bridge]` are copied there once. Without an `auth_token`, a new token is made at every start, and `voxid player status` shows it.
+
+To go back to an earlier version:
+
+1. Quit the GUI, and run `voxid daemon stop`, which stops the player too.
+2. Run `voxid player uninstall` if the services are installed. The earlier version does not know the service of the player.
+3. Copy `config.toml.pre-adr0262.bak` over `config.toml`, and each `*.pre-adr0262.bak` in `config-profiles/` over the profile of the same name.
+4. Rename `player.toml`, so that a later update moves the files again.
+5. Install the earlier version, and run its `voxid daemon install` if you use the service.
+
+Changes made after the update are not in the copies.
+When the files were moved more than once, the copy without a number is the newest, and `config.toml.pre-adr0262.bak.1` is the oldest.
 
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 

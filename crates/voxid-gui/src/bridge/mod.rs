@@ -139,9 +139,9 @@ pub use self::service_stop::{CliServiceStopper, SERVICE_STOP_TIMEOUT, ServiceSto
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::startup::PreparedBridgeReinit;
 #[cfg(not(target_family = "wasm"))]
-pub use self::startup::TestDaemon;
-#[cfg(not(target_family = "wasm"))]
 pub use self::startup::{DAEMON_AUTOSTART_TIMEOUT, DaemonSpawnerFn, daemon_autostart_args};
+#[cfg(not(target_family = "wasm"))]
+pub use self::startup::{TestDaemon, TestPlayer};
 
 /// Outcome of [`GuiEngineBridge::reorder_channel`] (ADR 0078, ADR 0099).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -89,6 +89,64 @@ pub(crate) struct PreparedBridgeReinit {
 pub struct TestDaemon {
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+    player: Option<TestPlayer>,
+}
+
+/// Player that a test runs on a thread of its own process (root ADR 0262). Dropping it ends it.
+#[cfg(not(target_family = "wasm"))]
+pub struct TestPlayer {
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), EngineError>>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl TestPlayer {
+    /// Starts a player for the files next to `config_path`, and waits until it answers.
+    pub fn start(config_path: &Path, runtime_dir: &Path) -> Result<Self, EngineError> {
+        let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let options = voxid::player::service::PlayerOptions {
+            config_path: config_path.to_path_buf(),
+            runtime_dir: runtime_dir.to_path_buf(),
+            wait_for_lock: false,
+            decoder: Arc::new(voxid::file_source::SymphoniaAudioDecoder),
+            clip_locks: None,
+        };
+        let thread = std::thread::Builder::new()
+            .name("voxid-test-player".to_string())
+            .spawn({
+                let stop_flag = Arc::clone(&stop_flag);
+                move || voxid::player::service::run(options, &stop_flag)
+            })
+            .map_err(|err| EngineError::Ipc(err.to_string()))?;
+        let mut player = Self {
+            stop_flag,
+            thread: Some(thread),
+        };
+        let client = voxid::player::client::PlayerClient::new(config_path, runtime_dir);
+        let deadline = Instant::now() + TEST_DAEMON_READY_TIMEOUT;
+        while client.status(Duration::from_secs(5)).is_err() {
+            if player.thread.as_ref().is_some_and(|t| t.is_finished()) {
+                let end = player.thread.take().map(std::thread::JoinHandle::join);
+                return Err(EngineError::Ipc(format!("test player ended: {end:?}")));
+            }
+            if Instant::now() >= deadline {
+                return Err(EngineError::NotRunning);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(player)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for TestPlayer {
+    fn drop(&mut self) {
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -148,6 +206,7 @@ impl TestDaemon {
         let mut daemon = Self {
             stop_flag,
             thread: Some(thread),
+            player: None,
         };
         daemon.wait_until_ready(runtime_dir)?;
         Ok(daemon)
@@ -182,6 +241,7 @@ impl TestDaemon {
 #[cfg(not(target_family = "wasm"))]
 impl Drop for TestDaemon {
     fn drop(&mut self) {
+        self.player = None;
         self.stop_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
@@ -613,7 +673,7 @@ impl GuiEngineBridge {
         Ok(prepared)
     }
 
-    /// Starts a daemon on a thread of the test process with everything under
+    /// Starts a daemon and a player on threads of the test process with everything under
     /// `runtime_dir` (root ADR 0226 section 11) and attaches to it as
     /// `AttachedClient`. The daemon stops when the bridge shuts down or drops.
     ///
@@ -646,13 +706,17 @@ impl GuiEngineBridge {
                 never_spawn,
             );
         }
-        let daemon = TestDaemon::start(&config_path, &runtime_dir)?;
+        let mut daemon = TestDaemon::start(&config_path, &runtime_dir)?;
         let mut prepared = Self::prepare_with_spawner_inner(
-            config_path,
-            runtime_dir,
+            config_path.clone(),
+            runtime_dir.clone(),
             TEST_DAEMON_READY_TIMEOUT,
             never_spawn,
         )?;
+        // After the items are moved, as when the GUI starts it.
+        if !voxid::player::service::is_running(&runtime_dir) {
+            daemon.player = Some(TestPlayer::start(&config_path, &runtime_dir)?);
+        }
         prepared.test_daemon = Some(daemon);
         Ok(prepared)
     }

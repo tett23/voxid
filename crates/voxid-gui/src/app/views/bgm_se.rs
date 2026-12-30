@@ -1,8 +1,12 @@
 //! `views/bgm_se` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+#[cfg(not(target_family = "wasm"))]
+use crate::bridge::player_desk::PlayerState;
 use voxid::config::FoleyPlaybackMode;
 use voxid::engine::{BgmPlaybackPhase, IpcResponse};
+#[cfg(not(target_family = "wasm"))]
+use voxid::player::request::PlayerLink;
 
 pub use crate::features::deck_state::{PLAYBACK_POLL_INTERVAL_MS, SE_QUEUE_POLL_INTERVAL_MS};
 
@@ -577,13 +581,18 @@ impl VoxidApp {
         }
     }
 
-    /// Refreshes `cached_se_queue_statuses` from live `se_queue_statuses()`, returning `true` when changed (ADR 0181).
+    /// Follows the queues of the screen, and asks how full they are (ADR 0181). The answer is shown
+    /// when it has arrived. Returns `true` when what is shown has changed.
     pub(crate) fn refresh_se_queue_statuses(&mut self) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        if self.bridge.as_ref().is_some_and(|bridge| {
-            bridge.is_daemon_silent() || bridge.is_background_commit_pending()
-        }) {
-            return false;
+        if let Some(bridge) = &mut self.bridge
+            && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
+        {
+            let answer = bridge.poll_se_queue_status(true);
+            let next = answer.unwrap_or_else(|| {
+                bridge.with_queues_of_screen(self.deck.cached_se_queue_statuses())
+            });
+            return self.deck.show_se_queue_statuses(next);
         }
         let next = self.se_queue_statuses();
         self.deck.show_se_queue_statuses(next)
@@ -646,14 +655,19 @@ impl VoxidApp {
         due && self.read_playback_state()
     }
 
-    /// Reads the playback state now, waiting for the engine (root ADR 0238).
+    /// Asks for the playback state now, whenever the last question was (root ADR 0238). The state
+    /// stays unknown until the player has answered.
     pub(crate) fn read_playback_state(&mut self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bridge) = &mut self.bridge
+            && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
+        {
+            let answer = bridge.poll_playback_status(true);
+            return answer.is_some_and(|answer| self.show_playback_answer(answer));
+        }
         let Some(bridge) = self.bridge.as_ref() else {
             return false;
         };
-        if bridge.is_background_commit_pending() {
-            return false;
-        }
         let answer = bridge.playback_status();
         let now_ms = self.now_ms();
         self.deck.note_playback_poll(now_ms);
@@ -691,9 +705,67 @@ impl VoxidApp {
         self.deck.restart_playback_polling();
     }
 
+    /// What keeps the player of the audio files from answering, if anything (root ADR 0262).
+    fn player_fault_label(&self) -> Option<&'static str> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let bridge = self.bridge.as_ref()?;
+            match bridge.player_state()? {
+                PlayerState::Stopped => Some("PLAYER STOPPED"),
+                PlayerState::NotResponding => Some("NOT RESPONDING"),
+                PlayerState::Running
+                    if bridge
+                        .player_status()
+                        .is_some_and(|status| matches!(status.link, PlayerLink::Refused(_))) =>
+                {
+                    Some("DAEMON OUTDATED")
+                }
+                PlayerState::NotStarted | PlayerState::Starting | PlayerState::Running => None,
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        None
+    }
+
+    /// Whether `Start Player` is offered: the player ran and has ended (root ADR 0262).
+    #[must_use]
+    pub fn can_start_player(&self) -> bool {
+        self.player_fault_label() == Some("PLAYER STOPPED")
+    }
+
+    /// Starts the player after it has ended. Nothing plays by itself.
+    pub fn start_player(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bridge) = &mut self.bridge {
+            self.last_error = None;
+            bridge.start_player();
+        }
+    }
+
+    /// The button that ends a fault of the player: it starts again, or an outdated daemon does.
+    fn render_player_recovery(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let (id, label, recover): (_, _, fn(&mut Self)) = match self.player_fault_label()? {
+            "PLAYER STOPPED" => ("bgm-start-player", "Start Player", Self::start_player),
+            "DAEMON OUTDATED" => ("bgm-restart-daemon", "Restart Daemon", |app| {
+                app.trigger_degraded_action(DegradedAction::RestartDaemon);
+            }),
+            _ => return None,
+        };
+        let button = small_toggle(id, label, false)
+            .debug_selector(move || id.to_string())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                recover(this);
+                cx.notify();
+            }));
+        Some(button)
+    }
+
     /// Returns the state shown at the right of the BGM deck header (root ADR 0238).
     #[must_use]
     pub fn bgm_deck_status_label(&self) -> &'static str {
+        if let Some(label) = self.player_fault_label() {
+            return label;
+        }
         if !self.is_bgm_deck_enabled() {
             return "STOPPED";
         }
@@ -718,6 +790,9 @@ impl VoxidApp {
     /// Returns the state shown at the right of the Foley Loops header (root ADR 0238).
     #[must_use]
     pub fn foley_loops_status_label(&self) -> String {
+        if let Some(label) = self.player_fault_label() {
+            return label.to_string();
+        }
         let playing = self.deck.playback().foley_playing_count();
         if !self.is_foley_deck_enabled() {
             "STOPPED".to_string()
@@ -768,12 +843,11 @@ impl VoxidApp {
     /// Returns live SE queue status entries (ADR 0041).
     #[must_use]
     pub fn se_queue_statuses(&self) -> Vec<voxid::engine::SeQueueStatusEntry> {
-        if self
-            .bridge
-            .as_ref()
-            .is_some_and(GuiEngineBridge::is_background_commit_pending)
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bridge) = &self.bridge
+            && bridge.mode() == voxid::engine::RuntimeMode::AttachedClient
         {
-            return self.deck.cached_se_queue_statuses().to_vec();
+            return bridge.with_queues_of_screen(self.deck.cached_se_queue_statuses());
         }
         self.bridge
             .as_ref()
@@ -1029,7 +1103,8 @@ impl VoxidApp {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(if sounding { TEXT_INFO } else { TEXT_MUTED }))
                     .child(status_label),
-            );
+            )
+            .children(self.render_player_recovery(cx));
 
         let bgm_controls = if bgm_enabled {
             div()

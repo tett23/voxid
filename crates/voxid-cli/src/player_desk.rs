@@ -15,7 +15,7 @@ use voxid::player::migrate::migrate;
 use voxid::player::request::PlayerLink;
 
 use crate::engine_cmd::CliResult;
-use crate::mixer_cmd::{ConfigChange, lock_config};
+use crate::mixer_cmd::ConfigChange;
 
 /// Longest wait for one answer. A change waits for the disk.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);

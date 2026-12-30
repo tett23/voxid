@@ -16,6 +16,7 @@ use voxid::engine::{EngineReconciler, FaultedSourceKind, LiveCommitPayload, Reco
 
 use super::commit_steps::{self, Silence, Step, next_step, silences};
 use super::daemon_poll::PollKind;
+use super::player_desk::PlayerNews;
 use super::*;
 use crate::state_actions::deck_item_path;
 
@@ -906,7 +907,7 @@ impl GuiEngineBridge {
         commit.daemon_pid = pid.or(commit.daemon_pid);
         if let Some(stop) = commit.unconfirmed_stop.take() {
             let is_same_session =
-                stop.path.is_none() || stop.path == status.recording_session_path();
+                stop.path.is_none() || stop.path == *status.recording_session_path();
             if status.recording_active && is_same_session {
                 commit.stops.push(stop);
             } else {

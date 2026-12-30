@@ -128,7 +128,9 @@ CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || true)"
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
   CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
   if [ -n "$CONSOLE_UID" ] && [ -x /bin/launchctl ]; then
-    /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID/com.voxid.engine" >/dev/null 2>&1 || true
+    for label in com.voxid.engine com.voxid.player; do
+      /bin/launchctl asuser "$CONSOLE_UID" /bin/launchctl bootout "gui/$CONSOLE_UID/$label" >/dev/null 2>&1 || true
+    done
   fi
 fi
 exit 0

@@ -219,3 +219,35 @@ fn adr0262_playback_commands_ask_the_player() {
     let (queues, _) = case.ok(&["se", "status"]);
     assert_eq!(queues, "");
 }
+
+/// The port for playback has its own token, which only this command shows.
+#[test]
+fn adr0262_status_shows_the_port_and_its_token() {
+    let case = Case::new("status");
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fs::write(
+        case.dir.join("player.toml"),
+        format!("[http]\nenabled = true\nport = {port}\n"),
+    )
+    .unwrap();
+    let (stopped, _) = case.ok(&["player", "status"]);
+    assert!(stopped.contains("not running"), "{stopped}");
+    assert!(!case.is_player_running(), "looking starts nothing");
+
+    case.ok(&["bgm", "add-track", "--file", "a.mp3"]);
+    let (text, _) = case.ok(&["player", "status"]);
+    let value = |name: &str| {
+        let mut lines = text.lines();
+        let line = lines.find_map(|line| line.strip_prefix(name));
+        line.unwrap_or_else(|| panic!("no {name} in {text}"))
+            .trim()
+            .to_string()
+    };
+    assert_eq!(value("daemon:"), "not running");
+    assert_eq!(value("http:"), format!("127.0.0.1:{port}"));
+    assert!(value("http token:").len() >= 16, "{text}");
+}
