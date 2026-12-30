@@ -1,0 +1,28 @@
+{
+  "device_attributes_in_order_fostex_ur22mkii_ixo12": {
+    "fields": [
+      "buffer_frames",
+      "nominal_rate_hz"
+    ],
+    "before": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "restored": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "match": true
+  },
+  "production_running_before": true,
+  "production_running_after": true,
+  "production_config_hash_match": true
+}
