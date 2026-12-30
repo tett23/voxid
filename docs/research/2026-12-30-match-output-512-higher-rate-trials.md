@@ -15,3 +15,12 @@
 全3試行で xrun、録音上のマーカー欠落・重複、1 ms 以上の無音は各0件だった。
 96 kHz と192 kHz は短い試行ですでに16 msを超えた。
 ログは `/private/tmp/voxid0276-rebuild/rate-smoke-*` にある。 [root ADR 0282](../adr/0282-discard-output-rate-only-for-512-frame-latency.md)
+
+## 出力の実周期に入力を合わせる予備試験
+
+試験ビルドでは、出力実周期と等しい時間幅を48 kHzのフレームに換算して、入力要求と ASRC 目標に用いた。
+96 kHz・物理512フレームでは両コールバックが256フレームとなり、サンプル時刻差の p95 は18.018 msだった。 [root ADR 0283](../adr/0283-discard-96-khz-period-matching-for-512-frame-latency.md)
+
+192 kHz・物理512フレームでは両コールバックが128フレームとなり、67マーカーのサンプル時刻差の p95 は10.919 ms、コールバック間の p95 は5.098 msだった。
+この予備試験で xrun と録音上の欠落は各0件だったため、192 kHz を30秒比較の候補に選んだ。
+ログは `/private/tmp/voxid0276-rebuild/variant-smoke-*` にある。
