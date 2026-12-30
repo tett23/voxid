@@ -270,7 +270,7 @@ Momentary ラウドネスは直近 40 バケット（400 ms）、Short-term ラ�
 デバイス登録は事前確保された固定容量スロットで管理し、既定の上限は入力 32 個、出力 32 個である。
 同一の `DeviceId` の重複追加は `DuplicateDeviceId` を返し、容量上限の超過は `CapacityExceeded` を返す。
 無効化されたデバイスは登録一覧に `Disabled` として残り、リアルタイム処理では出力バッファへ無音（`0.0_f32`）を書き込む。
-削除されたデバイスは一覧から除かれ、占有していたスロットは後続の追加で再利用できる。
+削除されたデバイスは一覧から除かれる。空いたスロットの再利用は、バックエンドの使い方で決まる。macOS と Windows のデーモンでは、下のとおり、記録の無いスロットが尽きてから使う（[root ADR 0288](adr/0288-pin-virtual-device-shared-memory-slots.md)）。
 
 リアルタイムオーディオコールバックでは、ヒープメモリの確保、解放、およびブロッキングロックの取得を行わない。
 `SharedRing` は `SharedRingHeader` と `AtomicU32` サンプル配列を用いたロックフリーの単一生産者単一消費者リングバッファであり、容量超過およびデータ不足時は `xrun_count` を増やして安全に処理する。
@@ -296,7 +296,7 @@ macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス�
 `VOXID_TEST_SHM_FILE` にパスが指定された場合はそのパスを `MacOsShmAudioBackend::open_file` で開き、`1` または `true` が指定された場合およびテストビルド時は `runtime_dir/voxid-shm-v1` を開く（未設定または空文字は `open_default()`）。
 動作中の Voxid の仮想デバイスを消さないために、既定の `/voxid-shm-v1` を初期化するテストは、環境変数 `VOXID_TEST_DEFAULT_SHM` が `1` のときだけ動き、ほかのときは理由を標準エラー出力に出して終える。CI は、`ci.yml` の `build-and-test` と `release-and-nightly.yml` の `test` でこの変数を設定する。
 また、`GuiEngineBridge` は `MacOsShmAudioBackend::shared_arena()` で得た `Arc<ShmArena>` を保持し、起動・バッファサイズ切替・モニタ切替再起動・設定リロードのすべての経路で `PlatformAudioIoDriver::set_virtual_shm_arena` に引き渡す（[ADR 0145](adr/0145-fix-bridge-shm-isolation-and-io-arena-wiring.md)）。
-macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
+macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default` と `voxid-hal-driver` の両方で POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、検査側の `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 
 Unix のデーモンは、起動のときに共有メモリを次のとおりに選ぶ（[root ADR 0292](adr/0292-keep-ring-positions-across-daemon-starts.md)）。
@@ -308,6 +308,33 @@ Unix のデーモンは、起動のときに共有メモリを次のとおりに
 
 `peer_alive` が真で、`engine_pid` が指す別のプロセスが動いていて、利用者とプロセスの名前が自分と同じなら、生きている持ち主がいるとみなす。このときは警告を記録し、版と固定の欄が合えば、位置、サンプル、`engine_pid`、名前の欄に触れずに一緒に使う。合わなければ、消さずにエラーにする。
 終了のとき、`engine_pid` が自分でなければ、`peer_alive` と、自分が公開していないスロットの欄を変えない。
+
+macOS と Windows のデーモンは、仮想機器の `id` ごとに共有メモリのスロットを一度だけ決め、再起動の後も同じスロットを使う（[root ADR 0288](adr/0288-pin-virtual-device-shared-memory-slots.md)）。
+機器を公開するバックエンドと、音を読み書きする `VirtualShmIo` は、同じ割り当て `VirtualSlotTable` からスロットを引く。このため、ほかの機器を足しても消しても、名前と音は食い違わず、OS から見た UID（`voxid-out-<番号>`、`voxid-in-<番号>`）も変わらない。
+
+設定を適用するとき、消えた `id` の記録に「使っていない」印を付け、次に仮想の入出力を `id` の順に見て、向きごとに次の順でスロットを決める。
+
+1. その `id` の記録のスロット。種類を物理に変えて戻した機器も、消して戻した機器も、元のスロットに戻る。
+2. どの `id` の記録も無いスロットのうち、最も小さい番号。
+3. 使っていない記録のうち、最も前に外れたもののスロット。その記録は消す。
+4. それも無ければ、公開せず、警告を記録する。
+
+- `DeviceId` はスロットの通し番号（入力は 0 から 31、出力は 32 から 63）とする。`MacOsShmAudioBackend` と `WindowsVirtualAudioBackend` は `with_slots_from_device_ids` で、`DeviceId` をそのままスロットの番号とする。向きの範囲の外の番号と、使用中の番号はエラーにする。
+- macOS では、ほかのデーモンが同じ共有メモリで公開しているスロットも、使用中とみなす。その機器は公開せず、警告を記録する。
+- `VirtualShmIo` は、公開に成功した機器の表 `VirtualSlotMap` にある `id` だけに経路を作る。経路の無い仮想機器は、読みも書きもせず、その数を警告に入れる。バックエンドを開けなかったときは、仮想機器の音を読み書きしない。
+- 機器を公開する前に、スロットに残る音を消す。仮想入力では `read_pos` を `write_pos` に合わせ、仮想出力では位置を動かさずに残りの音を 0 に替える。macOS で共有メモリの持ち主がほかのデーモンのときは消さない。
+
+割り当ては、`config.toml` と同じディレクトリの `virtual-slots.toml` に保つ。デーモンがバックエンドをつなぐ前に読み、割り当てが変わったら、音声機器を開き直した後に書く。
+
+| ファイル | 扱い |
+| --- | --- |
+| 無い | `id` の順に先頭から割り当てる |
+| 読めない | 警告を記録し、`virtual-slots.toml.invalid` に名前を変えて残す。その後は、無いときと同じ。名前を変えられなければ、動いている間は書かない |
+| `version` が 1 でない整数 | 警告を記録し、`id` の順に割り当てる。ファイルは書き換えない |
+| 番号が範囲の外の記録、`id` か番号が前の記録と重なる記録 | その記録を捨てて警告を記録する |
+| 書けない | 警告を記録して音声を続け、動いている間は割り当てを保つ。次に割り当てが変わったときに、もう一度書く |
+
+GUI の中で動く Windows のランタイムは、このファイルを読むだけで、書かない。Linux は読まず、書かない。
 
 また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読込と `xrun_count` 加算回避、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 `GuiEngineBridge::startup` および `voxid-cli` の `prepare_daemon_io_driver` は `io_driver` 起動前に `PipeWireBackend::virtual_ring_arena()` と `virtual_backend_device_ids()` を接続し、設定再読込・バッファサイズ変更・構造変更・モニタ障害復旧再起動の全経路で再接続する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
@@ -864,7 +891,7 @@ GUI 上のアイコンは `"x"`・`"×"`・`"<"`・`">"`・`"●"`・`"■"`・`
 `AudioGraph::process_block` のコンパイル済みグラフ経路では DCA および出力グループのゲインをサンプル単位で適用し、`ApplySnapshot` ではグループ・センド・`master_gain_linear` を、`ClearDuckingRules` では `compiled_graph` 側のダッキングルールを同期する。
 
 エンジンおよび I/O 層に残存していた 5 件の不具合は [ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) により解消している。
-入出力デバイス上限は `MAX_MIXER_INPUTS = 32` および `MAX_MIXER_OUTPUTS = 32` として明示的に契約化し、`check_mixer_state`（超過時は `ValidationError::TooManyDevices`）、`mixer::MixerSnapshot::validate`（超過時は `MixerError::TooManyDevices`）、ならびに `PlatformAudioIoDriver::start_with_config_recoverable` および `start_timer_fallback`（超過時は `EngineError::InvalidConfig`）で 33 件目以降を拒否するとともに、`VirtualShmIo::new` の超過ルート切り捨て件数を `warnings` に記録する。
+入出力デバイス上限は `MAX_MIXER_INPUTS = 32` および `MAX_MIXER_OUTPUTS = 32` として明示的に契約化し、`check_mixer_state`（超過時は `ValidationError::TooManyDevices`）、`mixer::MixerSnapshot::validate`（超過時は `MixerError::TooManyDevices`）、ならびに `PlatformAudioIoDriver::start_with_config_recoverable` および `start_timer_fallback`（超過時は `EngineError::InvalidConfig`）で 33 件目以降を拒否するとともに、`VirtualShmIo::new` は、スロットの無い仮想機器の数を `warnings` に記録する（[root ADR 0288](adr/0288-pin-virtual-device-shared-memory-slots.md)）。
 サイドチェインダッキングの検出位置は `CompiledAudioGraph::process_block_pre_routed_with_ducking` により加工前 `inputs` へ統一し、`AudioGraph` のレガシー経路と `compiled_graph` 経路でトリガー感度を一致させる。
 `VirtualShmIo` は非リアルタイム初期化時に `pool.producer` と `Arc<AtomicBool>` 有効フラグおよび `reset_generation` を解決し、リアルタイムの `pump_inputs(&mut self, frames)` では無効入力、および `!peer_alive` または未供給（`write_pos` が経路を作った時の値のままで、残りが 0。引き継いだ領域では 0 とは限らない、[root ADR 0292](adr/0292-keep-ring-positions-across-daemon-starts.md)）の SHM スロットの共有メモリ読込およびリング書込をスキップして世代変化時に `producer.reset_for_reconnect` を実行する（[ADR 0203](adr/0203-capture-xrun-isolation-block-policy-and-startup-priming.md)）。
 `PlatformAudioIoDriver::set_output_enabled` は `extra_output_enabled` で無効中の追加出力リング書込と `xrun_count` 増加を抑止し、再有効化前に `ring.reset(true)` を実行し、`MacOsOutputStream::open` 失敗時（起動時および動的切替時）は `extra_output_enabled` を `false` に保ち `warnings` 記録と `Err` 返却を行う。
