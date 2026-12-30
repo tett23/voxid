@@ -1,6 +1,6 @@
 # ADR 0296: 32 フレーム入力で I/O 周期使用割合をさらに短縮する試行
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
