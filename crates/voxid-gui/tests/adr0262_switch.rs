@@ -131,7 +131,7 @@ impl Installation {
     }
 
     fn ask_daemon(&self, request: &IpcRequest) -> Result<IpcResponse, EngineError> {
-        send_ipc_request(engine_endpoint(self.runtime_dir()), request)
+        send_ipc_request(engine_endpoint(&self.runtime_dir()), request)
     }
 
     fn daemon_config(&self) -> VoxidConfig {

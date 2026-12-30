@@ -112,7 +112,8 @@ fn adr0262_a_queue_and_its_input_are_written_in_order() {
 #[test]
 fn adr0262_every_kind_of_change_goes_there_and_back() {
     let before = full();
-    let changes: [(&str, fn(&mut VoxidConfig)); 12] = [
+    type Change = (&'static str, fn(&mut VoxidConfig));
+    let changes: [Change; 12] = [
         ("nothing", |_| {}),
         ("first to last", |config| {
             config.bgm_deck.tracks.rotate_left(1);
