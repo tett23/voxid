@@ -52,6 +52,8 @@ pub struct PlayerStatus {
     /// Tells builds of the same version apart; see [`super::service::build_of`].
     pub build: Option<String>,
     pub pid: u32,
+    /// The `config.toml` that its `player.toml` belongs to.
+    pub config_path: String,
     /// Goes up with every change of the items, also by another client.
     pub config_revision: u64,
     pub link: PlayerLink,

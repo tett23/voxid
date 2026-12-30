@@ -77,6 +77,12 @@ mod config_store;
 pub(crate) mod daemon_poll;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod deck_commit;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod player_desk;
+#[cfg(not(target_family = "wasm"))]
+mod player_link;
+mod shown_config;
+use shown_config::BridgeConfig;
 mod graph;
 mod ipc;
 mod mixer;
@@ -159,7 +165,11 @@ pub struct GuiEngineBridge {
     daemon_restart_controller: Arc<std::sync::Mutex<dyn DaemonRestartController>>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     config_path: PathBuf,
-    config: VoxidConfig,
+    /// What the daemon runs, and the items of the player on top of it.
+    config: BridgeConfig,
+    /// `None` in the browser, and while [`Self::poll_player`] works with it.
+    #[cfg(not(target_family = "wasm"))]
+    player: Option<player_desk::PlayerDesk>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pending_save: bool,
     #[cfg(not(target_family = "wasm"))]
@@ -530,8 +540,8 @@ impl GuiEngineBridge {
     }
 
     #[must_use]
-    pub const fn config(&self) -> &VoxidConfig {
-        &self.config
+    pub fn config(&self) -> &VoxidConfig {
+        self.config.shown()
     }
 
     /// Returns the in-process runtime's current config snapshot, if running in-process.
@@ -706,6 +716,8 @@ impl GuiEngineBridge {
             // The daemon stops with the deck contents that it has. The file gets the others.
             self.drop_background_commit();
             let _ = self.send_attached_request(&IpcRequest::Shutdown);
+            self.finish_player_changes();
+            voxid::player::service::end_running(&self.runtime_dir);
             // The final save must not wait for an answer of the stopping daemon.
             self.daemon_lifecycle_state = crate::tray::DaemonLifecycleState::Stopped;
         }
@@ -724,6 +736,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             self.shutdown_preview();
+            self.finish_player_changes();
             self.poll.stop();
             self.config_watcher.take();
             self.config_watch_rx.take();
@@ -806,19 +819,26 @@ impl GuiEngineBridge {
         state.audio_status = self.status();
     }
 
-    /// Returns the configuration currently committed to the audio engine (ADR 0158).
+    /// Returns the configuration currently committed to the audio engine (ADR 0158), with the items
+    /// of the decks (root ADR 0262).
     #[must_use]
-    pub const fn committed_config(&self) -> &VoxidConfig {
-        &self.config
+    pub fn committed_config(&self) -> &VoxidConfig {
+        self.config.shown()
     }
 
-    /// Reconciles `desired` against `self.config` (`committed_config`) using
+    /// Commits `desired`, which was made from [`Self::committed_config`]. The player gets the
+    /// changes of the items (root ADR 0262).
+    pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+        self.split_change(desired, Self::commit_daemon)
+    }
+
+    /// Reconciles `desired` against `self.config` using
     /// [`voxid::engine::EngineReconciler::diff`] and applies the minimal plan to
     /// either the in-process runtime or the attached IPC daemon (ADR 0158).
     ///
     /// A change of the deck contents or the devices of an attached daemon returns before the
     /// daemon has it (root ADRs 0263, 0278).
-    pub fn commit(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
+    fn commit_daemon(&mut self, desired: VoxidConfig) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         if let Some(reasons) = self.background_reasons_of(&desired, false)? {
             self.count_reconciliation(&desired)?;
@@ -1106,27 +1126,23 @@ impl GuiEngineBridge {
     }
 }
 
-/// The browser has no daemon to wait for.
+/// The browser has no daemon to wait for, and no player.
 #[cfg(target_family = "wasm")]
 impl GuiEngineBridge {
+    fn split_change(
+        &mut self,
+        next: VoxidConfig,
+        change: impl FnOnce(&mut Self, VoxidConfig) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        change(self, next)
+    }
+
     #[must_use]
     pub const fn is_background_commit_pending(&self) -> bool {
         false
     }
 
-    pub(crate) const fn is_bgm_stop_held(&self) -> bool {
-        false
-    }
-
     pub(crate) const fn is_recording_stop_held(&self) -> bool {
-        false
-    }
-
-    pub(crate) const fn is_foley_stop_held(&self, _id: &str) -> bool {
-        false
-    }
-
-    pub(crate) const fn is_se_clear_held(&self, _id: &str) -> bool {
         false
     }
 }

@@ -58,6 +58,24 @@ impl DeckSet {
         .normalized()
     }
 
+    /// Replaces the items of `profile`. An empty set takes them out.
+    #[must_use]
+    pub fn put_into(self, profile: ConfigProfile) -> ConfigProfile {
+        let Self {
+            bgm_deck,
+            foley_loops,
+            se_queues,
+            se_buttons,
+        } = self;
+        ConfigProfile {
+            bgm_deck,
+            foley_loops,
+            se_queues,
+            se_buttons,
+            ..profile
+        }
+    }
+
     /// Queues and pads sorted by id, as in `config.toml`. The tracks keep their order.
     fn normalized(mut self) -> Self {
         self.se_queues.sort_by(|a, b| a.id.cmp(&b.id));

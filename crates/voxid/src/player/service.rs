@@ -682,6 +682,7 @@ impl Service {
             build: self.build.clone(),
             http_token: self.http_token.clone(),
             pid: std::process::id(),
+            config_path: self.config_path.display().to_string(),
             config_revision: self.config_revision,
             link: self.link.clone(),
             http: self.http.clone(),

@@ -53,13 +53,22 @@ impl AutoAttach {
         config_path: PathBuf,
         runtime_dir: PathBuf,
         interval: Duration,
+        starts_player: bool,
     ) -> std::io::Result<Self> {
         let (event_tx, events) = channel();
         let (stop, stop_rx) = channel();
         let thread = std::thread::Builder::new()
             .name("voxid-auto-attach".to_string())
             .spawn(move || {
-                try_to_attach(&config_path, &runtime_dir, interval, &stop_rx, &event_tx)
+                let prepare = |is_stopped: &dyn Fn() -> bool| {
+                    GuiEngineBridge::prepare_auto_attach(
+                        &config_path,
+                        &runtime_dir,
+                        starts_player,
+                        is_stopped,
+                    )
+                };
+                try_to_attach(prepare, interval, &stop_rx, &event_tx)
             })?;
         Ok(Self {
             events,
@@ -73,8 +82,7 @@ impl AutoAttach {
 /// has just failed whenever this starts.
 #[cfg(not(target_family = "wasm"))]
 fn try_to_attach(
-    config_path: &std::path::Path,
-    runtime_dir: &std::path::Path,
+    prepare: impl Fn(&dyn Fn() -> bool) -> Result<PreparedBridgeReinit, HelloFailure>,
     interval: Duration,
     stop: &Receiver<()>,
     events: &Sender<AutoAttachEvent>,
@@ -82,7 +90,7 @@ fn try_to_attach(
     let is_stopped = || matches!(stop.try_recv(), Err(TryRecvError::Disconnected));
     let mut last_refusal = None;
     while matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
-        match GuiEngineBridge::prepare_auto_attach(config_path, runtime_dir, &is_stopped) {
+        match prepare(&is_stopped) {
             Ok(prepared) => {
                 let _ = events.send(AutoAttachEvent::Attached(Box::new(prepared)));
                 return;
@@ -257,6 +265,7 @@ impl BridgeLink {
                 self.bridge_config_path.clone(),
                 self.bridge_runtime_dir.clone(),
                 interval,
+                self.bridge_reinit_spawner.is_none() && !self.bridge_in_process_test_daemon,
             )
             .ok();
         }

@@ -68,6 +68,12 @@ pub(super) fn start_driver_with_fallback(
     outcome.unrecovered_graph
 }
 
+#[cfg(not(target_family = "wasm"))]
+const fn is_deck_file(kind: voxid::engine::FaultedSourceKind) -> bool {
+    use voxid::engine::FaultedSourceKind::{BgmTrack, FoleyTrack, SeButton};
+    matches!(kind, BgmTrack | FoleyTrack | SeButton)
+}
+
 impl GuiEngineBridge {
     /// Replaces the preflight and driver-action providers (primarily for automated tests).
     pub fn set_preflight_environment(
@@ -918,6 +924,18 @@ impl GuiEngineBridge {
         } else {
             self.last_attached_io_diagnostics = None;
             self.io_diagnostics_unavailable_over_ipc = true;
+        }
+        self.merge_player_faults();
+    }
+
+    /// Shows the faults of the player with those of the daemon (root ADR 0262).
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn merge_player_faults(&mut self) {
+        let faults = self.player_status().map(|status| status.faults.clone());
+        if let Some(diag) = &mut self.last_attached_io_diagnostics {
+            diag.faulted_devices
+                .retain(|fault| !is_deck_file(fault.source_kind));
+            diag.faulted_devices.extend(faults.unwrap_or_default());
         }
     }
 

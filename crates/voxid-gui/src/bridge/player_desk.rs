@@ -1,0 +1,725 @@
+//! The player as the screen uses it: changes of the items of the decks, playback, and what the
+//! player says about itself (root ADR 0262). Nothing here waits for the player, except in the end.
+
+use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+use voxid::engine::{EngineError, IpcRequest, IpcResponse, SeQueueStatusEntry};
+use voxid::player::client::{PlayerClient, Replacement};
+use voxid::player::config::{DeckSet, PlayerConfig};
+use voxid::player::diff::{asset_edits, deck_edits};
+use voxid::player::edit::{ItemOp, PlayerEdit, ProfileOp};
+use voxid::player::request::{PlayerRequest, PlayerResponse, PlayerStatus};
+
+/// Longest wait of the thread for one answer to a change or to a playback request.
+const ANSWER_WAIT: Duration = Duration::from_secs(40);
+/// The same for a question that is asked again anyway.
+const QUESTION_WAIT: Duration = Duration::from_secs(5);
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+/// The same while files are read, whose end the screen shows.
+const LOADING_INTERVAL: Duration = Duration::from_millis(200);
+/// How long an answer may take before the screen calls the player silent.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
+/// How often another build of the player is looked at that could not be replaced while it played.
+const REPLACE_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayerState {
+    /// None has run since the GUI started. The first change or playback starts one.
+    NotStarted,
+    Starting,
+    Running,
+    /// It ran and does not run any more.
+    Stopped,
+    NotResponding,
+}
+
+/// An edit and the configuration profile that it changes.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    profile: Option<String>,
+    edit: PlayerEdit,
+}
+
+impl Change {
+    fn of(profile: Option<&str>) -> impl Fn(PlayerEdit) -> Self {
+        let profile = profile.map(str::to_string);
+        move |edit| Self {
+            profile: profile.clone(),
+            edit,
+        }
+    }
+
+    /// Returns `config` with this change, or without it when it no longer fits.
+    fn on(&self, config: PlayerConfig) -> PlayerConfig {
+        let changed = self.edit.apply(&config, self.profile.as_deref());
+        changed.unwrap_or(config)
+    }
+}
+
+/// Everything that differs in the profiles that both have, in the order in which it is sent.
+fn changes(from: &PlayerConfig, to: &PlayerConfig) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let assets = asset_edits(&from.assets, &to.assets);
+    changes.extend(assets.into_iter().map(Change::of(None)));
+    let known = from
+        .profiles
+        .iter()
+        .map(|profile| Some(profile.id.as_str()));
+    for id in std::iter::once(None).chain(known) {
+        if let (Some(from), Some(to)) = (from.decks_of(id), to.decks_of(id)) {
+            let (first, last) = deck_edits(from, to);
+            changes.extend(first.into_iter().chain(last).map(Change::of(id)));
+        }
+    }
+    changes
+}
+
+/// Lays the difference between `base` and `ours` over `theirs`.
+fn lay_over(base: &PlayerConfig, ours: &PlayerConfig, theirs: &PlayerConfig) -> PlayerConfig {
+    let edits = changes(base, ours);
+    let laid = edits
+        .iter()
+        .fold(theirs.clone(), |config, change| change.on(config));
+    laid.normalized()
+}
+
+/// Changes of the items that `from` and `to` stand for, laid over the items of `config`.
+pub(crate) fn follow_items(
+    config: voxid::config::VoxidConfig,
+    from: &PlayerConfig,
+    to: &PlayerConfig,
+) -> voxid::config::VoxidConfig {
+    let id = config.active_config_profile.clone();
+    let (Some(from_decks), Some(to_decks)) =
+        (from.decks_of(id.as_deref()), to.decks_of(id.as_deref()))
+    else {
+        return config;
+    };
+    let of = |decks: DeckSet, assets| PlayerConfig {
+        decks,
+        assets,
+        ..PlayerConfig::default()
+    };
+    let next = lay_over(
+        &of(from_decks.clone(), from.assets.clone()),
+        &of(to_decks.clone(), to.assets.clone()),
+        &of(DeckSet::from_config(&config), config.assets.clone()),
+    );
+    let without_profile = voxid::config::VoxidConfig {
+        active_config_profile: None,
+        ..config
+    };
+    voxid::config::VoxidConfig {
+        active_config_profile: id,
+        ..voxid::player::diff::with_items(&without_profile, &next)
+    }
+}
+
+enum Job {
+    Change(Change),
+    /// Reads `player.toml` anew.
+    GetConfig,
+    Status,
+    Playback,
+    Queues,
+    Play(IpcRequest),
+    Start,
+    Replace,
+}
+
+enum JobResult {
+    Change(Result<PlayerConfig, EngineError>),
+    Config(Result<PlayerConfig, EngineError>),
+    Status(Result<PlayerStatus, EngineError>),
+    Playback(Result<IpcResponse, EngineError>),
+    Queues(Result<IpcResponse, EngineError>),
+    Play(Result<IpcResponse, EngineError>),
+    Started(Result<(), EngineError>),
+    Replaced(Result<Replacement, EngineError>),
+}
+
+/// Sends one thing after the other. Ends after the answer that it waits for when it is dropped.
+struct Worker {
+    jobs: Sender<Job>,
+    results: Receiver<JobResult>,
+}
+
+impl Worker {
+    fn spawn(client: PlayerClient) -> std::io::Result<Self> {
+        let (jobs, job_rx) = channel::<Job>();
+        let (result_tx, results) = channel();
+        std::thread::Builder::new()
+            .name("voxid-player-client".to_string())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    if result_tx.send(carry_out(&client, job)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { jobs, results })
+    }
+}
+
+fn carry_out(client: &PlayerClient, job: Job) -> JobResult {
+    match job {
+        Job::Change(change) => JobResult::Change(
+            client
+                .check_config_path(ANSWER_WAIT)
+                .and_then(|()| client.edit(change.profile.as_deref(), &change.edit, ANSWER_WAIT)),
+        ),
+        Job::GetConfig => {
+            let request = IpcRequest::Player(PlayerRequest::GetConfig);
+            JobResult::Config(match client.ask(&request, QUESTION_WAIT) {
+                Ok(IpcResponse::Player(PlayerResponse::Config(config))) => Ok(*config),
+                Ok(_) => Err(EngineError::Ipc(
+                    "unexpected answer of the voxid player".to_string(),
+                )),
+                Err(err) => Err(err),
+            })
+        }
+        Job::Status => JobResult::Status(client.status(QUESTION_WAIT)),
+        Job::Playback => {
+            JobResult::Playback(client.ask(&IpcRequest::PlaybackStatus, QUESTION_WAIT))
+        }
+        Job::Queues => {
+            let request = IpcRequest::SeQueueStatus { queue_id: None };
+            JobResult::Queues(client.ask(&request, QUESTION_WAIT))
+        }
+        Job::Play(request) => JobResult::Play(client.carry_out(&request, ANSWER_WAIT)),
+        Job::Start => JobResult::Started(client.start()),
+        Job::Replace => JobResult::Replaced(client.replace_outdated(QUESTION_WAIT)),
+    }
+}
+
+/// What has happened since the last look, for the screen to follow.
+#[derive(Debug, Default)]
+pub(crate) struct PlayerNews {
+    /// The items, the state, or the faults differ.
+    pub(crate) changed: bool,
+    /// Another program has changed the items from the first to the second.
+    pub(crate) others: Vec<(PlayerConfig, PlayerConfig)>,
+    /// Why the player did not take a change. All that it did not have is undone.
+    pub(crate) refused: Option<String>,
+    /// Why something does not play.
+    pub(crate) not_played: Option<String>,
+    pub(crate) notice: Option<String>,
+}
+
+impl PlayerNews {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.changed
+            && self.others.is_empty()
+            && self.refused.is_none()
+            && self.not_played.is_none()
+            && self.notice.is_none()
+    }
+}
+
+pub(in crate::bridge) struct PlayerDesk {
+    client: PlayerClient,
+    worker: Option<Worker>,
+    /// What the player said last.
+    known: PlayerConfig,
+    /// What the screen shows. The difference is sent, one edit after the other.
+    wanted: PlayerConfig,
+    /// Changes of whole profiles, which `wanted` already has.
+    profile_ops: VecDeque<Change>,
+    /// The change that has no answer yet.
+    sent: Option<Change>,
+    /// Queues whose inputs the daemon has not taken yet.
+    added_queues: Vec<String>,
+    /// `known` may be old, so nothing is sent before it has been read.
+    is_known_old: bool,
+    is_config_asked: bool,
+    state: PlayerState,
+    status: Option<PlayerStatus>,
+    status_asked_at: Option<Instant>,
+    next_status_at: Instant,
+    is_playback_asked: bool,
+    playback: Option<Result<IpcResponse, EngineError>>,
+    are_queues_asked: bool,
+    queues: Option<Vec<SeQueueStatusEntry>>,
+    /// The next look at a player of another build. `None` while it is being replaced.
+    next_replace_at: Option<Instant>,
+    has_told_of_other_build: bool,
+    news: PlayerNews,
+}
+
+impl PlayerDesk {
+    pub(in crate::bridge) fn new(client: PlayerClient, known: PlayerConfig) -> Self {
+        let now = Instant::now();
+        Self {
+            client,
+            worker: None,
+            wanted: known.clone(),
+            known,
+            profile_ops: VecDeque::new(),
+            sent: None,
+            added_queues: Vec::new(),
+            is_known_old: false,
+            is_config_asked: false,
+            state: PlayerState::NotStarted,
+            status: None,
+            status_asked_at: None,
+            next_status_at: now,
+            is_playback_asked: false,
+            playback: None,
+            are_queues_asked: false,
+            queues: None,
+            next_replace_at: Some(now),
+            has_told_of_other_build: false,
+            news: PlayerNews::default(),
+        }
+    }
+
+    /// The items with every change of the screen.
+    pub(in crate::bridge) const fn items(&self) -> &PlayerConfig {
+        &self.wanted
+    }
+
+    pub(in crate::bridge) fn state(&self) -> PlayerState {
+        let is_silent = self
+            .status_asked_at
+            .is_some_and(|asked| asked.elapsed() >= SILENT_AFTER);
+        if is_silent && self.state == PlayerState::Running {
+            return PlayerState::NotResponding;
+        }
+        self.state
+    }
+
+    pub(in crate::bridge) const fn status(&self) -> Option<&PlayerStatus> {
+        match self.state {
+            PlayerState::Running | PlayerState::NotResponding => self.status.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn send(&mut self, job: Job) -> bool {
+        if self.worker.is_none() {
+            self.worker = Worker::spawn(self.client.clone()).ok();
+        }
+        let sent = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.jobs.send(job).is_ok());
+        if !sent {
+            self.worker = None;
+        }
+        sent
+    }
+
+    /// Has the items of `profile` changed by `edits`, which come from the difference to
+    /// [`Self::items`].
+    pub(in crate::bridge) fn change<'a>(
+        &mut self,
+        profile: Option<&str>,
+        edits: impl IntoIterator<Item = &'a PlayerEdit>,
+    ) {
+        for edit in edits {
+            if let PlayerEdit::SeQueue {
+                id,
+                op: ItemOp::Add(_),
+            } = edit
+            {
+                self.added_queues.push(id.clone());
+            }
+            let change = Change::of(profile)(edit.clone());
+            self.wanted = change.on(std::mem::take(&mut self.wanted));
+        }
+    }
+
+    /// Has a whole profile changed, after its file has been.
+    pub(in crate::bridge) fn change_profile(&mut self, active: Option<&str>, edit: PlayerEdit) {
+        let change = Change::of(active)(edit);
+        self.wanted = change.on(std::mem::take(&mut self.wanted));
+        self.profile_ops.push_back(change);
+    }
+
+    /// Makes a profile with `decks`, or gives them to the one that there is.
+    pub(in crate::bridge) fn set_profile(&mut self, id: &str, decks: DeckSet) {
+        if self.wanted.decks_of(Some(id)).is_none() {
+            let id = id.to_string();
+            let op = ProfileOp::Save;
+            self.change_profile(None, PlayerEdit::Profile { id, op });
+        }
+        let mut profiles = self.wanted.profiles.iter_mut();
+        if let Some(profile) = profiles.find(|profile| profile.id == id) {
+            profile.decks = decks;
+        }
+    }
+
+    /// Goes back to `items`, which [`Self::items`] gave before a change that failed elsewhere.
+    pub(in crate::bridge) fn go_back_to(&mut self, items: PlayerConfig) {
+        self.wanted = items;
+        self.added_queues.clear();
+    }
+
+    /// Plays or stops something without waiting. A failure comes with the news.
+    pub(in crate::bridge) fn play(&mut self, request: IpcRequest) -> Result<(), EngineError> {
+        if self.state != PlayerState::Running && self.client.can_start() {
+            self.state = PlayerState::Starting;
+        }
+        if self.send(Job::Play(request)) {
+            Ok(())
+        } else {
+            Err(EngineError::Ipc(
+                "could not start the thread that talks to the player".to_string(),
+            ))
+        }
+    }
+
+    pub(in crate::bridge) fn start(&mut self) {
+        self.state = PlayerState::Starting;
+        self.send(Job::Start);
+    }
+
+    /// Whether the player lacks an item of the screen or still reads its file.
+    pub(in crate::bridge) fn is_loading(&self, path: &str) -> bool {
+        let is_read = |status: &PlayerStatus| status.loading.iter().any(|known| known == path);
+        self.status().is_some_and(is_read) || (self.has_changes() && !self.has_path(path))
+    }
+
+    fn has_path(&self, path: &str) -> bool {
+        let sets = std::iter::once(&self.known.decks)
+            .chain(self.known.profiles.iter().map(|profile| &profile.decks));
+        sets.into_iter().any(|decks| {
+            let tracks = decks.bgm_deck.tracks.iter();
+            tracks
+                .chain(&decks.foley_loops.tracks)
+                .any(|track| track.path == path)
+                || decks.se_buttons.iter().any(|pad| pad.asset_path == path)
+        })
+    }
+
+    /// Reads the file of the player anew, which another program has changed.
+    pub(in crate::bridge) const fn read_again(&mut self) {
+        self.is_known_old = true;
+    }
+
+    /// Whether the player does not have everything that the screen shows.
+    pub(in crate::bridge) fn has_changes(&self) -> bool {
+        self.sent.is_some() || !self.profile_ops.is_empty() || self.known != self.wanted
+    }
+
+    /// Whether the daemon must wait, because the input of a queue comes after the queue.
+    pub(in crate::bridge) fn adds_queue(&self) -> bool {
+        let sets = |config: &PlayerConfig| {
+            let profiles = config.profiles.iter();
+            let profiles =
+                profiles.map(|profile| (Some(profile.id.clone()), profile.decks.clone()));
+            std::iter::once((None, config.decks.clone()))
+                .chain(profiles)
+                .collect::<Vec<_>>()
+        };
+        sets(&self.wanted).into_iter().any(|(id, wanted)| {
+            self.known.decks_of(id.as_deref()).is_some_and(|known| {
+                let known = &known.se_queues;
+                let mut queues = wanted.se_queues.iter();
+                queues.any(|queue| known.iter().all(|other| other.id != queue.id))
+            })
+        })
+    }
+
+    /// The daemon has taken the inputs of all queues.
+    pub(in crate::bridge) fn keep_added_queues(&mut self) {
+        self.added_queues.clear();
+    }
+
+    /// Undoes what depends on inputs that the daemon has refused to add or remove. `has_input`
+    /// tells which queues it has inputs for.
+    pub(in crate::bridge) fn follow_refusal(
+        &mut self,
+        profile: Option<&str>,
+        has_input: impl Fn(&str) -> bool,
+    ) {
+        let added = std::mem::take(&mut self.added_queues);
+        let lost = added.into_iter().filter(|id| !has_input(id));
+        let mut edits: Vec<_> = lost
+            .map(|id| PlayerEdit::SeQueue {
+                id,
+                op: ItemOp::Remove,
+            })
+            .collect();
+        if let (Some(known), Some(wanted)) =
+            (self.known.decks_of(profile), self.wanted.decks_of(profile))
+        {
+            for queue in &known.se_queues {
+                let is_gone = wanted.se_queues.iter().all(|other| other.id != queue.id);
+                if !is_gone || !has_input(&queue.id) {
+                    continue;
+                }
+                edits.push(PlayerEdit::SeQueue {
+                    id: queue.id.clone(),
+                    op: ItemOp::Add(queue.clone()),
+                });
+                let pads = known.se_buttons.iter();
+                edits.extend(pads.filter(|pad| pad.queue_id == queue.id).map(|pad| {
+                    PlayerEdit::SeButton {
+                        id: pad.id.clone(),
+                        op: ItemOp::Add(pad.clone()),
+                    }
+                }));
+            }
+        }
+        self.change(profile, &edits);
+        self.added_queues.clear();
+    }
+
+    /// Takes answers, and sends what is due. `has_input` tells for which queues the daemon has an
+    /// input, or may have one. Those are not removed yet.
+    pub(in crate::bridge) fn poll(&mut self, has_input: impl Fn(&str) -> bool) -> PlayerNews {
+        self.receive();
+        self.send_next_change(has_input);
+        let now = Instant::now();
+        if self.status_asked_at.is_none() && now >= self.next_status_at && self.send(Job::Status) {
+            self.status_asked_at = Some(now);
+        }
+        std::mem::take(&mut self.news)
+    }
+
+    fn send_next_change(&mut self, has_input: impl Fn(&str) -> bool) {
+        if self.sent.is_some() || self.is_config_asked {
+            return;
+        }
+        if self.is_known_old {
+            // Only an answer tells that the player is back.
+            if self.state == PlayerState::Running {
+                self.is_config_asked = self.send(Job::GetConfig);
+            }
+            return;
+        }
+        let must_wait = |change: &Change| matches!(&change.edit, PlayerEdit::SeQueue { id, op: ItemOp::Remove } if has_input(id));
+        let next = changes(&self.known, &self.wanted)
+            .into_iter()
+            .find(|change| !must_wait(change))
+            .or_else(|| self.profile_ops.front().cloned());
+        let Some(change) = next else {
+            return;
+        };
+        if self.send(Job::Change(change.clone())) {
+            self.sent = Some(change);
+        } else {
+            self.refuse("could not start the thread that talks to the player".to_string());
+        }
+    }
+
+    fn receive(&mut self) {
+        while let Some(worker) = &self.worker {
+            match worker.results.try_recv() {
+                Ok(result) => self.take_in(result),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    // The thread panicked.
+                    self.worker = None;
+                    self.is_known_old |= self.sent.take().is_some();
+                    self.status_asked_at = None;
+                    self.is_config_asked = false;
+                    self.is_playback_asked = false;
+                    self.are_queues_asked = false;
+                }
+            }
+        }
+    }
+
+    fn take_in(&mut self, result: JobResult) {
+        match result {
+            JobResult::Change(answer) => self.take_in_change(answer),
+            JobResult::Config(answer) => {
+                self.is_config_asked = false;
+                if let Ok(config) = answer {
+                    self.is_known_old = false;
+                    let base = self.known.clone();
+                    self.adopt(config, base);
+                }
+            }
+            JobResult::Status(answer) => self.take_in_status(answer),
+            JobResult::Playback(answer) => {
+                self.is_playback_asked = false;
+                self.playback = Some(answer);
+            }
+            JobResult::Queues(answer) => {
+                self.are_queues_asked = false;
+                self.queues = Some(match answer {
+                    Ok(IpcResponse::SeQueueStatus(entries)) => entries,
+                    _ => Vec::new(),
+                });
+            }
+            JobResult::Play(answer) => {
+                self.next_status_at = Instant::now();
+                self.news.not_played = match answer {
+                    Ok(IpcResponse::Error { message, .. }) => Some(message),
+                    Ok(_) => return,
+                    Err(err) => Some(self.explain(err)),
+                };
+            }
+            JobResult::Started(answer) => {
+                self.next_status_at = Instant::now();
+                if let Err(err) = answer {
+                    self.state = PlayerState::Stopped;
+                    self.news.changed = true;
+                    self.news.not_played = Some(self.explain(err));
+                }
+            }
+            JobResult::Replaced(answer) => {
+                self.next_status_at = Instant::now();
+                self.next_replace_at = Some(Instant::now() + REPLACE_INTERVAL);
+                let is_playing = matches!(answer, Ok(Replacement::Playing));
+                if is_playing && !std::mem::replace(&mut self.has_told_of_other_build, true) {
+                    self.news.notice = Some(
+                        "The audio player is of another version. It is replaced once nothing plays, \
+                         or when you run `voxid player stop`."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn explain(&mut self, error: EngineError) -> String {
+        match error {
+            EngineError::NotRunning => {
+                self.stopped();
+                "The audio player is not running.".to_string()
+            }
+            EngineError::Ipc(message) | EngineError::InvalidConfig(message) => message,
+            other => other.to_string(),
+        }
+    }
+
+    fn take_in_change(&mut self, answer: Result<PlayerConfig, EngineError>) {
+        let Some(change) = self.sent.take() else {
+            return;
+        };
+        self.next_status_at = Instant::now();
+        match answer {
+            Ok(config) => {
+                if self.profile_ops.front() == Some(&change) {
+                    self.profile_ops.pop_front();
+                }
+                let expected = change.on(self.known.clone());
+                self.adopt(config, expected);
+            }
+            Err(error @ (EngineError::InvalidConfig(_) | EngineError::NotRunning)) => {
+                let message = self.explain(error);
+                self.refuse(message);
+            }
+            // The player may have it. It is asked once it answers again.
+            Err(EngineError::Ipc(_)) if self.client.is_running() => {
+                self.is_known_old = true;
+                self.state = PlayerState::NotResponding;
+            }
+            Err(error) => {
+                let message = self.explain(error);
+                self.refuse(message);
+            }
+        }
+    }
+
+    fn refuse(&mut self, message: String) {
+        self.wanted.clone_from(&self.known);
+        self.profile_ops.clear();
+        self.added_queues.clear();
+        self.news.refused = Some(message);
+        self.news.changed = true;
+    }
+
+    /// Takes over what the player has. A difference to `expected` is of another program, and the
+    /// changes of the screen go on top of it.
+    fn adopt(&mut self, config: PlayerConfig, expected: PlayerConfig) {
+        if config != expected {
+            let mut wanted = lay_over(&expected, &self.wanted, &config);
+            // Profiles that come and go are not among the differences.
+            for op in &self.profile_ops {
+                let PlayerEdit::Profile { id, .. } = &op.edit else {
+                    continue;
+                };
+                wanted.profiles.retain(|profile| profile.id != *id);
+                let mut ours = self.wanted.profiles.iter();
+                wanted
+                    .profiles
+                    .extend(ours.find(|profile| profile.id == *id).cloned());
+            }
+            self.wanted = wanted.normalized();
+            self.news.others.push((expected, config.clone()));
+            self.news.changed = true;
+        }
+        self.known = config;
+    }
+
+    fn take_in_status(&mut self, answer: Result<PlayerStatus, EngineError>) {
+        self.status_asked_at = None;
+        let now = Instant::now();
+        self.next_status_at = now + STATUS_INTERVAL;
+        let was = (self.state, self.status.clone());
+        match answer {
+            Ok(status) => {
+                if !status.loading.is_empty() {
+                    self.next_status_at = now + LOADING_INTERVAL;
+                }
+                let source = |status: &PlayerStatus| (status.pid, status.config_revision);
+                if self.status.as_ref().map(source) != Some(source(&status)) {
+                    self.is_known_old = true;
+                }
+                self.state = PlayerState::Running;
+                if self.next_replace_at.is_some_and(|due| now >= due)
+                    && self.client.is_outdated(&status)
+                    && self.send(Job::Replace)
+                {
+                    self.next_replace_at = None;
+                }
+                self.status = Some(status);
+            }
+            Err(EngineError::NotRunning) => self.stopped(),
+            Err(_) => self.state = PlayerState::NotResponding,
+        }
+        self.news.changed |= was != (self.state, self.status.clone());
+    }
+
+    fn stopped(&mut self) {
+        self.status = None;
+        if !matches!(self.state, PlayerState::NotStarted | PlayerState::Starting) {
+            self.state = PlayerState::Stopped;
+        }
+    }
+
+    /// Asks when `due`, and returns the answer when it has arrived.
+    pub(in crate::bridge) fn poll_playback(
+        &mut self,
+        due: bool,
+    ) -> Option<Result<IpcResponse, EngineError>> {
+        self.receive();
+        if due && !self.is_playback_asked {
+            self.is_playback_asked = self.send(Job::Playback);
+        }
+        self.playback.take()
+    }
+
+    pub(in crate::bridge) fn poll_queues(&mut self, due: bool) -> Option<Vec<SeQueueStatusEntry>> {
+        self.receive();
+        if due && !self.are_queues_asked {
+            self.are_queues_asked = self.send(Job::Queues);
+        }
+        self.queues.take()
+    }
+
+    /// Sends what is left, and returns whether the player got everything within `wait`.
+    pub(in crate::bridge) fn finish(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while self.has_changes() {
+            let news = self.poll(|_| false);
+            if news.refused.is_some() || Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
+    }
+
+    /// The client, for questions that may wait for the answer.
+    pub(in crate::bridge) const fn client(&self) -> &PlayerClient {
+        &self.client
+    }
+}

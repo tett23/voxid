@@ -94,6 +94,17 @@ fn migrate_until(
     let config = lock.load_config()?;
     let (profiles, unread_profiles) = read_profiles(config_path)?;
     let is_first = existing.is_none();
+    if is_first && config.is_none() && profiles.is_empty() {
+        // A new installation. The first change makes the file.
+        return Ok(PlayerMigration {
+            player: PlayerConfig::default(),
+            is_first,
+            has_moved: false,
+            added_profiles: Vec::new(),
+            discarded_from: Vec::new(),
+            unread_profiles,
+        });
+    }
 
     let mut player = match existing {
         Some(player) => player,
@@ -145,7 +156,7 @@ fn migrate_until(
             after(Step::ConfigStripped)?;
         }
     }
-    for mut profile in profiles {
+    for profile in profiles {
         let decks = DeckSet::from_config_profile(&profile);
         if decks == DeckSet::default() {
             continue;
@@ -154,8 +165,7 @@ fn migrate_until(
             discarded_from.push(crate::fs::config_profile_path(config_path, &profile.id)?);
         }
         has_moved = true;
-        clear_config_profile(&mut profile);
-        save_config_profile(lock, &profile)?;
+        save_config_profile(lock, &DeckSet::default().put_into(profile))?;
         after(Step::ProfileStripped)?;
     }
     if is_first {
@@ -189,19 +199,6 @@ fn new_player_config(config: &VoxidConfig) -> PlayerConfig {
         },
         ..PlayerConfig::default()
     }
-}
-
-fn clear_config_profile(profile: &mut ConfigProfile) {
-    let DeckSet {
-        bgm_deck,
-        foley_loops,
-        se_queues,
-        se_buttons,
-    } = DeckSet::default();
-    profile.bgm_deck = bgm_deck;
-    profile.foley_loops = foley_loops;
-    profile.se_queues = se_queues;
-    profile.se_buttons = se_buttons;
 }
 
 fn profiles_dir(config_path: &Path) -> PathBuf {

@@ -367,10 +367,6 @@ impl VoxidApp {
         {
             match res {
                 Ok(()) => {
-                    if self.is_bgm_stop_held() {
-                        self.last_error = None;
-                        return;
-                    }
                     self.deck.request_bgm_stop(mode);
                     self.sync_desired_from_bridge();
                     self.last_error = None;
@@ -380,27 +376,13 @@ impl VoxidApp {
         }
     }
 
-    fn is_bgm_stop_held(&self) -> bool {
-        self.bridge
-            .as_ref()
-            .is_some_and(GuiEngineBridge::is_bgm_stop_held)
-    }
-
-    /// Button that clears an SE queue. Disabled while the request waits for audio files to load
-    /// (root ADR 0263).
+    /// Button that clears an SE queue.
     pub(super) fn se_clear_button(
         &self,
         id: impl Into<gpui::SharedString>,
         queue_id: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        if self
-            .bridge
-            .as_ref()
-            .is_some_and(|bridge| bridge.is_se_clear_held(queue_id))
-        {
-            return small_toggle_disabled(id, "Clearing...");
-        }
         let queue_id = queue_id.to_string();
         small_toggle(id, "Clear", false).on_click(cx.listener(move |this, _, _, cx| {
             this.clear_se_queue(&queue_id);
@@ -1057,21 +1039,16 @@ impl VoxidApp {
                 .items_center()
                 .gap_1()
                 .child(
-                    if self.is_bgm_stop_held() {
-                        small_toggle_disabled("bgm-deck-play", "Stopping...")
-                    } else {
-                        small_toggle("bgm-deck-play", play_label, is_playing).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if this.deck.playback().is_bgm_playing() {
-                                    this.bgm_stop();
-                                } else {
-                                    this.bgm_play();
-                                }
-                                cx.notify();
-                            },
-                        ))
-                    }
-                    .debug_selector(|| "bgm-deck-play".to_string()),
+                    small_toggle("bgm-deck-play", play_label, is_playing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.deck.playback().is_bgm_playing() {
+                                this.bgm_stop();
+                            } else {
+                                this.bgm_play();
+                            }
+                            cx.notify();
+                        }))
+                        .debug_selector(|| "bgm-deck-play".to_string()),
                 )
                 .child(
                     small_toggle(
@@ -1387,13 +1364,7 @@ impl VoxidApp {
                         }
                     }));
 
-                let is_stop_held = self
-                    .bridge
-                    .as_ref()
-                    .is_some_and(|bridge| bridge.is_foley_stop_held(&id));
-                let play_btn = if is_stop_held {
-                    small_toggle_disabled(format!("foley-play-{id}"), "Stopping...")
-                } else if foley_enabled {
+                let play_btn = if foley_enabled {
                     let play_id = id.clone();
                     small_toggle(
                         format!("foley-play-{id}"),

@@ -145,7 +145,7 @@ fn assert_moved(dir: &TempDir, player: &PlayerConfig) {
     );
     let mut expected = full_config("now");
     expected.active_config_profile = Some("live".to_string());
-    clear_config(&mut expected);
+    let expected = expected.without_items();
     let left = load_config(&dir.config()).unwrap().unwrap();
     assert_eq!(left, expected.normalized(), "only the items leave the file");
     for id in ["live", "other"] {

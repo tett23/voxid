@@ -1087,9 +1087,7 @@ impl VoxidApp {
         };
         match bridge.foley_play(track_id, playing) {
             Ok(()) => {
-                if !bridge.is_foley_stop_held(track_id) {
-                    self.deck.request_foley(track_id, playing);
-                }
+                self.deck.request_foley(track_id, playing);
                 self.last_error = None;
             }
             Err(err) => self.last_error = Some(err.to_string()),

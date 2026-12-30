@@ -12,9 +12,8 @@ use voxid::engine::FaultedSourceKind;
 use voxid::ui_state::LOADING_THRESHOLD_MS;
 
 use super::*;
-use crate::bridge::deck_commit::{
-    BackgroundCommitNews, HeldStop, PendingDeviceChange, StopOutcome,
-};
+use crate::bridge::deck_commit::{BackgroundCommitNews, PendingDeviceChange, StopOutcome};
+use crate::bridge::player_desk::{PlayerNews, follow_items};
 use crate::quit_guard::turning_off_quit_plan;
 use crate::tray::DaemonLifecycleState;
 
@@ -289,25 +288,44 @@ impl VoxidApp {
         for stop in news.stops {
             self.show_stop_outcome(stop);
         }
+        self.show_player_news(news.player);
+    }
+
+    /// Follows the player (root ADR 0262).
+    fn show_player_news(&mut self, news: PlayerNews) {
+        for (from, to) in &news.others {
+            // Undoing an own change must not undo that of another program.
+            for config in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+                *config = follow_items(std::mem::take(config), from, to);
+            }
+        }
+        if news.changed {
+            self.show_bridge_config();
+        }
+        if let Some(message) = news.refused {
+            // They hold what the player has refused.
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            if self.audio_loading.result_due.take().is_some() {
+                self.fail_audio_file(message.clone());
+            }
+            self.last_error = Some(message);
+        }
+        if let Some(message) = news.not_played {
+            self.deck.restart_playback_polling();
+            self.last_error = Some(message);
+        }
+        if let Some(notice) = news.notice {
+            self.last_error = Some(notice);
+        }
     }
 
     fn show_stop_outcome(&mut self, outcome: StopOutcome) {
         match outcome {
             StopOutcome::RecordingStopped(status) => self.handle_recording_stopped(*status),
-            StopOutcome::Stopped(HeldStop::Bgm { mode, .. }) => {
-                let mode = mode.unwrap_or(self.desired_config.bgm_deck.transition_mode);
-                self.deck.request_bgm_stop(mode);
-            }
-            StopOutcome::Stopped(HeldStop::Foley { track_id }) => {
-                self.deck.request_foley(&track_id, false);
-            }
-            // The periodic question brings the counts.
-            StopOutcome::Stopped(HeldStop::SeQueue { .. } | HeldStop::Recording { .. }) => {}
-            StopOutcome::Failed { stop, message } => {
-                if matches!(stop, HeldStop::Recording { .. }) {
-                    self.audio_loading.quit_after_stop = None;
-                    self.recording_status_notice = Some(message.clone());
-                }
+            StopOutcome::Failed { message } => {
+                self.audio_loading.quit_after_stop = None;
+                self.recording_status_notice = Some(message.clone());
                 self.last_error = Some(message);
             }
         }

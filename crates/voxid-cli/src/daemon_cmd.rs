@@ -434,7 +434,7 @@ impl ServicePlace {
             return ExitCode::from(EXIT_IOERR);
         }
         if service_manager_applies(self.kind, path) {
-            let has_file = self.role.required_file(&self.config_path).exists();
+            let has_file = self.config_path.exists();
             if let Err(code) = register_service(
                 mode,
                 self.role,

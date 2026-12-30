@@ -114,10 +114,10 @@ impl GuiEngineBridge {
 
     /// Generates an unused `(queue_id, display_name)` pair for a new SE queue (ADR 0076).
     pub fn next_unique_se_queue_id(&self) -> (String, String) {
-        let mut n = self.config.se_queues.len() + 1;
+        let mut n = self.config.shown().se_queues.len() + 1;
         loop {
             let id = format!("se-queue-{n}");
-            if !self.config.se_queues.iter().any(|q| q.id == id)
+            if !self.config.shown().se_queues.iter().any(|q| q.id == id)
                 && !self.config.inputs.iter().any(|d| d.id == id)
                 && !self.config.outputs.iter().any(|d| d.id == id)
             {
@@ -147,13 +147,19 @@ impl GuiEngineBridge {
             slug.push_str("pad");
         }
         let base = format!("se-pad-{slug}");
-        if !self.config.se_buttons.iter().any(|b| b.id == base) {
+        if !self.config.shown().se_buttons.iter().any(|b| b.id == base) {
             return base;
         }
         let mut n = 2usize;
         loop {
             let candidate = format!("{base}-{n}");
-            if !self.config.se_buttons.iter().any(|b| b.id == candidate) {
+            if !self
+                .config
+                .shown()
+                .se_buttons
+                .iter()
+                .any(|b| b.id == candidate)
+            {
                 return candidate;
             }
             n += 1;
@@ -163,6 +169,7 @@ impl GuiEngineBridge {
     /// Returns existing `SeQueueConfig` entries that are not yet linked to any input or output device (ADR 0076).
     pub fn unlinked_se_queues(&self) -> Vec<SeQueueConfig> {
         self.config
+            .shown()
             .se_queues
             .iter()
             .filter(|q| {
@@ -881,9 +888,9 @@ impl GuiEngineBridge {
     }
 
     pub fn remove_device(&mut self, id: &str) -> Result<(), EngineError> {
-        let next = edit::remove_device(&self.config, None, id)
+        let next = edit::remove_device(self.config.shown(), None, id)
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
-        self.apply_structural_config(next)
+        self.split_change(next, Self::apply_structural_config)
     }
 
     pub fn add_group_with_kind(

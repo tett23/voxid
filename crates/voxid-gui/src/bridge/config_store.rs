@@ -320,19 +320,36 @@ impl GuiEngineBridge {
     /// Takes the lock for one save, from its [`Self::plan_save`] to its write. It must be dropped
     /// before the next save or request to the daemon (root ADR 0247).
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn lock_config(&self) -> Result<ConfigLock, SaveError> {
-        self.lock_config_within(SAVE_LOCK_WAIT)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn lock_config_within(&self, wait: Duration) -> Result<ConfigLock, SaveError> {
-        ConfigLock::acquire(&self.config_path, wait).map_err(|err| {
+    pub(super) fn lock_config(&mut self) -> Result<ConfigLock, SaveError> {
+        let lock = ConfigLock::acquire(&self.config_path, SAVE_LOCK_WAIT).map_err(|err| {
             let message = EngineError::InvalidConfig(err.to_string());
             match err {
                 vfs::FsError::ConfigBusy { .. } => SaveError::Busy(message),
                 _ => SaveError::Failed(message),
             }
-        })
+        })?;
+        self.move_items(&lock);
+        Ok(lock)
+    }
+
+    /// Moves the items that an older version has written to `config.toml` or a profile
+    /// (root ADR 0262). A file that cannot be read stays as it is, and the save deals with it.
+    #[cfg(not(target_family = "wasm"))]
+    fn move_items(&mut self, lock: &ConfigLock) {
+        let was_own = std::fs::read_to_string(&self.config_path).ok() == self.last_written_toml;
+        let Ok(moved) = voxid::player::migrate::migrate(lock) else {
+            return;
+        };
+        self.notices.extend(moved.notices());
+        if !moved.has_moved && moved.added_profiles.is_empty() {
+            return;
+        }
+        if was_own {
+            self.last_written_toml = std::fs::read_to_string(&self.config_path).ok();
+        }
+        if let Some(player) = &mut self.player {
+            player.read_again();
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]

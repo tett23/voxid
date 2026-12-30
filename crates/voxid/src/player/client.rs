@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::config::PlayerConfig;
+use super::edit::PlayerEdit;
 use super::request::{PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use super::service::{build_of, is_running};
 use crate::engine::{
@@ -66,6 +68,12 @@ impl PlayerClient {
         self.program.is_some()
     }
 
+    /// Whether a player runs, without asking it.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        is_running(&self.runtime_dir)
+    }
+
     /// Asks a player that runs already.
     pub fn ask(&self, request: &IpcRequest, wait: Duration) -> Result<IpcResponse, EngineError> {
         post_ipc_request(&self.endpoint, request, wait)
@@ -75,6 +83,45 @@ impl PlayerClient {
         match self.ask(&IpcRequest::Player(PlayerRequest::Status), wait)? {
             IpcResponse::Player(PlayerResponse::Status(status)) => Ok(*status),
             other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Has the player change its file, and returns what it has then. A lost answer does no harm.
+    pub fn edit(
+        &self,
+        profile: Option<&str>,
+        edit: &PlayerEdit,
+        wait: Duration,
+    ) -> Result<PlayerConfig, EngineError> {
+        let request = IpcRequest::Player(PlayerRequest::Edit {
+            profile: profile.map(str::to_string),
+            edit: edit.clone(),
+        });
+        match self.carry_out(&request, wait)? {
+            IpcResponse::Player(PlayerResponse::Config(config)) => Ok(*config),
+            IpcResponse::Error { message, .. } => Err(EngineError::InvalidConfig(message)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Fails when the player that runs has the files of another configuration, which a change must
+    /// not reach.
+    pub fn check_config_path(&self, wait: Duration) -> Result<(), EngineError> {
+        match self.status(wait) {
+            Err(EngineError::NotRunning) => Ok(()),
+            Err(error) => Err(error),
+            Ok(status) => {
+                let real = |path: &Path| std::fs::canonicalize(path).ok();
+                let (theirs, ours) = (Path::new(&status.config_path), &*self.config_path);
+                if theirs == ours || (real(theirs).is_some() && real(theirs) == real(ours)) {
+                    Ok(())
+                } else {
+                    Err(EngineError::Ipc(format!(
+                        "the voxid player that is running uses {}; stop it with `voxid player stop`",
+                        theirs.display()
+                    )))
+                }
+            }
         }
     }
 
@@ -108,7 +155,7 @@ impl PlayerClient {
 
     /// Returns when a player answers.
     pub fn start(&self) -> Result<(), EngineError> {
-        if !is_running(&self.runtime_dir) {
+        if !self.is_running() {
             self.spawn()?;
         }
         if self.answers_within(START_WAIT) {
@@ -194,12 +241,12 @@ impl PlayerClient {
         }
         self.ask(&IpcRequest::Shutdown, wait)?;
         let deadline = Instant::now() + START_WAIT;
-        while is_running(&self.runtime_dir) && Instant::now() < deadline {
+        while self.is_running() && Instant::now() < deadline {
             std::thread::sleep(RETRY_INTERVAL);
         }
         // The service manager starts its own again.
         let has_service = Instant::now() + COME_BACK_WAIT;
-        while !is_running(&self.runtime_dir) && Instant::now() < has_service {
+        while !self.is_running() && Instant::now() < has_service {
             std::thread::sleep(RETRY_INTERVAL);
         }
         self.start()?;

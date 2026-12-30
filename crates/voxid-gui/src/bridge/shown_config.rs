@@ -55,7 +55,7 @@ impl BridgeConfig {
     /// Returns whether the screen shows something else now.
     #[cfg(not(target_family = "wasm"))]
     pub(in crate::bridge) fn set_items(&mut self, items: PlayerConfig) -> bool {
-        if self.items.as_ref() == Some(&items) {
+        if self.items.as_ref().is_none_or(|known| *known == items) {
             return false;
         }
         let before = self.shown().clone();

@@ -70,6 +70,11 @@ pub(crate) struct PreparedBridgeReinit {
     info: Box<AttachedDaemonInfo>,
     /// Text of `config.toml` before the daemon was asked for its configuration (root ADR 0241).
     config_text: Option<String>,
+    /// The items of the decks, and what moving them has to tell (root ADR 0262).
+    items: voxid::player::config::PlayerConfig,
+    notices: Vec<String>,
+    /// Starts the player when it is needed. Tests start none.
+    starts_player: bool,
     /// Set when loading `config.toml` moved file inputs to decks (root ADR 0223).
     migration: Option<voxid::config::MigrationReport>,
     test_daemon: Option<TestDaemon>,
@@ -332,13 +337,37 @@ struct LoadedConfigFile {
     text: Option<String>,
     exists: bool,
     config: VoxidConfig,
+    items: voxid::player::config::PlayerConfig,
+    notices: Vec<String>,
     migration: Option<voxid::config::MigrationReport>,
+}
+
+/// Moves the items of the decks to `player.toml` when an older version has left some in
+/// `config.toml` (root ADR 0262). When that fails, `config.toml` is only read.
+#[cfg(not(target_family = "wasm"))]
+fn move_items(config_path: &Path) -> (Option<voxid::player::config::PlayerConfig>, Vec<String>) {
+    let moved = vfs::ConfigLock::acquire(config_path, vfs::CONFIG_LOCK_WAIT)
+        .and_then(|lock| voxid::player::migrate::migrate(&lock));
+    match moved {
+        Ok(moved) => {
+            let notices = moved.notices();
+            (Some(moved.player), notices)
+        }
+        Err(err) => {
+            let notice =
+                format!("Could not move the audio files of the decks to player.toml: {err}");
+            let known = voxid::player::config::load_player_config(config_path);
+            (known.ok().flatten(), vec![notice])
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl LoadedConfigFile {
     fn read(config_path: &Path) -> Result<Self, EngineError> {
         let invalid = |message: String| EngineError::InvalidConfig(message);
+        // An invalid file is reported below, and is not moved.
+        let (items, notices) = move_items(config_path);
         let text = std::fs::read_to_string(config_path).ok();
         let loaded =
             vfs::load_config_with_report(config_path).map_err(|e| invalid(e.to_string()))?;
@@ -346,10 +375,17 @@ impl LoadedConfigFile {
         let (config, migration) = loaded.unwrap_or_default();
         let config = config.normalized();
         config.validate().map_err(|e| invalid(e.to_string()))?;
+        let items = items.unwrap_or_else(|| voxid::player::config::PlayerConfig {
+            decks: voxid::player::config::DeckSet::from_config(&config),
+            assets: config.assets.clone(),
+            ..Default::default()
+        });
         Ok(Self {
             text,
             exists,
             config,
+            items,
+            notices,
             migration,
         })
     }
@@ -365,6 +401,9 @@ impl LoadedConfigFile {
             runtime_dir,
             info: Box::new(info),
             config_text: self.text,
+            items: self.items,
+            notices: self.notices,
+            starts_player: false,
             migration: self.migration,
             test_daemon: None,
         }
@@ -453,12 +492,8 @@ impl GuiEngineBridge {
     /// `protocol_mismatch` (root ADR 0162 `I2`/`I5`, root ADR 0226 `I6`).
     #[cfg(not(target_family = "wasm"))]
     pub fn startup(config_path: PathBuf, runtime_dir: PathBuf) -> Result<Self, EngineError> {
-        Self::startup_with_spawner(
-            config_path,
-            runtime_dir,
-            DAEMON_AUTOSTART_TIMEOUT,
-            spawn_default_detached_daemon,
-        )
+        Self::prepare_reinit(config_path, runtime_dir, DAEMON_AUTOSTART_TIMEOUT, None)
+            .map(Self::finish_reinit)
     }
 
     /// Starts `voxid-gui` with an explicit auto-start timeout and daemon
@@ -484,12 +519,15 @@ impl GuiEngineBridge {
         autostart_timeout: Duration,
         spawn_daemon: Option<DaemonSpawnerFn>,
     ) -> Result<PreparedBridgeReinit, EngineError> {
-        Self::prepare_with_spawner_inner(
+        let starts_player = spawn_daemon.is_none();
+        let mut prepared = Self::prepare_with_spawner_inner(
             config_path,
             runtime_dir,
             autostart_timeout,
             spawn_daemon.unwrap_or(spawn_default_detached_daemon),
-        )
+        )?;
+        prepared.starts_player = starts_player;
+        Ok(prepared)
     }
 
     /// Finishes assembling a [`GuiEngineBridge`] on the UI thread from a `Send`
@@ -501,10 +539,21 @@ impl GuiEngineBridge {
             runtime_dir,
             info,
             config_text,
+            items,
+            notices,
+            starts_player,
             migration,
             test_daemon,
         } = prepared;
+        let client = if starts_player {
+            super::player_link::starting_client(&config_path, &runtime_dir)
+        } else {
+            voxid::player::client::PlayerClient::new(&config_path, &runtime_dir)
+        };
         let mut bridge = Self::new_attached(config_path, runtime_dir, *info, test_daemon);
+        bridge.config = BridgeConfig::split(bridge.config.take(), items.clone());
+        bridge.player = Some(super::player_desk::PlayerDesk::new(client, items));
+        bridge.notices.extend(notices);
         bridge.last_written_toml = config_text;
         if let Some(report) = migration {
             bridge.announce_migration(&report);
@@ -549,6 +598,7 @@ impl GuiEngineBridge {
     pub(crate) fn prepare_auto_attach(
         config_path: &Path,
         runtime_dir: &Path,
+        starts_player: bool,
         is_stopped: &dyn Fn() -> bool,
     ) -> Result<PreparedBridgeReinit, HelloFailure> {
         let greeted = greet_daemon(&engine_endpoint(runtime_dir), false)?;
@@ -557,7 +607,10 @@ impl GuiEngineBridge {
         }
         let file = LoadedConfigFile::read(config_path).map_err(HelloFailure::Rejected)?;
         let info = read_attached_daemon(greeted, &file.config, is_stopped)?;
-        Ok(file.into_prepared(config_path.to_path_buf(), runtime_dir.to_path_buf(), info))
+        let mut prepared =
+            file.into_prepared(config_path.to_path_buf(), runtime_dir.to_path_buf(), info);
+        prepared.starts_player = starts_player;
+        Ok(prepared)
     }
 
     /// Starts a daemon on a thread of the test process with everything under
@@ -653,7 +706,8 @@ impl GuiEngineBridge {
             daemon_restart_rx: None,
             daemon_restart_controller: Arc::new(std::sync::Mutex::new(CliDaemonRestartController)),
             config_path,
-            config,
+            config: BridgeConfig::whole(config),
+            player: None,
             pending_save,
             last_dirty_at: None,
             config_save_count,
@@ -780,7 +834,9 @@ impl GuiEngineBridge {
             #[cfg(not(target_family = "wasm"))]
             daemon_restart_controller: Arc::new(std::sync::Mutex::new(CliDaemonRestartController)),
             config_path,
-            config,
+            config: BridgeConfig::whole(config),
+            #[cfg(not(target_family = "wasm"))]
+            player: None,
             pending_save,
             #[cfg(not(target_family = "wasm"))]
             last_dirty_at: None,
