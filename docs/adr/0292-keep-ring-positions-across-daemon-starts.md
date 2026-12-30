@@ -1,6 +1,6 @@
 # ADR 0292: デーモンの起動で、共有メモリのリングの位置を戻さない
 
-Status: accepted-pending {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md","docs/adr/0117-macos-shm-umask-permissions-and-recreate.md","docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md"]}
+Status: accepted {"depends":["docs/adr/0002-virtual-audio-device-backend.md","docs/adr/0106-sync-virtual-devices-to-macos-hal-driver.md","docs/adr/0117-macos-shm-umask-permissions-and-recreate.md","docs/adr/0125-fix-hal-driver-properties-and-virtual-audio-io.md"]}
 
 ## 文脈
 

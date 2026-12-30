@@ -4,6 +4,9 @@
 pub use voxid_shm::shm::*;
 
 #[cfg(unix)]
+mod restart;
+
+#[cfg(unix)]
 use core::sync::atomic::Ordering;
 #[cfg(unix)]
 use std::sync::Arc;
@@ -31,6 +34,8 @@ pub struct ShmDiscoverySnapshot {
 pub struct MacOsShmAudioBackend {
     arena: Arc<ShmArena>,
     slots: [Option<(DeviceDirection, DeviceId, String, bool)>; SHM_ARENA_TOTAL_SLOTS],
+    /// PID of the daemon that this backend belongs to.
+    pid: u32,
 }
 
 #[cfg(unix)]
@@ -120,24 +125,29 @@ impl MacOsShmAudioBackend {
         Self::open_named(SHM_ARENA_NAME)
     }
 
-    /// Opens or creates a named shared memory arena and initializes it for the current process.
+    /// Opens or creates a named shared memory arena for the current process. The ring positions of
+    /// a usable arena go on (docs/adr/0292-keep-ring-positions-across-daemon-starts.md).
     pub fn open_named(name: &str) -> Result<Self, AudioBackendError> {
-        let mut arena = ShmArena::create_or_open(name)?;
-        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
-        Ok(Self {
-            arena: Arc::new(arena),
-            slots: core::array::from_fn(|_| None),
-        })
+        Self::open_at(&restart::Place::Named(name))
     }
 
-    /// Opens or creates a file-backed shared memory arena at `path` and initializes it.
+    /// Opens or creates a file-backed shared memory arena at `path`, like [`Self::open_named`].
     pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, AudioBackendError> {
-        let mut arena = ShmArena::create_or_open_file(path)?;
-        arena.initialize_arena(crate::driver::SHM_PROTOCOL_VERSION, std::process::id());
-        Ok(Self {
+        Self::open_at(&restart::Place::File(path.as_ref()))
+    }
+
+    fn open_at(place: &restart::Place<'_>) -> Result<Self, AudioBackendError> {
+        let pid = std::process::id();
+        let arena = restart::open(place, pid, &restart::name_of_own_process)?;
+        Ok(Self::with_arena(arena, pid))
+    }
+
+    fn with_arena(arena: ShmArena, pid: u32) -> Self {
+        Self {
             arena: Arc::new(arena),
             slots: core::array::from_fn(|_| None),
-        })
+            pid,
+        }
     }
 
     /// Returns a shared reference to the underlying [`ShmArena`].
@@ -272,12 +282,16 @@ impl AudioBackend for MacOsShmAudioBackend {
 #[cfg(unix)]
 impl Drop for MacOsShmAudioBackend {
     fn drop(&mut self) {
-        self.arena
-            .header()
-            .peer_alive
-            .store(false, Ordering::Release);
-        for idx in 0..SHM_ARENA_TOTAL_SLOTS {
-            if let Some(slot) = self.arena.slot(idx) {
+        // Another daemon may own the arena, and its devices must stay.
+        let header = self.arena.header();
+        let is_owner = header.engine_pid.load(Ordering::Acquire) == self.pid;
+        if is_owner {
+            header.peer_alive.store(false, Ordering::Release);
+        }
+        for (idx, published) in self.slots.iter().enumerate() {
+            if (is_owner || published.is_some())
+                && let Some(slot) = self.arena.slot(idx)
+            {
                 slot.header.active.store(false, Ordering::Release);
             }
         }

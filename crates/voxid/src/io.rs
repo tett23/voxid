@@ -665,6 +665,9 @@ struct VirtualShmRoute {
     enabled: Arc<AtomicBool>,
     reset_generation: Arc<AtomicU64>,
     observed_generation: u64,
+    /// `write_pos` of the ring when the route was made. A daemon start keeps it (root ADR 0292),
+    /// so it tells whether anyone has written since.
+    first_write_pos: u64,
 }
 
 #[cfg(any(unix, target_os = "windows"))]
@@ -707,6 +710,9 @@ impl VirtualShmIo {
                         enabled,
                         reset_generation,
                         observed_generation,
+                        first_write_pos: arena
+                            .slot(in_slot)
+                            .map_or(0, |slot| slot.header.write_pos.load(Ordering::Acquire)),
                     });
                 } else {
                     truncated = truncated.saturating_add(1);
@@ -727,6 +733,7 @@ impl VirtualShmIo {
                         enabled: Arc::new(AtomicBool::new(out.enabled)),
                         reset_generation: Arc::new(AtomicU64::new(0)),
                         observed_generation: 0,
+                        first_write_pos: 0,
                     });
                 } else {
                     truncated = truncated.saturating_add(1);
@@ -764,9 +771,10 @@ impl VirtualShmIo {
                     producer.reset_for_reconnect(self.enable_fades);
                 }
                 if let Some(slot) = self.arena.slot(route.shm_slot_idx) {
-                    if !slot.header.peer_alive.load(Ordering::Acquire)
-                        || slot.header.write_pos.load(Ordering::Acquire) == 0
-                    {
+                    let write_pos = slot.header.write_pos.load(Ordering::Acquire);
+                    let is_unfed = write_pos == route.first_write_pos
+                        && write_pos == slot.header.read_pos.load(Ordering::Relaxed);
+                    if !slot.header.peer_alive.load(Ordering::Acquire) || is_unfed {
                         continue;
                     }
                     let _ = slot.read_frames_or_silence(&mut self.scratch[..sample_len]);
