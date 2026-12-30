@@ -607,6 +607,61 @@ impl VoxidApp {
         )
     }
 
+    pub(in crate::app) fn render_force_restart_confirmation_modal(
+        &self,
+        confirm: crate::tray::ForceRestartConfirmationState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::tray::ForceRestartConfirmationState as Prompt;
+
+        let (vp_w, vp_h) = self.layout.last_viewport_size();
+        ConfirmDialogFrame::new(
+            ModalFrameSpec {
+                backdrop_id: "force-restart-confirm-backdrop",
+                card_id: "force-restart-confirm-card",
+                width_px: 380.0,
+                max_height_px: None,
+                border_color: ACCENT_AMBER,
+            },
+            Prompt::TITLE,
+        )
+        .viewport_size(vp_w, vp_h)
+        .card_focus(&self.modal_focus.force_restart_confirmation)
+        .on_card_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let card = this.modal_focus.force_restart_confirmation.clone();
+            if this.handle_modal_card_tab_key(ev, &card, window, cx) {
+                return;
+            }
+            if ev.keystroke.key.as_str() == "escape"
+                && this.handle_escape_key() != EscapeOutcome::None
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }))
+        .body(confirm.message())
+        .action(
+            pill_button(
+                "force-restart-confirm-cancel-btn",
+                Prompt::CANCEL_LABEL,
+                false,
+            )
+            .debug_selector(|| "force-restart-confirm-cancel-btn".to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                let _ = this.cancel_force_restart();
+                cx.notify();
+            })),
+        )
+        .action(
+            pill_button_danger("force-restart-confirm-proceed-btn", Prompt::PROCEED_LABEL)
+                .debug_selector(|| "force-restart-confirm-proceed-btn".to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.confirm_force_restart();
+                    cx.notify();
+                })),
+        )
+    }
+
     pub(in crate::app) fn render_gui_restart_confirmation_modal(
         &self,
         plan: crate::quit_guard::GuiRestartConfirmationPlan,
