@@ -152,6 +152,8 @@ fn adr0033_i1_a3_adr0228_i2_ipc_save_and_loading_or_recording_dirty_flag(
         this.apply_channel_gain_db(ChannelId(0), -6.0);
         // Wait past LOADING_THRESHOLD_MS (500 ms), then backdate past SAVE_DEBOUNCE (5 s).
         std::thread::sleep(Duration::from_millis(520));
+        // The first answers of the player are drawn too.
+        this.finish_loading_audio_for_test();
         this.backdate_dirty_for_test(SAVE_DEBOUNCE);
         this.pump_engine_io();
         assert!(!this.tick_waveform());

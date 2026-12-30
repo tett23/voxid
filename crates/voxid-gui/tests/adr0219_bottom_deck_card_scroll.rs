@@ -785,7 +785,9 @@ fn root_adr0271_i3_i4_a2_a3_registered_rows_scroll_without_moving_headers(
     twenty_cfg.bgm_deck.tracks.truncate(20);
     twenty_cfg.foley_loops.tracks.truncate(20);
     twenty_cfg.se_buttons.truncate(20);
-    let twenty_path = dir.join("twenty.toml");
+    // Each `config.toml` has its `player.toml` next to it.
+    let twenty_path = dir.join("twenty-files").join("config.toml");
+    fs::create_dir_all(twenty_path.parent().unwrap()).unwrap();
     deck_support::save_files(&twenty_path, &twenty_cfg);
     let twenty = cx.open_window(size(px(1500.0), px(900.0)), |_window, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, twenty_path, dir.join("twenty"))

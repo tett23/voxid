@@ -242,12 +242,7 @@ fn root_adr0278_devices_are_listed_after_a_pending_commit(cx: &mut TestAppContex
         let asked = daemon.shared.catalog_requests.load(Ordering::Relaxed);
         daemon.hold();
         app.update(cx, |app, _| {
-            assert!(app.dispatch_with_undo(
-                voxid_gui::state_actions::StateAction::SetSeButtonAudioFile {
-                    id: "1".to_string(),
-                    path: new("1"),
-                }
-            ));
+            app.apply_buffer_frames(1_024);
             app.open_picker(PickerKind::InputSource);
         });
         let shared = std::sync::Arc::clone(&daemon.shared);

@@ -194,6 +194,35 @@ fn adr0262_refusal_undoes_only_what_was_sent(cx: &mut TestAppContext) {
     });
 }
 
+/// The items of another configuration are neither shown nor changed.
+#[gpui::test]
+fn adr0262_player_of_another_configuration_gets_no_changes(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        let before = driver.player.shared.config();
+        *driver.player.shared.config_path.lock().unwrap() = "/other/config.toml".to_string();
+        driver.set_file(BGM, "1", new("1"));
+        let cfg = driver.settle(dir);
+        assert_eq!(paths(&cfg, BGM), [old("1"), old("2")]);
+        let error = driver.app.last_error.clone().unwrap_or_default();
+        assert!(error.contains("/other/config.toml"), "{error}");
+        assert_eq!(driver.player.shared.config(), before);
+    });
+}
+
+/// A change that never gets an answer is given up, and the screen shows what the player has.
+#[gpui::test]
+fn adr0262_change_without_any_answer_is_given_up(cx: &mut TestAppContext) {
+    with_app(cx, |driver, dir| {
+        driver
+            .player
+            .plan(std::iter::repeat_n(Commit::CutWithoutApply, 9));
+        driver.set_file(BGM, "1", new("1"));
+        let cfg = driver.settle(dir);
+        assert_eq!(paths(&cfg, BGM), [old("1"), old("2")]);
+        assert!(driver.app.last_error.is_some());
+    });
+}
+
 /// A drag restores the configuration of its start when it is undone, so nothing changes under it.
 #[gpui::test]
 fn adr0262_result_waits_for_the_end_of_a_drag(cx: &mut TestAppContext) {

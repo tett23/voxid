@@ -429,6 +429,9 @@ impl FakeDaemon {
     fn start(runtime_dir: &Path, cfg: VoxidConfig) -> Self {
         fs::create_dir_all(runtime_dir).unwrap();
         let player = FakePlayer::start(runtime_dir, player_config(&cfg));
+        // The directory of the player lies in that of the configuration.
+        let config_path = runtime_dir.with_file_name("config.toml");
+        *player.shared.config_path.lock().unwrap() = config_path.display().to_string();
         let cfg = cfg.without_items();
         let lock = RuntimeLock::acquire(runtime_dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(runtime_dir)).unwrap();

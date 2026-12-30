@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::config::PlayerConfig;
+use super::config::{PlayerConfig, load_player_config};
 use super::edit::PlayerEdit;
 use super::request::{PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use super::service::{build_of, is_running};
@@ -86,6 +86,22 @@ impl PlayerClient {
         }
     }
 
+    /// What `player.toml` holds, as the player has it unless it runs for another configuration.
+    pub fn config(&self, wait: Duration) -> Result<PlayerConfig, EngineError> {
+        if matches!(
+            self.check_config_path(wait),
+            Err(EngineError::InvalidConfig(_))
+        ) {
+            return load_player_config(&self.config_path)
+                .map(Option::unwrap_or_default)
+                .map_err(|err| EngineError::Ipc(err.to_string()));
+        }
+        match self.ask(&IpcRequest::Player(PlayerRequest::GetConfig), wait)? {
+            IpcResponse::Player(PlayerResponse::Config(config)) => Ok(*config),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Has the player change its file, and returns what it has then. A lost answer does no harm.
     pub fn edit(
         &self,
@@ -116,7 +132,7 @@ impl PlayerClient {
                 if theirs == ours || (real(theirs).is_some() && real(theirs) == real(ours)) {
                     Ok(())
                 } else {
-                    Err(EngineError::Ipc(format!(
+                    Err(EngineError::InvalidConfig(format!(
                         "the voxid player that is running uses {}; stop it with `voxid player stop`",
                         theirs.display()
                     )))

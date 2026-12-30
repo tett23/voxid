@@ -12,7 +12,7 @@ use voxid::player::client::{PlayerClient, Replacement};
 use voxid::player::config::{DeckSet, PlayerConfig};
 use voxid::player::diff::{asset_edits, deck_edits};
 use voxid::player::edit::{EditDeck, ItemOp, PlayerEdit, ProfileOp};
-use voxid::player::request::{PlayerRequest, PlayerResponse, PlayerStatus};
+use voxid::player::request::PlayerStatus;
 
 /// Longest wait of the thread for one answer to a change or to a playback request.
 const ANSWER_WAIT: Duration = Duration::from_secs(40);
@@ -25,6 +25,8 @@ const LOADING_INTERVAL: Duration = Duration::from_millis(200);
 const SILENT_AFTER: Duration = Duration::from_secs(3);
 /// How often another build of the player is looked at that could not be replaced while it played.
 const REPLACE_INTERVAL: Duration = Duration::from_secs(30);
+/// After how many attempts without an answer a change is given up.
+const MAX_UNANSWERED: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlayerState {
@@ -195,16 +197,7 @@ fn carry_out(client: &PlayerClient, job: Job) -> JobResult {
                 .check_config_path(ANSWER_WAIT)
                 .and_then(|()| client.edit(change.profile.as_deref(), &change.edit, ANSWER_WAIT)),
         ),
-        Job::GetConfig => {
-            let request = IpcRequest::Player(PlayerRequest::GetConfig);
-            JobResult::Config(match client.ask(&request, QUESTION_WAIT) {
-                Ok(IpcResponse::Player(PlayerResponse::Config(config))) => Ok(*config),
-                Ok(_) => Err(EngineError::Ipc(
-                    "unexpected answer of the voxid player".to_string(),
-                )),
-                Err(err) => Err(err),
-            })
-        }
+        Job::GetConfig => JobResult::Config(client.config(QUESTION_WAIT)),
         Job::Status => JobResult::Status(client.status(QUESTION_WAIT)),
         Job::Playback => {
             JobResult::Playback(client.ask(&IpcRequest::PlaybackStatus, QUESTION_WAIT))
@@ -265,6 +258,8 @@ pub(in crate::bridge) struct PlayerDesk {
     next_status_at: Instant,
     /// Statuses that have arrived.
     status_count: u64,
+    /// How many changes in a row have had no answer.
+    unanswered: u8,
     /// The count at which the status is from after the last change.
     status_wanted: u64,
     is_playback_asked: bool,
@@ -298,6 +293,7 @@ impl PlayerDesk {
             status_asked_at: None,
             next_status_at: now,
             status_count: 0,
+            unanswered: 0,
             status_wanted: 0,
             is_playback_asked: false,
             is_playback_old: false,
@@ -672,6 +668,7 @@ impl PlayerDesk {
         self.next_status_at = Instant::now();
         match answer {
             Ok(config) => {
+                self.unanswered = 0;
                 if self.profile_ops.front() == Some(&change) {
                     self.profile_ops.pop_front();
                 }
@@ -681,9 +678,14 @@ impl PlayerDesk {
             }
             Err(EngineError::InvalidConfig(message)) => self.refuse(&change, message),
             // The player may have it. It is asked once it answers again.
-            Err(EngineError::Ipc(_)) if self.client.is_running() => {
+            Err(EngineError::Ipc(message)) if self.client.is_running() => {
                 self.is_known_old = true;
                 self.state = PlayerState::NotResponding;
+                self.unanswered += 1;
+                if self.unanswered == MAX_UNANSWERED {
+                    self.unanswered = 0;
+                    self.refuse(&change, message);
+                }
             }
             Err(error) => {
                 let message = self.explain(error);

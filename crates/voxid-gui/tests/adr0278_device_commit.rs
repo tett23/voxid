@@ -232,10 +232,13 @@ fn root_adr0278_i6_i9_a3_silences_go_first_and_labels_follow(cx: &mut TestAppCon
         turn(driver.app, "mic-a", true);
         turn(driver.app, "mic-b", false);
         mute(driver.app, "mic-c");
-        driver.app.toggle_foley_loop("2");
+        let bridge = driver.app.bridge_mut_for_test().unwrap();
         assert_eq!(
-            driver.app.last_error.take().as_deref(),
-            Some("IPC error: Audio devices are still being changed. Try again in a moment.")
+            bridge
+                .delete_config_profile("other", false)
+                .unwrap_err()
+                .to_string(),
+            "IPC error: Audio devices are still being changed. Try again in a moment."
         );
         driver.tick_at(since + 499);
         assert_eq!(labels(driver.app), [None; 3]);
