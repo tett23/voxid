@@ -1,6 +1,6 @@
 # ADR 0280: 512 フレームを維持して物理出力のサンプルレートを上げる試行
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
