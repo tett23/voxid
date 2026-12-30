@@ -22,7 +22,7 @@ use voxid::file_source::{AudioFileDecoder, AudioFormat, DecodedAudioClip};
 use voxid::fs::ConfigLock;
 use voxid::player::config::{DeckSet, PlayerConfig, PlayerProfile, save_player_config};
 use voxid::player::edit::{EditDeck, ItemOp, PlayerEdit};
-use voxid::player::request::{PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
+use voxid::player::request::{HttpState, PlayerLink, PlayerRequest, PlayerResponse, PlayerStatus};
 use voxid::player::service::{PlayerOptions, run};
 use voxid::stream_shm::StreamRegion;
 
@@ -729,4 +729,75 @@ fn adr0262_player_needs_its_file_and_leaves_the_configuration_alone() {
     ));
     player.end().unwrap();
     assert!(!voxid::engine::player_lock_file_path(&root.join("rt")).exists());
+}
+
+/// Sends a request over HTTP and returns the status line and the body.
+fn http(address: &str, token: &str, method: &str, path: &str, body: &str) -> (String, String) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let length = body.len();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    (head.lines().next().unwrap().to_string(), body.to_string())
+}
+
+#[test]
+fn adr0262_http_plays_and_nothing_else() {
+    let root = temp_dir();
+    let daemon = Daemon::start(&root, daemon_config(true));
+    let mut config = config_of(decks(&["a"], &["rain"], &["x"]));
+    config.http.enabled = true;
+    // A free port, given back before the player takes it.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    config.http.port = free.local_addr().unwrap().port();
+    drop(free);
+    config.http.auth_token = Some("a secret of this test".to_string());
+    let player = Player::start(&root, &config);
+    player.wait_until_ready();
+    let HttpState::Listening(address) = player.status().http else {
+        panic!("{:?}", player.status().http);
+    };
+    let post = |token: &str, request: &IpcRequest| {
+        let body = serde_json::to_string(request).unwrap();
+        http(&address, token, "POST", "/api/v1/command", &body)
+    };
+    let (refused, _) = post("wrong", &foley("rain", true));
+    assert!(refused.contains("401"), "{refused}");
+    assert!(!daemon.is_audible());
+
+    let token = "a secret of this test";
+    let (done, body) = post(token, &foley("rain", true));
+    assert!(done.contains("200"), "{done} {body}");
+    eventually("the loop is heard", || daemon.is_audible().then_some(()));
+    eventually("the state is told", || {
+        let (_, body) = http(&address, token, "GET", "/api/v1/status", "");
+        body.contains("rain").then_some(())
+    });
+    for request in [
+        IpcRequest::Shutdown,
+        IpcRequest::Player(PlayerRequest::GetConfig),
+    ] {
+        let (refused, body) = post(token, &request);
+        assert!(refused.contains("400"), "{refused}");
+        assert!(body.contains("playback requests only"), "{body}");
+    }
+    assert!(daemon.is_audible());
+}
+
+#[test]
+fn adr0262_taken_port_does_not_stop_the_player() {
+    let root = temp_dir();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = config_of(decks(&["a"], &[], &[]));
+    assert!(!config.http.enabled, "the port is closed by default");
+    config.http.enabled = true;
+    config.http.port = taken.local_addr().unwrap().port();
+    let player = Player::start(&root, &config);
+    assert!(matches!(player.status().http, HttpState::Failed(_)));
 }

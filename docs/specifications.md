@@ -99,6 +99,10 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 
 プレーヤーは、要求への応答、ファイルの展開、流れの書きこみ、デーモンの確認を、別のスレッドで行う。流れは 2 秒先まで書き、操作は、読まれている位置の「2 ブロックと 480 フレームの長いほう」の先から、使っていない面に書いて切り替える。応答は `player.toml` に書いてから返す。同じ `PlayerEdit` が二度届いても結果は一度のときと同じで、手で書き換えられたファイルは読み直してから変更を当てる。展開中のファイルと読めないファイルの再生は、理由を示して断る。
 
+プレーヤーのサービスは、`voxid player install`、`uninstall`、`stop` で扱う。これらもヘルプに載せず、`voxid daemon install` と配布パッケージは登録しない。名前は、macOS が `com.voxid.player`、Linux が `voxid-player.service`、Windows が `VoxidPlayer` である。サービスは、ロックが空くまで待ち、落ちるとデーモンのサービスと同じ条件で戻り、`player.toml` が無い間は起動しない（Windows のタスクには、ファイルを見る条件が無い）。登録してあれば、`voxid daemon uninstall` と `voxid uninstall` が消し、`voxid daemon stop` が止める。
+
+`player.toml` の `http` を有効にすると、プレーヤーは、デーモンのローカルブリッジと同じ認証と制限を持つ口を、別のポート（既定 19841）で開く。受けるのは再生の要求と再生状態だけで、設定の変更と終了は断る。既定では開かない。ポートが使われていれば、口だけを諦めて診断に示し、再生は続ける。
+
 デーモンが止まるか入れ替わると、すべてのデッキを止め、戻っても自動では鳴らさない。デーモンの構成プロファイルが替わると一覧も替え、`id` とパスが同じ曲だけを鳴らし続ける。プレーヤーが落ちると、書いてある分の後に無音になる。[root ADR 0262](adr/0262-move-audio-file-playback-out-of-daemon.md)、[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md)、[root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)
 
 流れは最大 32 本で、各流れには 96,000 ステレオフレームの面が二つある。古い面の再利用は、読み手が `ack_switch` で切り替え値の読了を知らせ、`read_pos` が切り替え位置に達してから行う。現在の面は未読のスロットを上書きせず、空いた位置の範囲で補充する。書き込み位置と読了位置は Release と Acquire で公開し、値を受け取った側だけが対応する範囲を扱う。共有メモリの固定が不足した場合は、固定できたバイト数と未固定ページがあることをデーモンのログに記録する。既定のデッキ再生はデーモン内の経路を使う。[root ADR 0266](adr/0266-acknowledge-stream-switch-and-bound-position.md) [root ADR 0267](adr/0267-protect-old-face-and-append-current-face.md)

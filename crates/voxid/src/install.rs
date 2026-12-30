@@ -1110,6 +1110,16 @@ mod native_fs {
             }
         }
 
+        // Only there when somebody installed it (root ADR 0262).
+        let player_service = crate::daemon::service_path(
+            crate::daemon::ServiceRole::Player,
+            crate::daemon::DaemonServiceKind::for_platform(platform),
+            xdg_config_home.as_deref(),
+            home.as_deref(),
+            std::env::var("APPDATA").ok().as_deref(),
+        );
+        user_service_paths.extend(player_service.filter(|path| path.exists()));
+
         #[cfg(unix)]
         {
             let rt_dir = crate::engine::lock::default_runtime_dir();
