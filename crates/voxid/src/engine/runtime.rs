@@ -11,8 +11,8 @@ use crate::backend::{
 };
 use crate::clip_lock::{ClipLockCandidate, ClipLockReport, ClipLocks};
 use crate::config::{
-    AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, GroupKind, InputSoloMode, InputSourceKind,
-    OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
+    AudioTrackConfig, BgmDeckConfig, BgmTransitionMode, GraphNodeKind, GroupKind, InputSoloMode,
+    InputSourceKind, OutputTargetKind, RecordingTarget, SendTap as ConfigSendTap, VoxidConfig,
     is_recording_target_active,
 };
 use crate::edit::TrackDeck;
@@ -46,8 +46,10 @@ use super::compiled_graph::{
 use super::graph::stream_input::{StreamBindings, StreamSlots};
 use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry, TrackListState};
 use super::howling_guard::HowlingGuardTelemetry;
-use super::queue::{DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandProducer, EngineCommandQueue};
+#[cfg(not(target_arch = "wasm32"))]
+use super::queue::DEFAULT_COMMAND_QUEUE_CAPACITY;
 use super::reconciler::{only_track_lists_differ, track_lists_differ};
+use super::stops::{CommandSender, StopTarget};
 use super::{
     AudioGraphStats, EngineCommand, EngineError, IpcRequest, IpcResponse, PlaybackSnapshot,
     RuntimeMode, SeQueueStatusEntry,
@@ -201,6 +203,35 @@ struct StopChange {
 enum StopValue {
     Off(bool),
     Muted(bool),
+}
+
+impl StopChange {
+    /// The command for this change alone, or `None` when it turns the channel on.
+    const fn stop_command(&self) -> Option<EngineCommand> {
+        Some(match (self.kind, self.value) {
+            (ChannelKind::Input, StopValue::Off(true)) => EngineCommand::SetInputEnabled {
+                id: InputId(self.index),
+                enabled: false,
+            },
+            (ChannelKind::Input, StopValue::Muted(true)) => EngineCommand::SetInputMute {
+                id: InputId(self.index),
+                muted: true,
+            },
+            (ChannelKind::Output, StopValue::Muted(true)) => EngineCommand::SetBusMute {
+                id: BusId(self.index),
+                muted: true,
+            },
+            (ChannelKind::Group, StopValue::Off(true)) => EngineCommand::SetGroupEnabled {
+                id: GroupId(self.index),
+                enabled: false,
+            },
+            (ChannelKind::Group, StopValue::Muted(true)) => EngineCommand::SetGroupMute {
+                id: GroupId(self.index),
+                muted: true,
+            },
+            _ => return None,
+        })
+    }
 }
 
 fn stop_changes(cmd: &EngineCommand) -> Vec<StopChange> {
@@ -464,7 +495,7 @@ pub struct AudioEngineRuntime {
     deck_playback: Arc<DeckPlaybackTelemetry>,
     /// Deck playback commands queued so far (root ADR 0238).
     sent_deck_commands: u64,
-    cmd_tx: EngineCommandProducer,
+    cmd_tx: CommandSender,
     graph_return_rx: GraphReturnConsumer,
     track_list_return_rx: GraphReturnConsumer<Box<TrackListState>>,
     /// Serial number of the last track list swap queued (root ADR 0252).
@@ -520,7 +551,7 @@ impl AudioEngineRuntime {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = config.normalized();
-        let (cmd_tx, cmd_rx) = EngineCommandQueue::new(DEFAULT_COMMAND_QUEUE_CAPACITY);
+        let (cmd_tx, cmd_rx) = CommandSender::with_queue();
         let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
         let (track_list_return_tx, track_list_return_rx) =
             GraphReturnQueue::new(TRACK_LIST_RETURN_CAPACITY);
@@ -1238,13 +1269,27 @@ impl AudioEngineRuntime {
         se.chain(tracks).collect()
     }
 
-    /// Enqueues a lock-free [`EngineCommand`] for the audio thread.
+    fn is_endpoint_node(&self, node_index: usize) -> bool {
+        let mut nodes = self.graph_node_index_map.iter();
+        let Some((id, _)) = nodes.find(|(_, index)| **index == node_index) else {
+            return false;
+        };
+        let graph = self.config.graph.as_ref();
+        graph
+            .and_then(|graph| graph.nodes.iter().find(|node| node.id == *id))
+            .is_some_and(|node| matches!(node.kind, GraphNodeKind::Input | GraphNodeKind::Output))
+    }
+
+    /// Enqueues a lock-free [`EngineCommand`] for the audio thread. While the queue has only the
+    /// places for stops left, any other command returns [`EngineError::CommandQueueFull`]
+    /// (root ADR 0287).
     pub fn send_command(&mut self, cmd: EngineCommand) -> Result<(), EngineError> {
         self.drain_returned_graphs();
         self.drain_returned_clips();
         let is_deck_playback = cmd.is_deck_playback();
-        self.cmd_tx.push(cmd)?;
-        if is_deck_playback {
+        let stop = StopTarget::of(&cmd, |node_index| self.is_endpoint_node(node_index));
+        let is_queued = self.cmd_tx.push(cmd, stop)?;
+        if is_queued && is_deck_playback {
             self.sent_deck_commands = self.sent_deck_commands.wrapping_add(1);
         }
         Ok(())
@@ -1403,7 +1448,7 @@ impl AudioEngineRuntime {
             }
             let bindings = StreamBindings::new(Arc::clone(&streams.region), streams.slots.listed());
             self.cmd_tx
-                .push(EngineCommand::SwapStreamInputs(Box::new(bindings)))?;
+                .push_other(EngineCommand::SwapStreamInputs(Box::new(bindings)))?;
             self.stream_swaps_in_flight += 1;
             streams.bound = Some(wanted);
         }
@@ -1446,12 +1491,101 @@ impl AudioEngineRuntime {
         let lists = TrackListState::new(seq, &self.config, next, &self.deck_playback);
         let deck_playback = lists.deck_playback();
         self.cmd_tx
-            .push(EngineCommand::SwapTrackLists(Box::new(lists)))?;
+            .push_other(EngineCommand::SwapTrackLists(Box::new(lists)))?;
         self.track_list_seq = seq;
         self.track_lists_in_flight += 1;
         self.deck_playback = deck_playback;
         self.loaded_track_slots.clear();
         Ok(())
+    }
+
+    /// Whether the queue has room for all commands of a change that sends `commands` and switches
+    /// `inputs` to the ON or OFF in `next`. Stops alone always have room (root ADR 0287).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_room_for_commands(
+        &self,
+        commands: &[EngineCommand],
+        inputs: &[(usize, bool)],
+        next: &VoxidConfig,
+    ) -> bool {
+        let is_stop = |cmd: &&EngineCommand| {
+            StopTarget::of(cmd, |node_index| self.is_endpoint_node(node_index)).is_some()
+        };
+        let stops = commands.iter().filter(is_stop).count();
+        let others = commands.len() - stops;
+        // Turning a deck off stops it, and turning it on loads its files.
+        let (mut deck_stops, mut loads) = (0, 0);
+        for &(index, enabled) in inputs {
+            let input = next.inputs.get(index);
+            let Some(deck) = input.and_then(|input| track_deck_of(input.source_kind)) else {
+                continue;
+            };
+            if enabled {
+                loads += deck.tracks(next).len();
+            } else {
+                deck_stops += match deck {
+                    TrackDeck::Bgm => 1,
+                    TrackDeck::Foley => self.config.foley_loops.tracks.len(),
+                };
+            }
+        }
+        if others + loads == 0 {
+            return true;
+        }
+        // As in `has_room_for_structure`, too many files are no reason to refuse the change.
+        let count = commands.len() + deck_stops;
+        let loads = loads.min(DEFAULT_COMMAND_QUEUE_CAPACITY.saturating_sub(count));
+        self.cmd_tx.has_room_for(count + loads)
+    }
+
+    /// Whether the queue has room for what [`Self::reload_config`] and the loading of the files
+    /// after it send. `rebuilds` tells that the graph itself is at hand by then.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_room_for_structure(&mut self, next: &VoxidConfig, rebuilds: bool) -> bool {
+        self.drain_returned_clips();
+        let swaps_lists = track_lists_differ(&self.config, next);
+        let was_on = [
+            (TrackDeck::Bgm, self.config.has_enabled_bgm_deck_input()),
+            (
+                TrackDeck::Foley,
+                self.config.has_enabled_foley_loops_input(),
+            ),
+        ];
+        let is_on = [
+            next.has_enabled_bgm_deck_input(),
+            next.has_enabled_foley_loops_input(),
+        ];
+        let tracks: usize = was_on
+            .into_iter()
+            .zip(is_on)
+            .filter(|((_, was_on), is_on)| *is_on && (rebuilds || swaps_lists || !was_on))
+            .map(|((deck, _), _)| deck.tracks(next).len())
+            .sum();
+        let count = if rebuilds {
+            tracks + next.se_buttons.len()
+        } else {
+            if swaps_lists && self.track_lists_in_flight >= TRACK_LIST_RETURN_CAPACITY {
+                return false;
+            }
+            let has = |buttons: &[crate::config::SeButtonConfig], id: &str, path: &str| {
+                buttons.iter().any(|b| b.id == id && b.asset_path == path)
+            };
+            let changed = |from: &VoxidConfig, to: &VoxidConfig| {
+                let buttons = from.se_buttons.iter();
+                buttons
+                    .filter(|b| !has(&to.se_buttons, &b.id, &b.asset_path))
+                    .count()
+            };
+            // Graph, snapshot, clearing and setting the ducking rules, and the track lists.
+            let swaps = 4 + next.ducking.len().min(super::MAX_DUCKING_RULES);
+            swaps + tracks + changed(&self.config, next) + changed(next, &self.config)
+        };
+        // More files than the queue holds are reported as faults of the files, not refused: such a
+        // change would never fit.
+        count == 0
+            || self
+                .cmd_tx
+                .has_room_for(count.min(DEFAULT_COMMAND_QUEUE_CAPACITY))
     }
 
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
@@ -1481,6 +1615,7 @@ impl AudioEngineRuntime {
         let rebuilt_graph = if let Some(ref mut g) = self.graph {
             g.rebuild_from_config(&audible)?;
             g.discard_track_lists_through(self.track_list_seq);
+            self.cmd_tx.renumber();
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
             self.deck_playback = g.deck_playback();
             self.graph_generation = self.graph_generation.wrapping_add(1);
@@ -1495,15 +1630,16 @@ impl AudioEngineRuntime {
                     norm.audio.buffer_frames.max(1) as usize,
                 )?;
                 self.cmd_tx
-                    .push(EngineCommand::SwapCompiledGraph(compiled))?;
+                    .push_other(EngineCommand::SwapCompiledGraph(compiled))?;
             } else {
-                self.cmd_tx.push(EngineCommand::ClearCompiledGraph)?;
+                self.cmd_tx.push_other(EngineCommand::ClearCompiledGraph)?;
             }
-            self.cmd_tx.push(EngineCommand::ApplySnapshot(snapshot))?;
-            self.cmd_tx.push(EngineCommand::ClearDuckingRules)?;
+            self.cmd_tx
+                .push_other(EngineCommand::ApplySnapshot(snapshot))?;
+            self.cmd_tx.push_other(EngineCommand::ClearDuckingRules)?;
             for (index, rule) in super::compile_ducking_rules(&norm).into_iter().enumerate() {
                 self.cmd_tx
-                    .push(EngineCommand::SetDuckingRule { index, rule })?;
+                    .push_other(EngineCommand::SetDuckingRule { index, rule })?;
             }
             // The driver kept the graph, as while it restarts. The next swap maps the tracks from
             // the lists of `self.config`, so the graph must have the same lists.
@@ -1784,14 +1920,15 @@ impl AudioEngineRuntime {
             .input_id(id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown input `{id}`")))?;
         let norm_eq = eq.normalized();
-        if let Some(dev) = self.config.inputs.iter_mut().find(|d| d.id == id) {
-            dev.eq = norm_eq.clone();
-        }
         let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
         self.send_command(EngineCommand::SetInputEq {
             id: input_id,
             eq: snap,
-        })
+        })?;
+        if let Some(dev) = self.config.inputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq;
+        }
+        Ok(())
     }
 
     /// Updates a specific output bus's parametric EQ and pushes a zero-alloc update command (ADR 0040).
@@ -1804,14 +1941,15 @@ impl AudioEngineRuntime {
             .bus_id(id)
             .ok_or_else(|| EngineError::InvalidConfig(format!("unknown output bus `{id}`")))?;
         let norm_eq = eq.normalized();
-        if let Some(dev) = self.config.outputs.iter_mut().find(|d| d.id == id) {
-            dev.eq = norm_eq.clone();
-        }
         let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
         self.send_command(EngineCommand::SetBusEq {
             id: bus_id,
             eq: snap,
-        })
+        })?;
+        if let Some(dev) = self.config.outputs.iter_mut().find(|d| d.id == id) {
+            dev.eq = norm_eq;
+        }
+        Ok(())
     }
 
     /// Updates the master parametric EQ and pushes a zero-alloc update command (ADR 0040).
@@ -1820,9 +1958,10 @@ impl AudioEngineRuntime {
         eq: crate::config::ParametricEqConfig,
     ) -> Result<(), EngineError> {
         let norm_eq = eq.normalized();
-        self.config.master_eq = norm_eq.clone();
         let snap = super::compiled_graph::ParametricEqSnapshot::from_config(&norm_eq);
-        self.send_command(EngineCommand::SetMasterEq { eq: snap })
+        self.send_command(EngineCommand::SetMasterEq { eq: snap })?;
+        self.config.master_eq = norm_eq;
+        Ok(())
     }
 
     /// Resolves a [`RecordingTarget`] to an audio-thread [`RecordingTap`].
@@ -2128,9 +2267,58 @@ impl AudioEngineRuntime {
             _ => {}
         }
         let changes = stop_changes(&cmd);
-        self.send_command(cmd)?;
+        let is_snapshot = matches!(cmd, EngineCommand::ApplySnapshot(_));
+        match self.send_command(cmd) {
+            Err(EngineError::CommandQueueFull) if is_snapshot => {
+                return Err(self.send_stops_of_snapshot(&changes));
+            }
+            sent => sent?,
+        }
         self.command_only_stops.receive(&changes, &self.config);
         Ok(())
+    }
+
+    /// Sends the OFF and mutes of a refused snapshot that are new, and returns the error for the
+    /// client (root ADR 0287).
+    fn send_stops_of_snapshot(&mut self, changes: &[StopChange]) -> EngineError {
+        let Ok(audible) = config_to_snapshot(&self.command_only_stops.laid_over(&self.config))
+        else {
+            return EngineError::CommandQueueFull;
+        };
+        let is_stopped = |change: &StopChange| {
+            let index = change.index;
+            match (change.kind, change.value) {
+                (ChannelKind::Input, StopValue::Off(_)) => {
+                    audible.inputs.iter().any(|i| i.id.0 == index && !i.enabled)
+                }
+                (ChannelKind::Input, StopValue::Muted(_)) => {
+                    audible.inputs.iter().any(|i| i.id.0 == index && i.muted)
+                }
+                (ChannelKind::Output, _) => {
+                    audible.buses.iter().any(|b| b.id.0 == index && b.muted)
+                }
+                (ChannelKind::Group, StopValue::Off(_)) => {
+                    audible.groups.iter().any(|g| g.id.0 == index && !g.enabled)
+                }
+                (ChannelKind::Group, StopValue::Muted(_)) => {
+                    audible.groups.iter().any(|g| g.id.0 == index && g.muted)
+                }
+            }
+        };
+        let mut sent = Vec::new();
+        for change in changes {
+            let Some(stop) = change.stop_command().filter(|_| !is_stopped(change)) else {
+                continue;
+            };
+            if self.send_command(stop).is_ok() {
+                sent.push(*change);
+            }
+        }
+        if sent.is_empty() {
+            return EngineError::CommandQueueFull;
+        }
+        self.command_only_stops.receive(&sent, &self.config);
+        EngineError::OnlyStopsApplied(Box::new(EngineError::CommandQueueFull))
     }
 
     fn ensure_foley_loops_enabled(&self) -> Result<(), EngineError> {
@@ -2190,16 +2378,17 @@ impl AudioEngineRuntime {
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
         );
+        self.send_command(EngineCommand::BgmPlay {
+            track_idx,
+            mode,
+            fade_seconds: fade,
+        })?;
         if let Some(id) = track_id {
             self.config.bgm_deck.active_track_id = Some(id.to_string());
         }
         self.config.bgm_deck.transition_mode = mode;
         self.config.bgm_deck.fade_seconds = fade;
-        self.send_command(EngineCommand::BgmPlay {
-            track_idx,
-            mode,
-            fade_seconds: fade,
-        })
+        Ok(())
     }
 
     /// Stops BGM deck playback (instant or fade out).
@@ -2234,14 +2423,15 @@ impl AudioEngineRuntime {
         let fade = BgmDeckConfig::clamp_fade_seconds(
             fade_seconds.unwrap_or(self.config.bgm_deck.fade_seconds),
         );
-        self.config.bgm_deck.active_track_id = Some(track_id.to_string());
-        self.config.bgm_deck.transition_mode = mode;
-        self.config.bgm_deck.fade_seconds = fade;
         self.send_command(EngineCommand::BgmSwitch {
             track_idx,
             mode,
             fade_seconds: fade,
-        })
+        })?;
+        self.config.bgm_deck.active_track_id = Some(track_id.to_string());
+        self.config.bgm_deck.transition_mode = mode;
+        self.config.bgm_deck.fade_seconds = fade;
+        Ok(())
     }
 
     /// Sets the default BGM fade duration in seconds (clamped to `0.1..=10.0`).
@@ -2253,10 +2443,11 @@ impl AudioEngineRuntime {
             )));
         }
         let clamped = BgmDeckConfig::clamp_fade_seconds(fade_seconds);
-        self.config.bgm_deck.fade_seconds = clamped;
         self.send_command(EngineCommand::BgmSetFade {
             fade_seconds: clamped,
-        })
+        })?;
+        self.config.bgm_deck.fade_seconds = clamped;
+        Ok(())
     }
 
     /// Enqueues an SE clip onto `queue_id` by button id or asset path.
@@ -2394,18 +2585,11 @@ pub fn commit_config_on_runtime(
     commit_config_on_runtime_with_crossfade(runtime, desired, io_driver, None)
 }
 
-/// Like [`commit_config_on_runtime`], for a configuration that a file and not a client brings.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn commit_whole_config_on_runtime(
-    runtime: &mut AudioEngineRuntime,
-    desired: &VoxidConfig,
-    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
-) -> Result<super::ReconcilePlan, EngineError> {
-    commit_config_on_runtime(runtime, desired.clone(), io_driver)
-}
-
 /// Applies `desired` onto `runtime` using `crossfade_ms` as the linear ramp duration
 /// for live parameter commands (ADR 0161).
+///
+/// When the command queue has no room for the change, only its OFF and mutes are applied, and the
+/// result is [`EngineError::OnlyStopsApplied`] (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn commit_config_on_runtime_with_crossfade(
     runtime: &mut AudioEngineRuntime,
@@ -2413,12 +2597,85 @@ pub fn commit_config_on_runtime_with_crossfade(
     mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
     crossfade_ms: Option<f32>,
 ) -> Result<super::ReconcilePlan, EngineError> {
+    match commit_whole_config(runtime, &desired, io_driver.as_deref_mut(), crossfade_ms) {
+        Err(reason @ EngineError::CommandQueueFull) => {
+            commit_only_stops(runtime, &desired, io_driver, reason)
+        }
+        result => result,
+    }
+}
+
+/// Like [`commit_config_on_runtime`], but changes nothing at all when the command queue has no
+/// room, for a configuration that a file and not a client brings (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn commit_whole_config_on_runtime(
+    runtime: &mut AudioEngineRuntime,
+    desired: &VoxidConfig,
+    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+) -> Result<super::ReconcilePlan, EngineError> {
+    commit_whole_config(runtime, desired, io_driver, None)
+}
+
+/// Applies the OFF and mutes of `desired`, which was refused for `reason`.
+#[cfg(not(target_arch = "wasm32"))]
+fn commit_only_stops(
+    runtime: &mut AudioEngineRuntime,
+    desired: &VoxidConfig,
+    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    reason: EngineError,
+) -> Result<super::ReconcilePlan, EngineError> {
+    use super::{EngineReconciler, ReconcilePlan};
+
+    let stops = super::with_stops_of(runtime.config(), desired)?;
+    if stops == *runtime.config() {
+        return Err(reason);
+    }
+    let Ok(plan) = commit_whole_config(runtime, &stops, io_driver, None) else {
+        return Err(reason);
+    };
+    if matches!(
+        EngineReconciler::diff(runtime.config(), desired),
+        Ok(ReconcilePlan::NoOp)
+    ) {
+        runtime.sync_config(EngineReconciler::sync_endpoints(runtime.config(), desired)?);
+        return Ok(plan);
+    }
+    Err(EngineError::OnlyStopsApplied(Box::new(reason)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn commit_whole_config(
+    runtime: &mut AudioEngineRuntime,
+    desired: &VoxidConfig,
+    mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    crossfade_ms: Option<f32>,
+) -> Result<super::ReconcilePlan, EngineError> {
     use crate::file_source::SymphoniaAudioDecoder;
     use crate::io::AudioIoDriver;
 
     let plan =
-        super::EngineReconciler::diff_with_crossfade(runtime.config(), &desired, crossfade_ms)?;
+        super::EngineReconciler::diff_with_crossfade(runtime.config(), desired, crossfade_ms)?;
     let norm = desired.normalized();
+    // Counted before any device is touched, so that a refused change leaves all as it was.
+    let has_room = match &plan {
+        super::ReconcilePlan::NoOp => true,
+        super::ReconcilePlan::LiveCommands {
+            commands,
+            input_driver_toggles,
+            ..
+        } => runtime.has_room_for_commands(commands, input_driver_toggles, &norm),
+        super::ReconcilePlan::Structural {
+            requires_stream_rebuild,
+            ..
+        } => {
+            let rebuilds =
+                runtime.graph.is_some() || (*requires_stream_rebuild && io_driver.is_some());
+            runtime.has_room_for_structure(&norm, rebuilds)
+        }
+    };
+    if !has_room {
+        return Err(EngineError::CommandQueueFull);
+    }
 
     match &plan {
         super::ReconcilePlan::NoOp => {
@@ -2432,12 +2689,7 @@ pub fn commit_config_on_runtime_with_crossfade(
             input_driver_toggles,
         } => {
             if let Some(driver) = io_driver.as_deref_mut() {
-                for &(idx, enabled) in input_driver_toggles {
-                    let _ = driver.set_input_enabled(idx, enabled);
-                }
-                for &(bus_idx, enabled) in output_driver_toggles {
-                    let _ = driver.set_output_enabled(bus_idx, enabled);
-                }
+                driver.switch_devices(input_driver_toggles, output_driver_toggles);
             }
             for cmd in commands {
                 runtime.send_command(cmd.clone())?;
@@ -2529,12 +2781,7 @@ pub fn commit_config_on_runtime_with_crossfade(
                     ));
                 }
                 if let Some(driver) = io_driver {
-                    for &(idx, enabled) in input_driver_toggles {
-                        let _ = driver.set_input_enabled(idx, enabled);
-                    }
-                    for &(bus_idx, enabled) in output_driver_toggles {
-                        let _ = driver.set_output_enabled(bus_idx, enabled);
-                    }
+                    driver.switch_devices(input_driver_toggles, output_driver_toggles);
                 }
             }
         }
@@ -2598,12 +2845,21 @@ pub fn apply_live_commit_on_runtime(
     let next_config = config_after_live_commit(runtime.config(), payload)?;
 
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(driver) = io_driver {
-        for &(idx, enabled) in &payload.input_driver_toggles {
-            let _ = driver.set_input_enabled(idx as usize, enabled);
+    {
+        let indices = |toggles: &[(u32, bool)]| -> Vec<(usize, bool)> {
+            let toggles = toggles.iter();
+            toggles.map(|&(i, enabled)| (i as usize, enabled)).collect()
+        };
+        let inputs = indices(&payload.input_driver_toggles);
+        if !runtime.has_room_for_commands(&payload.commands, &inputs, &next_config) {
+            let reason = EngineError::CommandQueueFull;
+            commit_only_stops(runtime, &next_config, io_driver, reason)?;
+            return Ok(Ok(super::AckPayload {
+                config_revision: runtime.config_revision(),
+            }));
         }
-        for &(bus_idx, enabled) in &payload.output_driver_toggles {
-            let _ = driver.set_output_enabled(bus_idx as usize, enabled);
+        if let Some(driver) = io_driver {
+            driver.switch_devices(&inputs, &indices(&payload.output_driver_toggles));
         }
     }
 

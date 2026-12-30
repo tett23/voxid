@@ -14,6 +14,8 @@ use voxid::engine::{
 use voxid::mixer::{BusId, GroupId, InputId};
 
 const FRAMES: usize = 128;
+/// A mute fades out over the 10 ms of a smoothed parameter, from the first block on.
+const FADE_BLOCKS: usize = 4;
 const MIC: InputId = InputId(0);
 const MAIN: BusId = BusId(0);
 const VOICES: GroupId = GroupId(0);
@@ -73,6 +75,11 @@ fn peak(graph: &mut voxid::engine::AudioGraph, blocks: usize) -> f32 {
         max = main.iter().flatten().fold(max, |max, s| max.max(s.abs()));
     }
     max
+}
+
+fn assert_silent_after_fade(graph: &mut voxid::engine::AudioGraph, case: &str) {
+    peak(graph, FADE_BLOCKS);
+    assert_eq!(peak(graph, 60), 0.0, "{case}");
 }
 
 fn fill_queue(rt: &mut AudioEngineRuntime) {
@@ -153,20 +160,16 @@ fn adr0287_i8_stops_in_the_configuration_fit_in_a_full_queue() {
             stop(&mut cfg);
             commit_config_on_runtime(&mut rt, cfg, None).expect(&case);
             assert_eq!(rt.config_revision(), 1, "{case}");
-            assert_eq!(peak(&mut graph, 60), 0.0, "{case}");
+            assert_silent_after_fade(&mut graph, &case);
         }
     }
 }
 
 #[test]
 fn adr0287_i8_i9_stops_are_split_from_the_rest() {
-    let rests: [(&str, fn(&VoxidConfig) -> VoxidConfig); 2] = [
-        ("gain", |cfg| {
-            let mut next = cfg.clone();
-            next.inputs[0].gain_db = -6.0;
-            next
-        }),
-        ("added input", with_added_input),
+    let rests: [(&str, Change); 2] = [
+        ("gain", |cfg| cfg.inputs[0].gain_db = -6.0),
+        ("added input", |cfg| *cfg = with_added_input(cfg)),
     ];
     for (rest_name, rest) in rests {
         for (name, stop) in STOPS {
@@ -175,7 +178,8 @@ fn adr0287_i8_i9_stops_are_split_from_the_rest() {
             let (mut rt, mut graph) = recovering(&stopped);
             fill_queue(&mut rt);
             stop(&mut stopped);
-            let desired = rest(&stopped);
+            let mut desired = stopped.clone();
+            rest(&mut desired);
             assert_eq!(
                 commit_config_on_runtime(&mut rt, desired, None).unwrap_err(),
                 only_stops(),
@@ -183,7 +187,7 @@ fn adr0287_i8_i9_stops_are_split_from_the_rest() {
             );
             assert_eq!(rt.config(), &stopped.normalized(), "{case}");
             assert_eq!(rt.config_revision(), 1, "{case}");
-            assert_eq!(peak(&mut graph, 60), 0.0, "{case}");
+            assert_silent_after_fade(&mut graph, &case);
         }
     }
 }
@@ -234,7 +238,7 @@ fn adr0287_i8_stops_of_a_live_commit_and_a_snapshot_are_split() {
     assert_eq!(result.unwrap_err(), only_stops());
     assert!(rt.config().outputs[0].mute);
     assert_eq!(rt.config().inputs[0].gain_db, 0.0);
-    assert_eq!(peak(&mut graph, 60), 0.0);
+    assert_silent_after_fade(&mut graph, "live commit");
 
     let (mut rt, mut graph) = recovering(&cfg);
     fill_queue(&mut rt);
@@ -243,7 +247,7 @@ fn adr0287_i8_stops_of_a_live_commit_and_a_snapshot_are_split() {
     let snapshot = EngineCommand::ApplySnapshot(config_to_snapshot(&muted).unwrap());
     assert_eq!(rt.send_client_command(snapshot), Err(only_stops()));
     assert_eq!(rt.config(), &cfg.normalized());
-    assert_eq!(peak(&mut graph, 60), 0.0);
+    assert_silent_after_fade(&mut graph, "snapshot");
 }
 
 #[test]

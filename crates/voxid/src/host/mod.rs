@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use crate::clip_lock::ClipLocks;
 use crate::clip_lock::{ClipLockReport, ClipUnlockedReason};
 use crate::config::VoxidConfig;
+use crate::config_merge::MergeOutcome;
 use crate::engine::{
     AudioEngineRuntime, EngineStateFile, RuntimeLock, RuntimeMode, default_runtime_dir,
 };
@@ -47,6 +48,7 @@ use io_health::{
     DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart,
     prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
+use io_resync::resync_driver;
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
 use virtual_slots::VirtualSlots;
@@ -521,6 +523,7 @@ pub fn run_headless_daemon_with(
             && let Some(driver) = io_driver_opt.as_mut()
         {
             let now = Instant::now();
+            let restart_generation = crate::io::coreaudio_restart_generation();
             let turn = device_recovery.turn(driver, now, &mut logger);
             let stats = driver.stats();
             if turn.reopened
@@ -543,12 +546,24 @@ pub fn run_headless_daemon_with(
                 .evaluate_with_reason(
                     monitored_mode,
                     stats.callbacks_processed,
-                    crate::io::coreaudio_restart_generation(),
+                    restart_generation,
                     now,
                     false,
                 )
                 .or(turn.restart)
                 .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
+            // A restart opens the devices as configured now. Otherwise the changes that waited for
+            // the lost streams reach the devices here (root ADR 0287).
+            if trigger.is_none()
+                && turn.closed_lost_streams
+                && resync_driver(driver, &mut runtime, &mut logger)
+            {
+                io_stall_monitor.reset(
+                    restart_generation,
+                    driver.stats().callbacks_processed,
+                    Instant::now(),
+                );
+            }
             if let Some(trigger) = trigger
                 && let Some(mut driver) = io_driver_opt.take()
             {
@@ -842,7 +857,22 @@ fn reload_changed_file(
     reloaded
 }
 
-/// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241).
+/// Reads `config.toml`, and lays the edits that it does not have yet over it.
+fn read_merged_file(
+    path: &Path,
+    running: &VoxidConfig,
+    edits: &UnsavedEdits,
+    now: Instant,
+) -> HostResult<(VoxidConfig, MergeOutcome)> {
+    let text = fs::read_to_string(path)?;
+    let file = VoxidConfig::from_toml_str(&text)
+        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
+    let merged = edits.merge_into(&file, running, now)?;
+    Ok((file, merged))
+}
+
+/// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241). Changes
+/// nothing when the command queue has no room for the whole file (root ADR 0287).
 fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
@@ -852,11 +882,8 @@ fn reload_from_disk(
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
-    let text = fs::read_to_string(path)?;
-    let file = VoxidConfig::from_toml_str(&text)
-        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
-    let merged = edits.merge_into(&file, runtime.config(), now)?;
-    crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)?;
+    let (file, merged) = read_merged_file(path, runtime.config(), edits, now)?;
+    crate::engine::commit_whole_config_on_runtime(runtime, &merged.config, io_driver)?;
     edits.file_taken_in(file);
     log_dropped_edits(logger, &merged.dropped_keys);
     logger.sync_from_config(runtime.config());

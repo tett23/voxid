@@ -73,6 +73,7 @@ CLI と GUI が声プロファイルを作るときと、GUI が複製すると�
 ただし、`devices rename`、`record dir`、および `config-profile` の `save`、`rename`、`delete` は、断られても取り消さない。`profile set` と `calibrate` は、`config.toml` の変更だけを取り消し、声プロファイルの変更は残す。
 ファイルが自分の書いた内容のままなら元の内容に戻し、ほかのプログラムが変えていれば、`merge_unsaved` で自分の変えた項目だけを元の値に戻す。
 取り消せなければ、変更が残っていることを標準エラーに出す。
+デーモンが `only_stops_applied` で断ったときは、OFF とミュート（消そうとした入力と出力の OFF を含む）だけを残して、ほかを取り消す（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。理由を標準エラーに出し、終了コード 1 で終わる。
 
 `voxid::config` モジュールは、設定ファイルの型とその検証を提供する。
 `voxid::config_merge` モジュールは、入出力を持たない関数 `merge_unsaved` を提供する。この関数は、基準の設定から変わった項目を、外のプログラムが変えた設定に重ねる（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
@@ -194,7 +195,7 @@ BGM を `Fade` で停止すると、そのとき鳴っている音量から、�
 ローカル IPC とファイル監視は `ipc` および `fs` フィーチャーに分離しており、`wasm32-unknown-unknown` と `wasm32-wasip2` では `RuntimeMode::WasmInProcess` としてインプロセスで動作する。
 
 オーディオスレッドの `AudioGraph::process_block` は、動的メモリ確保とブロッキングロックを行わずに 6 段階の固定順序で処理する。
-第 1 段階で SPSC キュー `EngineCommandQueue`（既定容量 1024 件、満杯時は `EngineError::CommandQueueFull`）をドレインし、第 2 段階で入力バッファを取得する。
+第 1 段階で SPSC キュー `EngineCommandQueue`（エンジンでは 1536 件。うち 512 件は、後述の「止める指令の空き」）をドレインし、第 2 段階で入力バッファを取得する。
 第 3 段階で非有限値のサニタイズ、有効化、位相反転、ディレイ補正、および変換バイパスフックを適用し、第 4 段階で `SmoothedParam`（時定数 10 ms、48 kHz で 480 サンプル）を用いたミキサー処理を行う。
 第 5 段階で出力バスとモニターミックスを書き出し、第 6 段階で `Bs1770MeteringTap` へブロックを供給して 480 フレームごとに `WaveformBucket` を `WaveformRing` へ送る（[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)）。
 `EngineCommand` はゲインやミュートに加えて、入力のディレイ補正（`SetInputDelayMs`）、位相反転（`SetInputPhaseInvert`）、モノラル入力チャンネルの L/R ステレオルーティング（`SetInputChannelMode`、[ADR 0077](adr/0077-input-mono-channel-routing-to-stereo.md)）、ソロモード（`SetInputSolo`）、グループの有効化（`SetGroupEnabled`）、グループソロ（`SetGroupSolo`）、ダッキングルールのライブ有効化切替（`SetDuckingRuleEnabled`、[ADR 0080](adr/0080-glitch-free-ducking-toggle.md)）、およびハウリング保護制御（`SetHowlingProtectionMode`、`ResetHowlingGuard`）を受け付ける。
@@ -594,7 +595,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 
 診断ロジックは `crates/voxid-gui/src/degraded.rs`（`diagnose_degraded_status`、`describe_faulted_device`、および `voxid::diagnostics::redact_log_message` へ委譲する `redact_diagnostic_text`）に分離し、見出しと件数要約と各カードの見出しが重複しない平易な表示を提供する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。主画面には失敗デバイスやファイルソースごとの平易なカードと 1 クリック復旧アクション（`Turn Off "<name>"` は `Input` と `OutputBus` のみ、`Choose Another Device` は既存チャンネルを置換、`Choose Audio File` は `AudioFilePicker` 経由で再選択、`Use Found Files`、`Remove from Deck`、`Remove Pad` は[移した音声ファイルのつなぎ直し](#移した音声ファイルのつなぎ直し)のとおり、`Use Safer Buffer (512)` は `configured_buffer_frames < 512` かつバッファ関連劣化時のみ表示、権限不足は `os_settings_supported` 対応時のみ設定ボタンを表示、`Retry` / `Reconnect Audio Service`、`Install Audio Driver` / `Update Audio Driver`）を配置し、開発者向けの操作と技術情報（`Restart Daemon` / `Retry Audio I/O`、`Open Driver Settings`、`Open Logs`、`Copy Diagnostic Summary`、およびマスク済み `raw_error`・`device_id`・`driver_device`）は初期折りたたみの `Details / Advanced` セクションへ格納する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 診断モーダルのカードは、幅が文字の倍率に比例し（倍率 1.0 で `540.0 px`、ウィンドウの幅まで）、高さが `640.0 px` とウィンドウの高さから余白を引いた値の小さいほうを超えない。警告が増えても、見出しと閉じるボタン、直前の操作の結果、操作ボタン（`Details / Advanced` を開いている間は開発者向けのボタンも含む）は動かず、その間の文の並び（`degraded-diagnosis-scroll`）がスクロールする。`320 × 640 px` に文字の倍率 2.0 のように、ボタンが収まらない大きさでは、カードの全体がスクロールする（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
-`IoDiagnosticsSnapshot` は `#[serde(default)]` 付き `faulted_devices: Vec<FaultedDeviceEntry>` を備え、`PlatformAudioIoDriver` のキャプチャ・追加出力・マスター出力の開通失敗および `AudioEngineRuntime::load_file_sources` の BGM トラック（`BgmTrack`）・フォーリーループ（`FoleyTrack`）・SE ボタンのファイル欠損を構造化して `IpcRequest::IoDiagnostics` 経由で返却する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。`AttachedClient` モードでは 70 バイトの `StatusResp` と `IPC_PROTOCOL_VERSION = 1` を変更せず、オンデマンドの `IpcRequest::IoDiagnostics` と `GuiEngineBridge` 内の `last_attached_status`・`last_attached_io_diagnostics` キャッシュ（最大 32 件の `recent_io_warnings` リング保持を含む）を用いて描画パスでの同期 IPC なしに `DEGRADED` 判定と詳細診断を行い、`faulted_devices` を欠く旧デーモン応答でもエラーにならず平易な案内と `Retry` を提示する（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)、[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
+`IoDiagnosticsSnapshot` は `#[serde(default)]` 付き `faulted_devices: Vec<FaultedDeviceEntry>` を備え、`PlatformAudioIoDriver` のキャプチャ・追加出力・マスター出力の開通失敗および `AudioEngineRuntime::load_file_sources` の BGM トラック（`BgmTrack`）・フォーリーループ（`FoleyTrack`）・SE ボタンのファイル欠損を構造化して `IpcRequest::IoDiagnostics` 経由で返却する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。欄 `io_state`（`IoState`）は、別のスレッドが全体を開き直す間と、失ったストリームを閉じるのを待つ間が `recovering`、ほかは `running` である（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。欄の無い応答は `running` と読む。残りの値 `stalled`、`rebuilding`、`gave_up` は、まだ返さない。`AttachedClient` モードでは 70 バイトの `StatusResp` と `IPC_PROTOCOL_VERSION = 1` を変更せず、オンデマンドの `IpcRequest::IoDiagnostics` と `GuiEngineBridge` 内の `last_attached_status`・`last_attached_io_diagnostics` キャッシュ（最大 32 件の `recent_io_warnings` リング保持を含む）を用いて描画パスでの同期 IPC なしに `DEGRADED` 判定と詳細診断を行い、`faulted_devices` を欠く旧デーモン応答でもエラーにならず平易な案内と `Retry` を提示する（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)、[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 `recent_warnings` に入る音声ファイルの読み込みの警告は、最後の読み込みで失敗したものだけを 1 回ずつ含む。読み直して読めたファイルの警告は消える。`Details / Advanced` では、`faulted_devices` の行と同じ失敗の警告を重ねて出さない（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
@@ -681,6 +682,18 @@ macOS のデーモンは、使っている物理機器が消えると、その�
 いつ閉じ、いつ開くかは `host/device_watch.rs` の状態機械が決め、`host/io_health.rs` の `DeviceRecovery` が `PlatformAudioIoDriver` に適用する。
 全体の開き直しの理由は、`io_recovery` の行に `trigger=device_lost` か `trigger=device_returned` と書く。
 Windows と Linux は物理機器を開かないので、この処理は働かない。
+
+開き直す間と、失ったストリームを閉じるのを待つ間に届いた ON/OFF は、その後で機器に当て直す（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`host/io_resync.rs`）。
+OFF とミュートの音は、当て直しを待たず、指令のキューを通って、グラフの次のブロックから消え始める。入力の OFF はすぐ 0 になり、ミュートなどは普段と同じ 10 ms のフェードの後に 0 になる。ノードグラフを使う構成では、入力の OFF も同じフェードをかける。
+
+- 時機: ドライバーが戻った周回か、失ったストリームを閉じた周回で、次の IPC の要求を処理する前に行う。閉じた後に全体を開き直すときは、開き直しが今の設定を使う。
+- 差: ドライバーの設定と今の設定を `id` で比べ、`enabled` が違う入力と出力だけを、OFF、ON の順に開け閉めする。差が無ければ、機器に触れない。
+- 時計の計画が変わるときは、一つずつ開け閉めせず、差をすべて当てた設定で全体を一度だけ開き直す。
+- 開けなかった機器は、当て直しでは試さず、上の「開き直す」に任せる。その機器が OFF になっていれば、待つのをやめる。
+- 待つ間: 開いているストリームの喪失の印が一つでも真なら、ON/OFF の変更も当て直しも、機器に触れない。印は、機器を開け閉めする直前に毎回見る。
+- 記録: 機器に触れたときだけ、`io_recovery` の行に `resynced inputs_off=mic inputs_on=line outputs_off= outputs_on=` のように書く。
+
+開き直す間に届いた、入力の追加のような構造の変更は、グラフには入るが、機器には届かない。空きの不足で断られた OBS の場面は、OFF とミュートのほかは失われる。どちらも、[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に直す。
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 あわせて `CaptureBridgePool::process_graph_block_with_direct` は消費フレーム数を `graph.max_block_frames()` で制限し、`DirectCallbackProcessor::process_callback` および `process_callback_interleaved` は `chunk_limit = self.max_block_frames.min(self.graph.max_block_frames())` でチャンク分割（`chunk_limit == 0` 時は対象範囲をゼロ埋めして打ち切り）し、`process_single_chunk` は `processed < frames` の末尾をフェードおよび共有メモリ・追加出力リング転送前にゼロ埋めすることで、残留サンプル混入・入力リング過剰消費・無限ループを多層に防ぐ（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 
@@ -943,11 +956,24 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 制御スレッドは、新しい一覧の再生の場所と、古い番号から新しい番号への対応を `TrackListState` に入れて送り、続く `load_file_sources` で曲を渡す。展開するのは新しい曲だけである。
 音声スレッドは、ブロックの始めに一覧を入れ替え、`id` と `path` が同じ曲の再生位置とフェードを引き継ぐ。消えた曲と `path` が変わった曲は、フェードせずに止まる。
 入れ替えた古い状態は、`GraphReturnQueue` で制御スレッドに返して解放する。
-返っていない差し替えが 32 件あるときと、指令のキューが満杯のときは、設定を変えずに `EngineError::CommandQueueFull` を返す。
+返っていない差し替えが 32 件あるときと、指令のキューに空きが足りないときは、設定を変えずに `EngineError::CommandQueueFull` を返す。
 差し替えは通し番号を持ち、グラフの作り直しより前に積まれたものは、作り直した後のグラフでは使わずに返す。
 
 `SendCommand` で届いた OFF とミュートは、設定に入らないが、設定からグラフかスナップショットを作り直しても残る（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 ランタイムは、入力の OFF、グループの OFF、入力、出力、グループのミュートを、`SendCommand` の `ApplySnapshot` に含まれる値も合わせて、設定の `id` ごとに控える（`CommandOnlyStops`）。`reload_config` は、設定に控えを重ねてからグラフかスナップショットを作るので、最初のブロックから無音になる。`GetConfig` が返す設定と版番号は変わらない。
+
+#### 止める指令の空き
+
+音を止める指令は、復旧が長引いて指令のキューが埋まっても断られない（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
+キューの 1536 件のうち 512 件は、止める指令のために空けておく。止める指令は、入力の OFF とミュート、出力とグループの OFF とミュート、BGM、フォーリー、試聴の停止である。
+
+- ほかの指令は、積んだ後の空きが 512 件を割るなら、`EngineError::CommandQueueFull` で断る。
+- 空きが 512 件以下の間は、同じ対象の同じ止める指令を二度積まない（`engine/stops.rs` の `CommandSender`）。
+- 設定の変更は、必要な件数を、機器と設定に触れる前に数える。足りなければ、何も変えずに断る。
+- 断る変更に、今ある `id` の OFF かミュートが含まれていれば、それだけを適用し、残りを断って `EngineError::OnlyStopsApplied` を返す。設定が変わるので、版番号は一つ進む（設定を変えない `SendCommand` では進まない）。入力と出力の削除は、OFF として扱う。`CommitConfig`、`LiveCommit`、OBS の場面、`ApplySnapshot` の `SendCommand`、ファイルを読み直す IPC の要求が、これに当たる。
+- デーモンが `config.toml` の変更を見つけて読み直すときだけは、分けずに丸ごと断る。
+
+IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
 控えは項目ごとに、逆向きの指令を受け付けたとき、設定の変更でその項目が変わったとき、対象が設定から消えたときに捨てる。指令の列が満ちるなどして断った指令では、控えは変わらない。
 同じ ADR の、音声グラフを失った後の作り直しは、まだ実装していない。
 

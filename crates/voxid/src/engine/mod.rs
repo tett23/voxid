@@ -178,7 +178,7 @@ pub use runtime::{
 #[cfg(feature = "ipc")]
 pub use runtime::{apply_live_commit_on_runtime, config_after_live_commit};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
-pub use stops::STOP_COMMAND_RESERVE;
+pub use stops::{STOP_COMMAND_RESERVE, with_stops_of};
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32"), feature = "ipc"))]
 pub use telemetry_shm::current_user_telemetry_shm_name;
 #[cfg(all(unix, not(target_arch = "wasm32")))]

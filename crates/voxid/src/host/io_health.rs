@@ -17,6 +17,7 @@ use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
 use super::device_watch::{DeviceAction, DeviceChange, DeviceWatch, ReopenedDevice};
+use super::io_resync::resync_driver;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
@@ -91,7 +92,8 @@ pub(super) fn spawn_io_restart(
     rx
 }
 
-/// Takes the driver and the graph back from the thread of [`spawn_io_restart`].
+/// Takes the driver and the graph back from the thread of [`spawn_io_restart`], and brings the
+/// devices to the changes made meanwhile (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn finish_io_restart(
     outcome: IoRestartOutcome,
@@ -149,6 +151,7 @@ pub(super) fn finish_io_restart(
             recovered_stats.callbacks_processed, recovered_stats.clock_mode
         ),
     );
+    resync_driver(&mut recovered_driver, runtime, logger);
     io_stall_monitor.reset(
         new_gen,
         recovered_driver.stats().callbacks_processed,
@@ -202,6 +205,8 @@ pub(super) struct DeviceRecoveryTurn {
     pub(super) restart: Option<IoRecoveryTrigger>,
     /// A device was opened again, so older warnings may be over.
     pub(super) reopened: bool,
+    /// The lost streams that waited were closed without a restart of the others.
+    pub(super) closed_lost_streams: bool,
 }
 
 /// Applies the decisions of [`DeviceWatch`] to the I/O driver (root ADR 0259).
@@ -288,6 +293,7 @@ impl DeviceRecovery {
                 for key in &keys {
                     driver.close_lost_stream(key);
                 }
+                turn.closed_lost_streams = true;
             }
             Some(DeviceAction::Reopen(keys)) => {
                 for key in &keys {
@@ -521,8 +527,13 @@ pub(super) fn build_io_diagnostics_snapshot(
             .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
         faulted_devices.push(entry.clone());
     }
+    let is_recovering = io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream);
     IoDiagnosticsSnapshot {
-        io_state: IoState::Running,
+        io_state: if is_recovering {
+            IoState::Recovering
+        } else {
+            IoState::Running
+        },
         clock_mode,
         faulted_slots,
         recent_warnings: crate::diagnostics::current_io_warnings(

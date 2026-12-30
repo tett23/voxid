@@ -125,6 +125,25 @@ impl PlatformAudioIoDriver {
         self.active_config.as_ref()
     }
 
+    /// Opens and closes the devices that a change of the configuration turned on or off, each given
+    /// by its number. Leaves the rest once a stream has lost its device; the engine host brings
+    /// them to the configuration after that stream is closed (root ADR 0287). A device that does
+    /// not open is in `faulted_devices`.
+    pub(crate) fn switch_devices(&mut self, inputs: &[(usize, bool)], outputs: &[(usize, bool)]) {
+        for &(index, enabled) in inputs {
+            if self.has_lost_stream() {
+                return;
+            }
+            let _ = self.set_input_enabled(index, enabled);
+        }
+        for &(index, enabled) in outputs {
+            if self.has_lost_stream() {
+                return;
+            }
+            let _ = self.set_output_enabled(index, enabled);
+        }
+    }
+
     pub(crate) fn record_warnings(&mut self, warnings: Vec<String>) {
         self.warnings.extend(warnings);
     }

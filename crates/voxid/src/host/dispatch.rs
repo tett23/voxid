@@ -16,7 +16,7 @@ use super::io_health::{
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
-use super::{DaemonLogger, reload_from_disk};
+use super::{DaemonLogger, read_merged_file, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct DaemonTelemetryContext<'a> {
@@ -102,41 +102,27 @@ pub(super) fn handle_ipc_request(
                     message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
                 };
             }
-            match reload_from_disk(
+            reload_for_client(
                 config_path,
                 runtime,
-                io_driver.as_deref_mut(),
+                io_driver,
                 edits,
                 now,
-                recent_io_warnings,
                 logger,
-            ) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => IpcResponse::Error {
-                    code: "reload_failed".to_string(),
-                    message: err.to_string(),
-                },
-            }
+                recent_io_warnings,
+            )
         }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
-        | IpcRequest::ReloadConfig => {
-            match reload_from_disk(
-                config_path,
-                runtime,
-                io_driver.as_deref_mut(),
-                edits,
-                now,
-                recent_io_warnings,
-                logger,
-            ) {
-                Ok(()) => IpcResponse::Ok,
-                Err(err) => IpcResponse::Error {
-                    code: "reload_failed".to_string(),
-                    message: err.to_string(),
-                },
-            }
-        }
+        | IpcRequest::ReloadConfig => reload_for_client(
+            config_path,
+            runtime,
+            io_driver,
+            edits,
+            now,
+            logger,
+            recent_io_warnings,
+        ),
         IpcRequest::CommitConfig { config } => {
             match crate::engine::commit_config_on_runtime(
                 runtime,
@@ -154,7 +140,7 @@ pub(super) fn handle_ipc_request(
                     );
                     IpcResponse::Config(runtime.config().clone())
                 }
-                Err(err) => engine_err_response(err),
+                Err(err) => refuse_client_edit(err, runtime, edits, now, logger),
             }
         }
         IpcRequest::LiveCommit(payload) => {
@@ -173,7 +159,7 @@ pub(super) fn handle_ipc_request(
                     IpcResponse::Ack(ack)
                 }
                 Ok(Err(mismatch)) => IpcResponse::RevisionMismatch(mismatch),
-                Err(err) => engine_err_response(err),
+                Err(err) => refuse_client_edit(err, runtime, edits, now, logger),
             }
         }
         IpcRequest::Shutdown => {
@@ -466,9 +452,64 @@ fn error_response(code: &str, message: String) -> IpcResponse {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
     IpcResponse::Error {
-        code: "engine_error".to_string(),
+        code: match err {
+            EngineError::OnlyStopsApplied(_) => "only_stops_applied",
+            EngineError::CommandQueueFull => "command_queue_full",
+            _ => "engine_error",
+        }
+        .to_string(),
         message: err.to_string(),
     }
+}
+
+/// Answers a refused edit of a client. The OFF and mutes that were applied all the same are an edit
+/// (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_client_edit(
+    err: EngineError,
+    runtime: &AudioEngineRuntime,
+    edits: &mut UnsavedEdits,
+    now: Instant,
+    logger: &mut DaemonLogger,
+) -> IpcResponse {
+    if matches!(err, EngineError::OnlyStopsApplied(_)) {
+        edits.note_client_edit(now);
+        logger.sync_from_config(runtime.config());
+    }
+    engine_err_response(err)
+}
+
+/// Takes in `config.toml` for a client that has changed it. When the whole file does not fit, its
+/// OFF and mutes are applied all the same (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_for_client(
+    config_path: &Path,
+    runtime: &mut AudioEngineRuntime,
+    mut io_driver: Option<&mut PlatformAudioIoDriver>,
+    edits: &mut UnsavedEdits,
+    now: Instant,
+    logger: &mut DaemonLogger,
+    recent_io_warnings: &mut VecDeque<String>,
+) -> IpcResponse {
+    let reloaded = reload_from_disk(
+        config_path,
+        runtime,
+        io_driver.as_deref_mut(),
+        edits,
+        now,
+        recent_io_warnings,
+        logger,
+    );
+    let Err(err) = reloaded else {
+        return IpcResponse::Ok;
+    };
+    if matches!(err.downcast_ref(), Some(EngineError::CommandQueueFull))
+        && let Ok((_, merged)) = read_merged_file(config_path, runtime.config(), edits, now)
+        && let Err(err) = crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)
+    {
+        return refuse_client_edit(err, runtime, edits, now, logger);
+    }
+    error_response("reload_failed", err.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -613,11 +654,13 @@ fn commit_scene(
     edits: &mut UnsavedEdits,
 ) -> Result<(), EngineError> {
     let before = runtime.config().clone();
-    crate::engine::commit_config_on_runtime_with_crossfade(
+    let committed = crate::engine::commit_config_on_runtime_with_crossfade(
         runtime,
         desired,
         io_driver,
         Some(crossfade_ms),
-    )?;
-    edits.exclude_scene_change(&before, runtime.config())
+    );
+    // Also when only its OFF and mutes were applied (root ADR 0287).
+    edits.exclude_scene_change(&before, runtime.config())?;
+    committed.map(|_| ())
 }
