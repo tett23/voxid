@@ -350,6 +350,10 @@ pub(super) fn drain_io_driver_warnings(
     let Some(driver) = io_driver else {
         return 0;
     };
+    #[cfg(target_os = "macos")]
+    for info in driver.take_io_info() {
+        logger.info("io", &info);
+    }
     let warnings = driver.take_warnings();
     let count = warnings.len();
     for warning in warnings {

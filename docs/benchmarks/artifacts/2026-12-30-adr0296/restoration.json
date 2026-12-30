@@ -1,0 +1,29 @@
+{
+  "devices": [
+    "FOSTEX HP-A4",
+    "UR22mkII",
+    "IXO12"
+  ],
+  "columns": [
+    "buffer_frames",
+    "nominal_rate_hz"
+  ],
+  "before": [
+    512,
+    44100,
+    512,
+    44100,
+    512,
+    44100
+  ],
+  "after": [
+    512,
+    44100,
+    512,
+    44100,
+    512,
+    44100
+  ],
+  "production_running_after": true,
+  "production_config_hash_match": true
+}

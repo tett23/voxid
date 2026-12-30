@@ -79,6 +79,8 @@ An orange outline shows which node or group is selected.
 For high-rate physical outputs, Match Output uses the shorter playback period to size capture and ASRC buffering. At 192 kHz, a 512-frame hardware buffer maps to 128 frames at the engine's 48 kHz rate.
 [Match Output period conversion](docs/adr/0285-match-macos-capture-to-physical-output-period.md)
 
+On macOS, Match Output also uses a low-latency profile when a FOSTEX HP-A4 drives the graph at 44.1 kHz with a 512-frame hardware buffer and exactly one enabled System Audio input. The profile uses a 32-frame process tap and a 64-frame ASRC reserve. Voxid uses its standard buffering if the profile cannot start. The status bar continues to show estimated latency. [HP-A4 profile](docs/adr/0299-apply-validated-macos-system-audio-latency-profile.md)
+
 ### Linux real-time scheduling with RTKit
 
 For virtual-only and headless configurations, the Linux daemon can request real-time priority for its audio timer thread from the system RealtimeKit service.
