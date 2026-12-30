@@ -83,6 +83,25 @@ fn adr0288_i4_i5_the_device_that_left_first_loses_its_slot() {
     assert!(!with_z.contains_key("z"));
 }
 
+#[test]
+fn adr0288_i4_a_returning_device_keeps_its_slot_from_a_new_one() {
+    let ids: Vec<String> = (0..32).map(|n| format!("out-{n:02}")).collect();
+    let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let without = |gone: &[&str]| -> Vec<&str> {
+        let is_kept = |id: &&str| !gone.contains(id);
+        all.iter().copied().filter(is_kept).collect()
+    };
+    let mut table = VirtualSlotTable::default();
+    assign(&mut table, &all);
+    assign(&mut table, &without(&["out-05"]));
+    assign(&mut table, &without(&["out-05", "out-20"]));
+
+    let mut next = without(&["out-20"]);
+    next.push("new");
+    let slots = assign(&mut table, &next);
+    assert_eq!((slots["out-05"], slots["new"]), (5, 20));
+}
+
 /// Changes the set of virtual inputs and outputs over and over, and looks at every step.
 #[test]
 fn adr0288_i2_i4_i5_hold_over_random_additions_and_removals() {
@@ -131,6 +150,15 @@ fn adr0288_i2_i4_i5_hold_over_random_additions_and_removals() {
                     .any(|n| format!("d-{n}") == device.1);
                 if is_kept {
                     assert_eq!(after.get(device), Some(slot), "I2 {context} {device:?}");
+                }
+            }
+            for ((direction, id), slot) in &after {
+                let (records, first) = match direction {
+                    DeviceDirection::Input => (&earlier.inputs, 0),
+                    DeviceDirection::Output => (&earlier.outputs, SHM_ARENA_INPUT_SLOTS),
+                };
+                if let Some(record) = records.iter().find(|record| record.id == *id) {
+                    assert_eq!(first + usize::from(record.slot), *slot, "{context} {id}");
                 }
             }
             let used: BTreeSet<usize> = after.values().copied().collect();
@@ -304,6 +332,29 @@ mod file {
         assign(&mut table, &["a"]);
         file.save_if_changed(&table).unwrap();
         assert_eq!(VirtualSlotFile::open(&dir.config()).1, table);
+    }
+
+    #[test]
+    fn adr0288_i8_text_that_is_not_utf8_is_kept_aside() {
+        let dir = Dir::new("not-utf8");
+        fs::write(virtual_slots_path(&dir.config()), [0xff, 0xfe]).unwrap();
+        assert_eq!(VirtualSlotFile::open(&dir.config()).2.len(), 1);
+        let aside = dir.0.join("virtual-slots.toml.invalid");
+        assert_eq!(fs::read(aside).unwrap(), [0xff, 0xfe]);
+    }
+
+    #[test]
+    fn adr0288_i8_a_failed_read_leaves_the_file_alone() {
+        let dir = Dir::new("failed-read");
+        let path = virtual_slots_path(&dir.config());
+        // Reading a directory fails on every OS, and for every user.
+        fs::create_dir(&path).unwrap();
+        let (mut file, mut table, warnings) = VirtualSlotFile::open(&dir.config());
+        assert_eq!(warnings.len(), 1);
+        assert!(path.is_dir(), "it was renamed: {warnings:?}");
+        assert_eq!(assign(&mut table, &["a"]), slots(&[("a", 0)]));
+        file.save_if_changed(&table).unwrap();
+        assert!(path.is_dir());
     }
 
     #[test]
