@@ -45,8 +45,15 @@ impl Installation {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("rt")).unwrap();
         let made = Self { dir };
-        for name in ["opening", "talk", "rain", "clap", "horn"] {
-            let samples = vec![[0.25_f32, 0.25]; 48_000 * 3];
+        // The tests hear each pad to its end, so the pads are short.
+        for (name, seconds) in [
+            ("opening", 3),
+            ("talk", 3),
+            ("rain", 3),
+            ("clap", 1),
+            ("horn", 1),
+        ] {
+            let samples = vec![[0.25_f32, 0.25]; 48_000 * seconds];
             fs::write(
                 made.audio(name),
                 encode_wav_f32_stereo(&samples, 48_000).unwrap(),

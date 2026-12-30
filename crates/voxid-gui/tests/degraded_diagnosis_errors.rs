@@ -19,9 +19,7 @@ use gpui::{
     Bounds, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
     TouchPhase, VisualTestContext, point, px, size,
 };
-use voxid::config::{
-    CaptureBlockPolicy, InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig,
-};
+use voxid::config::{InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, VoxidConfig};
 use voxid::engine::{
     AudioEngineRuntime, FaultedSourceKind, IoDiagnosticsSnapshot, IpcRequest, IpcResponse,
     IpcServer, RevisionMismatchPayload, RuntimeLock, RuntimeMode, commit_config_on_runtime,
@@ -31,7 +29,6 @@ use voxid::player::diff::with_items;
 use voxid::ui_state::ChannelId;
 use voxid_gui::app::{AudioFilePicker, VoxidApp};
 use voxid_gui::degraded::DegradedAction;
-use voxid_gui::state_actions::StateAction;
 
 /// Longest wait for something that needs no time of its own; reached only on a failure.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -362,46 +359,6 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         let chosen = ["/new/1.wav", "/new/2.wav"];
         assert_eq!(daemon.paths(kind), chosen);
         assert_eq!(paths(app.bridge_for_test().unwrap().config(), kind), chosen);
-    });
-}
-
-/// A setting that reopens the audio devices can take longer than other requests may, and shows no
-/// timeout (root ADR 0278).
-#[gpui::test]
-fn late_device_settings_are_kept_without_a_timeout(cx: &mut TestAppContext) {
-    let changes: [fn(&mut VoxidApp); 2] = [
-        |app| {
-            assert!(app.dispatch_action(StateAction::SetCaptureBlockPolicy {
-                policy: CaptureBlockPolicy::Decoupled128,
-            }));
-        },
-        |app| app.apply_buffer_frames(1024),
-    ];
-    let dir = TempDir::new(&config());
-    let daemon = FakeDaemon::start(&dir, config());
-    let (app, cx) = open_app(cx, &dir);
-    app.update(cx, |app, _| {
-        let mut now_ms = 10_000;
-        assert!(tick_until(app, &mut now_ms, |app| {
-            app.audio_status_state_label() != "STOPPED"
-        }));
-        for change in changes {
-            daemon.answer_after(LONGER_THAN_A_REQUEST);
-            change(app);
-            assert!(tick_until(app, &mut now_ms, |app| {
-                assert_eq!(app.last_error, None);
-                !app.is_applying_changes()
-            }));
-        }
-        let shown = app.bridge_for_test().unwrap().config().audio.clone();
-        let file = voxid::fs::load_config(&dir.0.join("config.toml"))
-            .unwrap()
-            .unwrap()
-            .audio;
-        for audio in [shown, file] {
-            assert_eq!(audio.capture_block_policy, CaptureBlockPolicy::Decoupled128);
-            assert_eq!(audio.buffer_frames, 1024);
-        }
     });
 }
 

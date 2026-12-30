@@ -141,6 +141,8 @@ pub struct Shared {
     pub lost_stops: AtomicUsize,
     /// Number of `GetConfig` answered after the client has given up.
     pub late_configs: AtomicUsize,
+    /// Applies the next `CommitConfig`, but answers after this time.
+    pub answer_after: Mutex<Option<Duration>>,
     /// Answer to `CatalogList`, which waits while `holding_catalog` is set.
     pub catalog: Mutex<CatalogSnapshot>,
     pub holding_catalog: AtomicBool,
@@ -239,6 +241,8 @@ impl Shared {
                 if let Some(refusal) = self.carry_out(config.normalized()) {
                     return refusal;
                 }
+                let delay = self.answer_after.lock().unwrap().take();
+                sleep(delay.unwrap_or_default());
                 IpcResponse::Config(self.config())
             }
             IpcRequest::LiveCommit(payload) => {
