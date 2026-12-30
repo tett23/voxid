@@ -1,0 +1,6 @@
+uid=501 memlock=9223372036854775807
+shm bytes=49152000 mlock=ok
+clips bytes=536870912 mlock=ok (both held)
+load start 274 end 416
+rt kr=0 n=119884 max_gap_ms=5.1 >10ms=0 >100ms=0 >1s=0
+normal n=91380 max_gap_ms=69.6 >10ms=2381 >100ms=0 >1s=0

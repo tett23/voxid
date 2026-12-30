@@ -52,6 +52,8 @@ To reduce CPU load when running alongside OBS or other capture software (`root A
 While recording, the WAV header is updated every second, so a recording cut off by a crash stays playable up to the last update.
 To recover the rest, or a recording left with a zero length by an earlier version, check it with `voxid record repair <FILE>...` and add `--write` to update the header in place.
 
+For local player integrations, the daemon offers an opt-in shared-memory stream interface. Desktop playback uses the daemon’s existing decks. [Stream transport design](docs/adr/0262-move-audio-file-playback-out-of-daemon.md)
+
 The full list of commands and the configuration format are in [docs/specifications.md](docs/specifications.md).
 
 ## Development Setup
