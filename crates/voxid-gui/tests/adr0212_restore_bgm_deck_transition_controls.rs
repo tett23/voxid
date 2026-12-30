@@ -146,7 +146,9 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
 
     let dir = temp_dir("i1-a1");
     let cfg_path = dir.join("config.toml");
-    save_config(&cfg_path, &config_with_bgm_and_se()).unwrap();
+    let mut config = config_with_bgm_and_se();
+    config.ui_layout.deck_height_px = 260.0;
+    save_config(&cfg_path, &config).unwrap();
 
     let window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path.clone(), dir.join("r1"))
@@ -251,7 +253,9 @@ async fn adr0212_i1_a1_bgm_transition_controls_visible_clickable_and_no_more_men
 
     // Disabled state (no BGM deck input): all 5 controls remain visible and disabled, clicks are no-ops.
     let disabled_cfg_path = dir.join("config-disabled.toml");
-    save_config(&disabled_cfg_path, &config_without_bgm()).unwrap();
+    let mut disabled_config = config_without_bgm();
+    disabled_config.ui_layout.deck_height_px = 260.0;
+    save_config(&disabled_cfg_path, &disabled_config).unwrap();
     let disabled_window = cx.open_window(size(px(1360.0), px(860.0)), |_w, cx| {
         VoxidApp::new_with_config_and_runtime_dir_for_test(cx, disabled_cfg_path, dir.join("r2"))
     });
@@ -447,8 +451,6 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
         f32::from(deck_bounds.size.height)
     );
 
-    scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -120.0);
-
     // In the 3-column bottom deck (ADR 0213), bgm-deck-card is ~333 px wide at 1280 px, so
     // bgm_controls wraps across 2 rows; verify every control meets 24x24 and does not overlap
     // in layout coordinates, then confirm each control is reachable by scrolling inside bgm-deck-card.
@@ -477,28 +479,27 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
             );
         }
     }
-    for sel in BGM_DECK_CONTROLS {
-        let mut b = min_vcx.debug_bounds(sel).unwrap();
-        if f32::from(b.center().y) < f32::from(card_bounds.top()) {
-            scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", 40.0);
-            b = min_vcx.debug_bounds(sel).unwrap();
-        } else if f32::from(b.center().y) > f32::from(card_bounds.bottom()) {
-            scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -40.0);
-            b = min_vcx.debug_bounds(sel).unwrap();
+    let scroll_to_control = |vcx: &mut VisualTestContext, selector: &'static str| {
+        for _ in 0..12 {
+            let bounds = vcx.debug_bounds(selector).unwrap();
+            let y = bounds.center().y;
+            if y >= card_bounds.top() + px(2.0) && y <= card_bounds.bottom() - px(2.0) {
+                return;
+            }
+            let delta = if y < card_bounds.top() + px(2.0) {
+                24.0
+            } else {
+                -24.0
+            };
+            scroll_selector_vertical(vcx, "bgm-deck-card", delta);
         }
-        assert!(
-            f32::from(b.center().y) >= f32::from(card_bounds.top())
-                && f32::from(b.center().y) <= f32::from(card_bounds.bottom()),
-            "`{sel}` center ({:?}) must be scrolled inside bgm-deck-card ({card_bounds:?})",
-            b.center()
-        );
+        panic!("`{selector}` must scroll into bgm-deck-card {card_bounds:?}");
+    };
+    for sel in BGM_DECK_CONTROLS {
+        scroll_to_control(&mut min_vcx, sel);
     }
 
-    // Re-center row containing bgm-mode-instant and bgm-fade-inc before clicking.
-    let mode_b = min_vcx.debug_bounds("bgm-mode-instant").unwrap();
-    if f32::from(mode_b.center().y) < f32::from(card_bounds.top()) {
-        scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", 40.0);
-    }
+    scroll_to_control(&mut min_vcx, "bgm-mode-instant");
     click_selector(&mut min_vcx, "bgm-mode-instant");
     assert_eq!(
         min_h_window
@@ -509,10 +510,7 @@ async fn adr0212_i2_i3_a2_bgm_deck_budget_5_other_regions_unchanged_and_wcag_tar
             .unwrap(),
         BgmTransitionMode::Instant
     );
-    let inc_b = min_vcx.debug_bounds("bgm-fade-inc").unwrap();
-    if f32::from(inc_b.center().y) > f32::from(card_bounds.bottom()) {
-        scroll_selector_vertical(&mut min_vcx, "bgm-deck-card", -40.0);
-    }
+    scroll_to_control(&mut min_vcx, "bgm-fade-inc");
     click_selector(&mut min_vcx, "bgm-fade-inc");
     assert!(
         (min_h_window

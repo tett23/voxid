@@ -255,6 +255,7 @@ fn adr0015_i4_a2_file_source_requires_non_empty_path() {
 
 fn track(id: &str, path: &str) -> AudioTrackConfig {
     AudioTrackConfig {
+        playback_mode: Default::default(),
         id: id.to_string(),
         name: id.to_string(),
         path: path.to_string(),

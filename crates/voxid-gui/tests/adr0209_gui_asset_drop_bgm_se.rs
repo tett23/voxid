@@ -688,7 +688,6 @@ fn adr0209_i6_a4_deck_drop_preserves_header_density_and_hover_constraints(
         "bgm-deck-stop",
     ];
     let se_header_candidates = [
-        "se-panel-collapse",
         "se-queues-more-trigger",
         "se-bridge-status",
         "se-deck-add-queue",

@@ -48,6 +48,7 @@ impl Assets {
             std::fs::write(&path, bytes).unwrap();
         }
         AudioTrackConfig {
+            playback_mode: Default::default(),
             id: id.to_string(),
             name: format!("Name {id}"),
             path: path.display().to_string(),
@@ -693,5 +694,73 @@ fn adr0252_moved_files_never_swap_tracks() {
         assert_eq!(rig.heard(&["a", "b"]), [chosen]);
         rig.stop(Instant);
         rig.render(1);
+    }
+}
+
+#[test]
+fn root_adr0271_i1_a1_foley_mode_defaults_and_round_trips() {
+    use voxid::config::FoleyPlaybackMode::{Loop, OneShot};
+
+    let assets = Assets::new();
+    let default = config(&assets, &["a"], &["f1", "f2"], false);
+    let old_toml = default.to_toml_string().unwrap();
+    assert!(!old_toml.contains("playback_mode"));
+    let old = VoxidConfig::from_toml_str(&old_toml).unwrap();
+    assert_eq!(old.foley_loops.tracks[0].playback_mode, Loop);
+
+    let changed = edit::set_foley_playback_mode(&old, "f1", OneShot).unwrap();
+    let new_toml = changed.to_toml_string().unwrap();
+    assert!(new_toml.contains("playback_mode = \"one_shot\""));
+    let restored = VoxidConfig::from_toml_str(&new_toml).unwrap();
+    assert_eq!(restored.foley_loops.tracks[0].playback_mode, OneShot);
+    assert_eq!(restored.foley_loops.tracks[1].playback_mode, Loop);
+    assert_eq!(restored.bgm_deck, old.bgm_deck);
+}
+
+#[test]
+fn root_adr0271_i2_a1_foley_single_play_preserves_other_track_and_cursor() {
+    use voxid::config::FoleyPlaybackMode::OneShot;
+
+    let assets = Assets::new();
+    for node_graph in [false, true] {
+        let mut rig = Rig::new(&assets, &[], &["f1", "f2"], node_graph);
+        rig.rt.foley_play("f1", true).unwrap();
+        rig.rt.foley_play("f2", true).unwrap();
+        rig.render(1);
+
+        let next = edit::set_foley_playback_mode(rig.rt.config(), "f1", OneShot).unwrap();
+        assert!(!reopens(rig.rt.config(), &next));
+        commit_config_on_runtime(&mut rig.rt, next, None).unwrap();
+        assert!(rig.rt.take_backend_warnings().is_empty());
+        assert_eq!(rig.rt.last_file_source_load_stats().decoded_tracks, 0);
+
+        let f1 = clip_frames("f1");
+        let f2 = clip_frames("f2");
+        let rendered = rig.render(CLIP_FRAMES.div_ceil(BLOCK));
+        for i in BLOCK..CLIP_FRAMES + BLOCK {
+            let j = i - BLOCK;
+            let sample = rendered[j / BLOCK * BLOCK * 2 + j % BLOCK][0];
+            let a = f1.get(i).map_or(0.0, |f| f[0]);
+            let b = f2[i % CLIP_FRAMES][0];
+            assert!(
+                (sample - a - b - MIC[0]).abs() < 1e-5,
+                "frame {i}: {sample}"
+            );
+        }
+        let snapshot = rig.rt.playback_snapshot();
+        assert!(!snapshot.foley_playing.iter().any(|id| id == "f1"));
+        assert!(snapshot.foley_playing.iter().any(|id| id == "f2"));
+
+        rig.rt.foley_play("f2", false).unwrap();
+        rig.rt.foley_play("f1", true).unwrap();
+        assert!((rig.render(1)[0][0] - f1[0][0] - MIC[0]).abs() < 1e-5);
+        rig.render(CLIP_FRAMES.div_ceil(BLOCK));
+        assert!(
+            !rig.rt
+                .playback_snapshot()
+                .foley_playing
+                .iter()
+                .any(|id| id == "f1")
+        );
     }
 }

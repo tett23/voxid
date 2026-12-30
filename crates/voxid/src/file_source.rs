@@ -694,6 +694,14 @@ impl FilePlaybackSlot {
     /// Installs a loop clip without changing whether the slot plays, and returns the clip to drop
     /// off-thread. Reloading the audio already loaded keeps the playhead (ADR 0223).
     pub fn load_loop_clip(&mut self, clip: DecodedAudioClip) -> Option<DecodedAudioClip> {
+        self.replace_clip_preserving_playback(FilePlaybackMode::Loop, clip)
+    }
+
+    pub(crate) fn replace_clip_preserving_playback(
+        &mut self,
+        mode: FilePlaybackMode,
+        clip: DecodedAudioClip,
+    ) -> Option<DecodedAudioClip> {
         let same_audio = self
             .clip
             .as_ref()
@@ -702,7 +710,7 @@ impl FilePlaybackSlot {
             return Some(clip);
         }
         let playing = self.playing;
-        self.load_clip(FilePlaybackMode::Loop, clip, playing)
+        self.load_clip(mode, clip, playing)
     }
 
     /// Adds this slot's output onto `out` without allocating or locking. The sum stays finite.
