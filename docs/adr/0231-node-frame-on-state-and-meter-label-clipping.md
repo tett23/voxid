@@ -1,6 +1,6 @@
 # ADR 0231: ノードの枠で ON を示し、グループの OFF バッジをやめ、メーターの In/Out の欠けを直す
 
-Status: superseded {"depends":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md","docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"],"changes":[{"part":"実装すること / 2.、不変条件、境界、A5 のノードとグループの選択中 SEL バッジ","by":["docs/adr/0273-keep-node-editor-cards-disjoint-when-zoomed-out.md"],"kind":"replace"}]}
+Status: superseded {"changes":[{"part":"実装すること / 2.、不変条件、境界、A5 のノードとグループの選択中 SEL バッジ","by":["docs/adr/0273-keep-node-editor-cards-disjoint-when-zoomed-out.md"],"kind":"replace"},{"part":"実装すること 2 と 3、境界の入力の表（グループの BYP のバッジを残す決定）","by":["docs/adr/0281-drop-group-bypass-badge.md"],"kind":"replace"}],"depends":["docs/adr/0104-node-group-off-bypasses-remove-byp-button.md","docs/adr/0198-wcag-contrast-color-independence-and-password-paste.md","docs/adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md"]}
 
 ## 文脈
 
