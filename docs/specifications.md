@@ -294,6 +294,16 @@ macOS 本番環境の `GuiEngineBridge::startup` は、`runtime_dir` のパス�
 macOS における仮想デバイス共有メモリの既定生成・接続経路は `MacOsShmAudioBackend::open_default`、`open_default_virtual_shm`、および `voxid-hal-driver` のすべてで POSIX `/voxid-shm-v1`（macOS では短命の `fork()` 子プロセスに `umask(0)` を隔離した `0o666` 作成、エンジン・検査側の `open_default_virtual_shm` / `MacOsShmAudioBackend::inspect_named` は実効 UID を検証する `ShmArena::open_existing_owned`、`_coreaudiod` コンテキストの HAL ドライバは `ShmArena::open_existing`）へ統一されており、SIP 保護下の `/Library/Preferences/Audio/Data/voxid-shm-v1` は既定生成先から除外されている（[ADR 0147](adr/0147-unify-macos-shm-default-path-to-posix.md)、[ADR 0148](adr/0148-virtual-device-shm-integration-tests.md)、[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 また、明示パスのファイルバックド共有メモリ（`ShmArena::create_or_open_file` / `open_existing_file`）と非 macOS Unix の POSIX 共有メモリ（`ShmArena::create_or_open` / `create_or_open_private`）は `umask` を変更せず `0o600` で作成され、ファイルバックド経路は `O_NOFOLLOW`・`S_ISREG`・実効 UID 検証を強制する（[ADR 0186](adr/0186-harden-shm-ipc-tcc-and-coreaudio-safety.md)）。
 
+Unix のデーモンは、起動のときに共有メモリを次のとおりに選ぶ（[root ADR 0292](adr/0292-keep-ring-positions-across-daemon-starts.md)）。
+
+- 無ければ作り、リングの位置を 0 にする。
+- 自分の UID のものでなければ、消さずにエラーにする。
+- 使えるなら、位置を戻さずに引き継ぐ。使えるのは、大きさ、`magic`、`SHM_PROTOCOL_VERSION`、権限、全スロットの固定の欄が今の版と合い、仮想出力の残り（`write_pos` から `read_pos` を引いた値）が 0 以上 8,192 以下のときである。引き継ぎは、機器を一覧から外し、仮想入力の `read_pos` を `write_pos` に合わせ、仮想出力の残りの音を 0 に替え、最後に `engine_pid` と `peer_alive` を書く。仮想出力の `read_pos` と仮想入力の `write_pos` は、ドライバーだけが書く。
+- 使えなければ、理由を記録し、古い共有メモリの `peer_alive` を偽にして名前を消し、新しく作る。ドライバーは古い方を離れ、名前から開き直す。
+
+`peer_alive` が真で、`engine_pid` が指す別のプロセスが動いていて、利用者とプロセスの名前が自分と同じなら、生きている持ち主がいるとみなす。このときは警告を記録し、版と固定の欄が合えば、位置、サンプル、`engine_pid`、名前の欄に触れずに一緒に使う。合わなければ、消さずにエラーにする。
+終了のとき、`engine_pid` が自分でなければ、`peer_alive` と、自分が公開していないスロットの欄を変えない。
+
 また、Linux では `voxid::backend::VirtualRingArena`（入力 32 スロットと出力 32 スロット、各 4,096 フレーム）と `VirtualRingIo`（[ADR 0187](adr/0187-fix-remaining-engine-io-and-bridge-state-bugs.md) 準拠の事前解決ルート、無効化・故障時の読込と `xrun_count` 加算回避、`reset_generation` 検知）により、`AudioEngineRuntime::virtual_backend_device_ids()` と `DeviceId` ベースの固定スロット対応で音声をロックフリーに交換する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 `GuiEngineBridge::startup` および `voxid-cli` の `prepare_daemon_io_driver` は `io_driver` 起動前に `PipeWireBackend::virtual_ring_arena()` と `virtual_backend_device_ids()` を接続し、設定再読込・バッファサイズ変更・構造変更・モニタ障害復旧再起動の全経路で再接続する（[ADR 0190](adr/0190-linux-pipewire-native-dynamic-virtual-nodes.md)）。
 
