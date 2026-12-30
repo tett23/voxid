@@ -1,6 +1,6 @@
 # ADR 0277: 512 フレームでシステム音声と物理出力のコールバックを揃える試行
 
-Status: accepted-pending
+Status: deprecated
 
 ## 文脈
 

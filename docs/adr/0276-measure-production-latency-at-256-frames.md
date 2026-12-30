@@ -1,6 +1,6 @@
 # ADR 0276: 本番と同じ経路で Match Output の 256 フレームを測る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
