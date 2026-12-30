@@ -351,6 +351,8 @@ fn assert_save_keeps_external_change(label: &str, save: impl FnOnce(&mut GuiEngi
     });
 
     save(&mut gui.bridge);
+    // The change of a device is saved once the daemon has it (root ADR 0278).
+    gui.bridge.finish_background_commit_for_test().unwrap();
 
     let file = gui.file();
     assert_eq!(input(&file, "mic-1").gain_db, -6.0);
@@ -577,6 +579,7 @@ fn adr0241_i6_structural_save_replaces_the_value_that_the_daemon_had_unsaved() {
     input_mut(&mut next, "mic-1").gain_db = -9.0;
     next.inputs.push(InputDevice::new("mic-3", "Mic 3"));
     gui.bridge.apply_structural_config_for_test(next).unwrap();
+    gui.bridge.finish_background_commit_for_test().unwrap();
 
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(input(&gui.daemon(), "mic-1").gain_db, -9.0);
