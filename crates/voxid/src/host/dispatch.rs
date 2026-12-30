@@ -38,6 +38,7 @@ pub(super) fn handle_ipc_request(
     now: Instant,
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
+    faults_before_restart: &[crate::engine::FaultedDeviceEntry],
     preview: &mut PreviewHost,
 ) -> IpcResponse {
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
@@ -242,6 +243,7 @@ pub(super) fn handle_ipc_request(
             IpcResponse::IoDiagnostics(build_io_diagnostics_snapshot(
                 runtime,
                 io_driver.as_deref(),
+                faults_before_restart,
                 recent_io_warnings,
             ))
         }
