@@ -1,6 +1,6 @@
 # ADR 0005: オーディオエンジンランタイムと制御プレーンの設計
 
-Status: superseded-pending {"changes":[{"part":"実装すること / 4.（未保存の変更を残す読み直し）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"},{"part":"実装すること / 5.（CLI が config.toml を更新する手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 4.（未保存の変更を残す読み直し）","by":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md"],"kind":"supplement"},{"part":"実装すること / 5.（CLI が config.toml を更新する手順）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"},{"part":"実装すること / 3. ロックフリーコマンドキューとパラメータ平滑化","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"デーモンの列は 512 個を足して作り、止める指令のために空ける。"}]}
 
 ## 文脈
 
