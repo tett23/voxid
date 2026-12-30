@@ -42,6 +42,7 @@ impl StreamWriter {
     /// operation. `sound` must be silent.
     #[must_use]
     pub fn new(sound: Sound, stream: &Stream<'_>) -> Self {
+        stream.silence_unread();
         let is_idle = stream.header.idle.load(Ordering::Acquire);
         Self {
             sound,

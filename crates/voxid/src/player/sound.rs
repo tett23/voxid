@@ -272,6 +272,11 @@ impl Sound {
                 let mut held = keys.iter().zip(clips).filter(|(_, clip)| clip.is_some());
                 self.is_active() && held.any(|(key, _)| !pads.contains(key))
             }
+            (Self::Foley { keys, slots }, SoundOp::FoleyPlay { track_id, playing }) => {
+                let mut tracks = keys.iter().zip(slots);
+                tracks.any(|(key, slot)| key.id == *track_id && slot.playing != *playing)
+            }
+            (Self::Se { queue, .. }, SoundOp::SeClear) => queue.queued_count() > 0,
             _ => true,
         }
     }

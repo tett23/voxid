@@ -397,6 +397,30 @@ impl<'a> Stream<'a> {
         Ok(PublishOutcome::Published)
     }
 
+    /// Lets the daemon pass, as silence, what it has not read of a stream that was given up while
+    /// it played. The switch that waits there would keep every later one from being published
+    /// (root ADR 0266). Does nothing when the stream plays or everything has been read.
+    pub fn silence_unread(&self) {
+        if !self.header.idle.load(Ordering::Acquire) {
+            return;
+        }
+        let (face, switch_pos) = decode_switch(self.header.switch.load(Ordering::Acquire));
+        let read_pos = self.header.read_pos.load(Ordering::Acquire);
+        let end = self.header.write_pos[face].load(Ordering::Acquire);
+        if read_pos >= end {
+            return;
+        }
+        for position in read_pos..end {
+            let side = if position < switch_pos {
+                1 - face
+            } else {
+                face
+            };
+            self.store_frame(side, position, [0.0; 2]);
+        }
+        self.header.idle.store(false, Ordering::Release);
+    }
+
     /// Mark a stopped stream idle. A later operation must build and publish a
     /// new head before setting it active again.
     pub fn mark_idle(&self) {
