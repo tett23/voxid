@@ -1,4 +1,4 @@
-use super::geometry::{edge_bezier_geometry, eval_cubic_bezier};
+use super::geometry::{EDGE_AVOID_MARGIN_PX, edge_bezier_geometry, eval_cubic_bezier};
 use super::layout::{
     EndpointFrameBorder, FrameDropState, find_drop_target_group_id, find_drop_target_group_id_at,
     group_chrome_metrics, group_frame_rect_px, node_context_menu_item_count,
@@ -658,27 +658,21 @@ fn adr0127_i6_i7_auto_align_avoids_skip_layer_piercing_and_is_idempotent() {
 
     let sys = graph.nodes.iter().find(|n| n.id == "sys-audio").unwrap();
     let steinberg = graph.nodes.iter().find(|n| n.id == "steinberg").unwrap();
-    let splitter = graph.nodes.iter().find(|n| n.id == "splitter-1").unwrap();
     let grp = &graph.node_groups[0];
-    let (_, grp_y, _, grp_h) = compute_group_bounds(grp, &graph.nodes).unwrap();
 
-    let port_offset = NODE_HEADER_HEIGHT + 12.0;
-    let band_min = (sys.position.y + port_offset).min(splitter.position.y + port_offset)
-        - EDGE_AVOID_MARGIN_PX;
-    let band_max = (sys.position.y + port_offset).max(splitter.position.y + port_offset)
-        + EDGE_AVOID_MARGIN_PX;
-    let overlaps_group = band_min < grp_y + grp_h && band_max > grp_y;
-    assert!(
-        !overlaps_group,
-        "skip-layer band [{band_min}, {band_max}] overlaps Group 1 [{grp_y}, {}]",
-        grp_y + grp_h
-    );
-    assert!(
-        sys.position.y < steinberg.position.y,
-        "sys-audio ({}) should align above steinberg ({})",
-        sys.position.y,
-        steinberg.position.y
-    );
+    // Root ADR 0297 replaced the band and the order of the first column: the edge that skips a
+    // column now has a lane of its own, and cards that do not cross keep their order.
+    let cache = GraphRenderCache::build(&graph, GraphView::new((0.0, 0.0), 1.0, 1.0), None);
+    let group_rect = cache.card("grp-1").unwrap().rect;
+    for edge in &graph.edges[1..] {
+        let segments = &cache.routed_edges[&(edge.from.clone(), edge.to.clone())];
+        assert!(
+            edge.from.node_id == "grp-1"
+                || !super::edge_lane_tests::line_enters(segments, group_rect),
+            "{edge:?} runs behind Group 1 {group_rect:?}"
+        );
+    }
+    assert!(steinberg.position.y < sys.position.y);
 
     // ADR 0120 grid snap and non-overlap
     for node in &graph.nodes {
@@ -689,7 +683,7 @@ fn adr0127_i6_i7_auto_align_avoids_skip_layer_piercing_and_is_idempotent() {
     }
     assert_eq!(grp.position.x % NODE_GRID_SNAP_PX, 0.0);
     assert_eq!(grp.position.y % NODE_GRID_SNAP_PX, 0.0);
-    let col0_gap = steinberg.position.y - (sys.position.y + node_card_height(sys));
+    let col0_gap = sys.position.y - (steinberg.position.y + node_card_height(steinberg));
     assert!(
         col0_gap >= AUTO_ALIGN_MIN_VERTICAL_GAP_PX,
         "col0 gap {col0_gap} < {AUTO_ALIGN_MIN_VERTICAL_GAP_PX}"
@@ -6597,4 +6591,30 @@ fn adr0273_i2_i3_i5_a2_a3_zoomed_render_select_and_restore_controls(cx: &mut gpu
     assert_eq!(endpoint_frame_border(None, true, true).color, ACCENT_AMBER);
     assert_eq!(endpoint_frame_border(None, true, true).width_px, 2.0);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Drawing leaves the saved positions as they are, and one undo after `Auto Align` restores them.
+#[gpui::test]
+fn adr0297_i7_drawing_keeps_positions_and_undo_restores_them(cx: &mut gpui::TestAppContext) {
+    let (dir, window, mut vcx) = adr0246_setup(cx, "adr0297-undo");
+    let saved = || {
+        let config = voxid::fs::load_config(&dir.join("config.toml")).unwrap();
+        config.unwrap().graph.unwrap()
+    };
+    let before = adr0239_graph(&window, &mut vcx);
+    for (zoom, text_scale) in [(0.5, 1.0), (1.0, 2.0), (1.0, 1.0)] {
+        adr0235_set_view(&window, &mut vcx, zoom, text_scale, None);
+        assert_eq!(adr0239_graph(&window, &mut vcx), before);
+    }
+    assert_eq!(saved(), before);
+
+    adr0246_click_on(&mut vcx, "node-editor-view-trigger");
+    adr0246_click_on(&mut vcx, "auto-align");
+    let aligned = adr0239_graph(&window, &mut vcx);
+    assert_ne!(aligned, before);
+    assert_eq!(aligned.edges, before.edges);
+
+    let undone = window.update(&mut vcx, |app, _, _| app.undo_config());
+    assert!(undone.unwrap());
+    assert_eq!(adr0239_graph(&window, &mut vcx), before);
 }

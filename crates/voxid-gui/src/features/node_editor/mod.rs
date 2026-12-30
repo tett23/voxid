@@ -26,6 +26,9 @@ use crate::ui::tokens::{
     BORDER_SUBTLE, CONTROL_HEIGHT_BASE_PX, TEXT_MUTED, WCAG_TARGET_MIN_PX,
 };
 
+mod auto_align;
+#[cfg(test)]
+mod auto_align_tests;
 #[cfg(test)]
 mod edge_lane_tests;
 mod edge_lanes;
@@ -37,14 +40,14 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use self::auto_align::{apply_auto_align_layout, compute_auto_align_positions};
 pub use self::geometry::{
     EdgeObstacleRect, edge_bezier_geometry_with_width, edge_routed_segments, hit_test_edge,
     hit_test_edge_with_obstacles, hit_test_edge_with_widths, snap_endpoint_position,
 };
 pub use self::layout::{
-    EdgeInsertPlan, INSERTABLE_EDGE_NODE_KINDS, apply_auto_align_layout,
-    build_graph_after_node_delete_with_reconnect, build_graph_with_inserted_node,
-    clamp_context_menu_position, compute_auto_align_positions, compute_canvas_grid_step,
+    EdgeInsertPlan, INSERTABLE_EDGE_NODE_KINDS, build_graph_after_node_delete_with_reconnect,
+    build_graph_with_inserted_node, clamp_context_menu_position, compute_canvas_grid_step,
     compute_group_bounds, compute_insert_node_on_edge, endpoint_bounds_world, is_node_in_any_group,
     node_card_height, node_card_height_for_group_state, place_or_move_channel_node_at,
 };
@@ -56,7 +59,6 @@ pub use self::params::{
 
 pub(crate) use self::routing::{graph_edge_color, reachable_graph_edges};
 
-pub(crate) use self::geometry::EDGE_AVOID_MARGIN_PX;
 pub(crate) use self::geometry::RectF32;
 pub(crate) use self::geometry::{
     GraphRenderCache, GraphView, NodeGraphCacheKey, hit_test_edge_with_cache, is_canvas_empty_click,
