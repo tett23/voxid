@@ -68,6 +68,14 @@ struct FakeDaemon {
 
 impl FakeDaemon {
     fn start(dir: &Path, cfg: VoxidConfig) -> Self {
+        Self::start_with_latency(dir, cfg, None)
+    }
+
+    fn start_with_latency(
+        dir: &Path,
+        cfg: VoxidConfig,
+        latency: Option<voxid::ui_state::DeviceLatencyMetrics>,
+    ) -> Self {
         let lock = RuntimeLock::acquire(dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(dir)).unwrap();
         let mut status =
@@ -75,6 +83,12 @@ impl FakeDaemon {
                 .unwrap()
                 .status();
         status.running = true;
+        if let Some(metrics) = latency {
+            status.sample_rate_hz = 48_000;
+            status.block_size_frames = metrics.actual_buffer_frames;
+            status.estimated_latency_ms = metrics.total_latency_ms(status.sample_rate_hz);
+            status.latency_metrics = metrics;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let silent = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn({
@@ -153,6 +167,68 @@ fn lifecycle(app: &VoxidApp) -> DaemonLifecycleState {
         .unwrap()
         .daemon_lifecycle_state()
         .clone()
+}
+
+#[gpui::test]
+fn adr0275_shared_latency_follows_daemon_disconnect_and_reconnect(cx: &mut TestAppContext) {
+    use voxid::ui_state::DeviceLatencyMetrics;
+    use voxid_gui::cpu_usage::format_audio_status_details;
+
+    let cfg = config(0.0);
+    let dir = TempDir::new(&cfg);
+    let metrics = DeviceLatencyMetrics {
+        actual_buffer_frames: 512,
+        device_latency_frames: 13,
+        safety_offset_frames: 13,
+        graph_latency_frames: 0,
+        input_device_latency_frames: 68,
+        asrc_buffer_frames: 512,
+    };
+    let daemon = FakeDaemon::start_with_latency(&dir.0, cfg.clone(), Some(metrics));
+    let (app, cx) = open_app(cx, &dir);
+    let shows_latency = |app: &VoxidApp, expected: &str| {
+        app.compact_audio_status().label().contains(expected)
+            && app.tray_menu_snapshot().header_label.contains(expected)
+    };
+    let expected = "Est. latency 23.3 ms";
+    tick_until(&app, cx, expected, |app| shows_latency(app, expected));
+    app.update(cx, |app, _| {
+        let rows = app.tray_menu_snapshot().latency_details.unwrap();
+        assert_eq!(
+            rows.join("\n"),
+            format_audio_status_details(&app.state.audio_status)
+        );
+        assert_eq!(
+            rows[..6],
+            [
+                "Output buffer: 512 frames (10.7 ms)",
+                "Output device: 13 frames (0.3 ms)",
+                "Safety offset: 13 frames (0.3 ms)",
+                "Graph: 0 frames (0.0 ms)",
+                "Input device: 68 frames (1.4 ms)",
+                "ASRC buffer target: 512 frames (10.7 ms)",
+            ]
+        );
+    });
+
+    drop(daemon);
+    tick_until(&app, cx, "disconnected", is_shown_lost);
+    app.update(cx, |app, _| {
+        assert!(shows_latency(app, "Est. latency —"));
+        assert!(app.tray_menu_snapshot().latency_details.is_none());
+    });
+
+    let metrics = DeviceLatencyMetrics {
+        asrc_buffer_frames: 0,
+        ..metrics
+    };
+    let _daemon = FakeDaemon::start_with_latency(&dir.0, cfg, Some(metrics));
+    let expected = "Est. latency 12.6 ms";
+    tick_until(&app, cx, expected, |app| shows_latency(app, expected));
+    app.update(cx, |app, _| {
+        let rows = app.tray_menu_snapshot().latency_details.unwrap();
+        assert_eq!(rows[5], "ASRC buffer target: 0 frames (0.0 ms)");
+    });
 }
 
 fn has_disconnected_reason(app: &VoxidApp) -> bool {

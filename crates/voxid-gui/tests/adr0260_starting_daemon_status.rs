@@ -283,6 +283,7 @@ fn adr0260_i4_starting_daemon_is_shown_while_audio_files_load(cx: &mut TestAppCo
             id: "a".to_string(),
             name: "A".to_string(),
             path: "a.wav".to_string(),
+            playback_mode: Default::default(),
         });
         bridge.commit(next).unwrap();
         assert!(bridge.is_deck_commit_pending());

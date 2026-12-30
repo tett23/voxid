@@ -36,7 +36,7 @@ use crate::ui::ia::{ADD_NODE_GROUP_ITEM_ID, NodePaletteCategory, add_node_item_i
 use crate::ui::icons::{IconKind, render_close_icon, render_svg_icon};
 use crate::ui::overlay::ContextMenuFrame;
 use crate::ui::overlay::{AddNodePaletteMenuFrame, OverflowMenuFrame};
-use crate::ui::primitives::{BadgeTone, badge, empty_state_card};
+use crate::ui::primitives::{badge, empty_state_card};
 use crate::ui::tokens::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_CARD, BG_PANEL, BG_TRACK, BG_WINDOW, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_ON_ACCENT, TEXT_ON_BRIGHT, TEXT_PRIMARY, WCAG_TARGET_MIN_PX,

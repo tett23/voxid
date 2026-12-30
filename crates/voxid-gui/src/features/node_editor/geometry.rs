@@ -30,6 +30,11 @@ impl GraphView {
         self.zoom
     }
 
+    /// Projects a length already expressed in 100%-zoom pixels.
+    pub(crate) fn zoom_px(&self, length: f32) -> f32 {
+        length * self.zoom
+    }
+
     pub(crate) fn text_scale(&self) -> f32 {
         self.text_scale
     }
@@ -127,64 +132,87 @@ impl NodeGraphCacheKey {
 
 #[derive(Debug, Clone)]
 pub(crate) struct GraphRenderCache {
+    cards: BTreeMap<String, CardGeometry>,
     #[cfg(test)]
     pub endpoint_rects: BTreeMap<String, (f32, f32, f32)>,
-    pub routed_edges: BTreeMap<(String, String), Vec<BezierQuad>>,
+    pub routed_edges: BTreeMap<(GraphPortRef, GraphPortRef), Vec<BezierQuad>>,
 }
 
 impl GraphRenderCache {
-    pub(crate) fn build(graph: &AudioGraphConfig, view: GraphView) -> Self {
+    pub(crate) fn card(&self, id: &str) -> Option<CardGeometry> {
+        self.cards.get(id).copied()
+    }
+
+    pub(crate) fn build(
+        graph: &AudioGraphConfig,
+        view: GraphView,
+        frozen_group: Option<(&str, RectF32)>,
+    ) -> Self {
         let scale = view.scale();
-        let group_port_y = group_chrome_metrics(view.zoom(), view.text_scale()).port_center_y;
-        let mut endpoint_rects: BTreeMap<String, (f32, f32, f32)> = graph
-            .nodes
-            .iter()
-            .map(|n| {
-                let (x, y) = view.point_to_canvas((n.position.x, n.position.y));
-                (n.id.clone(), (x, y, NODE_WIDTH * scale))
-            })
-            .collect();
+        let mut cards = BTreeMap::new();
+        let mut ports_by_id = BTreeMap::new();
+        for node in &graph.nodes {
+            let in_group = is_node_in_any_group(&node.id, &graph.node_groups);
+            cards.insert(node.id.clone(), node_card_layout(node, in_group, view));
+            ports_by_id.insert(node.id.as_str(), node.kind.ports());
+        }
         for group in &graph.node_groups {
-            if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
-                let (gx, gy, gw, _) = group_frame_rect_px(bounds, view);
-                endpoint_rects.insert(group.id.clone(), (gx, gy, gw));
+            let bounds = frozen_group
+                .filter(|(id, _)| *id == group.id)
+                .map(|(_, bounds)| bounds)
+                .or_else(|| compute_group_bounds(group, &graph.nodes));
+            if let Some(bounds) = bounds {
+                cards.insert(group.id.clone(), group_card_layout(bounds, view));
+                ports_by_id.insert(
+                    group.id.as_str(),
+                    derive_group_kind(group, &graph.nodes).ports(),
+                );
             }
         }
-        let (edge_obstacles, edge_exclusions) = build_edge_obstacles_and_exclusions(graph, view);
-        let port_y = |id: &str| {
-            if graph.node_groups.iter().any(|g| g.id == id) {
-                group_port_y
-            } else {
-                node_port_offset_y(scale)
-            }
+        let (edge_obstacles, edge_exclusions) = build_edge_obstacles_and_exclusions(graph, &cards);
+        let port_center = |reference: &GraphPortRef, direction: PortChipDirection| {
+            let card = cards.get(&reference.node_id)?;
+            let (inputs, outputs) = ports_by_id.get(reference.node_id.as_str())?;
+            let ports = match direction {
+                PortChipDirection::Input => inputs,
+                PortChipDirection::Output => outputs,
+            };
+            let row = ports.iter().position(|name| *name == reference.port)?;
+            Some(card.port(direction, row, &reference.port).0)
         };
         let mut routed_edges = BTreeMap::new();
         for edge in &graph.edges {
-            let (Some(&(fx, fy, fw)), Some(&(tx, ty, _))) = (
-                endpoint_rects.get(&edge.from.node_id),
-                endpoint_rects.get(&edge.to.node_id),
+            let (Some(from), Some(to)) = (
+                port_center(&edge.from, PortChipDirection::Output),
+                port_center(&edge.to, PortChipDirection::Input),
             ) else {
                 continue;
             };
-            let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
             let excluded_refs: Vec<&str> = edge_exclusions
-                .get(&key)
+                .get(&(edge.from.node_id.clone(), edge.to.node_id.clone()))
                 .map(|ids| ids.iter().map(String::as_str).collect())
                 .unwrap_or_default();
             let segments = edge_routed_segments(
-                (fx, fy),
-                fw,
-                (tx, ty),
-                (port_y(&edge.from.node_id), port_y(&edge.to.node_id)),
+                from,
+                0.0,
+                to,
+                (0.0, 0.0),
                 scale,
                 &edge_obstacles,
                 &excluded_refs,
             );
-            routed_edges.insert(key, segments);
+            routed_edges.insert((edge.from.clone(), edge.to.clone()), segments);
         }
         Self {
             #[cfg(test)]
-            endpoint_rects,
+            endpoint_rects: cards
+                .iter()
+                .map(|(id, card)| {
+                    let (x, y, w, _) = card.rect;
+                    (id.to_string(), (x, y, w))
+                })
+                .collect(),
+            cards,
             routed_edges,
         }
     }
@@ -199,7 +227,7 @@ pub(crate) fn hit_test_edge_with_cache(
     let mut best: Option<(GraphEdgeConfig, (f32, f32))> = None;
 
     for edge in edges {
-        let key = (edge.from.node_id.clone(), edge.to.node_id.clone());
+        let key = (edge.from.clone(), edge.to.clone());
         let Some(segments) = cache.routed_edges.get(&key) else {
             continue;
         };
@@ -593,29 +621,23 @@ pub fn hit_test_edge_with_widths(
     hit_test_edge_with_obstacles(cursor, edges, endpoint_rects, &[], &BTreeMap::new(), scale)
 }
 
-pub(crate) fn build_edge_obstacles_and_exclusions(
+fn build_edge_obstacles_and_exclusions(
     graph: &AudioGraphConfig,
-    view: GraphView,
+    cards: &BTreeMap<String, CardGeometry>,
 ) -> (Vec<EdgeObstacleRect>, EdgeExclusionMap) {
-    let mut obstacles = Vec::new();
-    for node in &graph.nodes {
-        if !is_node_in_any_group(&node.id, &graph.node_groups) {
-            obstacles.push(EdgeObstacleRect {
-                id: node.id.clone(),
-                rect: view.rect_to_canvas(node_world_rect(node, false)),
-            });
-        }
-    }
-    let mut group_members: BTreeMap<&str, &[String]> = BTreeMap::new();
-    for group in &graph.node_groups {
-        group_members.insert(group.id.as_str(), group.node_ids.as_slice());
-        if let Some(bounds) = compute_group_bounds(group, &graph.nodes) {
-            obstacles.push(EdgeObstacleRect {
-                id: group.id.clone(),
-                rect: group_frame_rect_px(bounds, view),
-            });
-        }
-    }
+    let obstacles = cards
+        .iter()
+        .filter(|(id, _)| !is_node_in_any_group(id, &graph.node_groups))
+        .map(|(id, card)| EdgeObstacleRect {
+            id: id.clone(),
+            rect: card.rect,
+        })
+        .collect();
+    let group_members: BTreeMap<&str, &[String]> = graph
+        .node_groups
+        .iter()
+        .map(|group| (group.id.as_str(), group.node_ids.as_slice()))
+        .collect();
     let mut excluded_by_edge: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for edge in &graph.edges {
         let mut ids = vec![edge.from.node_id.clone(), edge.to.node_id.clone()];

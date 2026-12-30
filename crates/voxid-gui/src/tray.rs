@@ -256,6 +256,21 @@ pub struct TrayStatusInputs<'a> {
     pub cpu_usage_pct: Option<f32>,
 }
 
+impl<'a> TrayStatusInputs<'a> {
+    pub(crate) fn live_audio_status(self) -> Option<&'a AudioEngineStatus> {
+        if self.daemon_connected
+            && matches!(
+                self.daemon_lifecycle,
+                DaemonLifecycleState::Running { .. } | DaemonLifecycleState::Embedded
+            )
+        {
+            self.status
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ToggleMasterBypass,
@@ -352,6 +367,7 @@ impl ForceRestartConfirmationState {
 pub struct TrayMenuSnapshot {
     pub icon_state: TrayIconState,
     pub header_label: String,
+    pub latency_details: Option<[String; 8]>,
     pub daemon_status_label: String,
     pub master_bypass_checked: bool,
     pub os_mute_checked: bool,
@@ -373,8 +389,21 @@ pub trait TrayBackend {
 /// Pure projection from engine/UI state to the tray menu snapshot.
 #[must_use]
 pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapshot {
+    build_tray_menu_snapshot_with_latency(inputs, inputs.live_audio_status())
+}
+
+pub(crate) fn build_tray_menu_snapshot_with_latency(
+    inputs: TrayStatusInputs<'_>,
+    latency_status: Option<&AudioEngineStatus>,
+) -> TrayMenuSnapshot {
     let icon_state = TrayIconState::from_inputs(inputs);
-    let header_label = format_tray_header(icon_state, inputs.status, inputs.cpu_usage_pct);
+    let header_label = format_tray_header_with_latency(
+        icon_state,
+        inputs.status,
+        latency_status,
+        inputs.cpu_usage_pct,
+    );
+    let latency_details = crate::cpu_usage::audio_latency_detail_rows(latency_status);
     let daemon_status_label = format_daemon_status_row(inputs.daemon_lifecycle);
     let window_toggle_label = if inputs.window_visible {
         TRAY_LABEL_HIDE_WINDOW
@@ -398,6 +427,7 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
     TrayMenuSnapshot {
         icon_state,
         header_label,
+        latency_details,
         daemon_status_label,
         master_bypass_checked: inputs.master_bypass,
         os_mute_checked: inputs.os_muted,
@@ -410,23 +440,33 @@ pub fn build_tray_menu_snapshot(inputs: TrayStatusInputs<'_>) -> TrayMenuSnapsho
     }
 }
 
-/// Formats the single-line menu header (e.g. `ACTIVE | 48 kHz | 64f | 3.2 ms | CPU 2.5%`).
+/// Formats the single-line menu header with the daemon-estimated latency.
 #[must_use]
 pub fn format_tray_header(
     icon_state: TrayIconState,
     status: Option<&AudioEngineStatus>,
     cpu_usage_pct: Option<f32>,
 ) -> String {
+    let latency_status = if icon_state == TrayIconState::Disconnected {
+        None
+    } else {
+        status
+    };
+    format_tray_header_with_latency(icon_state, status, latency_status, cpu_usage_pct)
+}
+
+fn format_tray_header_with_latency(
+    icon_state: TrayIconState,
+    status: Option<&AudioEngineStatus>,
+    latency_status: Option<&AudioEngineStatus>,
+    cpu_usage_pct: Option<f32>,
+) -> String {
     let word = icon_state.status_word();
+    let latency = crate::cpu_usage::format_estimated_latency(latency_status);
     let base = match status {
-        None => format!("{word} | -- kHz | --f | -- ms"),
+        None => format!("{word} | -- kHz | --f | {latency}"),
         Some(st) => {
             let sr = format_sample_rate_khz(st.sample_rate_hz);
-            let latency = if st.estimated_latency_ms.is_finite() {
-                format!("{:.1} ms", st.estimated_latency_ms)
-            } else {
-                "-- ms".to_string()
-            };
             format!("{word} | {sr} | {}f | {latency}", st.block_size_frames)
         }
     };

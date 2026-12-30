@@ -256,7 +256,7 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
         "expected {clip_selector} to render"
     );
 
-    // Node editor selection badges on node card and group frame.
+    // Root ADR 0273 retains the selection frames without adding SEL badges.
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |this, cx| {
@@ -268,7 +268,7 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
     .unwrap();
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("graph-node-out-1").is_some());
-    assert!(vcx.debug_bounds("node-selected-badge-out-1").is_some());
+    assert!(vcx.debug_bounds("node-selected-badge-out-1").is_none());
     vcx.update_window(window.into(), |root, _window, cx| {
         let app = root.downcast::<VoxidApp>().unwrap();
         app.update(cx, |this, cx| {
@@ -279,7 +279,7 @@ fn adr0198_i3_a3_color_independent_indicators(cx: &mut gpui::TestAppContext) {
     .unwrap();
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("node-group-frame-grp-1").is_some());
-    assert!(vcx.debug_bounds("group-state-badge-grp-1").is_some());
+    assert!(vcx.debug_bounds("group-state-badge-grp-1").is_none());
 
     // Foley editor selected EQ band row shows SEL badge.
     vcx.update_window(window.into(), |root, _window, cx| {

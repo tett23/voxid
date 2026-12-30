@@ -807,8 +807,8 @@ impl VoxidApp {
                                     .debug_selector(|| "audio-status-details".to_string())
                                     .text_xs()
                                     .text_color(rgb(TEXT_PRIMARY))
-                                    .child(crate::cpu_usage::format_audio_status_details(
-                                        &self.state.audio_status,
+                                    .child(crate::cpu_usage::format_live_audio_status_details(
+                                        self.live_latency_status(),
                                     )),
                             );
 

@@ -1,6 +1,6 @@
 # ADR 0269: グループのポート行を区切り、バイパス操作と停止中の配線を示す
 
-Status: accepted
+Status: superseded {"changes":[{"part":"エッジ停止色の判定を直接接続に限る規則、I5 と A3 の判定範囲","by":["docs/adr/0274-gray-unreachable-downstream-audio-edges.md"],"kind":"replace"}]}
 
 ## 文脈
 

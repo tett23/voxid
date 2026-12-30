@@ -46,6 +46,7 @@ impl TestRoot {
                 id: "held".to_string(),
                 name: "Held".to_string(),
                 path: root.fifo().display().to_string(),
+                playback_mode: Default::default(),
             });
             let mut deck = InputDevice::new("bgm", "BGM");
             deck.source_kind = InputSourceKind::BgmDeck;

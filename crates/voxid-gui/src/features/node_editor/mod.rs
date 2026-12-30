@@ -51,7 +51,7 @@ pub use self::params::{
     dsp_param_slider_step, node_has_ref_in_edge, param_value_to_ratio, ratio_to_param_value,
 };
 
-pub(crate) use self::routing::{graph_edge_color, stopped_edge_endpoints};
+pub(crate) use self::routing::{graph_edge_color, reachable_graph_edges};
 
 pub(crate) use self::geometry::EDGE_AVOID_MARGIN_PX;
 pub(crate) use self::geometry::RectF32;
@@ -62,12 +62,13 @@ pub(crate) use self::geometry::{
 pub(crate) use self::layout::evaluate_drop_target_group_at;
 pub(crate) use self::layout::rewire_group_edges;
 pub(crate) use self::layout::{
-    DropTargetEvaluation, EndpointZoomLayout, compatible_groups_for_node_menu,
-    context_menu_height_for_items, derive_group_kind, endpoint_frame_border, endpoint_position,
+    COMPACT_PORT_DIAMETER, CardGeometry, DropTargetEvaluation, EndpointZoomLayout,
+    compatible_groups_for_node_menu, context_menu_height_for_items, derive_group_kind,
+    endpoint_canvas_rect, endpoint_frame_border, endpoint_position,
     evaluate_drop_target_group_at_with_groups, evaluate_group_drop_compatibility_with_groups,
-    group_chrome_metrics, group_frame_drop_state, group_frame_rect_px, group_frame_state_badge,
-    insert_node_into_group, make_intermediate_node, node_context_menu_height, node_world_rect,
-    rects_intersect, rendered_group_bounds, reorder_group_members_by_y,
+    group_card_layout, group_frame_drop_state, group_frame_state_badge, insert_node_into_group,
+    make_intermediate_node, node_card_layout, node_context_menu_height, node_world_rect,
+    rects_intersect, reorder_group_members_by_y,
 };
 pub(crate) use self::layout::{EndpointDragTarget, PortChipDirection, layout_group_members};
 pub(crate) use self::params::{
