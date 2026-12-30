@@ -140,10 +140,10 @@ mod tests {
     fn root_adr0278_i11_later_lists_only_append() {
         let shown = outputs(&["a", "b"]);
         let mut update = PickerUpdate::new(&shown);
-        update.add(&shown, outputs(&["x", "a", "b"]));
-        assert_eq!(update.found, outputs(&["x"]));
+        update.add(&shown, outputs(&["d", "a", "b"]));
+        assert_eq!(update.found, outputs(&["d"]));
         update.add(&shown, outputs(&["y", "a"]));
-        assert_eq!(update.found, outputs(&["x", "y"]));
+        assert_eq!(update.found, outputs(&["d", "y"]));
         assert_eq!(update.latest, outputs(&["y", "a"]));
     }
 }
