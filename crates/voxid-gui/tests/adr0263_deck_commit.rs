@@ -1425,9 +1425,14 @@ fn adr0263_i10_quit_that_keeps_the_recording_sends_no_stop(cx: &mut TestAppConte
 struct HeldFailure(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldFailure {
-    fn restart_and_wait(&self, config_path: &Path, runtime_dir: &Path) -> Result<(), String> {
-        HeldRestart(Arc::clone(&self.0)).restart_and_wait(config_path, runtime_dir)?;
-        Err("refused by the test".to_string())
+    fn restart_and_wait(
+        &self,
+        config_path: &Path,
+        runtime_dir: &Path,
+        force: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
+        HeldRestart(Arc::clone(&self.0)).restart_and_wait(config_path, runtime_dir, force)?;
+        Err("refused by the test".to_string().into())
     }
 }
 
