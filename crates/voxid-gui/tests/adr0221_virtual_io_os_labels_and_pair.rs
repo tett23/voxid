@@ -656,6 +656,7 @@ fn adr0221_i6_a3_a5_settings_driver_pair_and_density_budgets(cx: &mut gpui::Test
     cx.run_until_parked();
     click_selector(cx, "settings-driver-add-virtual-pair-btn");
     view.update(cx, |app, _cx| {
+        app.finish_loading_audio_for_test();
         assert_eq!(app.desired_config.inputs.len(), 1);
         assert_eq!(app.desired_config.outputs.len(), 1);
         assert!(

@@ -378,8 +378,7 @@ impl VoxidApp {
     /// Whether `mode` ends the process while a device that should be silent may still play
     /// (root ADR 0278).
     fn must_silence_before_quit(&self, mode: QuitTargetMode) -> bool {
-        let action = resolve_quit_execution_action(mode, self.resident.is_tray_active());
-        action == QuitExecutionAction::DetachAndExitProcess
+        super::quit_controller::leaves_daemon_running(mode, self.resident.is_tray_active())
             && self
                 .bridge
                 .as_ref()

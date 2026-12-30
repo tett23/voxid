@@ -63,6 +63,12 @@ pub const fn tray_outcome_for_quit_mode(
     }
 }
 
+/// Whether an approved quit ends this process and leaves the daemon playing.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn leaves_daemon_running(mode: QuitTargetMode, tray_active: bool) -> bool {
+    resolve_quit_execution_action(mode, tray_active) == QuitExecutionAction::DetachAndExitProcess
+}
+
 /// Applies approved quit state transitions and bridge teardown on `VoxidApp` (ADR 0175 / 0185).
 ///
 /// Returns `true` when the process is committed to exit (`false` when entering tray-resident mode).
