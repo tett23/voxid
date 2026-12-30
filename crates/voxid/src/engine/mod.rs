@@ -22,6 +22,7 @@ pub mod reconciler;
 pub mod reverb;
 pub mod runtime;
 pub mod smoothing;
+mod stops;
 pub mod telemetry_shm;
 pub mod virtual_slots;
 mod virtual_toggles;
@@ -168,6 +169,8 @@ pub use queue::{
 };
 pub use reconciler::{EngineReconciler, ReconcilePlan};
 pub use reverb::ReverbProcessor;
+#[cfg(not(target_arch = "wasm32"))]
+pub use runtime::commit_whole_config_on_runtime;
 pub use runtime::{
     AudioEngineRuntime, commit_config_on_runtime, commit_config_on_runtime_with_crossfade,
     config_to_snapshot,
@@ -175,6 +178,7 @@ pub use runtime::{
 #[cfg(feature = "ipc")]
 pub use runtime::{apply_live_commit_on_runtime, config_after_live_commit};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};
+pub use stops::STOP_COMMAND_RESERVE;
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32"), feature = "ipc"))]
 pub use telemetry_shm::current_user_telemetry_shm_name;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -200,6 +204,9 @@ pub enum EngineError {
     AlreadyRunning,
     NotRunning,
     CommandQueueFull,
+    /// Only the changes that turn something off or mute it were applied. The rest was refused for
+    /// the reason inside (root ADR 0287).
+    OnlyStopsApplied(Box<Self>),
     InvalidConfig(String),
     Backend(AudioBackendError),
     Mixer(MixerError),
@@ -218,6 +225,10 @@ impl fmt::Display for EngineError {
             Self::AlreadyRunning => write!(f, "audio engine is already running"),
             Self::NotRunning => write!(f, "audio engine is not running"),
             Self::CommandQueueFull => write!(f, "engine command queue is full"),
+            Self::OnlyStopsApplied(reason) => write!(
+                f,
+                "only the changes that turn off or mute devices were applied; the rest was refused: {reason}"
+            ),
             Self::InvalidConfig(msg) => write!(f, "invalid engine configuration: {msg}"),
             Self::Backend(err) => write!(f, "backend error: {err}"),
             Self::Mixer(err) => write!(f, "mixer error: {err}"),
@@ -810,6 +821,19 @@ pub fn classify_fault_reason(raw_error: &str, is_file_source: bool) -> FaultReas
     }
 }
 
+/// Whether the daemon has its audio devices in hand (root ADR 0287, root ADR 0289).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IoState {
+    #[default]
+    Running,
+    /// A lost stream waits to be closed, or another thread opens all devices again.
+    Recovering,
+    Stalled,
+    Rebuilding,
+    GaveUp,
+}
+
 /// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192, ADR 0197).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IoDiagnosticsSnapshot {
@@ -821,6 +845,8 @@ pub struct IoDiagnosticsSnapshot {
     pub capture_stream_metrics: Vec<crate::io::CaptureStreamLatencyReport>,
     #[serde(default)]
     pub faulted_devices: Vec<FaultedDeviceEntry>,
+    #[serde(default)]
+    pub io_state: IoState,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -898,6 +924,7 @@ mod adr0197_tests {
         assert!(parsed.faulted_devices.is_empty());
 
         let snap = IoDiagnosticsSnapshot {
+            io_state: IoState::Recovering,
             clock_mode: IoClockMode::OutputCallbackDirect,
             faulted_slots: 1,
             recent_warnings: Vec::new(),
@@ -926,5 +953,10 @@ mod adr0197_tests {
         let encoded = serde_json::to_string(&snap).expect("serialize");
         let decoded: IoDiagnosticsSnapshot = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, snap);
+
+        // A daemon from before root ADR 0287 does not send the state.
+        let old = encoded.replace("\"io_state\":\"recovering\"", "\"unknown\":0");
+        let decoded: IoDiagnosticsSnapshot = serde_json::from_str(&old).expect("deserialize");
+        assert_eq!(decoded.io_state, IoState::Running);
     }
 }

@@ -2232,28 +2232,11 @@ impl PlatformAudioIoDriver {
         }
 
         #[cfg(target_os = "macos")]
-        let needs_reconfig = matches!(
-            self.backend,
-            IoDriverBackend::MacOsDirect { .. } | IoDriverBackend::MacOsFullDuplex { .. }
-        ) && self
-            .active_config
-            .as_ref()
-            .zip(self.active_clock_plan.as_ref())
-            .is_some_and(|(next_cfg, old_plan)| {
-                let next_plan = compute_updated_clock_plan(
-                    &self.with_remembered_devices(next_cfg),
-                    crate::io_macos::default_device_uid,
-                    |uid| {
-                        crate::io_macos::full_duplex_device_sample_rate_hz(uid).is_some_and(
-                            crate::io_macos::should_fallback_full_duplex_for_sample_rate,
-                        )
-                    },
-                );
-                should_reconfigure_clock_plan(old_plan, &next_plan)
-                    || (was_enabled != enabled
-                        && inp.source_kind == InputSourceKind::SystemAudio
-                        && self.capture_profile_changed(next_cfg, &next_plan))
-            });
+        let needs_reconfig = self.active_config.as_ref().is_some_and(|next_cfg| {
+            let switches_system_audio =
+                was_enabled != enabled && inp.source_kind == InputSourceKind::SystemAudio;
+            self.needs_restart_for(next_cfg, switches_system_audio)
+        });
 
         #[cfg(target_os = "macos")]
         if needs_reconfig {
@@ -2367,6 +2350,32 @@ impl PlatformAudioIoDriver {
         }
     }
 
+    /// Whether switching devices to the ON and OFF of `next` takes a restart of all streams.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn needs_restart_for(
+        &self,
+        next: &VoxidConfig,
+        switches_system_audio: bool,
+    ) -> bool {
+        let is_direct = matches!(
+            self.backend,
+            IoDriverBackend::MacOsDirect { .. } | IoDriverBackend::MacOsFullDuplex { .. }
+        );
+        let Some(plan) = self.active_clock_plan.as_ref().filter(|_| is_direct) else {
+            return false;
+        };
+        let next_plan = compute_updated_clock_plan(
+            &self.with_remembered_devices(next),
+            crate::io_macos::default_device_uid,
+            |uid| {
+                crate::io_macos::full_duplex_device_sample_rate_hz(uid)
+                    .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+            },
+        );
+        should_reconfigure_clock_plan(plan, &next_plan)
+            || (switches_system_audio && self.capture_profile_changed(next, &next_plan))
+    }
+
     #[cfg(target_os = "macos")]
     const fn input_streams_mut(
         &mut self,
@@ -2409,8 +2418,8 @@ impl PlatformAudioIoDriver {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn set_driver_output_enabled(&mut self, bus_idx: usize, enabled: bool) {
+        #[cfg(target_os = "macos")]
         if let Some(out) = self.output_configs.get_mut(bus_idx) {
             out.enabled = enabled;
         }
@@ -2560,6 +2569,7 @@ impl PlatformAudioIoDriver {
                     self.forget_device(crate::engine::FaultedSourceKind::OutputBus, &id);
                     self.clear_faulted_device(&id, crate::engine::FaultedSourceKind::OutputBus);
                 }
+                self.set_driver_output_enabled(bus_idx, enabled);
                 return Ok(());
             };
             if out.enabled != enabled {
@@ -2611,7 +2621,7 @@ impl PlatformAudioIoDriver {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (bus_idx, enabled);
+            self.set_driver_output_enabled(bus_idx, enabled);
             Ok(())
         }
     }
@@ -4198,6 +4208,90 @@ mod tests {
             };
             watch.expect("open stream").lose();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i10_no_device_is_touched_while_losses_wait() {
+        use crate::engine::{FaultedSourceKind, LiveCommitPayload};
+
+        // The runtime sorts by `id`: `guitar`, `mic`, and `headphones`, `speakers`.
+        let cfg = physical_devices_config().normalized();
+        let mut wanted = cfg.clone();
+        wanted.inputs[1].enabled = false;
+        wanted.outputs[1].enabled = false;
+        for is_live_commit in [false, true] {
+            let mut runtime =
+                AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+                    .unwrap();
+            let mut driver = driver_with_open_devices(&cfg);
+            assert!(!driver.has_lost_stream());
+            // The mark is there before the main loop has seen it.
+            driver.lose("mic");
+            assert!(driver.has_lost_stream());
+            let epoch = driver.stream_epoch();
+            if is_live_commit {
+                let payload = LiveCommitPayload {
+                    expected_revision: 0,
+                    commands: vec![crate::engine::EngineCommand::SetInputEnabled {
+                        id: crate::mixer::InputId(1),
+                        enabled: false,
+                    }],
+                    input_driver_toggles: vec![(1, false)],
+                    output_driver_toggles: vec![(1, false)],
+                };
+                crate::engine::apply_live_commit_on_runtime(
+                    &mut runtime,
+                    &payload,
+                    Some(&mut driver),
+                )
+                .unwrap()
+                .unwrap();
+            } else {
+                crate::engine::commit_config_on_runtime(
+                    &mut runtime,
+                    wanted.clone(),
+                    Some(&mut driver),
+                )
+                .unwrap();
+            }
+            assert!(!runtime.config().inputs[1].enabled);
+            assert_eq!(driver.stream_epoch(), epoch);
+            assert!(driver.is_input_stream_open(1));
+            assert_eq!(driver.active_config, Some(cfg.clone()));
+
+            driver.take_new_losses();
+            driver.close_lost_stream(&DeviceKey::new(FaultedSourceKind::Input, "mic"));
+            assert!(!driver.has_lost_stream());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i9_refused_change_touches_no_device() {
+        let cfg = physical_devices_config().normalized();
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut driver = driver_with_open_devices(&cfg);
+        while runtime
+            .send_command(crate::engine::EngineCommand::SetMasterBypass(false))
+            .is_ok()
+        {}
+        let epoch = driver.stream_epoch();
+        let mut wanted = cfg.clone();
+        wanted.inputs[0].gain_db = -6.0;
+        wanted.inputs[1].enabled = false;
+        // A whole file is not split, so its OFF is refused as well.
+        crate::engine::commit_whole_config_on_runtime(&mut runtime, &wanted, Some(&mut driver))
+            .unwrap_err();
+        assert_eq!(driver.stream_epoch(), epoch);
+        assert_eq!(driver.active_config, Some(cfg));
+
+        crate::engine::commit_config_on_runtime(&mut runtime, wanted, Some(&mut driver))
+            .unwrap_err();
+        assert!(!driver.is_input_stream_open(1));
+        assert!(!runtime.config().inputs[1].enabled);
+        assert_eq!(runtime.config().inputs[0].gain_db, 0.0);
     }
 
     #[cfg(target_os = "macos")]

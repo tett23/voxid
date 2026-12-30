@@ -658,7 +658,10 @@ mod tests {
         let (mut host, decoder) = gated_host();
         let mut rt = runtime();
         let now = Instant::now();
-        while rt.send_command(EngineCommand::StopPreview).is_ok() {}
+        while rt
+            .send_command(EngineCommand::SetMasterBypass(false))
+            .is_ok()
+        {}
         decoder.gate("a.wav").send(Ok(clip(0.1, BLOCK))).unwrap();
         let id = snap(host.play(&abs("a.wav"), true, now)).preview_id;
         tick_until(&mut host, &mut rt, now, |h| h.decoding.is_none());

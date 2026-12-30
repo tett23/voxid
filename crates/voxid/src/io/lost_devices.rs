@@ -119,12 +119,33 @@ impl PlatformAudioIoDriver {
     pub(crate) const fn stream_epoch(&self) -> u64 {
         self.stream_epoch
     }
+
+    /// The configuration of the last start, with the ON and OFF of each device as the driver has it.
+    pub(crate) const fn running_config(&self) -> Option<&VoxidConfig> {
+        self.active_config.as_ref()
+    }
+
+    pub(crate) fn record_warnings(&mut self, warnings: Vec<String>) {
+        self.warnings.extend(warnings);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
 impl PlatformAudioIoDriver {
     pub(crate) const fn check_devices(&self) {}
+
+    pub(crate) const fn has_lost_stream(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn needs_restart_for(
+        &self,
+        _next: &VoxidConfig,
+        _switches_system_audio: bool,
+    ) -> bool {
+        false
+    }
 
     pub(crate) const fn take_new_losses(&mut self) -> Vec<LostDevice> {
         Vec::new()
@@ -365,6 +386,14 @@ impl PlatformAudioIoDriver {
         for (_, watch) in self.watched_streams() {
             watch.check_device();
         }
+    }
+
+    /// Whether an open stream has lost its device. Until it is closed, AUHAL may still be moving it
+    /// to another device, so no device is opened or closed meanwhile (root ADR 0287).
+    pub(crate) fn has_lost_stream(&self) -> bool {
+        self.watched_streams()
+            .iter()
+            .any(|(_, watch)| watch.loss().is_some())
     }
 
     /// Devices lost since the last call. They are reported as faulted at once, and a lost input

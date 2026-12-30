@@ -1031,4 +1031,66 @@ mod tests {
         host.turns_keep_gain(-12.0);
         assert_eq!(host.input("line").gain_db, 0.0);
     }
+
+    fn fill_queue(host: &mut Host) {
+        while host
+            .runtime
+            .send_command(EngineCommand::SetMasterBypass(false))
+            .is_ok()
+        {}
+    }
+
+    fn code(answer: &IpcResponse) -> &str {
+        match answer {
+            IpcResponse::Error { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    #[test]
+    fn adr0287_i8_i9_refusals_have_their_own_codes() {
+        let mut host = Host::new("codes");
+        fill_queue(&mut host);
+        let mut louder = host.with_gain(-6.0);
+        let answer = host.request(IpcRequest::CommitConfig {
+            config: Box::new(louder.clone()),
+        });
+        assert_eq!(code(&answer), "command_queue_full");
+        assert_eq!(host.runtime.config_revision(), 0);
+
+        louder.inputs[0].mute = true;
+        let answer = host.request(IpcRequest::CommitConfig {
+            config: Box::new(louder),
+        });
+        assert_eq!(code(&answer), "only_stops_applied");
+        assert_eq!(host.runtime.config_revision(), 1);
+        assert!(host.input("mic").mute);
+        assert_eq!(host.gain(), 0.0);
+
+        // The mute is an edit of the client, so another change of the file does not undo it.
+        host.heard_db("mic");
+        host.external_edit(|cfg| cfg.inputs[0].gain_db = -3.0);
+        host.turn_after(10);
+        host.turn_after(1000);
+        assert_eq!(host.gain(), -3.0);
+        assert!(host.input("mic").mute);
+    }
+
+    #[test]
+    fn adr0287_i8_i9_reload_for_a_client_is_split_and_the_watched_file_is_not() {
+        let mut host = Host::new("reload");
+        let mut next = host.with_gain(-6.0);
+        next.inputs[0].mute = true;
+        fill_queue(&mut host);
+        host.save(&next);
+        host.turn_after(10);
+        host.turn_after(1000);
+        assert_eq!(host.runtime.config_revision(), 0);
+        assert!(!host.input("mic").mute);
+
+        let answer = host.request(IpcRequest::ReloadConfig);
+        assert_eq!(code(&answer), "only_stops_applied");
+        assert!(host.input("mic").mute);
+        assert_eq!(host.gain(), 0.0);
+    }
 }

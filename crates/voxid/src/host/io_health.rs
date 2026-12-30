@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::VoxidConfig;
 use crate::diagnostics::IoRecoveryTrigger;
-use crate::engine::{AudioEngineRuntime, IoDiagnosticsSnapshot};
+use crate::engine::{AudioEngineRuntime, IoDiagnosticsSnapshot, IoState};
 use crate::engine::{FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind};
 use crate::io::{AudioIoDriver, DeviceKey, OpenDevice, PlatformAudioIoDriver, UsableDevices};
 use crate::telemetry::AudioEngineStatus;
@@ -89,6 +89,72 @@ pub(super) fn spawn_io_restart(
         });
     });
     rx
+}
+
+/// Takes the driver and the graph back from the thread of [`spawn_io_restart`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn finish_io_restart(
+    outcome: IoRestartOutcome,
+    recovery_info: Option<(IoRecoveryTrigger, Instant)>,
+    runtime: &mut AudioEngineRuntime,
+    io_stall_monitor: &mut crate::io::IoStallMonitor,
+    recent_io_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) -> PlatformAudioIoDriver {
+    for warning in &outcome.warnings {
+        logger.warn("io_recovery", warning);
+        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning.clone());
+    }
+    if let Some(graph) = outcome.restored_graph {
+        runtime.restore_graph(graph);
+    }
+    let mut recovered_driver = outcome.driver;
+    let recovered_stats = recovered_driver.stats();
+    maybe_clear_recent_io_warnings_after_restart(
+        &mut recovered_driver,
+        runtime.config(),
+        &outcome.warnings,
+        recent_io_warnings,
+        logger,
+    );
+    let new_gen = crate::io::coreaudio_restart_generation();
+    let (trigger_desc, elapsed_ms) = match recovery_info {
+        Some((trigger, started_at)) => (
+            match trigger {
+                IoRecoveryTrigger::OutputTimingChanged => {
+                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
+                }
+                IoRecoveryTrigger::CoreAudioGenerationBump { from, to } => {
+                    format!("trigger={} old_gen={from} new_gen={to}", trigger.kind_str())
+                }
+                IoRecoveryTrigger::CallbackStall {
+                    stalled_ms,
+                    callbacks_processed,
+                } => format!(
+                    "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
+                    trigger.kind_str()
+                ),
+                IoRecoveryTrigger::DeviceLost | IoRecoveryTrigger::DeviceReturned => {
+                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
+                }
+            },
+            started_at.elapsed().as_millis() as u64,
+        ),
+        None => (format!("trigger=unknown new_gen={new_gen}"), 0),
+    };
+    logger.info(
+        "io_recovery",
+        &format!(
+            "completed {trigger_desc} elapsed_ms={elapsed_ms} callbacks={} clock_mode={:?}",
+            recovered_stats.callbacks_processed, recovered_stats.clock_mode
+        ),
+    );
+    io_stall_monitor.reset(
+        new_gen,
+        recovered_driver.stats().callbacks_processed,
+        Instant::now(),
+    );
+    recovered_driver
 }
 
 /// Interval of the check for a changed current device, and of the look for returned devices.
@@ -456,6 +522,7 @@ pub(super) fn build_io_diagnostics_snapshot(
         faulted_devices.push(entry.clone());
     }
     IoDiagnosticsSnapshot {
+        io_state: IoState::Running,
         clock_mode,
         faulted_slots,
         recent_warnings: crate::diagnostics::current_io_warnings(
@@ -713,5 +780,72 @@ mod tests {
             Some(fallback_stats),
             &cfg
         ));
+    }
+
+    /// Two virtual devices, so no hardware is opened.
+    fn virtual_config() -> VoxidConfig {
+        let mut cfg = VoxidConfig::default();
+        for id in ["a", "b"] {
+            let mut input = crate::config::InputDevice::new(id, id);
+            input.source_kind = crate::config::InputSourceKind::Virtual;
+            cfg.inputs.push(input);
+        }
+        for id in ["x", "y"] {
+            let mut output = crate::config::OutputDevice::new(id, id);
+            output.target_kind = crate::config::OutputTargetKind::Virtual;
+            cfg.outputs.push(output);
+        }
+        cfg
+    }
+
+    #[test]
+    fn adr0287_i1_changes_made_during_a_restart_are_in_the_returned_driver() {
+        let cfg = virtual_config();
+        let mut runtime = AudioEngineRuntime::new_in_process(
+            cfg.clone(),
+            crate::engine::RuntimeMode::HeadlessDaemon,
+        )
+        .unwrap();
+        let mut driver = PlatformAudioIoDriver::new(128);
+        let graph = runtime.take_graph().unwrap();
+        assert!(driver.start_timer_fallback(graph, &cfg).is_ok());
+
+        let mut wanted = cfg.clone();
+        wanted.inputs[0].enabled = false;
+        wanted.outputs[1].enabled = false;
+        crate::engine::commit_config_on_runtime(&mut runtime, wanted.clone(), None).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("vx287-{}", std::process::id()));
+        let mut logger = DaemonLogger::open(&cfg, Some(&dir));
+        let outcome = IoRestartOutcome {
+            driver,
+            warnings: Vec::new(),
+            restored_graph: None,
+        };
+        let mut monitor = crate::io::IoStallMonitor::new(0, 0, Instant::now());
+        let mut driver = finish_io_restart(
+            outcome,
+            None,
+            &mut runtime,
+            &mut monitor,
+            &mut VecDeque::new(),
+            &mut logger,
+        );
+        let diagnose = |driver| {
+            build_io_diagnostics_snapshot(&runtime, driver, &[], &VecDeque::new()).io_state
+        };
+        assert_eq!(diagnose(None), IoState::Recovering);
+        assert_eq!(diagnose(Some(&driver)), IoState::Running);
+        let running = driver.running_config().unwrap();
+        let switches = |cfg: &VoxidConfig| {
+            let inputs = cfg.inputs.iter().map(|i| i.enabled);
+            let all: Vec<bool> = inputs
+                .chain(cfg.outputs.iter().map(|o| o.enabled))
+                .collect();
+            all
+        };
+        assert_eq!(switches(running), switches(&wanted));
+        let _ = driver.stop();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

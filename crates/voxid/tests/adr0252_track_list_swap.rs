@@ -611,7 +611,11 @@ fn adr0252_full_queues_change_nothing() {
     };
 
     // The command queue is full.
-    while rig.rt.send_command(EngineCommand::StopPreview).is_ok() {}
+    while rig
+        .rt
+        .send_command(EngineCommand::SetMasterBypass(false))
+        .is_ok()
+    {}
     assert_refused(&mut rig);
 
     // As many swaps are on the way as the return queue holds.

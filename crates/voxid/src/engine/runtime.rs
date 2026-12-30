@@ -2394,6 +2394,16 @@ pub fn commit_config_on_runtime(
     commit_config_on_runtime_with_crossfade(runtime, desired, io_driver, None)
 }
 
+/// Like [`commit_config_on_runtime`], for a configuration that a file and not a client brings.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn commit_whole_config_on_runtime(
+    runtime: &mut AudioEngineRuntime,
+    desired: &VoxidConfig,
+    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+) -> Result<super::ReconcilePlan, EngineError> {
+    commit_config_on_runtime(runtime, desired.clone(), io_driver)
+}
+
 /// Applies `desired` onto `runtime` using `crossfade_ms` as the linear ramp duration
 /// for live parameter commands (ADR 0161).
 #[cfg(not(target_arch = "wasm32"))]

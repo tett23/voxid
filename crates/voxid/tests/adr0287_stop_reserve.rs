@@ -1,0 +1,289 @@
+//! Tests for root ADR 0287: an OFF or a mute is accepted however full the command queue is, and a
+//! change that is refused for want of room changes nothing else.
+#![cfg(not(target_arch = "wasm32"))]
+
+use voxid::config::{
+    AudioGraphConfig, ChannelGroup, GroupKind, InputDevice, MixerSend, OutputDevice, SendTap,
+    VoxidConfig,
+};
+use voxid::engine::{
+    AudioEngineRuntime, EngineCommand, EngineError, LiveCommitPayload, RuntimeMode,
+    STOP_COMMAND_RESERVE, apply_live_commit_on_runtime, commit_config_on_runtime,
+    commit_whole_config_on_runtime, config_to_snapshot,
+};
+use voxid::mixer::{BusId, GroupId, InputId};
+
+const FRAMES: usize = 128;
+const MIC: InputId = InputId(0);
+const MAIN: BusId = BusId(0);
+const VOICES: GroupId = GroupId(0);
+
+fn config(has_node_graph: bool) -> VoxidConfig {
+    let mut cfg = VoxidConfig::default();
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    let mut voices = ChannelGroup::new("voices", "Voices", GroupKind::Dca);
+    for id in ["b-mic", "c-line"] {
+        cfg.inputs.push(InputDevice::new(id, id));
+        voices.member_ids.push(id.to_string());
+        cfg.sends.push(MixerSend {
+            input_id: id.to_string(),
+            output_id: "main".to_string(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+    }
+    cfg.groups.push(voices);
+    cfg.graph = has_node_graph.then(|| AudioGraphConfig::from_legacy_sends(&cfg));
+    cfg
+}
+
+/// Another input, which takes a new graph.
+fn with_added_input(cfg: &VoxidConfig) -> VoxidConfig {
+    let mut next = cfg.clone();
+    next.inputs.push(InputDevice::new("d-extra", "Extra"));
+    if next.graph.is_some() {
+        next.graph = Some(AudioGraphConfig::from_legacy_sends(&next));
+    }
+    next
+}
+
+/// A runtime whose graph is away, as during a recovery.
+fn recovering(cfg: &VoxidConfig) -> (AudioEngineRuntime, voxid::engine::AudioGraph) {
+    let mut rt =
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+    let mut graph = rt.take_graph().unwrap();
+    assert!(peak(&mut graph, 60) > 0.1);
+    (rt, graph)
+}
+
+/// Peak of the output `main` while both inputs have a signal.
+fn peak(graph: &mut voxid::engine::AudioGraph, blocks: usize) -> f32 {
+    let signal = [[0.5_f32; 2]; FRAMES];
+    let mut max = 0.0_f32;
+    for _ in 0..blocks {
+        let mut main = [[0.0_f32; 2]; FRAMES];
+        let mut monitor = [[0.0_f32; 2]; FRAMES];
+        graph.process_block(
+            &[&signal[..], &signal[..]],
+            &mut [&mut main[..]],
+            &mut monitor,
+            FRAMES,
+        );
+        max = main.iter().flatten().fold(max, |max, s| max.max(s.abs()));
+    }
+    max
+}
+
+fn fill_queue(rt: &mut AudioEngineRuntime) {
+    while rt
+        .send_command(EngineCommand::SetMasterBypass(false))
+        .is_ok()
+    {}
+}
+
+fn only_stops() -> EngineError {
+    EngineError::OnlyStopsApplied(Box::new(EngineError::CommandQueueFull))
+}
+
+type Change = fn(&mut VoxidConfig);
+
+/// Changes that silence `main`.
+const STOPS: [(&str, Change); 6] = [
+    ("inputs off", |cfg| {
+        cfg.inputs[0].enabled = false;
+        cfg.inputs[1].enabled = false;
+    }),
+    ("inputs muted", |cfg| {
+        cfg.inputs[0].mute = true;
+        cfg.inputs[1].mute = true;
+    }),
+    ("output off", |cfg| cfg.outputs[0].enabled = false),
+    ("output muted", |cfg| cfg.outputs[0].mute = true),
+    ("group off", |cfg| cfg.groups[0].enabled = false),
+    ("group muted", |cfg| cfg.groups[0].mute = true),
+];
+
+#[test]
+fn adr0287_i8_stops_fit_in_a_full_queue() {
+    let stops = [
+        EngineCommand::SetInputEnabled {
+            id: MIC,
+            enabled: false,
+        },
+        EngineCommand::SetInputEnabled {
+            id: InputId(1),
+            enabled: false,
+        },
+        EngineCommand::SetInputMute {
+            id: MIC,
+            muted: true,
+        },
+        EngineCommand::SetBusMute {
+            id: MAIN,
+            muted: true,
+        },
+        EngineCommand::SetGroupMute {
+            id: VOICES,
+            muted: true,
+        },
+        EngineCommand::SetGroupEnabled {
+            id: VOICES,
+            enabled: false,
+        },
+        EngineCommand::StopPreview,
+    ];
+    let (mut rt, mut graph) = recovering(&config(false));
+    fill_queue(&mut rt);
+    for round in 0..4 * STOP_COMMAND_RESERVE {
+        let stop = &stops[round % stops.len()];
+        assert_eq!(rt.send_client_command(stop.clone()), Ok(()), "{round}");
+    }
+    assert_eq!(peak(&mut graph, 60), 0.0);
+}
+
+#[test]
+fn adr0287_i8_stops_in_the_configuration_fit_in_a_full_queue() {
+    for has_node_graph in [false, true] {
+        for (name, stop) in STOPS {
+            let case = format!("{name}, node graph {has_node_graph}");
+            let mut cfg = config(has_node_graph);
+            let (mut rt, mut graph) = recovering(&cfg);
+            fill_queue(&mut rt);
+            stop(&mut cfg);
+            commit_config_on_runtime(&mut rt, cfg, None).expect(&case);
+            assert_eq!(rt.config_revision(), 1, "{case}");
+            assert_eq!(peak(&mut graph, 60), 0.0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn adr0287_i8_i9_stops_are_split_from_the_rest() {
+    let rests: [(&str, fn(&VoxidConfig) -> VoxidConfig); 2] = [
+        ("gain", |cfg| {
+            let mut next = cfg.clone();
+            next.inputs[0].gain_db = -6.0;
+            next
+        }),
+        ("added input", with_added_input),
+    ];
+    for (rest_name, rest) in rests {
+        for (name, stop) in STOPS {
+            let case = format!("{name} with {rest_name}");
+            let mut stopped = config(false);
+            let (mut rt, mut graph) = recovering(&stopped);
+            fill_queue(&mut rt);
+            stop(&mut stopped);
+            let desired = rest(&stopped);
+            assert_eq!(
+                commit_config_on_runtime(&mut rt, desired, None).unwrap_err(),
+                only_stops(),
+                "{case}"
+            );
+            assert_eq!(rt.config(), &stopped.normalized(), "{case}");
+            assert_eq!(rt.config_revision(), 1, "{case}");
+            assert_eq!(peak(&mut graph, 60), 0.0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn adr0287_i8_removed_devices_are_silent_at_once() {
+    let cfg = config(false);
+    let (mut rt, mut graph) = recovering(&cfg);
+    fill_queue(&mut rt);
+    let mut desired = cfg.clone();
+    desired.inputs.clear();
+    desired.sends.clear();
+    desired.groups.clear();
+    assert_eq!(
+        commit_config_on_runtime(&mut rt, desired, None).unwrap_err(),
+        only_stops()
+    );
+    assert!(rt.config().inputs.iter().all(|input| !input.enabled));
+    assert_eq!(rt.config().inputs.len(), 2);
+    assert_eq!(peak(&mut graph, 60), 0.0);
+}
+
+#[test]
+fn adr0287_i8_stops_of_a_live_commit_and_a_snapshot_are_split() {
+    let cfg = config(false);
+    let (mut rt, mut graph) = recovering(&cfg);
+    fill_queue(&mut rt);
+    let commands = vec![
+        EngineCommand::SetInputGainDb {
+            id: MIC,
+            gain_db: -6.0,
+        },
+        EngineCommand::SetBusMute {
+            id: MAIN,
+            muted: true,
+        },
+    ];
+    let result = apply_live_commit_on_runtime(
+        &mut rt,
+        &LiveCommitPayload {
+            expected_revision: 0,
+            commands,
+            input_driver_toggles: Vec::new(),
+            output_driver_toggles: Vec::new(),
+        },
+        None,
+    );
+    assert_eq!(result.unwrap_err(), only_stops());
+    assert!(rt.config().outputs[0].mute);
+    assert_eq!(rt.config().inputs[0].gain_db, 0.0);
+    assert_eq!(peak(&mut graph, 60), 0.0);
+
+    let (mut rt, mut graph) = recovering(&cfg);
+    fill_queue(&mut rt);
+    let mut muted = cfg.clone();
+    muted.outputs[0].mute = true;
+    let snapshot = EngineCommand::ApplySnapshot(config_to_snapshot(&muted).unwrap());
+    assert_eq!(rt.send_client_command(snapshot), Err(only_stops()));
+    assert_eq!(rt.config(), &cfg.normalized());
+    assert_eq!(peak(&mut graph, 60), 0.0);
+}
+
+#[test]
+fn adr0287_i9_refused_change_touches_nothing() {
+    let mut cfg = config(false);
+    cfg.inputs[1].enabled = false;
+    let changes: [(&str, Change); 3] = [
+        ("on", |cfg| cfg.inputs[1].enabled = true),
+        ("gain", |cfg| cfg.inputs[0].gain_db = -6.0),
+        ("added input", |cfg| *cfg = with_added_input(cfg)),
+    ];
+    for (name, change) in changes {
+        let (mut rt, mut graph) = recovering(&cfg);
+        fill_queue(&mut rt);
+        let mut desired = cfg.clone();
+        change(&mut desired);
+        assert_eq!(
+            commit_config_on_runtime(&mut rt, desired.clone(), None).unwrap_err(),
+            EngineError::CommandQueueFull,
+            "{name}"
+        );
+        assert_eq!(rt.config(), &cfg.normalized(), "{name}");
+        assert_eq!(rt.config_revision(), 0, "{name}");
+        // It fits after a block.
+        peak(&mut graph, 1);
+        commit_config_on_runtime(&mut rt, desired, None).expect(name);
+    }
+}
+
+#[test]
+fn adr0287_i9_file_is_not_split() {
+    let cfg = config(false);
+    let (mut rt, mut graph) = recovering(&cfg);
+    fill_queue(&mut rt);
+    let mut desired = with_added_input(&cfg);
+    desired.outputs[0].mute = true;
+    assert_eq!(
+        commit_whole_config_on_runtime(&mut rt, &desired, None).unwrap_err(),
+        EngineError::CommandQueueFull
+    );
+    assert_eq!(rt.config(), &cfg.normalized());
+    assert!(peak(&mut graph, 1) > 0.1);
+}

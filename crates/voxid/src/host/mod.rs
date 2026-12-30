@@ -16,6 +16,7 @@ mod config_watch;
 mod device_watch;
 mod dispatch;
 mod io_health;
+mod io_resync;
 mod logger;
 mod preview;
 mod virtual_slots;
@@ -43,9 +44,8 @@ use config_watch::{
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
-    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings,
-    maybe_clear_recent_io_warnings_after_restart, prepare_daemon_io_driver,
-    should_clear_recent_io_warnings, spawn_io_restart,
+    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart,
+    prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
@@ -496,68 +496,14 @@ pub fn run_headless_daemon_with(
                 Ok(outcome) => {
                     io_restart_rx = None;
                     let recovery_info = pending_recovery.take();
-                    for warning in &outcome.warnings {
-                        logger.warn("io_recovery", warning);
-                        crate::diagnostics::push_recent_io_warning(
-                            &mut recent_io_warnings,
-                            warning.clone(),
-                        );
-                    }
-                    if let Some(graph) = outcome.restored_graph {
-                        runtime.restore_graph(graph);
-                    }
-                    let mut recovered_driver = outcome.driver;
-                    let recovered_stats = recovered_driver.stats();
-                    maybe_clear_recent_io_warnings_after_restart(
-                        &mut recovered_driver,
-                        runtime.config(),
-                        &outcome.warnings,
+                    io_driver_opt = Some(finish_io_restart(
+                        outcome,
+                        recovery_info,
+                        &mut runtime,
+                        &mut io_stall_monitor,
                         &mut recent_io_warnings,
                         &mut logger,
-                    );
-                    let new_gen = crate::io::coreaudio_restart_generation();
-                    let (trigger_desc, elapsed_ms) = match recovery_info {
-                        Some((trigger, started_at)) => (
-                            match trigger {
-                                crate::diagnostics::IoRecoveryTrigger::OutputTimingChanged => {
-                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                                }
-                                crate::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
-                                    from,
-                                    to,
-                                } => format!(
-                                    "trigger={} old_gen={from} new_gen={to}",
-                                    trigger.kind_str()
-                                ),
-                                crate::diagnostics::IoRecoveryTrigger::CallbackStall {
-                                    stalled_ms,
-                                    callbacks_processed,
-                                } => format!(
-                                    "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
-                                    trigger.kind_str()
-                                ),
-                                crate::diagnostics::IoRecoveryTrigger::DeviceLost
-                                | crate::diagnostics::IoRecoveryTrigger::DeviceReturned => {
-                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                                }
-                            },
-                            started_at.elapsed().as_millis() as u64,
-                        ),
-                        None => (format!("trigger=unknown new_gen={new_gen}"), 0),
-                    };
-                    logger.info(
-                        "io_recovery",
-                        &format!(
-                            "completed {trigger_desc} elapsed_ms={elapsed_ms} callbacks={} clock_mode={:?}",
-                            recovered_stats.callbacks_processed, recovered_stats.clock_mode
-                        ),
-                    );
-                    io_stall_monitor.reset(
-                        new_gen,
-                        recovered_stats.callbacks_processed,
-                        Instant::now(),
-                    );
-                    io_driver_opt = Some(recovered_driver);
+                    ));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
