@@ -49,7 +49,7 @@ use io_health::{
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
-use virtual_slots::VirtualSlots;
+use virtual_slots::{VirtualSlots, sync_virtual_toggles};
 
 /// Result type of the engine host entry points.
 pub type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -804,7 +804,12 @@ pub fn run_headless_daemon_with(
 
         // Every way to change the configuration in this loop has run by now.
         sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
-        runtime.sync_virtual_toggles(Instant::now());
+        sync_virtual_toggles(
+            &mut runtime,
+            Instant::now(),
+            &mut recent_io_warnings,
+            &mut logger,
+        );
         virtual_slots.save(&runtime, &mut logger);
         // And every way to load files.
         if let Some(report) = runtime.clip_lock_report() {

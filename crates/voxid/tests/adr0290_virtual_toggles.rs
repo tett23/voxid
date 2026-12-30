@@ -5,10 +5,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use voxid::backend::{MacOsShmAudioBackend, SHM_ARENA_INPUT_SLOTS, ShmArena, ShmSlotRegion};
+use voxid::backend::{
+    AudioBackend, AudioBackendError, BackendCapabilities, DeviceId, DeviceLifecycleState,
+    MacOsShmAudioBackend, MemoryAudioBackend, SHM_ARENA_INPUT_SLOTS, ShmArena, ShmSlotRegion,
+    VirtualDeviceSpec,
+};
 use voxid::config::{
     InputDevice, InputSourceKind, MixerSend, OutputDevice, OutputTargetKind, SendTap, VoxidConfig,
 };
@@ -259,6 +263,83 @@ fn adr0290_i1_off_together_with_another_device_waits_too() {
         .runtime
         .sync_virtual_toggles(after + Duration::from_secs(1));
     assert_eq!(daemon.enabled(), (true, false));
+}
+
+/// Fails to switch a device while `is_broken`.
+struct Flaky {
+    inner: MemoryAudioBackend,
+    is_broken: Arc<AtomicBool>,
+    tries: Arc<AtomicUsize>,
+}
+
+impl AudioBackend for Flaky {
+    fn capabilities(&self) -> BackendCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn add_device(&mut self, spec: VirtualDeviceSpec) -> Result<(), AudioBackendError> {
+        self.inner.add_device(spec)
+    }
+
+    fn remove_device(&mut self, id: DeviceId) -> Result<(), AudioBackendError> {
+        self.inner.remove_device(id)
+    }
+
+    fn rename_device(&mut self, id: DeviceId, name: &str) -> Result<(), AudioBackendError> {
+        self.inner.rename_device(id, name)
+    }
+
+    fn set_device_enabled(&mut self, id: DeviceId, enabled: bool) -> Result<(), AudioBackendError> {
+        self.tries.fetch_add(1, Ordering::Relaxed);
+        if self.is_broken.load(Ordering::Relaxed) {
+            return Err(AudioBackendError::IpcError("broken".to_string()));
+        }
+        self.inner.set_device_enabled(id, enabled)
+    }
+
+    fn device_state(&self, id: DeviceId) -> Result<DeviceLifecycleState, AudioBackendError> {
+        self.inner.device_state(id)
+    }
+
+    fn list_devices(&self) -> Vec<VirtualDeviceSpec> {
+        self.inner.list_devices()
+    }
+}
+
+#[test]
+fn adr0290_i1_a_failed_switch_is_tried_again_and_reported_once() {
+    for wants_on in [true, false] {
+        let is_broken = Arc::new(AtomicBool::new(true));
+        let tries = Arc::new(AtomicUsize::new(0));
+        let mut runtime = AudioEngineRuntime::new_in_process(
+            config(!wants_on, true),
+            RuntimeMode::HeadlessDaemon,
+        )
+        .expect("runtime");
+        runtime.attach_virtual_backend(Box::new(Flaky {
+            inner: MemoryAudioBackend::new(),
+            is_broken: Arc::clone(&is_broken),
+            tries: Arc::clone(&tries),
+        }));
+        runtime.sync_config(config(wants_on, true));
+        let start = Instant::now() + Duration::from_secs(1);
+
+        // The loop of the daemon runs 20 times a second.
+        for round in 0..20 * 30 {
+            runtime.sync_virtual_toggles(start + Duration::from_millis(50 * round));
+        }
+        let failed = tries.load(Ordering::Relaxed);
+        assert!((4..=16).contains(&failed), "ON: {wants_on}, {failed} tries");
+        assert_eq!(runtime.take_backend_warnings().len(), 1);
+
+        is_broken.store(false, Ordering::Relaxed);
+        for round in 0..20 * 10 {
+            runtime.sync_virtual_toggles(start + Duration::from_millis(30_000 + 50 * round));
+        }
+        assert_eq!(tries.load(Ordering::Relaxed), failed + 1);
+        assert_eq!(runtime.virtual_backend_devices()[0].enabled, wants_on);
+        assert_eq!(runtime.take_backend_warnings(), Vec::<String>::new());
+    }
 }
 
 /// The audio callback of a daemon with the devices of `config`, run by the test itself.
