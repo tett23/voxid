@@ -2,7 +2,9 @@
 //!
 //! Compiled only on non-wasm targets when the `system-tray` feature is enabled.
 
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::tray::{
@@ -21,6 +23,8 @@ const TRAY_ICON_SIZE_PX: u32 = 32;
 pub struct NativeTrayBackend {
     tray_icon: TrayIcon,
     status_header: MenuItem,
+    latency_submenu: Submenu,
+    latency_rows: [MenuItem; 8],
     daemon_status_row: MenuItem,
     toggle_master_bypass: CheckMenuItem,
     toggle_window: MenuItem,
@@ -46,6 +50,22 @@ impl NativeTrayBackend {
             false,
             None,
         );
+        let latency_submenu = Submenu::new(
+            "Estimated latency breakdown",
+            initial.latency_details.is_some(),
+        );
+        let latency_rows = std::array::from_fn(|index| {
+            let text = initial
+                .latency_details
+                .as_ref()
+                .map_or("", |rows| rows[index].as_str());
+            MenuItem::new(escape_menu_text(text), false, None)
+        });
+        for row in &latency_rows {
+            latency_submenu
+                .append(row)
+                .map_err(|err| format!("failed to append latency detail: {err}"))?;
+        }
         let daemon_status_row = MenuItem::with_id(
             MenuId::new(TRAY_MENU_ID_DAEMON_STATUS_ROW),
             escape_menu_text(&initial.daemon_status_label),
@@ -108,6 +128,8 @@ impl NativeTrayBackend {
         let menu = Menu::new();
         menu.append(&status_header)
             .map_err(|err| format!("failed to append status header: {err}"))?;
+        menu.append(&latency_submenu)
+            .map_err(|err| format!("failed to append latency submenu: {err}"))?;
         menu.append(&daemon_status_row)
             .map_err(|err| format!("failed to append daemon status row: {err}"))?;
         menu.append(&sep_top)
@@ -153,6 +175,8 @@ impl NativeTrayBackend {
         Ok(Self {
             tray_icon,
             status_header,
+            latency_submenu,
+            latency_rows,
             daemon_status_row,
             toggle_master_bypass,
             toggle_window,
@@ -190,6 +214,17 @@ impl TrayBackend for NativeTrayBackend {
             self.status_header
                 .set_text(escape_menu_text(&snapshot.header_label));
             let _ = self.tray_icon.set_tooltip(Some(&snapshot.header_label));
+        }
+        if prev.is_none_or(|p| p.latency_details != snapshot.latency_details) {
+            for (index, item) in self.latency_rows.iter().enumerate() {
+                let text = snapshot
+                    .latency_details
+                    .as_ref()
+                    .map_or("", |rows| rows[index].as_str());
+                item.set_text(escape_menu_text(text));
+            }
+            self.latency_submenu
+                .set_enabled(snapshot.latency_details.is_some());
         }
         if prev.is_none_or(|p| p.daemon_status_label != snapshot.daemon_status_label) {
             self.daemon_status_row

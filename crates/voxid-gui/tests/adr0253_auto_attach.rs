@@ -157,7 +157,8 @@ impl Shared {
         match req {
             IpcRequest::Hello { protocol_version } => {
                 if self.late_hello.swap(false, Ordering::Relaxed) {
-                    sleep(ANSWER_TIMEOUT + Duration::from_millis(500));
+                    // Allow for the client thread to reach its read after sending Hello.
+                    sleep(ANSWER_TIMEOUT + Duration::from_secs(3));
                 }
                 if self.ends_after_hello.load(Ordering::Relaxed) {
                     self.stop.store(true, Ordering::Relaxed);
@@ -391,7 +392,9 @@ fn adr0253_i1_i2_late_daemon_is_attached_without_an_operation(cx: &mut TestAppCo
 
 #[gpui::test]
 fn adr0253_i1_i3_silent_endpoint_is_retried_one_at_a_time(cx: &mut TestAppContext) {
-    const PAUSE: Duration = Duration::from_millis(1_000);
+    // Keep the retry delay longer than the fake server’s extra Hello delay, so the
+    // server’s blocking handler cannot satisfy the lower-bound assertion on its own.
+    const PAUSE: Duration = Duration::from_secs(4);
     let dir = TempDir::new();
     let app = open_app(cx, &dir);
     app.update(cx, |app, _| {

@@ -160,7 +160,7 @@ mod workspace_ui;
 
 pub use self::bridge_link::BridgeLink;
 #[cfg(not(target_family = "wasm"))]
-use self::bridge_link::{AutoAttachEvent, BridgeReinitCompletion, DaemonChange};
+use self::bridge_link::{AutoAttachEvent, BridgeReinitCompletion, DaemonChange, ReinitFailure};
 pub use self::config_profile_form::ConfigProfileForm;
 pub use self::driver_assets::VoiceCalibrationOutcome;
 pub use self::form_drafts::{AssetTextField, FolderPickerCompletion, FormDrafts, SettingsTab};
@@ -341,6 +341,11 @@ pub struct VoxidApp {
     waveform: WaveformFeed,
     pub(crate) bridge: Option<GuiEngineBridge>,
     bridge_link: BridgeLink,
+    /// The hidden window holds a prompt that came up by itself, so the tray loop has to show it
+    /// (root ADR 0255).
+    must_show_window: bool,
+    last_lock_check_ms: Option<u64>,
+    unfinished_restart: Option<tray_controller::UnfinishedRestart>,
     pub last_error: Option<String>,
     layout: LayoutState,
     node_editor: NodeEditorState,
@@ -903,6 +908,11 @@ impl Render for VoxidApp {
                     root = root.child(self.render_restart_confirmation_modal(confirm, cx));
                 }
             }
+            OverlayKind::ForceRestartConfirmation => {
+                if let Some(confirm) = self.ui.force_restart_confirmation() {
+                    root = root.child(self.render_force_restart_confirmation_modal(confirm, cx));
+                }
+            }
             OverlayKind::QuitConfirmation => {
                 if let Some(confirm) = self.ui.quit_confirmation().cloned() {
                     root = root.child(self.render_quit_confirmation_modal(confirm, cx));
@@ -1304,6 +1314,9 @@ impl VoxidApp {
             waveform: WaveformFeed::new(),
             bridge,
             bridge_link,
+            must_show_window: false,
+            last_lock_check_ms: None,
+            unfinished_restart: None,
             last_error,
             layout: LayoutState::from_config(&ui_layout, &se_queues_for_layout),
             node_editor: NodeEditorState::new(),
@@ -1722,6 +1735,7 @@ impl VoxidApp {
         if !self.resident.is_visible() {
             let _ = self.poll_bridge_reinit();
             let _ = self.poll_daemon_restart();
+            let _ = self.poll_force_restart_confirmation();
             let _ = self.poll_config_watch();
             #[cfg(not(target_family = "wasm"))]
             {
@@ -1754,9 +1768,15 @@ impl VoxidApp {
                     }
                     dirty = true;
                 }
-                // A new second marks the root dirty below.
-                Some(IpcRecordingUpdate::Elapsed(ms)) => {
-                    self.state.audio_status.recording_elapsed_ms = ms;
+                Some(IpcRecordingUpdate::Unchanged(status)) => {
+                    // A new second of the recording marks the root dirty below.
+                    let shown = voxid::ui_state::AudioEngineStatus {
+                        recording_elapsed_ms: status.recording_elapsed_ms,
+                        config_revision: status.config_revision,
+                        ..self.state.audio_status.clone()
+                    };
+                    dirty |= shown != status;
+                    self.state.audio_status = status;
                 }
                 None if bridge.is_runtime_recording_active() => {
                     self.state.audio_status = bridge.status();
@@ -1765,6 +1785,7 @@ impl VoxidApp {
             }
         }
         dirty |= self.follow_daemon();
+        dirty |= self.poll_force_restart_confirmation();
         let current_rec = if self.state.audio_status.recording_active {
             Some(self.state.audio_status.recording_elapsed_ms / 1000)
         } else {

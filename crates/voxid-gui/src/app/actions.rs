@@ -61,7 +61,7 @@ impl VoxidApp {
         self.take_desired_from_bridge();
         self.project_desired_config();
         if let Some(bridge) = &self.bridge {
-            self.state.audio_status = bridge.known_status();
+            self.state.audio_status = bridge.status();
         }
     }
 
@@ -199,7 +199,7 @@ impl VoxidApp {
                 }
                 true
             }
-            BridgeEffect::StartDaemonRestart => self.start_daemon_restart_now(),
+            BridgeEffect::StartDaemonRestart => self.start_daemon_restart_now(None),
             BridgeEffect::ReloadConfigFromDisk => self.poll_config_watch(),
             BridgeEffect::ResetHowlingGuard => {
                 let prev_tripped = self.state.audio_status.howling_tripped;

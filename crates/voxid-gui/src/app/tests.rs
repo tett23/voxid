@@ -1616,6 +1616,7 @@ fn adr0240_recorded_files_are_kept_up_to_the_limit(cx: &mut gpui::TestAppContext
 
     let dir = adr0181_temp_dir("adr0240-recorded");
     let (cfg_path, rt_dir) = (dir.join("config.toml"), dir.join("run"));
+    std::fs::write(&cfg_path, "[recording]\noutput_dir = 'recordings'\n").unwrap();
     let app = cx
         .new(|cx| super::VoxidApp::new_with_config_and_runtime_dir_for_test(cx, cfg_path, rt_dir));
     let recorded = dir.join("elsewhere");

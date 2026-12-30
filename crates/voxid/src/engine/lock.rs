@@ -12,6 +12,20 @@ use std::time::{Duration, Instant};
 
 use super::EngineError;
 
+#[cfg(feature = "ipc")]
+mod daemon_phase;
+#[cfg(feature = "ipc")]
+pub use daemon_phase::{
+    DaemonPhase, EnginePhase, EngineState, EngineStateFile, STARTUP_GRACE, daemon_phase,
+    engine_state_path, settled_daemon_phase, starting_daemon_pid,
+};
+#[cfg(feature = "ipc")]
+mod holder;
+#[cfg(feature = "ipc")]
+pub use holder::{LockHolder, end_daemon};
+#[cfg(feature = "ipc")]
+mod process;
+
 const LOCK_FILENAME: &str = "engine.lock";
 const SOCKET_FILENAME: &str = "engine.sock";
 

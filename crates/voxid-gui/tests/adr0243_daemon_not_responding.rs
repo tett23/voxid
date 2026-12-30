@@ -14,17 +14,19 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use voxid::catalog::{CatalogDeviceEntry, CatalogSnapshot};
-use voxid::config::{InputDevice, OutputDevice, VoxidConfig};
+use voxid::config::{InputDevice, OutputDevice, VoxidConfig, WindowBoundsConfig};
 use voxid::engine::{
     AudioEngineRuntime, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
     IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot, RuntimeLock,
     RuntimeMode, engine_endpoint, negotiate_hello_response,
 };
 use voxid::ui_state::{AudioEngineStatus, ChannelId};
-use voxid_gui::app::VoxidApp;
-use voxid_gui::bridge::DaemonRestartController;
+use voxid_gui::app::{BridgeEffect, VoxidApp};
+use voxid_gui::bridge::{DaemonRestartController, DaemonRestartError};
 use voxid_gui::monitor_output::{MonitorOutputLabel, monitor_output_label};
-use voxid_gui::quit_guard::{QuitRequestOutcome, QuitRequestSource, QuitTargetMode};
+use voxid_gui::quit_guard::{
+    QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
+};
 use voxid_gui::tray::{TrayAction, TrayBackend, TrayDispatchOutcome, TrayMenuSnapshot};
 
 type Operation = fn(&mut VoxidApp);
@@ -79,6 +81,7 @@ fn config(gain_db: f32) -> VoxidConfig {
 struct Shared {
     stop: AtomicBool,
     silent: AtomicBool,
+    tripped: AtomicBool,
     connections: AtomicUsize,
     recording_ms: AtomicU64,
     playing: Mutex<Option<String>>,
@@ -177,10 +180,11 @@ impl Shared {
             IpcRequest::Hello { protocol_version } => {
                 negotiate_hello_response(*protocol_version, None, 0)
             }
-            IpcRequest::Status => {
+            IpcRequest::Status | IpcRequest::StartRecording { .. } => {
                 let recording_ms = self.recording_ms.load(Ordering::Relaxed);
                 IpcResponse::Status(AudioEngineStatus {
                     running: true,
+                    howling_tripped: self.tripped.load(Ordering::Relaxed),
                     recording_active: recording_ms > 0,
                     recording_elapsed_ms: recording_ms,
                     ..base.clone()
@@ -572,7 +576,12 @@ fn adr0243_quit_asks_about_the_recording_seen_last(cx: &mut TestAppContext) {
 struct HeldRestart(Arc<AtomicBool>);
 
 impl DaemonRestartController for HeldRestart {
-    fn restart_and_wait(&self, _config_path: &Path, _runtime_dir: &Path) -> Result<(), String> {
+    fn restart_and_wait(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Option<voxid::daemon::ExpectedDaemon>,
+    ) -> Result<(), DaemonRestartError> {
         while !self.0.load(Ordering::Relaxed) {
             sleep(Duration::from_millis(5));
         }
@@ -909,4 +918,92 @@ fn adr0254_catalog_is_not_asked_again_without_a_monitor_uid(cx: &mut TestAppCont
     });
     assert!(daemon.received("io") > 0);
     assert_eq!(daemon.received("catalog"), 0);
+}
+
+/// A window reports its bounds whenever it moves or becomes active, also before the silence of the
+/// daemon counts as not responding.
+#[gpui::test]
+fn adr0243_window_bounds_do_not_wait_for_a_silent_daemon(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config(0.0));
+    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        settle_at(app, 10_000);
+        daemon.set_silent(true);
+        let started = Instant::now();
+        assert!(
+            app.dispatch_effect(BridgeEffect::SetWindowBounds(WindowBoundsConfig {
+                x: 12.0,
+                y: 8.0,
+                width: 1280.0,
+                height: 760.0,
+                display_uuid: None,
+            }))
+        );
+        app.sync_desired_from_bridge();
+        assert!(
+            started.elapsed() <= Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(app.last_error, None);
+        assert_eq!(app.audio_status_state_label(), "ACTIVE");
+        daemon.set_silent(false);
+    });
+}
+
+/// The visible window shows the state that the periodic question brings, without an operation.
+/// The answer to an operation counts as the last known state.
+#[gpui::test]
+fn adr0243_shown_state_follows_the_last_answer(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config(0.0));
+    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        settle_at(app, 10_000);
+        assert!(!app.state.audio_status.howling_tripped);
+        daemon.shared.tripped.store(true, Ordering::Relaxed);
+        tick_until(app, 11_000, "the tripped guard", |app| {
+            app.state.audio_status.howling_tripped
+        });
+
+        daemon.shared.recording_ms.store(4_000, Ordering::Relaxed);
+        app.bridge_mut_for_test()
+            .unwrap()
+            .start_recording()
+            .unwrap();
+        app.sync_desired_from_bridge();
+        assert!(app.state.audio_status.recording_active);
+    });
+}
+
+/// The recording ended with the daemon, so nothing is left to stop before the quit.
+#[gpui::test]
+fn adr0243_quit_works_after_the_recording_daemon_has_ended(cx: &mut TestAppContext) {
+    let dir = TempDir::new(&config(0.0));
+    let daemon = FakeDaemon::start(&dir.0, config(0.0));
+    let (app, cx) = open_app(cx, &dir);
+    app.update(cx, |app, _| {
+        daemon.shared.recording_ms.store(4_000, Ordering::Relaxed);
+        tick_until(app, 10_000, "recording", |app| {
+            app.state.audio_status.recording_active
+        });
+        assert_eq!(
+            app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::ShowConfirmation(QuitTargetMode::DetachKeepDaemon)
+        );
+        drop(daemon);
+        tick_until(app, 11_000, "the end of the daemon", |app| {
+            app.audio_status_state_label() == "STOPPED"
+        });
+        let _ = app.resolve_quit_confirmation(QuitConfirmationChoice::StopActiveAndQuit);
+        // Many operations show the state of the bridge again when they end.
+        app.sync_desired_from_bridge();
+        assert!(!app.state.audio_status.recording_active);
+        assert_eq!(app.audio_status_state_label(), "STOPPED");
+        assert_eq!(
+            app.request_quit(QuitRequestSource::CmdQ),
+            QuitRequestOutcome::ProceedQuit(QuitTargetMode::StopEngine)
+        );
+    });
 }
