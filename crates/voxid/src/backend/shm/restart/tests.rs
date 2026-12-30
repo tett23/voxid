@@ -562,3 +562,16 @@ fn adr0292_i1_i2_named_arena_keeps_its_positions() {
     drop(daemon);
     let _ = ShmArena::unlink(&name);
 }
+
+#[test]
+fn adr0292_i6_arena_made_after_the_look_is_not_initialized_again() {
+    let dir = Dir::new("made");
+    let driver = dir.crashed();
+    let before = bytes(&driver);
+    let path = dir.arena();
+    assert!(Place::File(&path).create(NEW).expect("create").is_none());
+    assert!(
+        bytes(&driver) == before,
+        "the arena of the other daemon changed"
+    );
+}

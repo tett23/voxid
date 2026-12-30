@@ -45,6 +45,8 @@ enum ReplaceReason {
     },
 }
 
+const MAX_OPEN_ATTEMPTS: usize = 3;
+
 /// Opens the arena at `place` for the daemon `pid`. `name_of` gives the name of a running process
 /// of this user.
 pub(super) fn open(
@@ -52,6 +54,23 @@ pub(super) fn open(
     pid: u32,
     name_of: &dyn Fn(u32) -> Option<String>,
 ) -> Result<ShmArena, AudioBackendError> {
+    for _ in 0..MAX_OPEN_ATTEMPTS {
+        if let Some(arena) = try_open(place, pid, name_of)? {
+            return Ok(arena);
+        }
+    }
+    Err(AudioBackendError::IpcError(format!(
+        "{}: other daemons keep making it",
+        place.label()
+    )))
+}
+
+/// `None` when another daemon made the arena after this one saw none.
+fn try_open(
+    place: &Place<'_>,
+    pid: u32,
+    name_of: &dyn Fn(u32) -> Option<String>,
+) -> Result<Option<ShmArena>, AudioBackendError> {
     let Some(found) = place.find()? else {
         return place.create(pid);
     };
@@ -60,7 +79,7 @@ pub(super) fn open(
         return match place.state(&found, false)? {
             ArenaState::Reusable(arena) => {
                 eprintln!("voxid: warning: {label} is shared with the running process {owner}");
-                Ok(arena)
+                Ok(Some(arena))
             }
             ArenaState::Replace(reason) => Err(AudioBackendError::IpcError(format!(
                 "{label} belongs to the running process {owner} and cannot be shared: {reason:?}"
@@ -72,7 +91,7 @@ pub(super) fn open(
             for step in TAKE_OVER {
                 step(&mut arena, pid);
             }
-            Ok(arena)
+            Ok(Some(arena))
         }
         ArenaState::Replace(reason) => {
             eprintln!("voxid: {label} is replaced: {reason:?}");
@@ -277,13 +296,17 @@ impl Place<'_> {
         })
     }
 
-    fn create(&self, pid: u32) -> Result<ShmArena, AudioBackendError> {
+    /// Makes a new arena. `None` when it is already initialized, which another daemon did.
+    fn create(&self, pid: u32) -> Result<Option<ShmArena>, AudioBackendError> {
         let mut arena = match self {
             Self::Named(name) => ShmArena::create_or_open(name),
             Self::File(path) => ShmArena::create_or_open_file(path),
         }?;
+        if arena.header().magic == SHM_ARENA_MAGIC {
+            return Ok(None);
+        }
         arena.initialize_arena(SHM_PROTOCOL_VERSION, pid);
-        Ok(arena)
+        Ok(Some(arena))
     }
 }
 
