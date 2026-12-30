@@ -61,7 +61,7 @@ impl VoxidApp {
         self.take_desired_from_bridge();
         self.project_desired_config();
         if let Some(bridge) = &self.bridge {
-            self.state.audio_status = bridge.known_status();
+            self.state.audio_status = bridge.status();
         }
     }
 

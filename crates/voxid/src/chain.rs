@@ -55,6 +55,7 @@ pub const FORBIDDEN_KEYS: &[&str] = &[
     "window_bounds",
     "ui_layout",
     "monitor_device",
+    "last_monitor_device",
     "active_config_profile",
 ];
 
@@ -1743,6 +1744,10 @@ fn collect_sensitive_values(config: &VoxidConfig) -> Vec<String> {
     }
     if let Some(ref mon) = config.monitor_device {
         push_non_empty(mon);
+    }
+    if let Some(ref memo) = config.last_monitor_device {
+        push_non_empty(&memo.uid);
+        push_non_empty(&memo.name);
     }
     values
 }
