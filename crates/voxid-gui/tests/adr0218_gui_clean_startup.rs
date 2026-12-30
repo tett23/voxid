@@ -12,6 +12,7 @@ use voxid::fs as vfs;
 use voxid_gui::app::{BridgeEffect, DegradedRecoveryFeedback, VoxidApp};
 use voxid_gui::bridge::{GuiEngineBridge, TestDaemon};
 use voxid_gui::degraded::DegradedAction;
+use voxid_gui::monitor_output::monitor_output_label;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -220,13 +221,11 @@ fn adr0218_i5_a3_gui_app_retry_audio_io_recovers_from_none_bridge(cx: &mut gpui:
             !cfg_path.exists(),
             "recovery reinit must not auto-create config.toml"
         );
-        assert!(
-            model
-                .monitor_devices
-                .contains(&"System Default".to_string())
-                && model.monitor_devices.contains(&"None".to_string()),
-            "monitor_devices must be rebuilt after recovery: {:?}",
-            model.monitor_devices
+        assert_eq!(model.desired_config.monitor_device, None);
+        assert_eq!(
+            monitor_output_label(&model.desired_config, &model.catalog_snapshot).text,
+            "None",
+            "Monitor Out must follow the configuration after recovery"
         );
         assert_ne!(
             model.current_degraded_diagnosis().headline,

@@ -59,6 +59,10 @@ pub fn attach_window(app: &mut VoxidApp, window: &mut Window, cx: &mut Context<V
     cx.observe_window_activation(window, |this, window, cx| {
         if window.is_window_active() {
             this.refresh_preflight();
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(bridge) = &mut this.bridge {
+                bridge.mark_catalog_outdated();
+            }
             cx.notify();
         }
     })
