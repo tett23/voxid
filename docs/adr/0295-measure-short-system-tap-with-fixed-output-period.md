@@ -1,6 +1,6 @@
 # ADR 0295: 物理出力周期を保ちシステム音声タップと入力余裕を短縮する試行
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
