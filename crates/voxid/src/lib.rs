@@ -38,6 +38,8 @@ pub mod io;
 #[cfg(all(target_os = "macos", not(target_family = "wasm")))]
 pub mod io_macos;
 pub mod metering;
+#[cfg(not(target_family = "wasm"))]
+pub mod missing_files;
 pub mod mixer;
 pub mod profiler;
 pub mod recording;
