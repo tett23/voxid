@@ -1,6 +1,6 @@
 # ADR 0282: 512 フレーム出力のレート変更だけで遅延を短縮する試行
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 
