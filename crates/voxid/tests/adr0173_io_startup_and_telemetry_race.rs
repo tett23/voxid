@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxid::backend::{
     AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
@@ -190,14 +190,15 @@ fn adr0173_i2_i4_virtual_shm_arena_survives_restart_and_transfers_pcm() {
     let in_samples = vec![0.5_f32; 128 * 2];
     let mut out_samples = vec![0.0_f32; 128 * 2];
     let mut transferred = false;
-    for _ in 0..80 {
+    // The first use of CoreAudio in a process stops the timer thread after its first block, for
+    // 0.1 to over 0.7 s on a busy machine. The limit is far above that and only ends a test that
+    // would fail anyway.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !transferred && Instant::now() < deadline {
         let _ = in_slot.write_frames(&in_samples);
         std::thread::sleep(Duration::from_millis(5));
         let _ = out_slot.read_frames_or_silence(&mut out_samples);
-        if out_samples.iter().any(|&s| s.abs() > 1e-4) {
-            transferred = true;
-            break;
-        }
+        transferred = out_samples.iter().any(|&s| s.abs() > 1e-4);
     }
     assert!(
         transferred,
