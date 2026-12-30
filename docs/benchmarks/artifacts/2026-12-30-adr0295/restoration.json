@@ -1,0 +1,94 @@
+{
+  "tap": {
+    "devices": [
+      "FOSTEX HP-A4",
+      "Steinberg UR22mkII",
+      "Steinberg IXO12"
+    ],
+    "columns": [
+      "buffer_frames",
+      "nominal_rate_hz"
+    ],
+    "before": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "restored": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "production_running_before": true,
+    "production_running_after": true,
+    "production_config_hash_match": true
+  },
+  "margin": {
+    "devices": [
+      "FOSTEX HP-A4",
+      "Steinberg UR22mkII",
+      "Steinberg IXO12"
+    ],
+    "columns": [
+      "buffer_frames",
+      "nominal_rate_hz"
+    ],
+    "before": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "restored": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "production_running_before": true,
+    "production_running_after": true,
+    "production_config_hash_match": true
+  },
+  "long": {
+    "devices": [
+      "FOSTEX HP-A4",
+      "Steinberg UR22mkII",
+      "Steinberg IXO12"
+    ],
+    "columns": [
+      "buffer_frames",
+      "nominal_rate_hz"
+    ],
+    "before": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "restored": [
+      512,
+      44100,
+      512,
+      44100,
+      512,
+      44100
+    ],
+    "production_running_before": true,
+    "production_running_after": true,
+    "production_config_hash_match": true,
+    "previous_stage_audio_config_match": true,
+    "viewport_update_between_stages_preserved": true
+  }
+}

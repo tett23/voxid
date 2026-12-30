@@ -50,6 +50,8 @@ OBS などのキャプチャと併用するときの CPU 負荷を下げるた�
 
 コマンドの一覧と設定ファイルの形式は [docs/specifications.md](docs/specifications.md) に記載している。
 
+macOS の Match Output では、FOSTEX HP-A4 が44.1 kHz・512フレームでグラフを駆動し、有効な System Audio 入力が1本のとき、32フレームのタップと64フレームの ASRC 余裕を使う。適用に失敗した場合は従来の構成で起動する。ステータス欄には推定遅延を表示する。 [HP-A4 の低遅延構成](docs/adr/0299-apply-validated-macos-system-audio-latency-profile.md)
+
 ## 開発環境のセットアップ
 
 このリポジトリは、`docs/adr/` 配下のコミット済み ADR を保護するために `adr-guard` を使用する。

@@ -1,6 +1,6 @@
 # ADR 0241: 外から `config.toml` が変わっても、GUI の保存前の変更を失わない
 
-Status: superseded {"changes":[{"part":"実装すること / 3.（読み込みから書き込みまでの排他）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"}],"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0072-immediate-config-save-on-edit.md","docs/adr/0097-watch-config-toml-and-reload-gui.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
+Status: superseded {"changes":[{"part":"実装すること / 3.（読み込みから書き込みまでの排他）","by":["docs/adr/0247-lock-config-read-modify-write.md"],"kind":"supplement"},{"part":"実装すること / 4. デーモンの読み直し","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"取り込みが待つ間に受け付けた OFF とミュートは、シーンの分も、60 秒を過ぎても残す。"}],"depends":["docs/adr/0005-audio-engine-runtime-and-control-plane.md","docs/adr/0072-immediate-config-save-on-edit.md","docs/adr/0097-watch-config-toml-and-reload-gui.md","docs/adr/0166-binary-ipc-and-live-diff-commit.md","docs/adr/0226-gui-always-attaches-to-daemon.md"]}
 
 ## 文脈
 

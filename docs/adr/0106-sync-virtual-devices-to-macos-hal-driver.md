@@ -1,6 +1,6 @@
 # ADR 0106: 仮想入出力デバイスの macOS CoreAudio HAL ドライバおよび共有メモリ同期の統合
 
-Status: accepted
+Status: superseded {"changes":[{"part":"実装すること / 2. エンジン側の `MacOsShmAudioBackend` 実装と自動接続（スロットの選び方）","by":["docs/adr/0288-pin-virtual-device-shared-memory-slots.md"],"kind":"supplement","note":"スロットを機器の id ごとに一度だけ決め、再起動の後も使う。"},{"part":"実装すること / 2. エンジン側の `MacOsShmAudioBackend` 実装と自動接続（ON/OFF の反映）","by":["docs/adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md"],"kind":"supplement","note":"ON はすぐに、OFF は 1 秒後に、有効の印へ反映する。"},{"part":"実装すること / 2. エンジン側の `MacOsShmAudioBackend` 実装と自動接続（起動のときの初期化）","by":["docs/adr/0292-keep-ring-positions-across-daemon-starts.md"],"kind":"supplement","note":"使える共有メモリが既にあれば、位置を戻さずに引き継ぐ。"}]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0124: coreaudiod 再起動時の音声入出力および波形描画の非ブロッキング自動回復
 
-Status: superseded {"changes":[{"part":"実装しないこと（TimerFallback からの自動の復帰を作らない項目）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"replace","note":"消えた機器が戻ったら、自動で開き直す。"},{"part":"実装すること / 2.（500 ms の停止で復旧を始める条件）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"supplement","note":"喪失を閉じるのを待つ間は、復旧を始めない。"}]}
+Status: superseded {"changes":[{"part":"実装しないこと（TimerFallback からの自動の復帰を作らない項目）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"replace","note":"消えた機器が戻ったら、自動で開き直す。"},{"part":"実装すること / 2.（500 ms の停止で復旧を始める条件）","by":["docs/adr/0259-mute-and-reopen-lost-audio-devices.md"],"kind":"supplement","note":"喪失を閉じるのを待つ間は、復旧を始めない。"},{"part":"実装すること / 3. 非ブロッキングな回復と `TimerFallback` へのフォールバック","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"結果を受け取った後に、復旧の間に変わった ON/OFF をドライバーに当て直す。"},{"part":"実装すること / 3. 非ブロッキングな回復と `TimerFallback` へのフォールバック","by":["docs/adr/0289-rebuild-audio-after-lost-recovery.md"],"kind":"supplement","note":"作業スレッドが戻らないか、ドライバーが動かずに戻ったときは、今の設定からグラフとドライバーを作り直す。"}]}
 
 ## 文脈
 
