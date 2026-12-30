@@ -180,6 +180,10 @@ fn root_adr0278_i1_a1_pickers_open_before_the_answer(cx: &mut TestAppContext) {
                 .shared
                 .holding_catalog
                 .store(false, Ordering::Relaxed);
+            // The next list must not be taken for this one.
+            tick_until(app, cx, "the list arrives", |app| {
+                !app.bridge_for_test().unwrap().is_listing_devices_for_test()
+            });
         }
     });
 }
@@ -204,8 +208,12 @@ fn root_adr0278_i11_rows_stay_in_place_when_the_list_arrives(cx: &mut TestAppCon
         cx.run_until_parked();
         app.read_with(cx, |app, _| {
             assert_eq!(app.last_error, None);
-            let added = app.desired_config.inputs.last().unwrap();
-            assert_eq!(added.driver_device.as_deref(), Some("b"));
+            let inputs = app.desired_config.inputs.iter();
+            let devices = inputs.filter_map(|input| input.driver_device.as_deref());
+            assert_eq!(
+                devices.filter(|uid| *uid != "queue").collect::<Vec<_>>(),
+                ["b"]
+            );
         });
 
         // The next picker has the new order.
