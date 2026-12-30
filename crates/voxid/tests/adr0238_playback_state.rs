@@ -479,6 +479,8 @@ fn adr0238_i10_status_wire_layout_unchanged() {
         recording_elapsed_ms: 0x0102,
         recording_dropped_frames: 7,
         recording_output_path: Some("a.wav".to_string()),
+        recording_start_path: None,
+        recording_error: None,
         config_revision: 9,
     };
     #[rustfmt::skip]

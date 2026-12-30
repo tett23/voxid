@@ -95,8 +95,26 @@ pub struct AudioEngineStatus {
     pub recording_dropped_frames: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_output_path: Option<String>,
+    /// First WAV path of the active recording, used as a stable session identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_start_path: Option<String>,
+    /// Failure that ended the last recording, cleared at the next successful start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_error: Option<String>,
     #[serde(default)]
     pub config_revision: u64,
+}
+
+impl AudioEngineStatus {
+    /// Stable identity for the active session, with compatibility for older daemons.
+    #[must_use]
+    pub fn recording_session_path(&self) -> &Option<String> {
+        if self.recording_start_path.is_some() {
+            &self.recording_start_path
+        } else {
+            &self.recording_output_path
+        }
+    }
 }
 
 /// Fixed-size telemetry bucket sent from the audio thread over an SPSC ring buffer.

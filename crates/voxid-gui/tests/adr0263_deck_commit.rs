@@ -147,6 +147,7 @@ struct Shared {
     config: Mutex<VoxidConfig>,
     revision: AtomicU64,
     recording: Mutex<Option<String>>,
+    recording_start_path: Mutex<Option<String>>,
     /// Requests that change something, in the order in which they arrived.
     received: Mutex<Vec<String>>,
 }
@@ -199,6 +200,8 @@ impl Shared {
             recording_elapsed_ms: 1_000,
             recording_dropped_frames: 0,
             recording_output_path: recording,
+            recording_start_path: self.recording_start_path.lock().unwrap().clone(),
+            recording_error: None,
             config_revision: self.revision.load(Ordering::Relaxed),
         }
     }
@@ -268,6 +271,7 @@ impl Shared {
                     Self::cut();
                 }
                 *self.recording.lock().unwrap() = None;
+                *self.recording_start_path.lock().unwrap() = None;
                 IpcResponse::Status(self.status())
             }
             IpcRequest::BgmStop { .. } => self.done("stop bgm"),
@@ -1505,5 +1509,42 @@ fn adr0263_i10_exit_during_a_restart_sends_the_held_stop(cx: &mut TestAppContext
             sleep(Duration::from_millis(5));
         }
         release.store(true, Ordering::Relaxed);
+    });
+}
+
+#[gpui::test]
+fn root_adr0270_i4_unconfirmed_stop_is_resent_after_rollover(cx: &mut TestAppContext) {
+    with_app(cx, |driver, _| {
+        driver.daemon.hold();
+        driver.daemon.shared.lost_stops.store(1, Ordering::Relaxed);
+        driver.set_file(BGM, "1", new("1"));
+        driver.wait_for_held_commit();
+        driver.app.toggle_recording();
+        assert!(
+            driver
+                .app
+                .bridge_for_test()
+                .unwrap()
+                .is_recording_stop_held()
+        );
+
+        *driver.daemon.shared.recording_start_path.lock().unwrap() = Some(RECORDING.to_string());
+        *driver.daemon.shared.recording.lock().unwrap() =
+            Some("/rec/take-part-0002.wav".to_string());
+
+        driver.daemon.release();
+        driver.tick_until("the rolled-over recording stops", |_, daemon| {
+            daemon.shared.recording.lock().unwrap().is_none()
+        });
+        assert_eq!(
+            driver
+                .daemon
+                .shared
+                .received()
+                .iter()
+                .filter(|name| *name == "stop recording")
+                .count(),
+            2,
+        );
     });
 }
