@@ -1,6 +1,6 @@
 # ADR 0294: 現在の物理周期を維持して CoreAudio の処理時間申告を比較する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
