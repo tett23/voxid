@@ -1,6 +1,7 @@
 //! `views/assets_sidebar` submodule of `VoxidApp` (root ADR 0178).
 
 use crate::app::*;
+use voxid::config::MonitorDeviceMemo;
 
 impl VoxidApp {
     pub(in crate::app) fn render_assets_sidebar_tab(
@@ -1046,8 +1047,8 @@ impl VoxidApp {
                         pill_button("pick-mon-default", "System Default", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.select_monitor_device(
-                                    "System Default".to_string(),
                                     Some("System Default".to_string()),
+                                    None,
                                 );
                                 cx.notify();
                             }),
@@ -1058,7 +1059,7 @@ impl VoxidApp {
                     list_body =
                         list_body.child(pill_button("pick-mon-none", "None", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.select_monitor_device("None".to_string(), None);
+                                this.select_monitor_device(None, None);
                                 cx.notify();
                             }),
                         ));
@@ -1090,16 +1091,20 @@ impl VoxidApp {
                             if !matches_query(&label) {
                                 continue;
                             }
-                            let uid = dev.uid.clone();
+                            let memo = MonitorDeviceMemo {
+                                uid: dev.uid.clone(),
+                                name: label.clone(),
+                            };
                             list_body = list_body.child(
-                                pill_button(format!("pick-mon-{idx}"), label.clone(), false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                pill_button(format!("pick-mon-{idx}"), label, false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.select_monitor_device(
-                                            label.clone(),
-                                            Some(uid.clone()),
+                                            Some(memo.uid.clone()),
+                                            Some(memo.clone()),
                                         );
                                         cx.notify();
-                                    })),
+                                    }),
+                                ),
                             );
                         }
                     }
