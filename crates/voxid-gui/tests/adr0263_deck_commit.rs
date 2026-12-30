@@ -278,10 +278,10 @@ fn adr0263_i1_i4_late_configuration_is_awaited_in_the_background(cx: &mut TestAp
         while driver.daemon.shared.late_configs.load(Ordering::Relaxed) > 0 {
             // It is asked for again only if the client gave up on the late answer.
             assert!(
-                driver.app.is_loading_audio_files() && Instant::now() < deadline,
+                driver.app.is_applying_changes() && Instant::now() < deadline,
                 "the wait ends with {} late answers left; loading {}, error {:?}, received {:?}",
                 driver.daemon.shared.late_configs.load(Ordering::Relaxed),
-                driver.app.is_loading_audio_files(),
+                driver.app.is_applying_changes(),
                 driver.app.last_error,
                 driver.daemon.shared.received()
             );
