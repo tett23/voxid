@@ -20,7 +20,8 @@ fn path(role: ServiceRole, kind: DaemonServiceKind) -> PathBuf {
 fn definition(kind: DaemonServiceKind) -> String {
     let (bin, config) = (Path::new("/opt/voxid"), Path::new("/home/a/config.toml"));
     let logs = Some(Path::new("/home/a/logs"));
-    render_service(ServiceRole::Player, kind, bin, config, None, None, logs)
+    // Windows joins these paths of other systems with its own separator.
+    render_service(ServiceRole::Player, kind, bin, config, None, None, logs).replace('\\', "/")
 }
 
 #[test]
