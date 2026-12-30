@@ -134,6 +134,7 @@ async fn adr0090_i1_i2_i3_a1_a2_gui_off_device_remains_in_settings_and_persists(
                     id: "in-1".to_string(),
                 });
             this.save_recording_settings();
+            this.finish_loading_audio_for_test();
             cx.notify();
         })
         .unwrap();
@@ -164,6 +165,7 @@ async fn adr0090_i1_i2_i3_a1_a2_gui_off_device_remains_in_settings_and_persists(
                 }
             );
             this.save_recording_settings();
+            this.finish_loading_audio_for_test();
             cx.notify();
         })
         .unwrap();

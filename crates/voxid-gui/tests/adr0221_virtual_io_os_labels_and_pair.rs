@@ -406,6 +406,7 @@ fn adr0221_i4_i5_a4_pair_add_numbering_atomic_save_and_single_undo(cx: &mut gpui
         });
         assert!(app.add_virtual_io_pair());
         assert!(app.ui.picker().is_none());
+        app.finish_loading_audio_for_test();
 
         let saves_after = app.bridge_for_test().unwrap().config_save_count();
         assert_eq!(saves_after - saves_before, 1);
