@@ -1,6 +1,6 @@
 # ADR 0120: 自動整列におけるグループエンドポイント統合と非重複配置
 
-Status: accepted
+Status: superseded [{"part":"境界の表の「グループを持たない直列グラフ」の行のうち、y がグループを扱わない整列と同じになること","by":["docs/adr/0297-align-main-flow-and-reserve-edge-lanes.md"],"kind":"replace"}]
 
 ## 文脈
 
