@@ -5,6 +5,8 @@
 
 pub mod config;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+pub mod diff;
+#[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub mod edit;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub mod library;
