@@ -33,3 +33,8 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2.6"
+futures-lite = "2.7"
+zbus = { version = "6.6", default-features = false, features = ["default-rt"] }

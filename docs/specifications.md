@@ -99,6 +99,21 @@ macOS では `SystemMicrophonePermissionProvider`（`AVCaptureDevice` FFI）と 
 `voxid::web_trial` モジュールは、実行環境ごとの機能可否 `FeatureAvailability`、48 kHz かつ 128 フレーム専用の `WebAudioBridgeConfig`、ブラウザ試用バナー状態 `BrowserTrialBannerState`、およびゼロアロケーションで 128 フレームを処理する `WorkletMixerProcessor` を提供する（[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)）。
 `voxid::profiler` モジュールは、`profiling` フィーチャー（既定無効）とランタイム有効化フラグの二段階制御による軽量スパン計測（固定長テーブル 256 件、スレッドローカルコールスタック深さ 32 段、事前確保済み SPSC サンプルリング容量 4,096 件）、`CountingAllocator` によるライブメモリ・ピーク・スレッド別確保量およびプロセス RSS の採取、32 バケット対数ブロック時間ヒストグラム（`BlockTimeHistogram` およびヒープ確保なしで 99 パーセンタイル上限を算出する `p99_upper_ns`）、ならびにテキスト表・構造化 JSON・Chrome Trace（`ph: "X"`）出力を提供する（[ADR 0017](adr/0017-embedded-profiler-and-telemetry.md)、[ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md)）。
 `voxid::rt_workgroup` モジュールは、macOS の `AudioWorkgroup`（`kAudioDevicePropertyIOThreadOSWorkgroup` / `os_workgroup_join`）および `THREAD_TIME_CONSTRAINT_POLICY` フォールバック、Windows の MMCSS（`avrt.dll`・`kernel32.dll` への最小直接 FFI、`MmcssApi` / `Win32MmcssApi` による `WindowsAudioWorkgroup`）、Linux の `RTKit` 段階的エスカレーション（`RtKitClient`、`RLIMIT_RTTIME` ソフトリミット調整、第 1 段階 `MakeThreadRealtime`・第 2 段階 `SCHED_FIFO`・第 3 段階 `MakeThreadHighPriority` による `Standard` フォールバックと `nice` 復帰、および `voxid_pipewire::linux::PipeWireBackend::enter_rt_thread` 接続点）、ならびに WASM 向け `NoopAudioWorkgroup` を `AudioWorkgroup` トレイト（既定実装 `fallback_reason` 付き）と RAII ガード `RtWorkgroupGuard` として抽象化し、権限不足やデバイス未取得時はパニックせず `RtScheduleMode::Standard` へフォールバックした結果を `ProfilerReport::rt_schedule` に記録する（[ADR 0024](adr/0024-audio-workgroup-and-rt-scheduling.md)、[ADR 0184](adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md)）。
+
+Linux の常駐デーモンは、仮想デバイスまたはヘッドレス構成の `TimerFallback` スレッドを起動するとき、システム D-Bus の RTKit にそのスレッド自身の実時間優先度を求める。
+接続と認証、サービスのプロパティ取得、昇格要求には、最初の処理ブロックより前に最大 250 ms の共通期限を使う。
+RTKit を利用できないときは、直接の `SCHED_FIFO`、利用可能な RTKit の nice 補助、通常優先度の順に進む。
+送信済みの昇格要求が期限切れになった場合は追加の昇格を求めず、音声処理を開始する。
+起動診断は対象スレッドのカーネルポリシーと優先度を確認し、取得経路またはフォールバックを記録する。
+CPAL と PipeWire が所有するコールバックスレッドは、それぞれのバックエンドが管理する（[ADR 0268](adr/0268-linux-rtkit-system-bus.md)）。
+
+RTKit 経由の実時間要求には、起動元が設定した正の `RLIMIT_RTTIME` ソフト上限と、サービスの `RTTimeUSecMax` 以下の有限のハード上限が要る。
+タイマースレッドの RTKit 初期化は、プロセスに設定されている上限を検査するだけで、値を変更しない。
+上限は `prlimit --pid <PID> --rttime`、サービスの上限値は `busctl --system get-property org.freedesktop.RealtimeKit1 /org/freedesktop/RealtimeKit1 org.freedesktop.RealtimeKit1 RTTimeUSecMax` で確認する。
+サービスで起動する場合は `systemctl --user edit voxid-engine.service` で `[Service]` の `LimitRTTIME=<soft>:<hard>` を設定し、ユーザーサービスを再起動する。
+単独起動では `prlimit --rttime=<soft>:<hard> -- voxid --config config.toml run --foreground` を使う。
+いずれも単位は µs で、より厳しい継承上限を保つ。
+RTKit の許可はシステムの Polkit ポリシーに従う。
 `voxid::io` の `run_timer_loop` は、macOS で `MacOsAudioWorkgroup::new(None)`、Linux で `LinuxAudioWorkgroup::new()`、Windows で `WindowsAudioWorkgroup::new()`、それ以外で `NoopAudioWorkgroup::new()` を `RtWorkgroupGuard::enter` へ渡す（[ADR 0184](adr/0184-windows-linux-rt-scheduling-and-ci-acceptance.md)）。
 `AudioGraph`、`CompiledAudioGraph`、および `AudioEngineRuntime` はオーディオスレッド上のヒープ確保・解放およびロックを行わずにスパン計測を実行し、ネイティブのローカル IPC は `IpcRequest`（`ProfilerStatus`、`ProfilerControl`、`ProfilerReport`、`ProfilerTrace`）経由で計測制御とレポート取得を受け付ける。
 
