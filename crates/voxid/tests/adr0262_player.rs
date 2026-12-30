@@ -642,7 +642,7 @@ fn adr0262_slow_files_hold_nothing_up() {
     player.play(foley("rain", true)).unwrap();
     eventually("the loop is heard", || daemon.is_audible().then_some(()));
     let reason = player.play(bgm(Some("bad"))).unwrap_err();
-    assert!(reason.contains("cannot be read"), "{reason}");
+    assert!(reason.contains("could not start `bad`"), "{reason}");
     assert_eq!(player.status().faults[0].device_id, "bad");
 
     let add = PlayerEdit::Track {

@@ -485,6 +485,19 @@ impl Driver<'_> {
         })
     }
 
+    /// Lets the time pass in which the daemon does not answer what was sent at `sent_at`.
+    pub fn wait_for_silence(&mut self, sent_at: u64) {
+        for now_ms in (sent_at + 60_000..).step_by(4_000).take(20) {
+            self.tick_at(now_ms);
+            if self.app.audio_status_state_label() == "NOT RESPONDING" {
+                return;
+            }
+            // An answer from before may still arrive.
+            sleep(Duration::from_millis(20));
+        }
+        panic!("the daemon is never taken for silent");
+    }
+
     pub fn tick(&mut self) -> Duration {
         self.tick_at(self.now_ms + 20)
     }
@@ -559,6 +572,15 @@ impl Driver<'_> {
         let bridge = self.app.bridge_mut_for_test().unwrap();
         bridge.commit(next).unwrap();
         self.app.sync_desired_from_bridge();
+    }
+
+    /// Same as [`Self::settle`], after saving at once what otherwise waits for the debounce.
+    pub fn save_and_settle(&mut self, dir: &TempDir) -> VoxidConfig {
+        self.tick_until("the changes are applied", |app, _| {
+            !app.is_applying_changes()
+        });
+        self.app.flush_pending_save().unwrap();
+        self.settle(dir)
     }
 
     /// Ticks to the end of the wait, and returns the configuration of the GUI, of which the daemon

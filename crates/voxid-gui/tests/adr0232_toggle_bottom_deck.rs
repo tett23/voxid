@@ -109,7 +109,10 @@ fn open_with(
     viewport: (f32, f32),
 ) -> (WindowHandle<VoxidApp>, VisualTestContext) {
     deck_support::save_files(&dir.join("config.toml"), cfg);
-    open_window(cx, dir, viewport)
+    let (window, mut vcx) = open_window(cx, dir, viewport);
+    // The player refuses files that it is still reading.
+    update(&mut vcx, window, |app| app.finish_loading_audio_for_test());
+    (window, vcx)
 }
 
 fn update<R>(

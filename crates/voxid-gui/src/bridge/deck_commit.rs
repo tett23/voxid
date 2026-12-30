@@ -1033,6 +1033,8 @@ impl GuiEngineBridge {
             std::thread::sleep(Duration::from_millis(2));
         }
         let player = self.finish_player_changes_for_test();
+        // Its save goes on with the next tick when another program holds the lock.
+        self.flush_debounced_save()?;
         refused.map_or(player, |message| Err(EngineError::Ipc(message)))
     }
 

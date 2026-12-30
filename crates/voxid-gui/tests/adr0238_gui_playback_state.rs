@@ -384,6 +384,8 @@ fn adr0238_i7_gui_requests_do_not_flicker(cx: &mut TestAppContext) {
         app.toggle_foley_loop("f1");
         assert_labels(app, "PLAYING", "Stop", "1 PLAYING");
         daemon.answer(snapshot(false, None, &[]));
+        // The active track is saved too, which has its own display.
+        app.finish_loading_audio_for_test();
         assert!(!tick_at(app, 10_250));
         assert_labels(app, "PLAYING", "Stop", "1 PLAYING");
         daemon.answer(snapshot(true, PLAYING_A, &["f1"]));

@@ -103,7 +103,7 @@ fn adr0262_i2_a1_three_decks_stay_responsive(cx: &mut TestAppContext) {
         assert_eq!(gain_db(&driver.daemon.shared.config()), -6.0);
 
         driver.player.release();
-        let cfg = driver.settle(dir);
+        let cfg = driver.save_and_settle(dir);
         for kind in [BGM, FOLEY, SE] {
             assert_eq!(paths(&cfg, kind), [new("1"), old("2"), new("3")]);
         }
@@ -163,7 +163,7 @@ fn adr0262_i3_lost_answer_keeps_both_changes(cx: &mut TestAppContext) {
                 driver.set_file(FOLEY, "1", new("1"));
                 driver.set_gain(-6.0);
                 driver.player.release();
-                let cfg = driver.settle(dir);
+                let cfg = driver.save_and_settle(dir);
                 let first = if undoes_first { old("1") } else { new("1") };
                 assert_eq!(paths(&cfg, BGM), [first, new("2")], "{plan:?}");
                 assert_eq!(paths(&cfg, FOLEY), [new("1"), old("2")]);
@@ -282,7 +282,7 @@ fn adr0262_i11_undo_takes_back_the_last_operation_of_either_file(cx: &mut TestAp
             cfg.foley_loops.tracks.push(track("3"));
             cfg.outputs[0].name = "Again".to_string();
         });
-        driver.settle(dir);
+        driver.save_and_settle(dir);
         // Undoing must not touch what another client does meanwhile.
         driver
             .player
@@ -293,22 +293,22 @@ fn adr0262_i11_undo_takes_back_the_last_operation_of_either_file(cx: &mut TestAp
         });
 
         driver.undo();
-        let cfg = driver.settle(dir);
+        let cfg = driver.save_and_settle(dir);
         assert_eq!(ids(&cfg, FOLEY), ["1", "2", "other"]);
         assert_eq!(cfg.outputs[0].name, "Renamed");
         driver.undo();
-        let cfg = driver.settle(dir);
+        let cfg = driver.save_and_settle(dir);
         assert_eq!(cfg.outputs[0].name, "Main Out");
         assert_eq!(paths(&cfg, BGM), [new("1"), old("2")]);
         driver.undo();
-        let cfg = driver.settle(dir);
+        let cfg = driver.save_and_settle(dir);
         assert_eq!(paths(&cfg, BGM), [old("1"), old("2")]);
         assert_eq!(ids(&cfg, FOLEY), ["1", "2", "other"]);
 
         for _ in 0..3 {
             assert!(driver.app.redo_config(), "{:?}", driver.app.last_error);
         }
-        let cfg = driver.settle(dir);
+        let cfg = driver.save_and_settle(dir);
         assert_eq!(paths(&cfg, BGM), [new("1"), old("2")]);
         assert_eq!(cfg.outputs[0].name, "Again");
         assert!(ids(&cfg, FOLEY).contains(&"3".to_string()));

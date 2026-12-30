@@ -710,19 +710,16 @@ impl PlayerDesk {
     /// changes of the screen go on top of it.
     fn adopt(&mut self, config: PlayerConfig, expected: PlayerConfig) {
         if config != expected {
-            let mut wanted = lay_over(&expected, &self.wanted, &config);
-            // Profiles that come and go are not among the differences.
-            for op in &self.profile_ops {
-                let PlayerEdit::Profile { id, .. } = &op.edit else {
-                    continue;
-                };
-                wanted.profiles.retain(|profile| profile.id != *id);
-                let mut ours = self.wanted.profiles.iter();
-                wanted
-                    .profiles
-                    .extend(ours.find(|profile| profile.id == *id).cloned());
-            }
-            self.wanted = wanted.normalized();
+            // Whole profiles come and go on both sides before the rest is compared.
+            let with_profiles = |config: &PlayerConfig| {
+                let ops = self.profile_ops.iter();
+                ops.fold(config.clone(), |config, op| op.on(config))
+            };
+            self.wanted = lay_over(
+                &with_profiles(&expected),
+                &self.wanted,
+                &with_profiles(&config),
+            );
             self.news.others.push((expected, config.clone()));
             self.news.changed = true;
         }

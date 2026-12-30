@@ -532,7 +532,10 @@ impl VoxidApp {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the changes are never applied"
+                "the changes are never applied: {:?}, choosing {}, error {:?}",
+                self.bridge.as_ref().map(GuiEngineBridge::applying_labels),
+                self.is_choosing_audio_file(),
+                self.last_error
             );
             let _ = self.tick_ui_outcome();
             std::thread::sleep(Duration::from_millis(2));

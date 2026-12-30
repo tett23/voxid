@@ -100,13 +100,13 @@ fn adr0015_a4_cli_and_gui_bridge_control_deck_tracks() {
     assert_eq!(saved.bgm_deck.tracks.len(), 1);
     assert_eq!(saved.foley_loops.tracks.len(), 1);
 
-    // Control via IPC requests handled by bridge/server
+    // The daemon has nothing to do with it any more (root ADR 0262).
     for playing in [true, false] {
         let resp = bridge.send_ipc_request_for_test(IpcRequest::FoleyPlay {
             track_id: rain_id.clone(),
             playing,
         });
-        assert!(matches!(resp, voxid::engine::IpcResponse::Ok));
+        assert!(matches!(resp, voxid::engine::IpcResponse::Error { .. }));
     }
 
     // Also verify the CLI binary adds a track on a separate config
