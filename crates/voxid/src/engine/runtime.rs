@@ -182,6 +182,150 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
     Ok(snap)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChannelKind {
+    Input,
+    Output,
+    Group,
+}
+
+/// What an [`EngineCommand`] does to the OFF or the mute of one channel.
+#[derive(Debug, Clone, Copy)]
+struct StopChange {
+    kind: ChannelKind,
+    index: u32,
+    value: StopValue,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StopValue {
+    Off(bool),
+    Muted(bool),
+}
+
+fn stop_changes(cmd: &EngineCommand) -> Vec<StopChange> {
+    let change = |kind, index, value| StopChange { kind, index, value };
+    match cmd {
+        EngineCommand::SetInputEnabled { id, enabled } => {
+            vec![change(ChannelKind::Input, id.0, StopValue::Off(!enabled))]
+        }
+        EngineCommand::SetInputMute { id, muted } => {
+            vec![change(ChannelKind::Input, id.0, StopValue::Muted(*muted))]
+        }
+        EngineCommand::SetBusMute { id, muted } => {
+            vec![change(ChannelKind::Output, id.0, StopValue::Muted(*muted))]
+        }
+        EngineCommand::SetGroupMute { id, muted } => {
+            vec![change(ChannelKind::Group, id.0, StopValue::Muted(*muted))]
+        }
+        EngineCommand::SetGroupEnabled { id, enabled } => {
+            vec![change(ChannelKind::Group, id.0, StopValue::Off(!enabled))]
+        }
+        EngineCommand::ApplySnapshot(snapshot) => {
+            let inputs = snapshot.inputs.iter().flat_map(|input| {
+                [
+                    StopValue::Off(!input.enabled),
+                    StopValue::Muted(input.muted),
+                ]
+                .map(|value| change(ChannelKind::Input, input.id.0, value))
+            });
+            let outputs = snapshot
+                .buses
+                .iter()
+                .map(|bus| change(ChannelKind::Output, bus.id.0, StopValue::Muted(bus.muted)));
+            let groups = snapshot.groups.iter().flat_map(|group| {
+                [
+                    StopValue::Off(!group.enabled),
+                    StopValue::Muted(group.muted),
+                ]
+                .map(|value| change(ChannelKind::Group, group.id.0, value))
+            });
+            inputs.chain(outputs).chain(groups).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// OFF and mute values that a client sent as a command and that the configuration does not have
+/// (root ADR 0289). A graph or a snapshot made from the configuration alone would be heard again.
+#[derive(Debug, Clone, Default)]
+struct CommandOnlyStops {
+    off: BTreeSet<(ChannelKind, String)>,
+    muted: BTreeSet<(ChannelKind, String)>,
+}
+
+impl CommandOnlyStops {
+    /// Takes over the values of a command that the queue accepted.
+    fn receive(&mut self, changes: &[StopChange], config: &VoxidConfig) {
+        for change in changes {
+            let index = change.index as usize;
+            let id = match change.kind {
+                ChannelKind::Input => config.inputs.get(index).map(|input| &input.id),
+                ChannelKind::Output => config.outputs.get(index).map(|output| &output.id),
+                ChannelKind::Group => config.groups.get(index).map(|group| &group.id),
+            };
+            let Some(id) = id else { continue };
+            let key = (change.kind, id.clone());
+            let (stops, is_stopped) = match change.value {
+                StopValue::Off(is_off) => (&mut self.off, is_off),
+                StopValue::Muted(is_muted) => (&mut self.muted, is_muted),
+            };
+            if is_stopped {
+                stops.insert(key);
+            } else {
+                stops.remove(&key);
+            }
+        }
+        self.retain_for(config);
+    }
+
+    /// Drops the stops of channels that `config` does not have or stops by itself.
+    ///
+    /// A stop is kept only while the configuration has the channel on. So the first change of the
+    /// item in the configuration is one to OFF or mute, and it ends the stop here.
+    fn retain_for(&mut self, config: &VoxidConfig) {
+        if self.off.is_empty() && self.muted.is_empty() {
+            return;
+        }
+        self.off.retain(|(kind, id)| match kind {
+            ChannelKind::Input => config.inputs.iter().any(|d| d.id == *id && d.enabled),
+            ChannelKind::Output => config.outputs.iter().any(|d| d.id == *id && d.enabled),
+            ChannelKind::Group => config.groups.iter().any(|g| g.id == *id && g.enabled),
+        });
+        self.muted.retain(|(kind, id)| match kind {
+            ChannelKind::Input => config.inputs.iter().any(|d| d.id == *id && !d.mute),
+            // The graph has one value for both: an output that is OFF is muted there.
+            ChannelKind::Output => config
+                .outputs
+                .iter()
+                .any(|d| d.id == *id && !d.mute && d.enabled),
+            ChannelKind::Group => config.groups.iter().any(|g| g.id == *id && !g.mute),
+        });
+    }
+
+    /// Returns `config` with the stops laid over it. Every graph and every snapshot that is made
+    /// from the configuration of a running runtime goes through here.
+    fn laid_over(&self, config: &VoxidConfig) -> VoxidConfig {
+        let mut laid = config.clone();
+        let has = |stops: &BTreeSet<(ChannelKind, String)>, kind, id: &str| {
+            stops.iter().any(|(k, i)| *k == kind && i == id)
+        };
+        for input in &mut laid.inputs {
+            input.enabled &= !has(&self.off, ChannelKind::Input, &input.id);
+            input.mute |= has(&self.muted, ChannelKind::Input, &input.id);
+        }
+        for output in &mut laid.outputs {
+            output.enabled &= !has(&self.off, ChannelKind::Output, &output.id);
+            output.mute |= has(&self.muted, ChannelKind::Output, &output.id);
+        }
+        for group in &mut laid.groups {
+            group.enabled &= !has(&self.off, ChannelKind::Group, &group.id);
+            group.mute |= has(&self.muted, ChannelKind::Group, &group.id);
+        }
+        laid
+    }
+}
+
 const SE_FIXED_SLOT_CAPACITY: usize = 256;
 
 /// Track list swaps that may be on the way to the audio thread and back (root ADR 0252).
@@ -298,6 +442,7 @@ pub struct AudioEngineRuntime {
     running: bool,
     config: VoxidConfig,
     config_revision: u64,
+    command_only_stops: CommandOnlyStops,
     graph_generation: u64,
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
@@ -418,6 +563,7 @@ impl AudioEngineRuntime {
             running: true,
             config: norm,
             config_revision: 0,
+            command_only_stops: CommandOnlyStops::default(),
             graph_generation: 0,
             input_id_map,
             bus_id_map,
@@ -502,6 +648,7 @@ impl AudioEngineRuntime {
         if self.config != config {
             self.config_revision = self.config_revision.wrapping_add(1);
         }
+        self.command_only_stops.retain_for(&config);
         self.config = config;
         self.sync_virtual_toggles_now();
     }
@@ -509,6 +656,7 @@ impl AudioEngineRuntime {
     /// Commits a non-empty validated live diff snapshot and unconditionally advances `config_revision`.
     #[cfg(feature = "ipc")]
     pub fn commit_live_config(&mut self, config: VoxidConfig) -> u64 {
+        self.command_only_stops.retain_for(&config);
         self.config = config;
         self.config_revision = self.config_revision.wrapping_add(1);
         self.sync_virtual_toggles_now();
@@ -1324,11 +1472,14 @@ impl AudioEngineRuntime {
             return Ok(());
         }
 
-        let snapshot = config_to_snapshot(&next)?;
+        let mut command_only_stops = self.command_only_stops.clone();
+        command_only_stops.retain_for(&norm);
+        let audible = command_only_stops.laid_over(&norm);
+        let snapshot = config_to_snapshot(&audible)?;
         let next_node_map = build_graph_node_index_map(&norm);
         let next_node_group_map = build_graph_node_group_index_map(&norm);
         let rebuilt_graph = if let Some(ref mut g) = self.graph {
-            g.rebuild_from_config(&norm)?;
+            g.rebuild_from_config(&audible)?;
             g.discard_track_lists_through(self.track_list_seq);
             self.se_queue_telemetry = g.se_queue_telemetry().to_vec();
             self.deck_playback = g.deck_playback();
@@ -1339,8 +1490,10 @@ impl AudioEngineRuntime {
             false
         } else {
             if norm.graph.is_some() {
-                let compiled =
-                    CompiledAudioGraph::compile(&norm, norm.audio.buffer_frames.max(1) as usize)?;
+                let compiled = CompiledAudioGraph::compile(
+                    &audible,
+                    norm.audio.buffer_frames.max(1) as usize,
+                )?;
                 self.cmd_tx
                     .push(EngineCommand::SwapCompiledGraph(compiled))?;
             } else {
@@ -1380,6 +1533,7 @@ impl AudioEngineRuntime {
         if self.config != norm {
             self.config_revision = self.config_revision.wrapping_add(1);
         }
+        self.command_only_stops = command_only_stops;
         self.config = norm;
         self.sync_virtual_toggles_now();
         Ok(())
@@ -1973,7 +2127,10 @@ impl AudioEngineRuntime {
             }
             _ => {}
         }
-        self.send_command(cmd)
+        let changes = stop_changes(&cmd);
+        self.send_command(cmd)?;
+        self.command_only_stops.receive(&changes, &self.config);
+        Ok(())
     }
 
     fn ensure_foley_loops_enabled(&self) -> Result<(), EngineError> {
@@ -2455,6 +2612,12 @@ pub fn apply_live_commit_on_runtime(
         }
     }
 
+    // An ON may be in the configuration already. The graph took it, so it ends the stop.
+    for cmd in &payload.commands {
+        runtime
+            .command_only_stops
+            .receive(&stop_changes(cmd), &next_config);
+    }
     let new_revision = runtime.commit_live_config(next_config);
     if needs_file_reload {
         for (id, err) in runtime.load_file_sources(&crate::file_source::SymphoniaAudioDecoder) {
