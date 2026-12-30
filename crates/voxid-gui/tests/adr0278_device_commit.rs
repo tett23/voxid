@@ -323,7 +323,9 @@ fn root_adr0278_i7_refusal_undoes_only_what_was_sent(cx: &mut TestAppContext) {
         add(driver.app, "added-uid");
         driver.wait_for_held_commit();
         turn(driver.app, "mic-b", false);
-        driver.set_gain(-6.0);
+        // The new input comes before this one in the list.
+        let mic = channel(driver.app, "mic");
+        driver.app.apply_channel_gain_db(mic, -6.0);
         driver.daemon.release();
         let cfg = driver.settle(dir);
         assert!(!has_added(&cfg));
