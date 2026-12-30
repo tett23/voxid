@@ -317,7 +317,7 @@ fn adr0209_i1_i5_a1_a3_drag_drop_asset_to_bgm_deck_adds_track_without_autoplay_a
             assert!(app.undo_config());
             assert_eq!(app.desired_config.bgm_deck.tracks.len(), 1);
             assert_eq!(app.deck().selected_bgm_track(), Some(track1_id.as_str()));
-            assert!(app.has_pending_save());
+            assert!(app.is_applying_changes());
             app.finish_loading_audio_for_test();
             app.bgm_play();
             assert_eq!(app.last_error, None);
