@@ -125,6 +125,7 @@ async fn adr0203_i3_i6_a3_settings_audio_tab_switches_capture_block_policy(
     click_selector(&mut vcx, "capture-block-policy-decoupled-128");
     window
         .update(&mut vcx, |app, _, _| {
+            app.finish_loading_audio_for_test();
             assert_eq!(
                 app.desired_config.audio.capture_block_policy,
                 CaptureBlockPolicy::Decoupled128
@@ -140,6 +141,7 @@ async fn adr0203_i3_i6_a3_settings_audio_tab_switches_capture_block_policy(
     click_selector(&mut vcx, "capture-block-policy-match-output");
     window
         .update(&mut vcx, |app, _, _| {
+            app.finish_loading_audio_for_test();
             assert_eq!(
                 app.desired_config.audio.capture_block_policy,
                 CaptureBlockPolicy::MatchOutput

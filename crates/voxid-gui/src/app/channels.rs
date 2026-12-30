@@ -1032,7 +1032,7 @@ impl VoxidApp {
             self.state.audio_status = bridge.status();
             // The last status is old while audio files load (root ADR 0263).
             let status = &mut self.state.audio_status;
-            if bridge.is_deck_commit_pending() && status.recording_active {
+            if bridge.is_background_commit_pending() && status.recording_active {
                 status.recording_elapsed_ms = status.recording_elapsed_ms.max(elapsed_ms);
             }
         }
@@ -1122,6 +1122,39 @@ impl VoxidApp {
             .outputs
             .get(bus_idx as usize)
             .map(|d| d.id.clone())
+    }
+
+    /// Tells that a change of the channel is not in the sound yet (root ADR 0278).
+    pub(crate) fn channel_change_label(&self, cid: ChannelId) -> Option<&'static str> {
+        let (direction, id) = self.input_id_for_channel(cid).map_or_else(
+            || Some((IoDirection::Output, self.output_id_for_channel(cid)?)),
+            |id| Some((IoDirection::Input, id)),
+        )?;
+        self.device_change_label(direction, &id)
+    }
+
+    /// Same as [`Self::channel_change_label`], for the device of a graph node.
+    pub(crate) fn node_change_label(
+        &self,
+        node: &voxid::config::GraphNodeConfig,
+    ) -> Option<&'static str> {
+        let direction = match node.kind {
+            GraphNodeKind::Input => IoDirection::Input,
+            GraphNodeKind::Output => IoDirection::Output,
+            _ => return None,
+        };
+        self.device_change_label(direction, node.device_id.as_deref()?)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn device_change_label(&self, direction: IoDirection, id: &str) -> Option<&'static str> {
+        self.pending_device_change(direction, id)
+            .map(crate::bridge::deck_commit::PendingDeviceChange::label)
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn device_change_label(&self, _direction: IoDirection, _id: &str) -> Option<&'static str> {
+        None
     }
 
     pub(crate) fn group_id_for_ui(&self, gid: GroupId) -> Option<String> {

@@ -37,6 +37,8 @@ pub(super) enum PollKind {
     Telemetry,
     Preview,
     ReattachReload,
+    /// Status before [`Self::ReattachConfig`], to find out whether the configuration changed.
+    ReattachStatusBefore,
     ReattachConfig,
     ReattachStatus,
 }
@@ -261,7 +263,7 @@ impl DaemonPoll {
     }
 
     /// Allows the daemon the time to decode audio files, from now or no longer.
-    pub(super) fn wait_for_deck_commit(&mut self, is_sent: bool) {
+    pub(super) fn wait_for_background_commit(&mut self, is_sent: bool) {
         self.patient_until_ms =
             is_sent.then(|| self.now_ms.saturating_add(deck_commit::ANSWER_WAIT_MS));
     }
@@ -283,6 +285,7 @@ impl DaemonPoll {
         self.reattach_needed |= self.is_reattaching();
         for kind in [
             PollKind::ReattachReload,
+            PollKind::ReattachStatusBefore,
             PollKind::ReattachConfig,
             PollKind::ReattachStatus,
         ] {
@@ -402,7 +405,7 @@ impl GuiEngineBridge {
     /// earlier list, or carries out a commit.
     pub(super) fn take_catalog_due(&mut self) -> bool {
         if !self.may_ask_daemon()
-            || self.is_deck_commit_pending()
+            || self.is_background_commit_pending()
             || self.poll.is_waiting_for(PollKind::Catalog)
         {
             return false;
@@ -454,7 +457,7 @@ impl GuiEngineBridge {
             }
         }
         // A pending deck commit takes the answers itself.
-        if !self.is_deck_commit_pending() {
+        if !self.is_background_commit_pending() {
             self.finish_reattach();
         }
         self.show_silence();
@@ -538,8 +541,8 @@ impl GuiEngineBridge {
     /// Follows a `Status` answer: a daemon that was lost or replaced is attached again (ADR 0174).
     pub(super) fn observe_ipc_answer(&mut self, status: &AudioEngineStatus) {
         self.remember_status(status.clone());
-        if self.is_deck_commit_pending() {
-            self.follow_status_of_deck_commit(status);
+        if self.is_background_commit_pending() {
+            self.follow_status_of_background_commit(status);
             return;
         }
         if !self.daemon_lifecycle_state.is_connected()
@@ -554,9 +557,14 @@ impl GuiEngineBridge {
     /// another process than before (ADR 0174 section 4). [`Self::take_reattached`] reports the end.
     pub(crate) fn begin_reattach(&mut self) {
         self.poll.reattach_needed = true;
-        // Its configuration is laid over that of the daemon by `poll_deck_commit` alone
+        // Its configuration is laid over that of the daemon by `poll_background_commit` alone
         // (root ADR 0263).
-        if self.is_deck_commit_pending() || self.poll.is_reattaching() {
+        if self.is_background_commit_pending() || self.poll.is_reattaching() {
+            return;
+        }
+        // The configuration of the daemon must not undo what it has not taken yet.
+        if self.retry_unsettled() {
+            self.read_config_for_background_commit();
             return;
         }
         self.poll.reattach_after_timeout |= self.poll.answer_lost.swap(false, Ordering::Relaxed);
@@ -581,8 +589,15 @@ impl GuiEngineBridge {
         self.ask_daemon(PollKind::ReattachStatus, IpcRequest::Status);
     }
 
+    /// Same as [`Self::ask_for_daemon_config`], but the configuration counts only when its revision
+    /// did not change meanwhile (root ADR 0278).
+    pub(super) fn ask_for_settled_daemon_config(&mut self) {
+        self.ask_daemon(PollKind::ReattachStatusBefore, IpcRequest::Status);
+        self.ask_for_daemon_config();
+    }
+
     /// Takes the answers to [`Self::ask_for_daemon_config`] when both have arrived. The inner value
-    /// is `None` when the daemon did not answer them.
+    /// is `None` when the daemon did not answer them, or its revision changed between them.
     pub(super) fn take_reattach_answers(
         &mut self,
     ) -> Option<Option<(VoxidConfig, AudioEngineStatus)>> {
@@ -591,10 +606,14 @@ impl GuiEngineBridge {
             .iter()
             .find(|known| known.kind == PollKind::ReattachStatus)?;
         let _ = self.poll.take(PollKind::ReattachReload);
+        let before = self.poll.take(PollKind::ReattachStatusBefore);
         let config = self.poll.take(PollKind::ReattachConfig);
         let status = self.poll.take(PollKind::ReattachStatus);
         Some(match (config, status) {
-            (Some(Ok(IpcResponse::Config(config))), Some(Ok(IpcResponse::Status(status)))) => {
+            (Some(Ok(IpcResponse::Config(config))), Some(Ok(IpcResponse::Status(status))))
+                if !matches!(&before, Some(Ok(IpcResponse::Status(before)))
+                    if before.config_revision != status.config_revision) =>
+            {
                 Some((config.normalized(), status))
             }
             _ => None,

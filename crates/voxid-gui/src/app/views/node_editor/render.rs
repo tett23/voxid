@@ -1294,6 +1294,19 @@ impl crate::app::VoxidApp {
                 .children(ports);
 
             canvas_area = canvas_area.child(card);
+            if let Some(label) = self.node_change_label(node) {
+                let id = format!("node-pending-{}", node.id);
+                canvas_area = canvas_area.child(
+                    div()
+                        .debug_selector(move || id.clone())
+                        .absolute()
+                        .left(px(nx))
+                        .top(px(ny + nh))
+                        .text_size(crate::ui::rem_from_base_px(endpoint_layout.badge_font_size))
+                        .text_color(rgb(ACCENT_AMBER))
+                        .child(label),
+                );
+            }
         }
 
         // Single canonical floating inspector panel (root ADR 0201).

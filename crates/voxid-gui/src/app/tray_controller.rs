@@ -390,7 +390,8 @@ impl VoxidApp {
     /// Executes an approved quit sequence: optionally stops active guards, flushes pending
     /// `config.toml` changes, conditionally restores OS mute, and shuts down the bridge (ADR 0175).
     ///
-    /// Returns `false` when the quit waits for a recording to stop (root ADR 0263).
+    /// Returns `false` when the quit waits for a recording to stop (root ADR 0263), or for devices
+    /// to be silent (root ADR 0278).
     /// [`Self::take_quit_outcome`] returns its end.
     pub fn execute_quit(
         &mut self,
@@ -425,9 +426,30 @@ impl VoxidApp {
                 return Err(err);
             }
         }
+        #[cfg(not(target_family = "wasm"))]
+        if self.quit_after_silencing(source, mode) {
+            return Ok(false);
+        }
+        self.quit_now(source, mode);
+        Ok(true)
+    }
+
+    fn quit_now(&mut self, source: QuitRequestSource, mode: QuitTargetMode) {
         let _ = self.dispatch_effect(BridgeEffect::FlushPendingSave);
         let _ = quit_controller::apply_quit_execution(self, source, mode);
-        Ok(true)
+    }
+
+    /// Quits without waiting for the daemon to silence what should be silent. It gets small
+    /// requests for that instead (root ADR 0278).
+    #[cfg(not(target_family = "wasm"))]
+    fn quit_anyway(&mut self, source: QuitRequestSource, mode: QuitTargetMode) {
+        self.cancel_quit_after_stop();
+        if let Some(bridge) = &mut self.bridge
+            && let Err(err) = bridge.shutdown_at_exit()
+        {
+            self.last_error = Some(err.to_string());
+        }
+        let _ = quit_controller::apply_quit_execution(self, source, mode);
     }
 
     /// Evaluates a quit request from any entry point against [`DEFAULT_QUIT_GUARD_PREDICATES`] (ADR 0175).
@@ -471,7 +493,11 @@ impl VoxidApp {
         };
         #[cfg(not(target_family = "wasm"))]
         if self.quit_after_recording_stop(source, target_mode) {
-            return QuitRequestOutcome::Ignored;
+            return if self.ui.quit_confirmation().is_some() {
+                QuitRequestOutcome::ShowConfirmation(target_mode)
+            } else {
+                QuitRequestOutcome::Ignored
+            };
         }
         let reasons = evaluate_quit_guards(predicates, &self.quit_guard_context());
         if let Some(plan) = build_quit_confirmation_plan(target_mode, reasons) {
@@ -484,6 +510,8 @@ impl VoxidApp {
         }
         if self.execute_quit(source, target_mode, false) == Ok(true) {
             QuitRequestOutcome::ProceedQuit(target_mode)
+        } else if self.ui.quit_confirmation().is_some() {
+            QuitRequestOutcome::ShowConfirmation(target_mode)
         } else {
             QuitRequestOutcome::Ignored
         }
@@ -501,7 +529,16 @@ impl VoxidApp {
         match choice {
             QuitConfirmationChoice::Cancel => {
                 let _ = self.cancel_quit_confirmation();
+                #[cfg(not(target_family = "wasm"))]
+                self.cancel_quit_after_stop();
                 QuitRequestOutcome::Ignored
+            }
+            #[cfg(not(target_family = "wasm"))]
+            QuitConfirmationChoice::StopActiveAndQuit
+                if state.plan.reasons == [QuitGuardReason::TurningOffDevices] =>
+            {
+                self.quit_anyway(state.source, target_mode);
+                QuitRequestOutcome::ProceedQuit(target_mode)
             }
             QuitConfirmationChoice::QuitKeepDaemonRunning => {
                 if target_mode != QuitTargetMode::DetachKeepDaemon {

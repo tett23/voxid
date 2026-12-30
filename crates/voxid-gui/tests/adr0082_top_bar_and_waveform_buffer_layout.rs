@@ -123,6 +123,19 @@ fn adr0082_i1_i2_a1_a2_structural_top_bar_and_waveform_buffer_separation() {
     );
 }
 
+/// Ticks until the daemon has applied the change and its status has arrived (root ADR 0278).
+fn finish_buffer_switch(app: &mut VoxidApp, frames: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.is_applying_changes() || app.state.audio_status.block_size_frames != frames {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no switch to {frames}"
+        );
+        app.tick_ui_outcome();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[gpui::test]
 fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpui::TestAppContext) {
     let dir = temp_dir("alignment-switch");
@@ -251,12 +264,14 @@ fn adr0082_i1_i2_a1_a2_top_bar_alignment_and_waveform_buffer_switch(cx: &mut gpu
     click_selector(&mut vcx, "buffer-preset-64");
     window
         .update(&mut vcx, |app, _window, _cx| {
+            finish_buffer_switch(app, 64);
             assert_eq!(app.state.audio_status.block_size_frames, 64);
         })
         .unwrap();
     click_selector(&mut vcx, "buffer-preset-128");
     window
         .update(&mut vcx, |app, _window, _cx| {
+            finish_buffer_switch(app, 128);
             assert_eq!(app.state.audio_status.block_size_frames, 128);
         })
         .unwrap();

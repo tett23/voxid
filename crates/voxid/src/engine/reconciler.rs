@@ -35,10 +35,46 @@ pub enum ReconcilePlan {
     },
 }
 
+impl ReconcilePlan {
+    /// Whether the daemon opens or closes audio devices for the plan before it answers
+    /// (docs/adr/0278-apply-device-changes-off-ui-thread.md).
+    #[must_use]
+    pub const fn opens_or_closes_devices(&self) -> bool {
+        match self {
+            Self::NoOp => false,
+            Self::LiveCommands {
+                commands: _,
+                output_driver_toggles,
+                input_driver_toggles,
+            } => !output_driver_toggles.is_empty() || !input_driver_toggles.is_empty(),
+            Self::Structural {
+                requires_stream_rebuild,
+                output_driver_toggles,
+                input_driver_toggles,
+            } => {
+                *requires_stream_rebuild
+                    || !output_driver_toggles.is_empty()
+                    || !input_driver_toggles.is_empty()
+            }
+        }
+    }
+}
+
 /// Pure diff engine between committed and desired [`VoxidConfig`].
 pub struct EngineReconciler;
 
 impl EngineReconciler {
+    /// Returns `desired` with the same ON/OFF state for each device and its graph nodes, taken from
+    /// the one that differs from `committed`.
+    pub fn sync_endpoints(
+        committed: &VoxidConfig,
+        desired: &VoxidConfig,
+    ) -> Result<VoxidConfig, EngineError> {
+        let mut desired = desired.normalized();
+        normalize_endpoint_enabled(&committed.normalized(), &mut desired)?;
+        Ok(desired)
+    }
+
     /// Computes the minimal [`ReconcilePlan`] to transition from `committed` to `desired`.
     pub fn diff(
         committed: &VoxidConfig,

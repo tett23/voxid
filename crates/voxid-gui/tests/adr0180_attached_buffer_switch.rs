@@ -179,10 +179,14 @@ fn adr0180_i4_i5_a3_attached_set_buffer_frames_sends_commit_and_keeps_io_driver_
     let initial_rev = daemon.runtime.lock().unwrap().config_revision();
 
     // Success case: CommitConfig sent, no idle io_driver installed, revision synced, config saved.
-    let status = attached
+    attached
         .set_buffer_frames(256)
         .expect("set_buffer_frames(256) should succeed");
-    assert_eq!(status.block_size_frames, 256);
+    attached.finish_background_commit_for_test().unwrap();
+    assert_eq!(
+        daemon.runtime.lock().unwrap().status().block_size_frames,
+        256
+    );
     assert_eq!(daemon.commit_count.load(Ordering::SeqCst), 1);
     assert_eq!(daemon.last_committed_frames.load(Ordering::SeqCst), 256);
     assert!(!attached.has_io_driver());
@@ -199,8 +203,11 @@ fn adr0180_i4_i5_a3_attached_set_buffer_frames_sends_commit_and_keeps_io_driver_
     // Failure case: CommitConfig rejected, local config/revision/config.toml stay unchanged.
     let rev_before_reject = attached.config_revision();
     daemon.reject_commit.store(true, Ordering::SeqCst);
-    let err = attached
+    attached
         .set_buffer_frames(128)
+        .expect("the daemon answers later (root ADR 0278)");
+    let err = attached
+        .finish_background_commit_for_test()
         .expect_err("rejected CommitConfig must return Err");
     assert!(err.to_string().contains("rejected"));
     assert_eq!(daemon.commit_count.load(Ordering::SeqCst), 2);
@@ -228,6 +235,7 @@ fn adr0180_i4_i5_a3_attached_set_buffer_frames_sends_commit_and_keeps_io_driver_
             let slot = app.bridge_mut_for_test().expect("bridge slot");
             *slot = attached;
             app.apply_buffer_frames(128);
+            app.finish_loading_audio_for_test();
             let err_msg = app
                 .last_error
                 .as_deref()

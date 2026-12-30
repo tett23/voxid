@@ -1018,6 +1018,19 @@ pub fn post_ipc_request(
     decode_frame_to_response(rk, &rp)
 }
 
+/// Sends a request on a connection of its own and returns without its answer. A daemon that is busy
+/// carries it out when it gets to it, also when this process has ended. `wait` limits the time to
+/// connect and to write.
+pub fn write_ipc_request(
+    endpoint: impl Into<IpcEndpoint>,
+    request: &IpcRequest,
+    wait: Duration,
+) -> Result<(), EngineError> {
+    let (kind, payload) = encode_request_to_frame(request)?;
+    let mut stream = transport::connect(&endpoint.into(), wait)?;
+    write_frame(&mut stream, kind, &payload).map_err(EngineError::from)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::transport::duration_to_poll_timeout_ms;

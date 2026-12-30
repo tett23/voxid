@@ -2274,6 +2274,28 @@ pub fn commit_config_on_runtime_with_crossfade(
     Ok(plan)
 }
 
+/// Returns the configuration that a daemon which runs `config` has after it applied `payload`.
+#[cfg(feature = "ipc")]
+pub fn config_after_live_commit(
+    config: &VoxidConfig,
+    payload: &super::LiveCommitPayload,
+) -> Result<VoxidConfig, EngineError> {
+    let mut next_config = config.clone();
+    let sorted_graph_node_ids = match next_config.graph.as_ref() {
+        Some(g) => Some(
+            g.sorted_node_ids(&next_config.inputs, &next_config.outputs)
+                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
+        ),
+        None => None,
+    };
+
+    apply_live_commit_to_config(&mut next_config, payload, sorted_graph_node_ids.as_deref())?;
+    next_config
+        .validate()
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    Ok(next_config)
+}
+
 /// Validates and applies a binary `LiveCommit` diff against `runtime` (ADR 0166).
 ///
 /// - If `expected_revision != runtime.config_revision()`, returns `Ok(Err(RevisionMismatchPayload))`
@@ -2304,19 +2326,7 @@ pub fn apply_live_commit_on_runtime(
         }));
     }
 
-    let mut next_config = runtime.config().clone();
-    let sorted_graph_node_ids = match next_config.graph.as_ref() {
-        Some(g) => Some(
-            g.sorted_node_ids(&next_config.inputs, &next_config.outputs)
-                .map_err(|e| EngineError::InvalidConfig(e.to_string()))?,
-        ),
-        None => None,
-    };
-
-    apply_live_commit_to_config(&mut next_config, payload, sorted_graph_node_ids.as_deref())?;
-    next_config
-        .validate()
-        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
+    let next_config = config_after_live_commit(runtime.config(), payload)?;
 
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(driver) = io_driver {

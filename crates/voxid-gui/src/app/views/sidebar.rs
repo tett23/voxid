@@ -1070,6 +1070,16 @@ impl VoxidApp {
                         .gap_1()
                         // Leaves the width to the name field, Save, and Cancel.
                         .when(is_renaming, |controls| controls.hidden())
+                        .when_some(self.channel_change_label(cid), |row, label| {
+                            row.child(
+                                div()
+                                    .debug_selector(move || format!("ch-pending-{}", cid.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(ACCENT_AMBER))
+                                    .child(label),
+                            )
+                        })
                         .when_some(source_info, |row, (str_id, kind)| match kind {
                             InputSourceKind::SeQueue => {
                                 let status = self
