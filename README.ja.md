@@ -41,8 +41,8 @@ cargo run -p voxid-cli -- daemon logs --lines 50
 環境変数 `VOXID_LOG_DIR` または `config.toml` の `[logging].dir` で出力先を変更でき、`voxid daemon logs`（`--lines`、`--follow`、`--bootstrap`、`--path`）またはトレイメニューの `Open Logs` から参照できる。
 macOS の `.pkg` で更新すると、仮想音声ドライバーが変わったときだけ、Mac 全体の音が短く途切れる（`root ADR 0248`）。
 デスクトップ GUI では、トップバーのオーディオ状態ピル（`ACTIVE`、`DEGRADED`、`STOPPED`、`NOT RESPONDING`、または `STARTING`）をクリックすると原因診断および復旧モーダルが開き、平易な原因説明、秘密情報をマスクした診断サマリーのコピー、および端末操作不要の復旧アクション（音声 I/O やデーモンの再起動、安全バッファ 512 フレームへの切替、ドライバや権限の管理、診断ログの参照）を実行できる。
-`BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、デーモンが再生しているものを表示する（`root ADR 0238`）。
-デーモンが古くて再生状態を答えないときは `UNKNOWN` と表示するので、トレイメニューからデーモンを再起動する。
+`BGM Deck` と `Foley Loops` のパネルは、`voxid bgm play` などで始めたものも含めて、再生しているものを表示する（`root ADR 0238`）。
+プレーヤーが終わった後は `PLAYER STOPPED` と `Start Player` を、デーモンがプレーヤーに対して古いときは `DAEMON OUTDATED` と `Restart Daemon` を示す。
 デーモンが 3 秒応答しないと、ピルは `NOT RESPONDING` になり、応答が戻るまで変更を受け付けない（`root ADR 0243`）。デーモンが音声機器を開くか閉じる間は、GUI は動き続け、60 秒までは `NOT RESPONDING` にしない。その間に行ったミキサーのほかの変更は、その後で効く（`root ADR 0263`、`root ADR 0278`）。戻らないときは、トレイメニューの `Restart Daemon` で再起動する。デーモンが数秒待っても止まらなければ、GUI は強制の再起動をするかを確認する。強制の再起動は、デーモンをすぐに終わらせるので、録音中なら終わりの最大で約 5 秒が欠けることがある（一部は `voxid record repair` で戻せる）。画面の無いサーバーでは、デーモンと同じ利用者で、同じ `VOXID_RUNTIME_DIR` を指定して `voxid daemon restart --force` を実行する（`root ADR 0255`）。デーモンがまだ起動中のときは、代わりに `STARTING` と示すので、終わるのを待つ。負荷の高いマシンでは、1 分ほどかかることがある。この間は、`Restart Daemon` と `voxid daemon restart` も、デーモンを止めずに待つ（`root ADR 0260`）。
 OBS などのキャプチャと併用するときの CPU 負荷を下げるため、波形だけの更新では波形トラックだけを再描画し、`Settings -> Appearance` の `Waveform refresh rate` で波形の更新間隔を既定の `30 fps` から `15 fps` または `10 fps` に下げられる（`[ui_layout].waveform_refresh_rate` に保存する、`root ADR 0222`）。
 

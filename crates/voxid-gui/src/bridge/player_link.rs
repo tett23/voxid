@@ -198,12 +198,9 @@ impl GuiEngineBridge {
 
     /// Whether the player still takes changes or reads files.
     pub(super) fn is_player_busy(&self) -> bool {
-        self.player.as_ref().is_some_and(|player| {
-            player.has_changes()
-                || player
-                    .status()
-                    .is_some_and(|status| !status.loading.is_empty())
-        })
+        self.player
+            .as_ref()
+            .is_some_and(|player| player.has_changes() || player.awaits_status())
     }
 
     pub(super) fn is_player_loading(&self, path: &str) -> bool {

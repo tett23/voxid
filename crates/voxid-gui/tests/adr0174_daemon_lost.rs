@@ -434,6 +434,8 @@ fn adr0174_hidden_window_shows_and_recovers_the_lost_daemon(cx: &mut TestAppCont
             while app.is_waiting_for_daemon_for_test() {
                 sleep(Duration::from_millis(1));
                 app.poll_tray_backend(&mut tray);
+                // Takes the answers of the player also while the window is hidden.
+                app.tick_ui_outcome();
             }
             (
                 tray.0.last().unwrap().daemon_status_label.clone(),

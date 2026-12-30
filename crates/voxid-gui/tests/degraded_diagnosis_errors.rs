@@ -328,7 +328,8 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
                 .flush_pending_save()
                 .unwrap();
             let file = deck_support::saved_files(&dir.0.join("config.toml"));
-            assert_eq!(paths(&file, kind), chosen);
+            // Only the player writes its file.
+            assert_eq!(paths(&file, kind), OLD);
             if unsaved_edit {
                 let mic = file.inputs.iter().find(|input| input.id == "mic").unwrap();
                 assert_eq!(mic.gain_db, -6.0);
@@ -361,8 +362,6 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         let chosen = ["/new/1.wav", "/new/2.wav"];
         assert_eq!(daemon.paths(kind), chosen);
         assert_eq!(paths(app.bridge_for_test().unwrap().config(), kind), chosen);
-        let file = deck_support::saved_files(&dir.0.join("config.toml"));
-        assert_eq!(paths(&file, kind), chosen);
     });
 }
 

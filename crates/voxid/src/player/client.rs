@@ -145,7 +145,7 @@ impl PlayerClient {
                 && (self.can_start() || self.is_running())
             {
                 self.start()?;
-                if starts_sound(request) {
+                if request.starts_playback() {
                     self.wait_until_ready();
                 }
             } else if attempt >= ATTEMPTS
@@ -278,14 +278,4 @@ fn unexpected(answer: &IpcResponse) -> EngineError {
 /// Whether the second time changes nothing. A pad would sound twice.
 const fn can_repeat(request: &IpcRequest) -> bool {
     !matches!(request, IpcRequest::SeEnqueue { .. })
-}
-
-const fn starts_sound(request: &IpcRequest) -> bool {
-    matches!(
-        request,
-        IpcRequest::BgmPlay { .. }
-            | IpcRequest::BgmSwitch { .. }
-            | IpcRequest::FoleyPlay { playing: true, .. }
-            | IpcRequest::SeEnqueue { .. }
-    )
 }

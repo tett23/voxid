@@ -564,6 +564,8 @@ mod unix_integration {
         while app.is_waiting_for_daemon_for_test() {
             std::thread::sleep(Duration::from_millis(1));
             app.poll_tray_backend(tray);
+            // Takes the answers of the player also while the window is hidden.
+            app.tick_ui_outcome();
         }
     }
 

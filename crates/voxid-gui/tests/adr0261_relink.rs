@@ -224,7 +224,8 @@ fn settle(app: &mut VoxidApp, daemon: &FakeDaemon, dir: &TempDir) {
             && !app.is_applying_changes()
             && !app.bridge_for_test().unwrap().has_pending_save()
     });
-    app.tick_ui();
+    // The cards follow the next answer of the player.
+    app.finish_loading_audio_for_test();
     let shown = app.desired_config.normalized();
     let rest = shown.clone().without_items().normalized();
     assert_eq!(*daemon.shared.config.lock().unwrap(), rest);

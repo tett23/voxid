@@ -1230,6 +1230,8 @@ fn adr0181_i1_a1_render_uses_cached_se_queue_status(cx: &mut gpui::TestAppContex
                 app.tick_ui_outcome();
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
+            // A question on its way would be taken for one of the render.
+            app.tick_ui_until_answered_for_test();
             app.layout_mut_for_test()
                 .edit_for_test(|c| c.se_panel_collapsed = false);
             app.layout_mut_for_test()

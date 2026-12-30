@@ -583,7 +583,13 @@ fn adr0251_refused_commit_goes_on_with_the_next_addition(cx: &mut TestAppContext
 
         daemon.commit_error.store(false, Ordering::SeqCst);
         finish.send(Ok(())).unwrap();
-        finish_deck_adds(app);
+        // The daemon is read again after a refusal, which its next status starts.
+        let mut now_ms = 10_000;
+        wait_until("the next addition", || {
+            now_ms += 50;
+            tick_at(app, now_ms);
+            !app.is_deck_add_in_progress() && !app.is_applying_changes()
+        });
         assert_eq!(app.last_error, None);
         assert_eq!(bgm(app), ["Name a", "Name b", "second"]);
     });

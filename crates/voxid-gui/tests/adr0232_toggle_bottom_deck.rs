@@ -281,7 +281,8 @@ fn adr0232_i3_a1_toggle_keeps_playback_and_other_config(cx: &mut gpui::TestAppCo
             cfg.ui_layout.show_bottom_deck = true;
             // `queued` may drain into `active` between two reads; the sum of accepted work and the
             // rejected count may not grow.
-            let se = app.se_queue_statuses();
+            let se = app.bridge_for_test().unwrap().se_queue_status(None);
+            let se = se.unwrap();
             (
                 shown,
                 cfg,

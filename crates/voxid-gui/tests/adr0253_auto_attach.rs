@@ -576,7 +576,8 @@ fn adr0253_i5_i6_manual_reconnect_replaces_auto_attach(cx: &mut TestAppContext) 
         let _ = app.tick_ui_outcome();
         let daemon = FakeDaemon::start(&dir);
         let_attach_finish(app, &daemon);
-        let newer = daemon_config("Newer Queue");
+        let mut newer = daemon_config("Daemon Queue");
+        newer.audio.buffer_frames = 512;
         daemon.shared.config.lock().unwrap().clone_from(&newer);
         daemon.shared.silent.store(true, Ordering::Relaxed);
         sleep(Duration::from_millis(50));

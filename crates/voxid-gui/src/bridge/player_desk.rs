@@ -265,6 +265,8 @@ pub(in crate::bridge) struct PlayerDesk {
     next_status_at: Instant,
     /// Statuses that have arrived.
     status_count: u64,
+    /// The count at which the status is from after the last change.
+    status_wanted: u64,
     is_playback_asked: bool,
     /// The answer on its way is from before the last operation.
     is_playback_old: bool,
@@ -296,6 +298,7 @@ impl PlayerDesk {
             status_asked_at: None,
             next_status_at: now,
             status_count: 0,
+            status_wanted: 0,
             is_playback_asked: false,
             is_playback_old: false,
             playback: None,
@@ -552,11 +555,18 @@ impl PlayerDesk {
                 .is_some_and(&has_input),
             _ => false,
         };
-        let next = changes(&self.known, &self.wanted)
+        let left = changes(&self.known, &self.wanted);
+        let is_told = !left.is_empty() || !self.profile_ops.is_empty();
+        let next = left
             .into_iter()
             .find(|change| !must_wait(change))
             .or_else(|| self.profile_ops.front().cloned());
         let Some(change) = next else {
+            if !is_told && self.known != self.wanted {
+                // No change can tell the rest, such as the order after going back.
+                self.wanted.clone_from(&self.known);
+                self.news.changed = true;
+            }
             return;
         };
         if self.send(Job::Change(change.clone())) {
@@ -667,6 +677,7 @@ impl PlayerDesk {
                 }
                 let expected = change.on(self.known.clone());
                 self.adopt(config, expected);
+                self.status_wanted = self.status_after_now();
             }
             Err(EngineError::InvalidConfig(message)) => self.refuse(&change, message),
             // The player may have it. It is asked once it answers again.
@@ -814,8 +825,19 @@ impl PlayerDesk {
     /// Asks for the status anew, and returns how many statuses have arrived when that answer has.
     pub(in crate::bridge) fn ask_status_again(&mut self) -> u64 {
         self.next_status_at = Instant::now();
+        self.status_after_now()
+    }
+
+    /// How many statuses have arrived when one asked from now on has.
+    fn status_after_now(&self) -> u64 {
         // An answer on its way may be from before.
         self.status_count + 1 + u64::from(self.status_asked_at.is_some())
+    }
+
+    /// Whether the files that the last change brought may still be read, or be at fault.
+    pub(in crate::bridge) fn awaits_status(&self) -> bool {
+        let is_read = |status: &PlayerStatus| status.loading.is_empty();
+        self.status_count < self.status_wanted || !self.status().is_none_or(is_read)
     }
 
     /// Whether `count` statuses have arrived, and the items of the player are known.

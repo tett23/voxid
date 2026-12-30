@@ -637,6 +637,12 @@ fn adr0238_a3_unreadable_track_is_not_playing(cx: &mut TestAppContext) {
                 now_ms += PLAYBACK_POLL_INTERVAL_MS;
                 tick_at(app, now_ms);
             }
+            // The state after the refusal comes with the next answers.
+            for _ in 0..20 {
+                sleep(Duration::from_millis(20));
+                now_ms += PLAYBACK_POLL_INTERVAL_MS;
+                tick_at(app, now_ms);
+            }
         };
 
         app.bgm_switch_track("b");
