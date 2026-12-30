@@ -107,10 +107,14 @@ pub fn apply_quit_execution(
         }
         QuitExecutionAction::DetachAndExitProcess => {
             app.resident.begin_exit(false);
-            if let Some(bridge) = &mut app.bridge
-                && let Err(err) = bridge.shutdown()
-            {
-                app.last_error = Some(err.to_string());
+            if let Some(bridge) = &mut app.bridge {
+                #[cfg(not(target_family = "wasm"))]
+                let result = bridge.shutdown_silencing();
+                #[cfg(target_family = "wasm")]
+                let result = bridge.shutdown();
+                if let Err(err) = result {
+                    app.last_error = Some(err.to_string());
+                }
             }
             app.close_overlay_of(crate::app::OverlayKind::QuitConfirmation);
             app.resident.commit_quit();

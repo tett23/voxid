@@ -107,7 +107,7 @@ impl GuiEngineBridge {
             return Ok(snap);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.is_deck_commit_pending()
+        if self.is_background_commit_pending()
             && let Some(snap) = &self.last_catalog
         {
             return Ok(snap.clone());
@@ -634,7 +634,7 @@ impl GuiEngineBridge {
             return Ok(());
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.mode == RuntimeMode::AttachedClient && !self.is_deck_commit_pending() {
+        if self.mode == RuntimeMode::AttachedClient && !self.is_background_commit_pending() {
             match self.send_attached_request(&IpcRequest::BgmSetFade {
                 fade_seconds: clamped,
             })? {
@@ -758,7 +758,7 @@ impl GuiEngineBridge {
         let answer = self.exchange(PollKind::SeQueues, due, || IpcRequest::SeQueueStatus {
             queue_id: None,
         })?;
-        if answer.is_err() && self.is_deck_commit_pending() {
+        if answer.is_err() && self.is_background_commit_pending() {
             return None;
         }
         Some(match answer {
@@ -776,7 +776,7 @@ impl GuiEngineBridge {
     ) -> Option<Result<IpcResponse, EngineError>> {
         let answer = self.exchange(PollKind::Playback, due, || IpcRequest::PlaybackStatus)?;
         // What was known stays shown while the daemon decodes audio files (root ADR 0263).
-        (answer.is_ok() || !self.is_deck_commit_pending()).then_some(answer)
+        (answer.is_ok() || !self.is_background_commit_pending()).then_some(answer)
     }
 
     /// Starts or stops one foley loop track (ADR 0223).
@@ -993,8 +993,8 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
         #[cfg(not(target_family = "wasm"))]
-        if self.is_deck_commit_pending() {
-            return self.commit_in_background(next.normalized());
+        if self.is_background_commit_pending() {
+            return self.commit(next);
         }
         #[cfg(not(target_family = "wasm"))]
         {

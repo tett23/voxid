@@ -300,7 +300,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
             let shown = [OLD[0], "/new/2.wav"];
             assert!(
                 tick_until(app, &mut now_ms, |app| {
-                    !app.is_loading_audio_files()
+                    !app.is_applying_changes()
                         && app.last_error.is_none()
                         && paths(app.bridge_for_test().unwrap().config(), kind) == shown
                 }),
@@ -312,7 +312,7 @@ fn choose_two_files(cx: &mut TestAppContext, kind: FaultedSourceKind) {
 
             choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
             assert!(tick_until(app, &mut now_ms, |app| {
-                !app.is_loading_audio_files()
+                !app.is_applying_changes()
             }));
             let chosen = ["/new/1.wav", "/new/2.wav"];
             assert_eq!(daemon.paths(kind), chosen);
@@ -347,10 +347,10 @@ fn choice_right_after_a_late_answer_keeps_the_earlier_one(cx: &mut TestAppContex
         }));
         daemon.answer_after(LONGER_THAN_A_REQUEST);
         choose_file(app, &mut now_ms, kind, "2", "/new/2.wav");
-        assert!(app.is_loading_audio_files());
+        assert!(app.is_applying_changes());
         choose_file(app, &mut now_ms, kind, "1", "/new/1.wav");
         assert!(tick_until(app, &mut now_ms, |app| {
-            !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+            !app.is_applying_changes() && !app.bridge_for_test().unwrap().has_pending_save()
         }));
 
         let chosen = ["/new/1.wav", "/new/2.wav"];

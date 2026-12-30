@@ -114,6 +114,7 @@ pub fn config() -> VoxidConfig {
 /// What the daemon does with one `CommitConfig` or `LiveCommit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Commit {
+    Apply,
     ApplyThenCut,
     CutWithoutApply,
     Refuse,
@@ -342,12 +343,12 @@ impl Shared {
                     message: "refused by the test".to_string(),
                 });
             }
-            Some(Commit::ApplyThenCut) | None => {}
+            Some(Commit::Apply | Commit::ApplyThenCut) | None => {}
         }
         *self.config.lock().unwrap() = next.clone();
         self.applied.lock().unwrap().push(next);
         self.revision.fetch_add(1, Ordering::Relaxed);
-        if commit.is_some() {
+        if commit == Some(Commit::ApplyThenCut) {
             Self::cut();
         }
         None
@@ -420,6 +421,17 @@ impl FakeDaemon {
 
     pub fn release(&self) {
         self.shared.holding.store(false, Ordering::Relaxed);
+    }
+
+    /// Answers the commit that is held, and holds the next one, which the GUI sends in a tick.
+    pub fn answer_one(&self) {
+        self.release();
+        let deadline = Instant::now() + PATIENCE;
+        while self.is_holding_commit() {
+            assert!(Instant::now() < deadline, "the commit is never answered");
+            sleep(Duration::from_millis(1));
+        }
+        self.hold();
     }
 
     pub fn plan(&self, commits: impl IntoIterator<Item = Commit>) {
@@ -554,7 +566,7 @@ impl Driver<'_> {
     /// `config.toml` share.
     pub fn settle(&mut self, dir: &TempDir) -> VoxidConfig {
         self.tick_until("the wait ends", |app, _| {
-            !app.is_loading_audio_files() && !app.bridge_for_test().unwrap().has_pending_save()
+            !app.is_applying_changes() && !app.bridge_for_test().unwrap().has_pending_save()
         });
         // The tick after the end shows the result.
         self.tick();

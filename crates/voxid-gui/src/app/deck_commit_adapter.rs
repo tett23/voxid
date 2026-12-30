@@ -1,31 +1,38 @@
 //! `VoxidApp` adapters for audio files that are chosen and loaded without blocking the UI thread
-//! (root ADR 0263): the file dialog, the result of a change of the deck contents, the held stops,
-//! and a quit that waits for a recording to stop.
+//! (root ADR 0263): the file dialog, the result of a change that the daemon carries out in the
+//! background, the held stops, and a quit that waits for a recording to stop. Changes of devices
+//! are followed the same way, and a quit waits for what should be silent (root ADR 0278).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use voxid::edit::DeviceKind;
 use voxid::engine::FaultedSourceKind;
+use voxid::ui_state::LOADING_THRESHOLD_MS;
 
 use super::*;
-use crate::bridge::deck_commit::{DeckCommitNews, HeldStop, StopOutcome};
+use crate::bridge::deck_commit::{
+    BackgroundCommitNews, HeldStop, PendingDeviceChange, StopOutcome,
+};
+use crate::quit_guard::turning_off_quit_plan;
 use crate::tray::DaemonLifecycleState;
 
 const TARGET_GONE: &str = "The audio item is no longer there, so nothing was changed.";
 
-/// What the diagnosis shows after a change of audio files.
-#[derive(Debug, Clone, Copy)]
+/// What the diagnosis shows after a change.
+#[derive(Debug, Clone)]
 pub(super) struct ChangeResult {
-    pub(super) done: &'static str,
+    pub(super) done: Cow<'static, str>,
     /// Another fault remains.
-    pub(super) done_with_issue: &'static str,
+    pub(super) done_with_issue: Cow<'static, str>,
     /// The change was refused without a reason.
     pub(super) failed: &'static str,
 }
 
 const FILE_CHOSEN: ChangeResult = ChangeResult {
-    done: "Updated audio file.",
-    done_with_issue: "Updated audio file, but another issue remains",
+    done: Cow::Borrowed("Updated audio file."),
+    done_with_issue: Cow::Borrowed("Updated audio file, but another issue remains"),
     failed: "Could not update audio file.",
 };
 
@@ -42,18 +49,28 @@ struct AudioFileChoice {
     chosen: Receiver<Option<String>>,
 }
 
-/// Audio files on their way to the daemon, and what waits for them.
+/// Quit that waits for the held stop of the recording, or for devices to be silent.
+#[derive(Clone, Copy)]
+struct WaitingQuit {
+    source: QuitRequestSource,
+    mode: QuitTargetMode,
+    /// The dialog about the devices has opened, and closing it ends the wait.
+    is_shown: bool,
+}
+
+/// Changes on their way to the daemon, and what waits for them.
 #[derive(Default)]
 pub(super) struct AudioLoading {
     choice: Option<AudioFileChoice>,
-    /// Shown while files load.
-    op_id: Option<OperationId>,
+    /// Since when the daemon carries out changes.
+    since_ms: Option<u64>,
+    /// Shown while it does so.
+    ops: Vec<(String, OperationId)>,
     /// The diagnosis still has to show this.
     result_due: Option<ChangeResult>,
     /// Time of the last tick, to advance the recording time without an answer.
     ticked_at_ms: Option<u64>,
-    /// Quit that waits for the held stop of the recording.
-    quit_after_stop: Option<(QuitRequestSource, QuitTargetMode)>,
+    quit_after_stop: Option<WaitingQuit>,
     /// Outcome of that quit, for the caller that can close the window.
     quit_outcome: Option<QuitRequestOutcome>,
     /// Since when the daemon cannot be reached, or restarts.
@@ -67,12 +84,33 @@ impl VoxidApp {
         self.audio_loading.choice.is_some()
     }
 
-    /// Returns `true` until the daemon has taken every audio file and reported on them.
+    /// Returns `true` until the daemon has taken every change that it carries out in the
+    /// background, and has reported on them.
     #[must_use]
-    pub fn is_loading_audio_files(&self) -> bool {
+    pub fn is_applying_changes(&self) -> bool {
         self.bridge
             .as_ref()
-            .is_some_and(GuiEngineBridge::is_loading_audio_files)
+            .is_some_and(GuiEngineBridge::is_applying_changes)
+    }
+
+    /// What to show for a device whose change is not in the sound yet. Short waits show nothing,
+    /// so that nothing flickers.
+    #[must_use]
+    pub fn pending_device_change(
+        &self,
+        direction: IoDirection,
+        id: &str,
+    ) -> Option<PendingDeviceChange> {
+        let kind = match direction {
+            IoDirection::Input => DeviceKind::Input,
+            IoDirection::Output => DeviceKind::Output,
+        };
+        let change = self.bridge.as_ref()?.pending_device_change(kind, id)?;
+        let is_long = self
+            .audio_loading
+            .since_ms
+            .is_some_and(|since| self.now_ms().saturating_sub(since) >= LOADING_THRESHOLD_MS);
+        (is_long || change == PendingDeviceChange::NotApplied).then_some(change)
     }
 
     /// Whether the fault of a deck track or an SE pad is about the file before the current one.
@@ -201,8 +239,7 @@ impl VoxidApp {
         }
         // While the daemon loads, this saves nothing: the configuration is saved once it is taken.
         if change(self) && self.dispatch_effect(BridgeEffect::SaveConfigNow) {
-            self.audio_loading.result_due = Some(result);
-            self.degraded_diagnosis_modal.feedback = None;
+            self.show_after_background_commit(result);
             return true;
         }
         let message = self.last_error.clone();
@@ -210,23 +247,29 @@ impl VoxidApp {
         false
     }
 
-    /// Follows the audio files that the daemon loads. Runs also while the window is hidden.
-    pub(super) fn poll_deck_commit(&mut self) -> bool {
+    /// Shows `result` in the diagnosis once the daemon has reported on the change.
+    pub(super) fn show_after_background_commit(&mut self, result: ChangeResult) {
+        self.audio_loading.result_due = Some(result);
+        self.degraded_diagnosis_modal.feedback = None;
+    }
+
+    /// Follows the changes that the daemon carries out. Runs also while the window is hidden.
+    pub(super) fn poll_background_commit(&mut self) -> bool {
         let is_dragging = self.drag_start_config_snapshot.is_some();
         self.advance_recording_time();
         let news = self
             .bridge
             .as_mut()
-            .map(|bridge| bridge.poll_deck_commit(is_dragging))
+            .map(|bridge| bridge.poll_background_commit(is_dragging))
             .unwrap_or_default();
         let mut dirty = !news.is_empty();
-        self.show_deck_commit_news(news);
-        dirty |= self.show_audio_file_result();
-        dirty |= self.follow_loading_audio();
+        self.show_background_commit_news(news);
+        dirty |= self.show_change_result();
+        dirty |= self.follow_applying_changes();
         dirty | self.poll_quit_after_stop()
     }
 
-    fn show_deck_commit_news(&mut self, news: DeckCommitNews) {
+    fn show_background_commit_news(&mut self, news: BackgroundCommitNews) {
         if news.config_changed {
             self.show_bridge_config();
             self.drain_bridge_warnings();
@@ -270,36 +313,45 @@ impl VoxidApp {
         }
     }
 
-    /// Shows what became of a chosen file once the daemon has reported on it.
-    fn show_audio_file_result(&mut self) -> bool {
-        if self.is_loading_audio_files() {
+    /// Shows what became of a change once the daemon has reported on it.
+    fn show_change_result(&mut self) -> bool {
+        if self.is_applying_changes() {
             return false;
         }
         let Some(result) = self.audio_loading.result_due.take() else {
             return false;
         };
-        self.show_degraded_recovery_result(result.done, result.done_with_issue);
+        self.show_degraded_recovery_result(&result.done, &result.done_with_issue);
         true
     }
 
-    fn follow_loading_audio(&mut self) -> bool {
-        match (self.is_loading_audio_files(), self.audio_loading.op_id) {
-            (true, None) => {
-                let now_ms = self.now_ms();
-                let tracker = &mut self.state.loading_tracker;
-                self.audio_loading.op_id = Some(tracker.start("Loading audio...", now_ms, false));
-                true
-            }
-            (false, Some(op_id)) => {
-                self.state.loading_tracker.finish(op_id);
-                self.audio_loading.op_id = None;
-                true
-            }
-            _ => false,
+    fn follow_applying_changes(&mut self) -> bool {
+        let labels = self
+            .bridge
+            .as_ref()
+            .map(GuiEngineBridge::applying_labels)
+            .unwrap_or_default();
+        let now_ms = self.now_ms();
+        let since_ms = (!labels.is_empty()).then(|| self.audio_loading.since_ms.unwrap_or(now_ms));
+        self.audio_loading.since_ms = since_ms;
+        let shown = self.audio_loading.ops.iter().map(|(label, _)| label);
+        if shown.eq(&labels) {
+            return false;
         }
+        let tracker = &mut self.state.loading_tracker;
+        for (_, op_id) in self.audio_loading.ops.drain(..) {
+            tracker.finish(op_id);
+        }
+        // Another wording does not start the wait anew.
+        let since_ms = since_ms.unwrap_or(now_ms);
+        self.audio_loading.ops = labels
+            .into_iter()
+            .map(|label| (label.clone(), tracker.start(label, since_ms, false)))
+            .collect();
+        true
     }
 
-    /// The daemon does not tell the recording time while it decodes audio files.
+    /// The daemon does not tell the recording time while it carries out a commit.
     fn advance_recording_time(&mut self) {
         let now_ms = self.now_ms();
         let elapsed = self
@@ -310,7 +362,7 @@ impl VoxidApp {
         let is_pending = self
             .bridge
             .as_ref()
-            .is_some_and(GuiEngineBridge::is_deck_commit_pending);
+            .is_some_and(GuiEngineBridge::is_background_commit_pending);
         let status = &mut self.state.audio_status;
         if is_pending && status.recording_active {
             status.recording_elapsed_ms = status.recording_elapsed_ms.saturating_add(elapsed);
@@ -323,6 +375,40 @@ impl VoxidApp {
             .is_some_and(GuiEngineBridge::is_recording_stop_held)
     }
 
+    /// Whether `mode` ends the process while a device that should be silent may still play
+    /// (root ADR 0278).
+    fn must_silence_before_quit(&self, mode: QuitTargetMode) -> bool {
+        let action = resolve_quit_execution_action(mode, self.resident.is_tray_active());
+        action == QuitExecutionAction::DetachAndExitProcess
+            && self
+                .bridge
+                .as_ref()
+                .is_some_and(GuiEngineBridge::is_silencing)
+    }
+
+    /// Lets the quit wait until the devices that should be silent are so, and shows that. Returns
+    /// `false` when there is nothing to wait for.
+    pub(super) fn quit_after_silencing(
+        &mut self,
+        source: QuitRequestSource,
+        mode: QuitTargetMode,
+    ) -> bool {
+        if !self.must_silence_before_quit(mode) {
+            return false;
+        }
+        self.audio_loading.quit_after_stop = Some(WaitingQuit {
+            source,
+            mode,
+            is_shown: true,
+        });
+        self.open_confirmation_overlay(OverlayState::QuitConfirmation(QuitConfirmationState {
+            source,
+            plan: turning_off_quit_plan(mode),
+        }));
+        self.restore_window_from_hidden();
+        true
+    }
+
     /// Lets the quit wait for the held stop of the recording. Returns `false` when none is held,
     /// or when the daemon does not respond or cannot be reached and the user has to choose.
     pub(super) fn quit_after_recording_stop(
@@ -333,8 +419,14 @@ impl VoxidApp {
         if !self.is_recording_stop_held() || !self.may_daemon_stop_soon() {
             return false;
         }
-        self.audio_loading.quit_after_stop = Some((source, mode));
         self.close_overlay_of(OverlayKind::QuitConfirmation);
+        if !self.quit_after_silencing(source, mode) {
+            self.audio_loading.quit_after_stop = Some(WaitingQuit {
+                source,
+                mode,
+                is_shown: false,
+            });
+        }
         true
     }
 
@@ -366,19 +458,29 @@ impl VoxidApp {
 
     fn poll_quit_after_stop(&mut self) -> bool {
         self.follow_reachability();
-        let Some((source, mode)) = self.audio_loading.quit_after_stop else {
+        let Some(quit) = self.audio_loading.quit_after_stop else {
             return false;
         };
+        let WaitingQuit { source, mode, .. } = quit;
+        if quit.is_shown && self.ui.quit_confirmation().is_none() {
+            self.audio_loading.quit_after_stop = None;
+            return true;
+        }
+        // The choice to quit anyway is there from the start, so the wait has no end of its own.
+        if self.must_silence_before_quit(mode) {
+            return !quit.is_shown && self.quit_after_silencing(source, mode);
+        }
         if self.is_recording_stop_held() {
             if self.may_daemon_stop_soon() {
                 return false;
             }
             self.audio_loading.quit_after_stop = None;
+            self.close_overlay_of(OverlayKind::QuitConfirmation);
             self.audio_loading.quit_outcome = Some(self.request_quit(source));
             return true;
         }
         self.audio_loading.quit_after_stop = None;
-        if self.execute_quit(source, mode, false).is_ok() {
+        if self.execute_quit(source, mode, false) == Ok(true) {
             self.audio_loading.quit_outcome = Some(QuitRequestOutcome::ProceedQuit(mode));
         }
         true
@@ -393,14 +495,14 @@ impl VoxidApp {
         self.audio_loading.quit_after_stop = None;
     }
 
-    /// Ticks until the daemon has taken every audio file. For tests whose daemon answers.
+    /// Ticks until the daemon has taken every change. For tests whose daemon answers.
     #[doc(hidden)]
     pub fn finish_loading_audio_for_test(&mut self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while self.is_choosing_audio_file() || self.is_loading_audio_files() {
+        while self.is_choosing_audio_file() || self.is_applying_changes() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the loading of audio files never ends"
+                "the changes are never applied"
             );
             let _ = self.tick_ui_outcome();
             std::thread::sleep(Duration::from_millis(2));

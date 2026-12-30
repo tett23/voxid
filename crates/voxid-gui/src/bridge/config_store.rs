@@ -378,6 +378,7 @@ impl GuiEngineBridge {
         if let IpcResponse::Error { message, .. } = self.send_attached_request(&commit)? {
             return Err(EngineError::Ipc(message));
         }
+        self.unsettled = None;
         // The daemon may rebuild its I/O for the change (ADR 0111, root ADR 0226).
         let _ = self.refresh_io_diagnostics();
         Ok(())
@@ -408,6 +409,11 @@ impl GuiEngineBridge {
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn send_unsent_edits(&mut self, cfg: &VoxidConfig) {
         if self.mode != RuntimeMode::AttachedClient || !self.daemon_lifecycle_state.is_connected() {
+            return;
+        }
+        // The daemon has everything but the silences that it refused, which go out with the next
+        // change (root ADR 0278).
+        if self.unsettled.is_some() {
             return;
         }
         let Ok(IpcResponse::Config(remote)) = self.send_attached_request(&IpcRequest::GetConfig)
@@ -451,7 +457,7 @@ impl GuiEngineBridge {
             }
             // It would be laid over a configuration that the daemon may still refuse
             // (root ADR 0263).
-            if self.is_deck_commit_pending() {
+            if self.is_background_commit_pending() {
                 return None;
             }
             let mut received_any = false;
@@ -534,6 +540,9 @@ impl GuiEngineBridge {
     ) -> ConfigReloadOutcome {
         let theirs = theirs.normalized();
         let current = self.config.normalized();
+        #[cfg(not(target_family = "wasm"))]
+        let had_unsaved = self.pending_save || self.unsettled.is_some();
+        #[cfg(target_family = "wasm")]
         let had_unsaved = self.pending_save;
         #[cfg(not(target_family = "wasm"))]
         let dirty_at = self.last_dirty_at;
@@ -592,6 +601,7 @@ impl GuiEngineBridge {
             let config = self.config.clone();
             let revision = self.config_revision;
             let (pending_save, dirty_at) = (self.pending_save, self.last_dirty_at);
+            let unsettled = self.unsettled.clone();
             let result = self.reload_daemon_and_commit(has_unsaved.then_some(target));
             if result.is_err() {
                 self.config = config;
@@ -599,6 +609,7 @@ impl GuiEngineBridge {
                 self.config_revision = revision;
                 self.pending_save = pending_save;
                 self.last_dirty_at = dirty_at;
+                self.unsettled = unsettled;
             }
             return result;
         }
@@ -616,6 +627,7 @@ impl GuiEngineBridge {
             return Err(EngineError::Ipc(message));
         }
         (self.config, self.config_revision) = self.fetch_daemon_config()?;
+        self.unsettled = None;
         if let Some(target) = target {
             self.commit_now(target)?;
         }
@@ -639,7 +651,7 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         {
             // The configuration is saved once, after the daemon has taken it (root ADR 0263).
-            if self.is_deck_commit_pending() {
+            if self.is_background_commit_pending() {
                 return Ok(());
             }
             // Saving sends the daemon the configuration of the GUI, which may lack an edit that the
@@ -689,7 +701,7 @@ impl GuiEngineBridge {
     pub fn flush_pending_save(&mut self) -> Result<(), EngineError> {
         #[cfg(not(target_family = "wasm"))]
         {
-            if self.pending_save && !self.is_deck_commit_pending() {
+            if self.pending_save && !self.is_background_commit_pending() {
                 let cfg = self.config.clone();
                 self.save_edits(&cfg)?;
                 self.pending_save = false;
@@ -809,8 +821,8 @@ impl GuiEngineBridge {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = next.normalized();
         #[cfg(not(target_family = "wasm"))]
-        if self.is_deck_commit_pending() {
-            return Ok(self.commit_in_background(norm)?);
+        if self.is_background_commit_pending() {
+            return Ok(self.commit(norm)?);
         }
         #[cfg(not(target_family = "wasm"))]
         self.save_edits(&norm)?;

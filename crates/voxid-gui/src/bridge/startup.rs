@@ -671,8 +671,10 @@ impl GuiEngineBridge {
             runtime_dir,
             attached_ipc_client: Some(std::sync::Mutex::new(info.client)),
             poll: super::daemon_poll::DaemonPoll::default(),
-            deck_commit: None,
+            background_commit: None,
             loading_over: None,
+            background_reasons: deck_commit::BackgroundReasons::default(),
+            unsettled: None,
             set_aside: None,
             stops_ended: Vec::new(),
             obs_ws_client: None,
@@ -806,9 +808,11 @@ impl GuiEngineBridge {
             #[cfg(not(target_family = "wasm"))]
             poll: super::daemon_poll::DaemonPoll::default(),
             #[cfg(not(target_family = "wasm"))]
-            deck_commit: None,
+            background_commit: None,
             #[cfg(not(target_family = "wasm"))]
             loading_over: None,
+            background_reasons: deck_commit::BackgroundReasons::default(),
+            unsettled: None,
             #[cfg(not(target_family = "wasm"))]
             set_aside: None,
             #[cfg(not(target_family = "wasm"))]
