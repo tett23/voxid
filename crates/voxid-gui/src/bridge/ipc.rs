@@ -644,6 +644,9 @@ impl GuiEngineBridge {
         self.poll_io_stall_recovery();
         self.poll_obs_events();
         self.poll_preview(Instant::now());
+        if let Some(runtime) = &mut self.runtime {
+            runtime.sync_virtual_toggles(Instant::now());
+        }
     }
 
     /// Sends `req` to the attached daemon over the persistent IPC client (root ADR 0226).

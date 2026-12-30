@@ -24,6 +24,7 @@ pub mod runtime;
 pub mod smoothing;
 pub mod telemetry_shm;
 pub mod virtual_slots;
+mod virtual_toggles;
 pub mod voice_conversion;
 pub mod voice_isolation;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]

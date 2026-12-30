@@ -270,6 +270,10 @@ fn adr0129_a2_disabled_channels_preallocate_slots_and_resume_waveform() {
     arena.slot(0).unwrap().write_frames(&virt_samples);
 
     // Enable virtual input and virtual output at runtime without rebuilding processor
+    // The runtime does the same in the backend (root ADR 0290).
+    for id in [DeviceId(0), DeviceId(1)] {
+        backend.set_device_enabled(id, true).unwrap();
+    }
     cmd_tx
         .push(EngineCommand::SetInputEnabled {
             id: InputId(1),

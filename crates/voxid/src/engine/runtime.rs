@@ -360,6 +360,7 @@ pub struct AudioEngineRuntime {
     virtual_backend_devices: BTreeMap<(DeviceDirection, String), DeviceId>,
     /// Set when the backend takes the `DeviceId` as the slot number (root ADR 0288).
     virtual_slots: Option<VirtualSlotTable>,
+    virtual_toggles: super::virtual_toggles::VirtualToggles,
     backend_warnings: Vec<String>,
     file_source_faults: Vec<super::FaultedDeviceEntry>,
     /// Set only in the macOS daemon (root ADR 0250).
@@ -470,6 +471,7 @@ impl AudioEngineRuntime {
             virtual_backend: None,
             virtual_backend_devices: BTreeMap::new(),
             virtual_slots: None,
+            virtual_toggles: super::virtual_toggles::VirtualToggles::default(),
             backend_warnings: Vec::new(),
             file_source_faults: Vec::new(),
             clip_locks: None,
@@ -501,6 +503,7 @@ impl AudioEngineRuntime {
             self.config_revision = self.config_revision.wrapping_add(1);
         }
         self.config = config;
+        self.sync_virtual_toggles_now();
     }
 
     /// Commits a non-empty validated live diff snapshot and unconditionally advances `config_revision`.
@@ -508,6 +511,7 @@ impl AudioEngineRuntime {
     pub fn commit_live_config(&mut self, config: VoxidConfig) -> u64 {
         self.config = config;
         self.config_revision = self.config_revision.wrapping_add(1);
+        self.sync_virtual_toggles_now();
         self.config_revision
     }
 
@@ -1377,6 +1381,7 @@ impl AudioEngineRuntime {
             self.config_revision = self.config_revision.wrapping_add(1);
         }
         self.config = norm;
+        self.sync_virtual_toggles_now();
         Ok(())
     }
 
@@ -1399,6 +1404,7 @@ impl AudioEngineRuntime {
     fn attach_backend(&mut self, backend: Box<dyn AudioBackend>, slots: Option<VirtualSlotTable>) {
         self.virtual_backend = Some(backend);
         self.virtual_backend_devices.clear();
+        self.virtual_toggles.clear();
         self.virtual_slots = slots;
         let cfg = self.config.clone();
         self.sync_virtual_device_names_to_backend(&cfg);
@@ -1466,6 +1472,49 @@ impl AudioEngineRuntime {
         }
     }
 
+    fn sync_virtual_toggles_now(&mut self) {
+        // The browser has no `Instant`, and no virtual device.
+        if !self.virtual_toggles.is_empty() {
+            self.sync_virtual_toggles(std::time::Instant::now());
+        }
+    }
+
+    /// Switches the virtual devices in the backend as in the configuration: ON at once, and OFF
+    /// after one second, when the bus has faded out (root ADR 0290). Whoever owns the runtime calls
+    /// it regularly, outside the audio thread.
+    pub fn sync_virtual_toggles(&mut self, now: std::time::Instant) {
+        let Some(backend) = self.virtual_backend.as_mut() else {
+            return;
+        };
+        let inputs = self.config.inputs.iter().filter_map(|input| {
+            (input.source_kind == InputSourceKind::Virtual).then_some((
+                DeviceDirection::Input,
+                &input.id,
+                input.enabled,
+            ))
+        });
+        let outputs = self.config.outputs.iter().filter_map(|output| {
+            (output.target_kind == OutputTargetKind::Virtual).then_some((
+                DeviceDirection::Output,
+                &output.id,
+                output.enabled,
+            ))
+        });
+        for (direction, id, enabled) in inputs.chain(outputs) {
+            let key = (direction, id.clone());
+            let Some(&dev_id) = self.virtual_backend_devices.get(&key) else {
+                continue;
+            };
+            if self.virtual_toggles.is_due(&key, enabled, now)
+                && let Err(err) = backend.set_device_enabled(dev_id, enabled)
+            {
+                self.backend_warnings.push(format!(
+                    "virtual device `{id}` OS enabled sync failed: {err}"
+                ));
+            }
+        }
+    }
+
     fn sync_virtual_device_names_to_backend(&mut self, norm: &VoxidConfig) {
         if self.virtual_backend.is_none() {
             return;
@@ -1512,24 +1561,21 @@ impl AudioEngineRuntime {
                     "virtual device `{cfg_id}` OS removal failed: {err}"
                 ));
             }
-            self.virtual_backend_devices.remove(&(dir, cfg_id));
+            let key = (dir, cfg_id);
+            self.virtual_toggles.remove(&key);
+            self.virtual_backend_devices.remove(&key);
         }
 
         let buffer_frames = (norm.audio.buffer_frames as usize).max(64);
         for (dir, cfg_id, name, enabled) in desired {
             let key = (dir, cfg_id.clone());
             if let Some(&dev_id) = self.virtual_backend_devices.get(&key) {
-                if let Some(backend) = self.virtual_backend.as_mut() {
-                    if let Err(err) = backend.rename_device(dev_id, &name) {
-                        self.backend_warnings.push(format!(
-                            "virtual device `{cfg_id}` OS name sync failed: {err}"
-                        ));
-                    }
-                    if let Err(err) = backend.set_device_enabled(dev_id, enabled) {
-                        self.backend_warnings.push(format!(
-                            "virtual device `{cfg_id}` OS enabled sync failed: {err}"
-                        ));
-                    }
+                if let Some(backend) = self.virtual_backend.as_mut()
+                    && let Err(err) = backend.rename_device(dev_id, &name)
+                {
+                    self.backend_warnings.push(format!(
+                        "virtual device `{cfg_id}` OS name sync failed: {err}"
+                    ));
                 }
             } else {
                 let dev_id = match &slots {
@@ -1555,6 +1601,7 @@ impl AudioEngineRuntime {
                 if let Some(backend) = self.virtual_backend.as_mut() {
                     match backend.add_device(spec) {
                         Ok(()) => {
+                            self.virtual_toggles.add(key.clone(), enabled);
                             self.virtual_backend_devices.insert(key, dev_id);
                         }
                         Err(err) => {

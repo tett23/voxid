@@ -804,6 +804,7 @@ pub fn run_headless_daemon_with(
 
         // Every way to change the configuration in this loop has run by now.
         sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
+        runtime.sync_virtual_toggles(Instant::now());
         virtual_slots.save(&runtime, &mut logger);
         // And every way to load files.
         if let Some(report) = runtime.clip_lock_report() {

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use voxid::backend::{MacOsShmAudioBackend, SHM_ARENA_INPUT_SLOTS, ShmArena, ShmSlotRegion};
@@ -204,6 +205,62 @@ fn adr0290_i1_i2_a1_devices_that_start_off_have_sound_when_on() {
     }
 }
 
+#[test]
+fn adr0290_i1_i2_off_waits_for_one_second_and_on_does_not() {
+    for route in [Route::CommitConfig, Route::LiveCommit] {
+        let (on, off) = (config(true, true), config(false, false));
+        let mut daemon = Daemon::start("off", &on);
+
+        // Back ON before the second is over.
+        let before = Instant::now();
+        daemon.commit(route, &off);
+        daemon
+            .runtime
+            .sync_virtual_toggles(before + Duration::from_millis(500));
+        assert_eq!(daemon.enabled(), (true, true), "{route:?}");
+        daemon.commit(route, &on);
+        let much_later = Instant::now() + Duration::from_secs(10);
+        daemon.runtime.sync_virtual_toggles(much_later);
+        assert_eq!(daemon.enabled(), (true, true), "{route:?}");
+
+        let before = Instant::now();
+        daemon.commit(route, &off);
+        let after = Instant::now();
+        daemon
+            .runtime
+            .sync_virtual_toggles(before + Duration::from_millis(999));
+        assert_eq!(daemon.enabled(), (true, true), "{route:?}");
+        daemon
+            .runtime
+            .sync_virtual_toggles(after + Duration::from_secs(1));
+        assert_eq!(daemon.meta(0), (true, false, "name of in".to_string()));
+        assert_eq!(daemon.meta(OUT), (true, false, "name of out".to_string()));
+
+        daemon.commit(route, &on);
+        assert!(daemon.is_heard(), "{route:?}");
+    }
+}
+
+#[test]
+fn adr0290_i1_off_together_with_another_device_waits_too() {
+    let mut daemon = Daemon::start("structural", &config(true, true));
+    let mut next = config(true, false);
+    let mut added = next.outputs[0].clone();
+    added.id = "out-2".to_string();
+    next.outputs.push(added);
+    daemon
+        .runtime
+        .reload_config(next.clone())
+        .expect("reload_config");
+    let after = Instant::now();
+    // The added one starts OFF at once.
+    assert_eq!((daemon.meta(OUT).1, daemon.meta(OUT + 1).1), (true, false));
+    daemon
+        .runtime
+        .sync_virtual_toggles(after + Duration::from_secs(1));
+    assert_eq!(daemon.enabled(), (true, false));
+}
+
 /// The audio callback of a daemon with the devices of `config`, run by the test itself.
 struct Callback {
     processor: DirectCallbackProcessor,
@@ -307,4 +364,83 @@ fn adr0290_i7_input_from_before_the_route_or_the_switch_is_silent() {
         assert!(!has(&heard, OLD), "starts on: {starts_on}");
         assert!(has(&heard, NEW), "starts on: {starts_on}");
     }
+}
+
+#[test]
+fn adr0290_i9_output_that_was_off_for_long_is_not_later_than_before() {
+    let mut callback = Callback::new("i9", &config(true, true), |_| {});
+    callback.run();
+    let _ = read(callback.slot(OUT), FRAMES);
+    let unread = |callback: &Callback| {
+        let header = &callback.slot(OUT).header;
+        header.write_pos.load(Ordering::Acquire) - header.read_pos.load(Ordering::Acquire)
+    };
+    let before = unread(&callback);
+
+    callback.runtime.sync_config(config(true, false));
+    let off_at = Instant::now() + Duration::from_secs(1);
+    callback.runtime.sync_virtual_toggles(off_at);
+    // Ten seconds, in which the driver does not read.
+    callback.run_for(10 * 48_000);
+    callback.runtime.sync_config(config(true, true));
+    assert!(unread(&callback) <= before + 2 * FRAMES as u64);
+    callback.run();
+    assert!(unread(&callback) > before);
+}
+
+#[test]
+fn adr0290_i7_input_that_is_empty_plays_at_once_after_the_switch() {
+    let mut callback = Callback::new("i7-empty", &config(false, true), |_| {});
+    callback.run();
+    callback
+        .runtime
+        .send_command(EngineCommand::SetInputEnabled {
+            id: voxid::mixer::InputId(0),
+            enabled: true,
+        })
+        .unwrap();
+    callback.run();
+    // Seen by the callback, which reads nothing yet.
+    callback.run();
+    let mut heard = Vec::new();
+    for _ in 0..12 {
+        assert_eq!(callback.slot(0).write_frames(&[NEW; FRAMES * 2]), FRAMES);
+        callback.run();
+        heard.extend(read(callback.slot(OUT), FRAMES));
+    }
+    assert!(has(&heard, NEW));
+}
+
+#[test]
+fn adr0290_i10_a4_each_callback_clears_one_block_of_each_of_32_outputs() {
+    let mut config = config(true, true);
+    config.outputs = (0..32)
+        .map(|n| {
+            let mut output = config.outputs[0].clone();
+            output.id = format!("out-{n:02}");
+            output
+        })
+        .collect();
+    config.sends.clear();
+    let mut callback = Callback::new("i10", &config, |_| {});
+    for slot in OUT..OUT + 32 {
+        let written = callback.slot(slot).write_frames(&[OLD; RING * 2]);
+        assert_eq!(written, RING);
+    }
+    let old_frames = |callback: &Callback, slot| {
+        let samples = callback.slot(slot).samples_bits.chunks(2);
+        samples
+            .filter(|frame| f32::from_bits(frame[0].load(Ordering::Relaxed)) == OLD)
+            .count()
+    };
+    let mut before = vec![RING; 32];
+    for _ in 0..(9_600 + RING).div_ceil(FRAMES) {
+        callback.run();
+        for (index, before) in before.iter_mut().enumerate() {
+            let now = old_frames(&callback, OUT + index);
+            assert!(*before - now <= FRAMES, "{before} to {now}");
+            *before = now;
+        }
+    }
+    assert_eq!(before, vec![0; 32]);
 }

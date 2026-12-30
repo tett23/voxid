@@ -71,6 +71,18 @@ impl SharedShmArena {
         }
     }
 
+    /// Returns `false` while the driver leaves the ring of slot `index` alone.
+    #[must_use]
+    pub fn is_device_enabled(&self, index: usize) -> bool {
+        let slot = match self {
+            #[cfg(unix)]
+            Self::Unix(arena) => arena.device_name_slot(index),
+            #[cfg(target_os = "windows")]
+            Self::Windows(arena) => arena.device_name_slot(index),
+        };
+        slot.is_some_and(|slot| slot.enabled.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     /// Returns the underlying Unix `Arc<ShmArena>` if this wraps a POSIX arena.
     #[cfg(unix)]
     #[must_use]
