@@ -14,8 +14,6 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gpui::TestAppContext;
-use voxid::config::{SeButtonConfig, VoxidConfig};
-use voxid::edit::TrackDeck;
 use voxid::engine::FaultedSourceKind;
 use voxid_gui::app::quit_controller::finalize_app_exit;
 use voxid_gui::app::{AudioFilePicker, DegradedRecoveryFeedback, VoxidApp};
@@ -24,7 +22,6 @@ use voxid_gui::degraded::DegradedAction;
 use voxid_gui::quit_guard::{
     QuitConfirmationChoice, QuitRequestOutcome, QuitRequestSource, QuitTargetMode,
 };
-use voxid_gui::state_actions::StateAction;
 
 use fake_daemon::*;
 
