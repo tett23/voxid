@@ -1,6 +1,6 @@
 # ADR 0259: 使っている音声機器が消えたら、別の機器へ流さずに止め、戻ったら開き直す
 
-Status: accepted-pending {"depends":["docs/adr/0124-coreaudiod-restart-io-recovery.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること / 4. 喪失をまとめて閉じる","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"待つ間は、設定の変更で機器を開け閉めしない。"},{"part":"実装しないこと（全体を開き直す間に届いた設定の変更の項目）","by":["docs/adr/0287-apply-changes-made-during-io-recovery.md"],"kind":"supplement","note":"ON/OFF と OBS のシーンは、復旧の後に効かせる。"},{"part":"実装すること / 5. 戻った機器を開き直す","by":["docs/adr/0289-rebuild-audio-after-lost-recovery.md"],"kind":"supplement","note":"覚えた機器を主ループにも控え、作り直しのたびに DeviceRecovery を初期値に戻す。"}],"depends":["docs/adr/0124-coreaudiod-restart-io-recovery.md","docs/adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md"]}
 
 ## 文脈
 
