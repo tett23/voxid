@@ -140,6 +140,8 @@ pub(super) struct DaemonPoll {
     telemetry_shm_name: Option<String>,
     /// The connected devices may have changed since they were listed (root ADR 0254).
     catalog_outdated: bool,
+    /// A device picker has opened since the devices were listed (root ADR 0278).
+    pub(super) catalog_wanted: bool,
     master_output_faulted: bool,
     pub(super) reattach_needed: bool,
     reattached: bool,
@@ -390,12 +392,24 @@ impl GuiEngineBridge {
         self.poll.catalog_outdated = true;
     }
 
-    /// Whether to list the devices now. Stays due while the daemon cannot be asked or still owes
-    /// an earlier list.
-    pub(super) fn take_catalog_outdated(&mut self) -> bool {
-        self.may_ask_daemon()
-            && !self.poll.is_waiting_for(PollKind::Catalog)
-            && std::mem::take(&mut self.poll.catalog_outdated)
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_listing_devices_for_test(&self) -> bool {
+        self.poll.is_waiting_for(PollKind::Catalog)
+    }
+
+    /// Whether to list the devices now. Stays due while the daemon cannot be asked, still owes an
+    /// earlier list, or carries out a commit.
+    pub(super) fn take_catalog_due(&mut self) -> bool {
+        if !self.may_ask_daemon()
+            || self.is_deck_commit_pending()
+            || self.poll.is_waiting_for(PollKind::Catalog)
+        {
+            return false;
+        }
+        let is_outdated = std::mem::take(&mut self.poll.catalog_outdated);
+        std::mem::take(&mut self.poll.catalog_wanted)
+            || (is_outdated && crate::monitor_output::chosen_monitor_uid(&self.config).is_some())
     }
 
     /// Takes the answer of `kind`, and asks again when `due`.

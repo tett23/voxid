@@ -565,6 +565,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 - 名前の保存: ピッカーで物理機器を選ぶと、UID と名前の組を `last_monitor_device` に、`monitor_device` と同じ保存で書く。ほかの操作、CLI、`MonitorSet` はこの項目を変えない。組の UID が `monitor_device` と違うとき、名前は使わない（`VoxidConfig::saved_monitor_name`）。この項目だけが変わっても、音声機器は開き直さない。
 - 収めかた: 見出しは縮めず、折り返さない。ボタンは残りの幅に収めて右に寄せ、長い文字は末尾を省略記号にして 1 行で示す。縮んだときは、ツールチップに全体を出す。`Not connected` は、ボタンの下の行に右寄せで置く。`aria_label` は縮めない文字で、未接続なら `, not connected` を続ける。
 - 一覧の取り直し: デーモンにつながったときとピッカーを開いたときのほか、`monitor_device` が UID なら、ウィンドウが前面に来たときと、`IoDiagnostics` の `MasterOutput` の障害が現れたか消えたときに、[問い合わせのスレッド](#デーモンへの問い合わせのスレッド)から `CatalogList` を送る。取得に失敗したときは、前の一覧を使い続ける。
+- ピッカーの一覧: 入力の追加、出力の追加、機器の差し替え、モニター機器の選択は、手元の一覧ですぐに開き、開いたときに同じスレッドで取り直す（[root ADR 0278](adr/0278-apply-device-changes-off-ui-thread.md)）。デーモンへの変更の確定を待つ間は送らず、終わってから送る。開いている間に届いた一覧では、出ている行を動かさず、消さず、新しい機器とアプリをパネルの末尾の `Newly Found` に足す。次に開くと、届いた一覧の並びになる。行の識別子は、機器の UID（`pick-phys-in-<uid>`、`pick-phys-out-<uid>`、`pick-mon-<uid>`）か、アプリの PID と bundle ID（`pick-app-<pid>-<bundle ID>`）である。
 - 診断の画面: 主出力を開けなかったときの `display_name` も、`last_monitor_device` の UID が一致すれば、保存した名前にする。
 
 `voxid::edit::add_se_queue_input` および `voxid::edit::add_se_button` は `SeQueueConfig` と `InputSourceKind::SeQueue` 入力の 1:1 接続・重複拒否・グラフ入力ノード補完・ボタン参照整合を保証する（[ADR 0076](adr/0076-input-picker-foley-se-queue-and-deck-visibility.md)）。

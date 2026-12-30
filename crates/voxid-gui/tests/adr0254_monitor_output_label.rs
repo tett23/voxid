@@ -149,7 +149,7 @@ fn adr0254_i3_choosing_a_device_saves_its_name(cx: &mut TestAppContext) {
         });
     });
     vcx.run_until_parked();
-    let entry = bounds(&mut vcx, "pick-mon-0").center();
+    let entry = bounds(&mut vcx, "pick-mon-nonexistent-voxid-uid-adr0254-dac").center();
     vcx.simulate_click(entry, Modifiers::default());
     vcx.run_until_parked();
 
