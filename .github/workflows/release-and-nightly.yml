@@ -77,6 +77,11 @@ jobs:
           cargo build -p voxid-cli --features native-pipewire --release --target ${{ matrix.target }}
           cargo build -p voxid-gui --features native-window,system-tray,native-pipewire --release --target ${{ matrix.target }}
 
+      # Its limit holds only for a release build (docs/budgets.md, root ADR 0279 A3).
+      - name: Measure the swap of the inputs (release)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test -p voxid --features ipc --release --target ${{ matrix.target }} --test adr0279_realtime_alloc adr0279_a3 -- --nocapture
+
       - name: Package macOS Voxid.app bundle
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
