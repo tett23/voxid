@@ -1,5 +1,6 @@
 //! Tests for root ADR 0287: an OFF or a mute is accepted however full the command queue is, and a
-//! change that is refused for want of room changes nothing else.
+//! change that is refused for want of room changes nothing else. Root ADR 0300 says how the sound
+//! ends.
 #![cfg(not(target_arch = "wasm32"))]
 
 use voxid::config::{
@@ -9,7 +10,7 @@ use voxid::config::{
 use voxid::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, LiveCommitPayload, RuntimeMode,
     STOP_COMMAND_RESERVE, apply_live_commit_on_runtime, commit_config_on_runtime,
-    commit_whole_config_on_runtime, config_to_snapshot,
+    commit_config_on_runtime_with_crossfade, commit_whole_config_on_runtime, config_to_snapshot,
 };
 use voxid::mixer::{BusId, GroupId, InputId};
 
@@ -112,7 +113,7 @@ const STOPS: [(&str, Change); 6] = [
 ];
 
 #[test]
-fn adr0287_i8_stops_fit_in_a_full_queue() {
+fn adr0300_i1_stops_fit_in_a_full_queue() {
     let stops = [
         EngineCommand::SetInputEnabled {
             id: MIC,
@@ -150,7 +151,7 @@ fn adr0287_i8_stops_fit_in_a_full_queue() {
 }
 
 #[test]
-fn adr0287_i8_stops_in_the_configuration_fit_in_a_full_queue() {
+fn adr0300_i1_stops_in_the_configuration_fit_in_a_full_queue() {
     for has_node_graph in [false, true] {
         for (name, stop) in STOPS {
             let case = format!("{name}, node graph {has_node_graph}");
@@ -166,7 +167,7 @@ fn adr0287_i8_stops_in_the_configuration_fit_in_a_full_queue() {
 }
 
 #[test]
-fn adr0287_i8_i9_stops_are_split_from_the_rest() {
+fn adr0287_i9_adr0300_i1_stops_are_split_from_the_rest() {
     let rests: [(&str, Change); 2] = [
         ("gain", |cfg| cfg.inputs[0].gain_db = -6.0),
         ("added input", |cfg| *cfg = with_added_input(cfg)),
@@ -193,7 +194,7 @@ fn adr0287_i8_i9_stops_are_split_from_the_rest() {
 }
 
 #[test]
-fn adr0287_i8_removed_devices_are_silent_at_once() {
+fn adr0300_i1_removed_devices_are_silent_at_once() {
     let cfg = config(false);
     let (mut rt, mut graph) = recovering(&cfg);
     fill_queue(&mut rt);
@@ -211,7 +212,7 @@ fn adr0287_i8_removed_devices_are_silent_at_once() {
 }
 
 #[test]
-fn adr0287_i8_stops_of_a_live_commit_and_a_snapshot_are_split() {
+fn adr0300_i1_stops_of_a_live_commit_and_a_snapshot_are_split() {
     let cfg = config(false);
     let (mut rt, mut graph) = recovering(&cfg);
     fill_queue(&mut rt);
@@ -389,7 +390,7 @@ fn mic_target() -> voxid::config::RecordingTarget {
 
 #[cfg(feature = "fs")]
 #[test]
-fn adr0287_i8_stops_reach_the_recording_as_they_reach_the_output() {
+fn adr0300_i2_stops_reach_the_recording_as_they_reach_the_output() {
     use voxid::config::RecordingTarget;
 
     let main = RecordingTarget::OutputBus {
@@ -497,4 +498,246 @@ fn adr0300_i3_clearing_an_se_queue_fits_in_a_full_queue() {
     let (rest, after) = peaks.split_at(CLIP_BLOCKS - 1);
     assert!(rest.iter().all(|peak| *peak > 0.1), "{rest:?}");
     assert!(after.iter().all(|peak| *peak == 0.0), "{after:?}");
+}
+
+/// How a change reaches the graph.
+#[cfg(feature = "fs")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// The runtime has the graph.
+    WithoutRecovery,
+    /// The graph is away and other commands wait before the change.
+    Recovery { waiting: usize },
+    /// The graph is away and only the places of the stops are left.
+    FullQueue,
+}
+
+/// What `main` plays and what a recording of `target` has from the change of `cfg` by `stop` on.
+/// Both inputs have another sample in every frame, so a shift by one frame shows.
+#[cfg(feature = "fs")]
+fn samples_after(
+    cfg: &VoxidConfig,
+    target: &voxid::config::RecordingTarget,
+    stop: Change,
+    crossfade_ms: Option<f32>,
+    way: Way,
+) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
+
+    const BLOCKS: usize = 60;
+    static RUN: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vx300-fade-{}-{}",
+        std::process::id(),
+        RUN.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = cfg.clone();
+    cfg.recording.output_dir = Some(dir.display().to_string());
+    let mut rt =
+        AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+    let path = rt
+        .start_recording(&dir.join("config.toml"), Some(target.clone()))
+        .unwrap();
+    let mut graph = rt.take_graph().unwrap();
+    let mut frame = 0_u32;
+    let mut play = |graph: &mut voxid::engine::AudioGraph| {
+        let mut heard = Vec::new();
+        for _ in 0..BLOCKS {
+            let mut signal = [[0.0_f32; 2]; FRAMES];
+            for slot in &mut signal {
+                let sample = 0.3 + 0.2 * (frame as f32 * 0.05).sin();
+                *slot = [sample, sample];
+                frame += 1;
+            }
+            let (mut main, mut monitor) = ([[0.0_f32; 2]; FRAMES], [[0.0_f32; 2]; FRAMES]);
+            graph.process_block(
+                &[&signal[..], &signal[..]],
+                &mut [&mut main[..]],
+                &mut monitor,
+                FRAMES,
+            );
+            heard.extend(main);
+        }
+        heard
+    };
+    let before = play(&mut graph);
+    assert!(loudest(&before) > 0.1);
+
+    let mut graph = Some(graph);
+    match way {
+        Way::WithoutRecovery => rt.restore_graph(graph.take().unwrap()),
+        Way::Recovery { waiting } => {
+            for _ in 0..waiting {
+                rt.send_command(EngineCommand::SetMasterBypass(false))
+                    .unwrap();
+            }
+        }
+        Way::FullQueue => fill_queue(&mut rt),
+    }
+    stop(&mut cfg);
+    let result = commit_config_on_runtime_with_crossfade(&mut rt, cfg, None, crossfade_ms);
+    match result {
+        // A scene does not fit in a full queue, because of the commands that set its fade. Its
+        // stops are applied, whether or not the answer says that something is missing.
+        Err(reason) if way == Way::FullQueue && crossfade_ms.is_some() => {
+            assert_eq!(reason, only_stops());
+        }
+        result => {
+            result.unwrap();
+        }
+    }
+    let mut graph = graph.or_else(|| rt.take_graph()).unwrap();
+    let heard = play(&mut graph);
+    rt.stop_recording().unwrap();
+    let recorded = WavFileDecoder
+        .decode_stereo_48khz(std::path::Path::new(&path))
+        .unwrap()
+        .frames;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(recorded.len(), 2 * BLOCKS * FRAMES);
+    (heard, recorded[BLOCKS * FRAMES..].to_vec())
+}
+
+#[cfg(feature = "fs")]
+fn with_delay(mut cfg: VoxidConfig) -> VoxidConfig {
+    for input in &mut cfg.inputs {
+        input.delay_ms = 100.0;
+    }
+    cfg
+}
+
+/// Checks that `samples` sound until just before `end` and are 0 from there on.
+#[cfg(feature = "fs")]
+fn assert_ends_at(samples: &[[f32; 2]], end: usize, case: &str) {
+    assert!(loudest(&samples[end - 16..end]) > 0.0, "{case}");
+    assert_eq!(loudest(&samples[end..]), 0.0, "{case}");
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn adr0300_i2_stops_fade_as_without_a_recovery() {
+    let main = voxid::config::RecordingTarget::OutputBus {
+        id: "main".to_string(),
+    };
+    for has_node_graph in [false, true] {
+        for cfg in [config(has_node_graph), with_delay(config(has_node_graph))] {
+            for (name, stop) in STOPS {
+                for target in [&main, &mic_target()] {
+                    let delay_ms = cfg.inputs[0].delay_ms;
+                    let case = format!(
+                        "{name}, node graph {has_node_graph}, delay {delay_ms} ms, {target:?}"
+                    );
+                    let expected = samples_after(&cfg, target, stop, None, Way::WithoutRecovery);
+                    let recovered = samples_after(&cfg, target, stop, None, Way::FullQueue);
+                    assert!(recovered == expected, "{case}: the samples differ");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn adr0300_i2_sound_left_in_a_delay_is_recorded_but_not_heard() {
+    const FADE_FRAMES: usize = 480;
+    const DELAY_FRAMES: usize = 4800;
+    let cfg = with_delay(config(false));
+    let [(_, inputs_off), (_, inputs_muted), ..] = STOPS;
+    for (name, stop) in [("off", inputs_off), ("muted", inputs_muted)] {
+        let (heard, recorded) = samples_after(&cfg, &mic_target(), stop, None, Way::FullQueue);
+        assert_ends_at(&heard, FADE_FRAMES, name);
+        if name == "off" {
+            assert_ends_at(&recorded, DELAY_FRAMES, "recording of an input that is off");
+        }
+    }
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn adr0300_i2_scene_fades_over_its_own_time() {
+    const SCENE_MS: f32 = 30.0;
+    let main = voxid::config::RecordingTarget::OutputBus {
+        id: "main".to_string(),
+    };
+    for has_node_graph in [false, true] {
+        let cfg = config(has_node_graph);
+        for (name, stop) in STOPS {
+            let case = format!("{name}, node graph {has_node_graph}");
+            let after = |crossfade_ms, way| samples_after(&cfg, &main, stop, crossfade_ms, way);
+            let accepted = after(Some(SCENE_MS), Way::Recovery { waiting: 600 });
+            assert!(
+                accepted == after(Some(SCENE_MS), Way::WithoutRecovery),
+                "{case}: the samples differ"
+            );
+            if name.ends_with("muted") {
+                // Without a node graph, the gain of a group holds for a whole block, so its last
+                // step ends with the block.
+                let end = if name.starts_with("group") && !has_node_graph {
+                    1440_usize.next_multiple_of(FRAMES)
+                } else {
+                    1440
+                };
+                assert_ends_at(&accepted.0, end, &case);
+            }
+            // The stops of a scene that is refused fade as any other stop.
+            assert!(
+                after(Some(SCENE_MS), Way::FullQueue) == after(None, Way::WithoutRecovery),
+                "{case}: the samples of the refused scene differ"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn adr0300_i4_recording_stops_with_a_full_queue() {
+    use voxid::file_source::{AudioFileDecoder, WavFileDecoder};
+
+    let dir = std::env::temp_dir().join(format!("vx300-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let frames = |path: &str| {
+        let clip = WavFileDecoder.decode_stereo_48khz(std::path::Path::new(path));
+        clip.unwrap().frames
+    };
+    let mut cfg = config(false);
+    cfg.recording.output_dir = Some(dir.display().to_string());
+    let (mut rt, mut graph) = recovering(&cfg);
+    let main = voxid::config::RecordingTarget::OutputBus {
+        id: "main".to_string(),
+    };
+    let first = rt
+        .start_recording(&config_path, Some(main.clone()))
+        .unwrap();
+    peak(&mut graph, 10);
+
+    fill_queue(&mut rt);
+    let summary = rt.stop_recording().unwrap();
+    assert_eq!(summary.frames_written, 10 * FRAMES as u64);
+    let recorded = frames(&first);
+    assert_eq!(recorded.len(), 10 * FRAMES);
+    assert!(loudest(&recorded) > 0.1);
+
+    // The main loop tries again in every turn, in vain while the queue is full.
+    assert_eq!(rt.poll_recording_failure(), None);
+    assert!(
+        rt.start_recording(&config_path, Some(main.clone()))
+            .is_err()
+    );
+
+    peak(&mut graph, 1);
+    assert_eq!(rt.poll_recording_failure(), None);
+    // The graph stops at its next block, and takes nothing from then on.
+    peak(&mut graph, 5);
+    let second = rt.start_recording(&config_path, Some(main)).unwrap();
+    assert_ne!(second, first);
+    peak(&mut graph, 10);
+    rt.stop_recording().unwrap();
+    assert_eq!(frames(&first).len(), 10 * FRAMES);
+    assert_eq!(frames(&second).len(), 10 * FRAMES);
+    let _ = std::fs::remove_dir_all(&dir);
 }

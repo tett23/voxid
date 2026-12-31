@@ -1048,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn adr0287_i8_i9_refusals_have_their_own_codes() {
+    fn adr0287_i9_adr0300_i1_refusals_have_their_own_codes() {
         let mut host = Host::new("codes");
         fill_queue(&mut host);
         let mut louder = host.with_gain(-6.0);
@@ -1077,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn adr0287_i8_i9_reload_for_a_client_is_split_and_the_watched_file_is_not() {
+    fn adr0287_i9_adr0300_i1_reload_for_a_client_is_split_and_the_watched_file_is_not() {
         let mut host = Host::new("reload");
         let mut next = host.with_gain(-6.0);
         next.inputs[0].mute = true;

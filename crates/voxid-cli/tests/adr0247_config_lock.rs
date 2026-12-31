@@ -328,7 +328,7 @@ mod refused {
     }
 
     #[test]
-    fn adr0287_i8_undo_keeps_the_stops_that_the_daemon_applied() {
+    fn adr0300_i1_undo_keeps_the_stops_that_the_daemon_applied() {
         for has_other_writer in [false, true] {
             let case = Case::with_config("stops");
             let mut show = case.config();
