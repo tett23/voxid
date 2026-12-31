@@ -1418,6 +1418,10 @@ mod tests {
         };
         assert_eq!(line(IoState::Running, false), "audio_state: running");
         assert_eq!(
+            line(IoState::Running, true),
+            "audio_state: running (Recording stopped because audio stopped.)"
+        );
+        assert_eq!(
             line(IoState::Rebuilding, true),
             "audio_state: rebuilding (Audio stopped unexpectedly. Voxid is starting it again. \
              Recording stopped because audio stopped.)"

@@ -144,7 +144,23 @@ impl VoxidApp {
         if due {
             bridge.refresh_io_diagnostics();
         }
+        self.tell_of_closed_recording();
         shown(self) != before
+    }
+
+    /// Says once that the loss of the audio has closed a recording, also when the audio is back
+    /// already (root ADR 0289).
+    fn tell_of_closed_recording(&mut self) {
+        let bridge = self.bridge.as_ref();
+        let Some(diagnostics) = bridge.and_then(GuiEngineBridge::cached_io_diagnostics) else {
+            return;
+        };
+        let is_closed = diagnostics.recording_closed;
+        if is_closed && !self.is_closed_recording_told {
+            let text = Some(voxid::engine::RECORDING_CLOSED_TEXT);
+            self.last_error = crate::app::join_messages(self.last_error.take(), text);
+        }
+        self.is_closed_recording_told = is_closed;
     }
 
     /// Shared daemon restart path used by both `TrayAction::RestartDaemon` and the diagnosis modal (ADR 0174, ADR 0192, root ADR 0220).

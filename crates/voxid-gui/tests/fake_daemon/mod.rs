@@ -154,6 +154,8 @@ pub struct Shared {
     pub config: Mutex<VoxidConfig>,
     pub revision: AtomicU64,
     pub io_state: Mutex<IoState>,
+    /// Whether the loss of the audio has closed a recording.
+    pub recording_closed: AtomicBool,
     pub recording: Mutex<Option<String>>,
     pub recording_start_path: Mutex<Option<String>>,
     /// Requests that change something, in the order in which they arrived.
@@ -308,6 +310,7 @@ impl Shared {
             IpcRequest::IoDiagnostics => IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
                 faulted_devices: self.faults(),
                 io_state: *self.io_state.lock().unwrap(),
+                recording_closed: self.recording_closed.load(Ordering::Relaxed),
                 ..IoDiagnosticsSnapshot::default()
             }),
             IpcRequest::PollTelemetry { .. } => IpcResponse::Ok,

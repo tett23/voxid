@@ -47,6 +47,8 @@ pub enum DegradedReason {
     AudioStopped {
         state: IoState,
     },
+    /// The loss of the audio has closed a recording (root ADR 0289).
+    RecordingClosed,
     ProtocolMismatch {
         details: String,
     },
@@ -485,7 +487,20 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
     // 1. AudioStopped and DaemonDisconnected
     let stopped_audio = stopped_audio(input);
     let has_stopped_audio = stopped_audio.is_some();
+    let is_closing_told =
+        |reason: &DegradedReasonEntry| reason.explanation.contains(RECORDING_CLOSED_TEXT);
+    let has_closed_recording = input
+        .last_error
+        .is_some_and(|err| err.contains(RECORDING_CLOSED_TEXT))
+        && !stopped_audio.as_ref().is_some_and(is_closing_told);
     reasons.extend(stopped_audio);
+    if has_closed_recording {
+        reasons.push(DegradedReasonEntry {
+            reason: DegradedReason::RecordingClosed,
+            title: "Recording stopped".to_string(),
+            explanation: RECORDING_CLOSED_TEXT.to_string(),
+        });
+    }
     let attached_disconnected = !has_stopped_audio
         && input.runtime_mode == Some(RuntimeMode::AttachedClient)
         && (matches!(input.daemon_lifecycle, DaemonLifecycleState::Disconnected)
@@ -1288,50 +1303,53 @@ mod tests {
             warnings: Vec::new(),
             virtual_routing_ready: true,
         };
-        let diagnose =
-            |daemon_lifecycle: &DaemonLifecycleState, io_state, running, recording_closed| {
-                let status = AudioEngineStatus {
-                    running,
-                    sample_rate_hz: 48_000,
-                    block_size_frames: 512,
-                    estimated_latency_ms: 0.0,
-                    latency_metrics: voxid::telemetry::DeviceLatencyMetrics::default(),
-                    clock_mode: IoClockMode::TimerFallback,
-                    howling_mode: voxid::config::HowlingProtectionMode::default(),
-                    howling_tripped: false,
-                    current_attenuation_db: 0.0,
-                    recording_active: false,
-                    recording_elapsed_ms: 0,
-                    recording_dropped_frames: 0,
-                    recording_output_path: None,
-                    recording_start_path: None,
-                    recording_error: None,
-                    config_revision: 0,
-                };
-                let diagnostics = IoDiagnosticsSnapshot {
-                    io_state,
-                    recording_closed,
-                    ..IoDiagnosticsSnapshot::default()
-                };
-                diagnose_degraded_status(&DegradedDiagnosisInput {
-                    runtime_mode: Some(RuntimeMode::AttachedClient),
-                    audio_status: &status,
-                    planned_clock_mode: IoClockMode::TimerFallback,
-                    configured_buffer_frames: 512,
-                    is_degraded: false,
-                    has_io_driver: false,
-                    io_diagnostics: Some(&diagnostics),
-                    io_diagnostics_unavailable_over_ipc: false,
-                    daemon_lifecycle,
-                    preflight: &preflight,
-                    last_error: None,
-                    secrets: &[],
-                    io_driver_restarting: false,
-                    buffer_switch_in_progress: false,
-                    driver_operation_in_progress: false,
-                    os_settings_supported: true,
-                })
+        let diagnose = |daemon_lifecycle: &DaemonLifecycleState,
+                        io_state,
+                        running,
+                        recording_closed,
+                        last_error| {
+            let status = AudioEngineStatus {
+                running,
+                sample_rate_hz: 48_000,
+                block_size_frames: 512,
+                estimated_latency_ms: 0.0,
+                latency_metrics: voxid::telemetry::DeviceLatencyMetrics::default(),
+                clock_mode: IoClockMode::TimerFallback,
+                howling_mode: voxid::config::HowlingProtectionMode::default(),
+                howling_tripped: false,
+                current_attenuation_db: 0.0,
+                recording_active: false,
+                recording_elapsed_ms: 0,
+                recording_dropped_frames: 0,
+                recording_output_path: None,
+                recording_start_path: None,
+                recording_error: None,
+                config_revision: 0,
             };
+            let diagnostics = IoDiagnosticsSnapshot {
+                io_state,
+                recording_closed,
+                ..IoDiagnosticsSnapshot::default()
+            };
+            diagnose_degraded_status(&DegradedDiagnosisInput {
+                runtime_mode: Some(RuntimeMode::AttachedClient),
+                audio_status: &status,
+                planned_clock_mode: IoClockMode::TimerFallback,
+                configured_buffer_frames: 512,
+                is_degraded: false,
+                has_io_driver: false,
+                io_diagnostics: Some(&diagnostics),
+                io_diagnostics_unavailable_over_ipc: false,
+                daemon_lifecycle,
+                preflight: &preflight,
+                last_error,
+                secrets: &[],
+                io_driver_restarting: false,
+                buffer_switch_in_progress: false,
+                driver_operation_in_progress: false,
+                os_settings_supported: true,
+            })
+        };
         let connected = DaemonLifecycleState::Running { pid: Some(42) };
         let texts = [
             (
@@ -1347,8 +1365,9 @@ mod tests {
                 "Audio could not be started again. Turn off or change the device that fails, or press Restart Daemon.",
             ),
         ];
+        let told = Some(RECORDING_CLOSED_TEXT);
         for (state, text) in texts {
-            let diagnosis = diagnose(&connected, state, false, false);
+            let diagnosis = diagnose(&connected, state, false, false, None);
             assert_eq!(diagnosis.severity, DiagnosisSeverity::StoppedOrDisconnected);
             assert_eq!(diagnosis.reasons.len(), 1, "{state:?}");
             assert_eq!(diagnosis.reasons[0].explanation, text);
@@ -1357,18 +1376,29 @@ mod tests {
                 && action.action == DegradedAction::RestartDaemon
                 && action.enabled));
 
-            let with_recording = diagnose(&connected, state, false, true);
+            let with_recording = diagnose(&connected, state, false, true, told);
+            assert_eq!(with_recording.reasons.len(), 1, "it is said twice");
             assert_eq!(
                 with_recording.reasons[0].explanation,
                 format!("{text} Recording stopped because audio stopped.")
             );
 
             // What it said last is no news of a daemon that is gone.
-            let gone = diagnose(&DaemonLifecycleState::Disconnected, state, false, true);
+            let gone = diagnose(
+                &DaemonLifecycleState::Disconnected,
+                state,
+                false,
+                true,
+                None,
+            );
             assert_eq!(gone.reasons.len(), 1);
             assert_eq!(gone.reasons[0].reason, DegradedReason::DaemonDisconnected);
         }
-        let running = diagnose(&connected, IoState::Running, true, false);
+        let running = diagnose(&connected, IoState::Running, true, false, None);
         assert_eq!(running.severity, DiagnosisSeverity::Healthy);
+        let back = diagnose(&connected, IoState::Running, true, true, told);
+        assert_eq!(back.reasons.len(), 1);
+        assert_eq!(back.reasons[0].reason, DegradedReason::RecordingClosed);
+        assert_eq!(back.reasons[0].explanation, RECORDING_CLOSED_TEXT);
     }
 }

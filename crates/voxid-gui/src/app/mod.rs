@@ -413,6 +413,8 @@ pub struct VoxidApp {
     pub degraded_diagnosis_modal: DegradedDiagnosisModalState,
     pub modal_focus: ModalFocusHandles,
     last_io_diagnostics_poll_ms: Option<u64>,
+    /// The user was told of the recording that the daemon has closed (root ADR 0289).
+    is_closed_recording_told: bool,
     cpu_sampler: crate::cpu_usage::ProcessCpuSampler,
     /// Cached child views created by the first `render` (root ADR 0222).
     pub(crate) regions: Option<AppRegions>,
@@ -1385,6 +1387,7 @@ impl VoxidApp {
             degraded_diagnosis_modal: DegradedDiagnosisModalState::default(),
             modal_focus: ModalFocusHandles::new(cx),
             last_io_diagnostics_poll_ms: None,
+            is_closed_recording_told: false,
             cpu_sampler: crate::cpu_usage::ProcessCpuSampler::new(),
             regions: None,
             waveform_region_embedded: false,
