@@ -965,7 +965,9 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 #### 止める指令の空き
 
 音を止める指令は、復旧が長引いて指令のキューが埋まっても断られない（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
-キューの 1536 件のうち 512 件は、止める指令のために空けておく。止める指令は、入力の OFF とミュート、出力とグループの OFF とミュート、BGM、フォーリー、試聴の停止である。
+キューの 1536 件のうち 512 件は、止める指令のために空けておく。止める指令は、入力の OFF とミュート、出力とグループの OFF とミュート、BGM、フォーリー、試聴の停止と、SE の列の消去である。SE の列の消去は、待っている SE を捨て、鳴っている SE は最後まで鳴らす（[root ADR 0300](adr/0300-define-when-stops-made-during-recovery-are-silent.md)）。
+
+復旧中に受け付けた OFF とミュートは、戻ったグラフの最初のブロックの頭で適用し、音は、出力でも録音でも、復旧していないときに同じ操作をしたのと同じ形で消える（[root ADR 0300](adr/0300-define-when-stops-made-during-recovery-are-silent.md)）。消えるまでの長さは普段は 10 ms、断られなかった OBS のシーンでは `crossfade_ms` である。
 
 - ほかの指令は、積んだ後の空きが 512 件を割るなら、`EngineError::CommandQueueFull` で断る。
 - 空きが 512 件以下の間は、同じ対象の同じ止める指令を二度積まない（`engine/stops.rs` の `CommandSender`）。
