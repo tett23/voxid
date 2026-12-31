@@ -500,7 +500,7 @@ mod tests {
                 self.now,
                 &mut self.logger,
                 &mut VecDeque::new(),
-                &[],
+                crate::host::io_supervisor::IoReport::default(),
                 &mut PreviewHost::new(),
             )
         }

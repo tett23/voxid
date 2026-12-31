@@ -166,6 +166,8 @@ pub enum IoRecoveryTrigger {
     DeviceLost,
     /// The device of the master output can be used again (root ADR 0259).
     DeviceReturned,
+    /// The audio graph or the driver was lost, and both are new (root ADR 0289).
+    Rebuild,
 }
 
 impl IoRecoveryTrigger {
@@ -178,8 +180,19 @@ impl IoRecoveryTrigger {
             Self::CallbackStall { .. } => "callback_stall",
             Self::DeviceLost => "device_lost",
             Self::DeviceReturned => "device_returned",
+            Self::Rebuild => "rebuild",
         }
     }
+}
+
+/// Returns the text of a panic that a joined thread left.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown")
 }
 
 /// Process-local atomic counters for lock-free capture diagnostics shared between

@@ -11,7 +11,8 @@ use crate::config::{
     OutputDevice, VoiceProfileConfig, VoxidConfig,
 };
 use crate::engine::{
-    AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
+    AudioEngineRuntime, EngineCommand, EngineError, IoState, IpcRequest, IpcResponse,
+    ObsInboundEvent,
 };
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
@@ -20,6 +21,7 @@ use super::io_health::{
     build_io_diagnostics_snapshot, drain_io_driver_warnings,
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
+use super::io_supervisor::IoReport;
 use super::preview::{PreviewHost, monitor_audible};
 use super::stop_items::changed_stops;
 use super::waiting::{Host, Waiting};
@@ -45,9 +47,14 @@ pub(super) fn handle_ipc_request(
     now: Instant,
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
-    faults_before_restart: &[crate::engine::FaultedDeviceEntry],
+    io: IoReport<'_>,
     preview: &mut PreviewHost,
 ) -> IpcResponse {
+    if starts_sound(&req)
+        && let Some(refusal) = refuse_without_audio(io.state)
+    {
+        return refusal;
+    }
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
     }
@@ -66,6 +73,10 @@ pub(super) fn handle_ipc_request(
             recent_io_warnings,
         );
     }
+    let status = |runtime: &AudioEngineRuntime, io_driver: Option<&PlatformAudioIoDriver>| {
+        let driver = io_driver.map(|driver| (driver.stats(), driver.is_running()));
+        IpcResponse::Status(merge_io_driver_stats(runtime.status(), driver, io.state))
+    };
     match req {
         IpcRequest::Hello { protocol_version } => crate::engine::negotiate_stream_hello_response(
             protocol_version,
@@ -86,10 +97,7 @@ pub(super) fn handle_ipc_request(
                 buckets,
             }
         }
-        IpcRequest::Status => IpcResponse::Status(merge_io_driver_stats(
-            runtime.status(),
-            io_driver.as_ref().map(|d| (d.stats(), d.is_running())),
-        )),
+        IpcRequest::Status => status(runtime, io_driver.as_deref()),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
         IpcRequest::SendSet {
             input_id,
@@ -214,12 +222,20 @@ pub(super) fn handle_ipc_request(
         }
         IpcRequest::StartRecording { target } => {
             match runtime.start_recording(config_path, target) {
-                Ok(_path) => IpcResponse::Status(runtime.status()),
+                Ok(_path) => status(runtime, io_driver.as_deref()),
                 Err(err) => engine_err_response(err),
             }
         }
+        // The loss of the audio has closed it.
+        IpcRequest::StopRecording
+            if matches!(io.state, IoState::Rebuilding | IoState::GaveUp)
+                && !runtime.has_recording_file()
+                && runtime.recording_error().is_none() =>
+        {
+            status(runtime, io_driver.as_deref())
+        }
         IpcRequest::StopRecording => match runtime.stop_recording() {
-            Ok(_summary) => IpcResponse::Status(runtime.status()),
+            Ok(_summary) => status(runtime, io_driver.as_deref()),
             Err(err) => {
                 logger.warn("recording", &err.to_string());
                 engine_err_response(err)
@@ -236,7 +252,7 @@ pub(super) fn handle_ipc_request(
             IpcResponse::IoDiagnostics(build_io_diagnostics_snapshot(
                 runtime,
                 io_driver.as_deref(),
-                faults_before_restart,
+                io,
                 recent_io_warnings,
             ))
         }
@@ -507,6 +523,43 @@ fn group_value<'a>(id: &'a str, set: impl Fn(&mut ChannelGroup) + 'a) -> Request
     }
 }
 
+/// Whether `req` starts a sound or a recording. Without audio that would do nothing until the audio
+/// is back, and then start late (root ADR 0289).
+#[cfg(not(target_arch = "wasm32"))]
+const fn starts_sound(req: &IpcRequest) -> bool {
+    matches!(
+        req,
+        IpcRequest::BgmPlay { .. }
+            | IpcRequest::BgmSwitch { .. }
+            | IpcRequest::FoleyPlay { playing: true, .. }
+            | IpcRequest::SeEnqueue { .. }
+            | IpcRequest::PreviewPlay { .. }
+            | IpcRequest::StartRecording { .. }
+            | IpcRequest::SendCommand(
+                EngineCommand::BgmPlay { .. }
+                    | EngineCommand::BgmSwitch { .. }
+                    | EngineCommand::FoleyLoopPlay { playing: true, .. }
+                    | EngineCommand::SeEnqueue { .. }
+                    | EngineCommand::LoadPreviewClip {
+                        auto_play: true,
+                        ..
+                    }
+                    | EngineCommand::StartRecording { .. }
+            )
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_without_audio(state: IoState) -> Option<IpcResponse> {
+    match state {
+        IoState::Running | IoState::Recovering => None,
+        IoState::Stalled => Some(engine_err_response(EngineError::IoRecoveryStalled)),
+        IoState::Rebuilding | IoState::GaveUp => {
+            Some(engine_err_response(EngineError::AudioStopped))
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn error_response(code: &str, message: String) -> IpcResponse {
     IpcResponse::Error {
@@ -521,6 +574,8 @@ pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
         code: match err {
             EngineError::OnlyStopsApplied(_) => "only_stops_applied",
             EngineError::CommandQueueFull => "command_queue_full",
+            EngineError::IoRecoveryStalled => "io_recovery_stalled",
+            EngineError::AudioStopped => "audio_stopped",
             _ => "engine_error",
         }
         .to_string(),
@@ -573,9 +628,11 @@ fn reload_for_client(
             );
             IpcResponse::Ok
         }
-        Err(err @ (EngineError::OnlyStopsApplied(_) | EngineError::CommandQueueFull)) => {
-            refuse_client_edit(err, runtime, edits, now, logger)
-        }
+        Err(
+            err @ (EngineError::OnlyStopsApplied(_)
+            | EngineError::CommandQueueFull
+            | EngineError::IoRecoveryStalled),
+        ) => refuse_client_edit(err, runtime, edits, now, logger),
         Err(err) => error_response("reload_failed", err.to_string()),
     }
 }

@@ -485,6 +485,69 @@ fn initial_se_slot_assignments(config: &VoxidConfig) -> Vec<Option<String>> {
     slots
 }
 
+/// A new audio graph, and what the control thread keeps to talk to it.
+struct GraphEnds {
+    graph: AudioGraph,
+    cmd_tx: CommandSender,
+    graph_return_rx: GraphReturnConsumer,
+    track_list_return_rx: GraphReturnConsumer<Box<TrackListState>>,
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    stream_return_rx: GraphReturnConsumer<Box<StreamBindings>>,
+    file_return_rx: FileClipReturnConsumer,
+    wf_rx: WaveformConsumer,
+    recording_consumer: RecordingConsumer,
+    recording_telemetry: Arc<RecordingTelemetry>,
+    howling_telemetry: Arc<HowlingGuardTelemetry>,
+    se_queue_telemetry: Vec<Arc<SeQueueTelemetry>>,
+    deck_playback: Arc<DeckPlaybackTelemetry>,
+    preview_cursor_frames: Arc<AtomicU64>,
+    preview_playing: Arc<AtomicBool>,
+    preview_load_seq: Arc<AtomicU64>,
+}
+
+impl GraphEnds {
+    fn new(config: &VoxidConfig) -> Result<Self, EngineError> {
+        let (cmd_tx, cmd_rx) = CommandSender::with_queue();
+        let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
+        let (track_list_return_tx, track_list_return_rx) =
+            GraphReturnQueue::new(TRACK_LIST_RETURN_CAPACITY);
+        let (file_return_tx, file_return_rx) =
+            FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
+        let (wf_tx, wf_rx) = WaveformRing::new(crate::telemetry::WAVEFORM_RING_CAPACITY);
+        let (rec_tx, recording_consumer, recording_telemetry) =
+            RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
+        let mut graph = AudioGraph::from_config(config, cmd_rx, wf_tx)?;
+        graph.set_graph_return_producer(return_tx);
+        graph.set_track_list_return_producer(track_list_return_tx);
+        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+        let stream_return_rx = {
+            let (tx, rx) = GraphReturnQueue::new(STREAM_RETURN_CAPACITY);
+            graph.set_stream_return_producer(tx);
+            rx
+        };
+        graph.set_file_return_producer(file_return_tx);
+        graph.set_recording_producer(rec_tx);
+        Ok(Self {
+            cmd_tx,
+            graph_return_rx,
+            track_list_return_rx,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_return_rx,
+            file_return_rx,
+            wf_rx,
+            recording_consumer,
+            recording_telemetry,
+            howling_telemetry: graph.howling_telemetry(),
+            se_queue_telemetry: graph.se_queue_telemetry().to_vec(),
+            deck_playback: graph.deck_playback(),
+            preview_cursor_frames: graph.preview_cursor_frames(),
+            preview_playing: graph.preview_playing(),
+            preview_load_seq: graph.preview_load_seq(),
+            graph,
+        })
+    }
+}
+
 /// Platform-independent audio engine runtime coordinating the control plane and [`AudioGraph`].
 pub struct AudioEngineRuntime {
     mode: RuntimeMode,
@@ -492,6 +555,8 @@ pub struct AudioEngineRuntime {
     config: VoxidConfig,
     config_revision: u64,
     command_only_stops: CommandOnlyStops,
+    #[cfg(not(target_arch = "wasm32"))]
+    is_io_stalled: bool,
     graph_generation: u64,
     input_id_map: BTreeMap<String, InputId>,
     bus_id_map: BTreeMap<String, BusId>,
@@ -569,32 +634,24 @@ impl AudioEngineRuntime {
             .validate()
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
         let norm = config.normalized();
-        let (cmd_tx, cmd_rx) = CommandSender::with_queue();
-        let (return_tx, graph_return_rx) = GraphReturnQueue::new(DEFAULT_GRAPH_RETURN_CAPACITY);
-        let (track_list_return_tx, track_list_return_rx) =
-            GraphReturnQueue::new(TRACK_LIST_RETURN_CAPACITY);
-        let (file_return_tx, file_return_rx) =
-            FileClipReturnQueue::new(DEFAULT_FILE_RETURN_CAPACITY);
-        let (wf_tx, wf_rx) = WaveformRing::new(crate::telemetry::WAVEFORM_RING_CAPACITY);
-        let (rec_tx, rec_rx, recording_telemetry) =
-            RecordingRing::new(DEFAULT_RECORDING_RING_FRAMES);
-        let mut graph = AudioGraph::from_config(&norm, cmd_rx, wf_tx)?;
-        graph.set_graph_return_producer(return_tx);
-        graph.set_track_list_return_producer(track_list_return_tx);
-        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-        let stream_return_rx = {
-            let (tx, rx) = GraphReturnQueue::new(STREAM_RETURN_CAPACITY);
-            graph.set_stream_return_producer(tx);
-            rx
-        };
-        graph.set_file_return_producer(file_return_tx);
-        graph.set_recording_producer(rec_tx);
-        let howling_telemetry = graph.howling_telemetry();
-        let se_queue_telemetry = graph.se_queue_telemetry().to_vec();
-        let deck_playback = graph.deck_playback();
-        let preview_cursor_frames = graph.preview_cursor_frames();
-        let preview_playing = graph.preview_playing();
-        let preview_load_seq = graph.preview_load_seq();
+        let GraphEnds {
+            graph,
+            cmd_tx,
+            graph_return_rx,
+            track_list_return_rx,
+            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+            stream_return_rx,
+            file_return_rx,
+            wf_rx,
+            recording_consumer,
+            recording_telemetry,
+            howling_telemetry,
+            se_queue_telemetry,
+            deck_playback,
+            preview_cursor_frames,
+            preview_playing,
+            preview_load_seq,
+        } = GraphEnds::new(&norm)?;
         let (input_id_map, bus_id_map, group_id_map) = build_id_maps(&norm);
         let se_slot_assignments = initial_se_slot_assignments(&norm);
         let (bgm_track_index_map, se_queue_index_map, se_button_clip_map) =
@@ -613,6 +670,8 @@ impl AudioEngineRuntime {
             config: norm,
             config_revision: 0,
             command_only_stops: CommandOnlyStops::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            is_io_stalled: false,
             graph_generation: 0,
             input_id_map,
             bus_id_map,
@@ -653,7 +712,7 @@ impl AudioEngineRuntime {
             preview_cursor_frames,
             preview_playing,
             preview_load_seq,
-            recording_consumer: Some(rec_rx),
+            recording_consumer: Some(recording_consumer),
             #[cfg(feature = "fs")]
             recording_writer: None,
             recording_output_path: None,
@@ -837,6 +896,81 @@ impl AudioEngineRuntime {
     /// Restores the [`AudioGraph`] after [`AudioIoDriver::stop`] returns it.
     pub fn restore_graph(&mut self, graph: AudioGraph) {
         self.graph = Some(graph);
+    }
+
+    /// Makes a new graph from the configuration, with new queues to it, in place of one that is lost
+    /// or runs no more. The configuration, its revision, and the decoded files stay. The caller loads
+    /// the files into the new graph (root ADR 0289).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) fn make_new_graph(&mut self) -> Result<(), EngineError> {
+        // Every end is new, as one that stays would have nobody on the other side.
+        let GraphEnds {
+            graph,
+            cmd_tx,
+            graph_return_rx,
+            track_list_return_rx,
+            stream_return_rx,
+            file_return_rx,
+            wf_rx,
+            recording_consumer,
+            recording_telemetry,
+            howling_telemetry,
+            se_queue_telemetry,
+            deck_playback,
+            preview_cursor_frames,
+            preview_playing,
+            preview_load_seq,
+        } = GraphEnds::new(&self.command_only_stops.laid_over(&self.config))?;
+        self.graph = Some(graph);
+        self.cmd_tx = cmd_tx;
+        self.graph_return_rx = graph_return_rx;
+        self.track_list_return_rx = track_list_return_rx;
+        self.track_list_seq = 0;
+        self.track_lists_in_flight = 0;
+        self.stream_return_rx = stream_return_rx;
+        self.stream_swaps_in_flight = 0;
+        self.file_return_rx = file_return_rx;
+        self.wf_rx = wf_rx;
+        self.recording_consumer = Some(recording_consumer);
+        self.recording_telemetry = recording_telemetry;
+        self.pending_recording_stop = false;
+        self.howling_telemetry = howling_telemetry;
+        self.se_queue_telemetry = se_queue_telemetry;
+        self.deck_playback = deck_playback;
+        self.sent_deck_commands = 0;
+        self.preview_cursor_frames = preview_cursor_frames;
+        self.preview_playing = preview_playing;
+        self.preview_load_seq = preview_load_seq;
+        // The streams and the files belong to a graph of this number.
+        self.graph_generation = self.graph_generation.wrapping_add(1);
+        self.loaded_track_slots.clear();
+        self.loaded_se_slots.clear();
+        self.se_slot_assignments = initial_se_slot_assignments(&self.config);
+        self.se_button_clip_map = build_se_button_clip_map(&self.config, &self.se_slot_assignments);
+        Ok(())
+    }
+
+    /// Gives the graph up after its audio was lost. Until [`Self::make_new_graph`], a change reaches
+    /// only the configuration, and nothing plays (root ADR 0289).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) fn drop_graph(&mut self) -> Result<(), EngineError> {
+        self.graph = None;
+        let ends = self.make_new_graph();
+        // What the lost graph reported last is gone as well, such as a deck that plays.
+        self.graph = None;
+        ends
+    }
+
+    /// Refuses the changes that open all devices again, while the thread that has the devices does
+    /// not come back (root ADR 0289).
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub(crate) const fn set_io_stalled(&mut self, is_stalled: bool) {
+        self.is_io_stalled = is_stalled;
+    }
+
+    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
+    pub(crate) const fn is_io_stalled(&self) -> bool {
+        self.is_io_stalled
     }
 
     /// Looks up the numeric [`InputId`] for a string device id.
@@ -2138,6 +2272,17 @@ impl AudioEngineRuntime {
         Ok(summary)
     }
 
+    /// Whether a recording is being written, also after the audio that it records was lost.
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) const fn has_recording_file(&self) -> bool {
+        self.recording_writer.is_some()
+    }
+
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) const fn recording_error(&self) -> Option<&EngineError> {
+        self.recording_error.as_ref()
+    }
+
     /// Reaps a writer that has exited on its own and reports the recording failure.
     #[cfg(feature = "fs")]
     pub fn poll_recording_failure(&mut self) -> Option<EngineError> {
@@ -2627,8 +2772,9 @@ pub fn commit_config_on_runtime(
 /// Applies `desired` onto `runtime` using `crossfade_ms` as the linear ramp duration
 /// for live parameter commands (ADR 0161).
 ///
-/// When the command queue has no room for the change, only its OFF and mutes are applied, and the
-/// result is [`EngineError::OnlyStopsApplied`] (root ADR 0287).
+/// When the command queue has no room for the change, or the devices do not respond, only its OFF
+/// and mutes are applied, and the result is [`EngineError::OnlyStopsApplied`] (root ADR 0287, root
+/// ADR 0289).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn commit_config_on_runtime_with_crossfade(
     runtime: &mut AudioEngineRuntime,
@@ -2637,7 +2783,7 @@ pub fn commit_config_on_runtime_with_crossfade(
     crossfade_ms: Option<f32>,
 ) -> Result<super::ReconcilePlan, EngineError> {
     match commit_whole_config(runtime, &desired, io_driver.as_deref_mut(), crossfade_ms) {
-        Err(reason @ EngineError::CommandQueueFull) => {
+        Err(reason @ (EngineError::CommandQueueFull | EngineError::IoRecoveryStalled)) => {
             commit_only_stops(runtime, &desired, io_driver, reason)
         }
         result => result,
@@ -2698,6 +2844,17 @@ fn commit_whole_config(
     let plan =
         super::EngineReconciler::diff_with_crossfade(runtime.config(), desired, crossfade_ms)?;
     let norm = desired.normalized();
+    if runtime.is_io_stalled
+        && matches!(
+            plan,
+            super::ReconcilePlan::Structural {
+                requires_stream_rebuild: true,
+                ..
+            }
+        )
+    {
+        return Err(EngineError::IoRecoveryStalled);
+    }
     // Counted before any device is touched, so that a refused change leaves all as it was.
     let has_room = match &plan {
         super::ReconcilePlan::NoOp => true,

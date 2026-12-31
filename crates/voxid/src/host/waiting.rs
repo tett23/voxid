@@ -103,7 +103,7 @@ impl WaitingScene {
 /// Whether a change that was refused with `err` can be applied later as it is.
 fn may_fit_later(err: &EngineError) -> bool {
     match err {
-        EngineError::CommandQueueFull => true,
+        EngineError::CommandQueueFull | EngineError::IoRecoveryStalled => true,
         EngineError::OnlyStopsApplied(reason) => may_fit_later(reason),
         _ => false,
     }
@@ -243,6 +243,8 @@ impl Waiting {
         let room = host.runtime.command_room();
         let crossfade_ms = before.obs_websocket.crossfade_ms;
         let committed = commit_scene(host.runtime, desired, io_driver, crossfade_ms, host.edits);
+        // The end of a stalled recovery is worth a try, whatever room there was before it.
+        let is_stalled = host.runtime.is_io_stalled();
         let refused_at = match committed {
             Ok(()) if after_file => None,
             Ok(()) => {
@@ -252,6 +254,7 @@ impl Waiting {
                 host.note_snapshot_of(&scene);
                 return;
             }
+            Err(err) if may_fit_later(&err) && is_stalled => None,
             Err(err) if may_fit_later(&err) && (after_file || !room.is_whole) => Some(room),
             Err(err) => {
                 scene.warn_not_applied(&err, host.logger);
@@ -471,4 +474,4 @@ impl Waiting {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

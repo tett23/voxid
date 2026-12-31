@@ -219,6 +219,10 @@ pub enum EngineError {
         message: String,
     },
     UnsupportedTarget(String),
+    /// The thread that opens the audio devices does not come back (root ADR 0289).
+    IoRecoveryStalled,
+    /// The audio was lost and is not running again yet (root ADR 0289).
+    AudioStopped,
 }
 
 impl fmt::Display for EngineError {
@@ -237,6 +241,8 @@ impl fmt::Display for EngineError {
             Self::Ipc(msg) => write!(f, "IPC error: {msg}"),
             Self::ProtocolMismatch { message, .. } => write!(f, "IPC protocol mismatch: {message}"),
             Self::UnsupportedTarget(msg) => write!(f, "unsupported target: {msg}"),
+            Self::IoRecoveryStalled => write!(f, "audio devices are not responding"),
+            Self::AudioStopped => write!(f, "audio is stopped"),
         }
     }
 }
@@ -831,9 +837,44 @@ pub enum IoState {
     Running,
     /// A lost stream waits to be closed, or another thread opens all devices again.
     Recovering,
+    /// The thread that opens the devices does not come back.
     Stalled,
+    /// The audio was lost, and the daemon makes it anew soon.
     Rebuilding,
+    /// The daemon makes it anew only after a change of the devices.
     GaveUp,
+}
+
+/// Shown with [`IoState::stopped_text`] after the loss has closed a recording.
+pub const RECORDING_CLOSED_TEXT: &str = "Recording stopped because audio stopped.";
+
+impl IoState {
+    /// What a user reads while there is no audio, and `None` while there is, or is soon.
+    #[must_use]
+    pub const fn stopped_text(self) -> Option<&'static str> {
+        match self {
+            Self::Running | Self::Recovering => None,
+            Self::Rebuilding => Some("Audio stopped unexpectedly. Voxid is starting it again."),
+            Self::Stalled => Some(
+                "Audio devices are not responding. If audio does not come back, press Restart Daemon.",
+            ),
+            Self::GaveUp => Some(
+                "Audio could not be started again. Turn off or change the device that fails, or press Restart Daemon.",
+            ),
+        }
+    }
+
+    /// The name in the output of the CLI.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Recovering => "recovering",
+            Self::Stalled => "stalled",
+            Self::Rebuilding => "rebuilding",
+            Self::GaveUp => "gave_up",
+        }
+    }
 }
 
 /// Non-destructive I/O diagnostics snapshot returned by `IpcRequest::IoDiagnostics` (ADR 0192, ADR 0197).
@@ -849,6 +890,9 @@ pub struct IoDiagnosticsSnapshot {
     pub faulted_devices: Vec<FaultedDeviceEntry>,
     #[serde(default)]
     pub io_state: IoState,
+    /// A recording was closed because the audio was lost (root ADR 0289).
+    #[serde(default)]
+    pub recording_closed: bool,
 }
 
 /// Newline-delimited JSON response returned over local Unix domain socket IPC.
@@ -927,6 +971,7 @@ mod adr0197_tests {
 
         let snap = IoDiagnosticsSnapshot {
             io_state: IoState::Recovering,
+            recording_closed: false,
             clock_mode: IoClockMode::OutputCallbackDirect,
             faulted_slots: 1,
             recent_warnings: Vec::new(),

@@ -168,6 +168,14 @@ impl PreviewHost {
         self.queued = None;
     }
 
+    /// The audio graph is gone, and the next one has no clip and has counted no load
+    /// (root ADR 0289).
+    pub(super) fn audio_lost(&mut self) {
+        self.finish(PreviewPhase::Stopped, None);
+        self.release_pending = false;
+        self.sent_loads = 0;
+    }
+
     fn audio_thread_caught_up(&self, runtime: &AudioEngineRuntime) -> bool {
         runtime.preview_load_seq() >= self.sent_loads
     }

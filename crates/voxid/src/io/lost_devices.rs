@@ -101,8 +101,8 @@ pub(crate) struct AbsentDevice {
 }
 
 /// UIDs of the devices that `System Default` was opened on.
-#[derive(Debug, Default)]
-pub(super) struct DefaultDevices {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DefaultDevices {
     enabled: bool,
     uids: Vec<(DeviceKey, String)>,
 }
@@ -113,6 +113,16 @@ impl PlatformAudioIoDriver {
     /// move the sound to whatever the OS chose next.
     pub(crate) const fn remember_default_devices(&mut self) {
         self.default_devices.enabled = true;
+    }
+
+    /// What `System Default` was opened on. The engine host hands it to the next driver when this one
+    /// is lost (root ADR 0289).
+    pub(crate) const fn default_devices(&self) -> &DefaultDevices {
+        &self.default_devices
+    }
+
+    pub(crate) fn set_default_devices(&mut self, devices: DefaultDevices) {
+        self.default_devices = devices;
     }
 
     /// Changes whenever a start or a configuration change may have opened or closed streams.
