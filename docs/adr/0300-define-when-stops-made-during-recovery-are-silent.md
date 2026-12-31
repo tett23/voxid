@@ -1,6 +1,6 @@
 # ADR 0300: 復旧中に止めた音は、最初のブロックから普段と同じフェードで消す
 
-Status: proposed {"depends":["docs/adr/0287-apply-changes-made-during-io-recovery.md"]}
+Status: accepted-pending {"depends":["docs/adr/0287-apply-changes-made-during-io-recovery.md"]}
 
 ## 文脈
 
