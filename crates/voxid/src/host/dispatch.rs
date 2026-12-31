@@ -6,8 +6,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::config::{ChannelGroup, InputDevice, OutputDevice, VoxidConfig};
-use crate::engine::{AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse};
+use crate::config::{
+    ChannelGroup, ConfigProfile, InputDevice, MixerSnapshot, ObsDisconnectPolicy, OutputDevice,
+    VoiceProfileConfig, VoxidConfig,
+};
+use crate::engine::{
+    AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
+};
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
 use super::config_watch::UnsavedEdits;
@@ -16,6 +21,7 @@ use super::io_health::{
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
+use super::waiting::Waiting;
 use super::{DaemonLogger, file_applied, read_merged_file, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -514,141 +520,172 @@ fn reload_for_client(
     }
 }
 
+/// What an OBS event selects, read from its files.
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) enum LoadedScene {
+    Program {
+        scene_name: String,
+        config_profile: Option<Box<ConfigProfile>>,
+        snapshot: Option<Box<MixerSnapshot>>,
+        profile: Option<Box<VoiceProfileConfig>>,
+    },
+    Fallback {
+        reason: String,
+        snapshot: Box<MixerSnapshot>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LoadedScene {
+    /// Reads what `event` selects. Returns `None` after a warning when it selects nothing that can
+    /// be read.
+    pub(super) fn load(
+        path: &Path,
+        config: &VoxidConfig,
+        event: &ObsInboundEvent,
+        logger: &mut DaemonLogger,
+    ) -> Option<Self> {
+        let obs = &config.obs_websocket;
+        let mut failed = |what: String| logger.warn("obs_ws", &format!("failed to load {what}"));
+        match event {
+            ObsInboundEvent::StateChanged(_) | ObsInboundEvent::Warning { .. } => None,
+            ObsInboundEvent::Disconnected { reason } => {
+                if obs.on_disconnect != ObsDisconnectPolicy::FallbackSnapshot {
+                    return None;
+                }
+                crate::fs::load_snapshot(path, obs.fallback_snapshot.as_ref()?)
+                    .map_err(|err| failed(format!("OBS fallback snapshot: {err}")))
+                    .ok()
+                    .map(|snapshot| Self::Fallback {
+                        reason: reason.clone(),
+                        snapshot: Box::new(snapshot),
+                    })
+            }
+            ObsInboundEvent::ProgramSceneChanged { scene_name } => {
+                let Some(binding) = crate::engine::find_obs_scene_binding(obs, scene_name) else {
+                    logger.warn(
+                        "obs_ws",
+                        &format!("unbound OBS scene `{scene_name}`; keeping current preset"),
+                    );
+                    return None;
+                };
+                let mut config_profile = None;
+                if let Some(id) = &binding.config_profile_id {
+                    config_profile = Some(
+                        crate::fs::load_config_profile(path, id)
+                            .map_err(|err| {
+                                failed(format!("OBS bound config profile `{id}`: {err}"));
+                            })
+                            .ok()?,
+                    );
+                }
+                let mut snapshot = None;
+                if let Some(id) = &binding.snapshot_id {
+                    snapshot = Some(
+                        crate::fs::load_snapshot(path, id)
+                            .map_err(|err| failed(format!("OBS bound snapshot `{id}`: {err}")))
+                            .ok()?,
+                    );
+                }
+                let mut profile = None;
+                if let Some(id) = &binding.profile_id {
+                    profile = Some(
+                        crate::fs::load_profile(path, id)
+                            .map_err(|err| failed(format!("OBS bound profile `{id}`: {err}")))
+                            .ok()?,
+                    );
+                }
+                Some(Self::Program {
+                    scene_name: scene_name.clone(),
+                    config_profile: config_profile.map(Box::new),
+                    snapshot: snapshot.map(Box::new),
+                    profile: profile.map(Box::new),
+                })
+            }
+        }
+    }
+
+    /// Lays the scene over `config`. `None` when nothing is bound.
+    pub(super) fn apply(&self, config: &VoxidConfig) -> Result<Option<VoxidConfig>, EngineError> {
+        match self {
+            Self::Program {
+                scene_name,
+                config_profile,
+                snapshot,
+                profile,
+            } => crate::engine::apply_obs_scene_binding_with_config_profile(
+                config,
+                scene_name,
+                config_profile.as_deref(),
+                snapshot.as_deref(),
+                profile.as_deref(),
+            ),
+            Self::Fallback { snapshot, .. } => {
+                crate::engine::apply_obs_disconnect_policy(config, Some(snapshot))
+            }
+        }
+    }
+
+    /// The name for `daemon.log`.
+    pub(super) fn name(&self) -> String {
+        match self {
+            Self::Program { scene_name, .. } => format!("scene `{scene_name}`"),
+            Self::Fallback { snapshot, .. } => format!("fallback snapshot `{}`", snapshot.id),
+        }
+    }
+
+    pub(super) fn warn_not_built(&self, err: &EngineError, logger: &mut DaemonLogger) {
+        let message = match self {
+            Self::Program { scene_name, .. } => {
+                format!("failed to build OBS scene `{scene_name}` config: {err}")
+            }
+            Self::Fallback { reason, .. } => {
+                format!("OBS disconnect policy ({reason}) failed: {err}")
+            }
+        };
+        logger.warn("obs_ws", &message);
+    }
+
+    pub(super) fn warn_not_applied(&self, err: &EngineError, logger: &mut DaemonLogger) {
+        let message = match self {
+            Self::Program { scene_name, .. } => {
+                format!("failed to apply OBS scene `{scene_name}`: {err}")
+            }
+            Self::Fallback { reason, .. } => {
+                format!("OBS disconnect fallback ({reason}) failed: {err}")
+            }
+        };
+        logger.warn("obs_ws", &message);
+    }
+}
+
+/// `file_waits` tells that a change of `config.toml` came before `event` and is not taken in yet.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_daemon_obs_event(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
     io_driver: Option<&mut PlatformAudioIoDriver>,
-    event: crate::engine::ObsInboundEvent,
+    event: ObsInboundEvent,
     edits: &mut UnsavedEdits,
+    waiting: &mut Waiting,
+    file_waits: bool,
     logger: &mut DaemonLogger,
 ) {
     match event {
-        crate::engine::ObsInboundEvent::StateChanged(st) => {
+        ObsInboundEvent::StateChanged(st) => {
             logger.info("obs_ws", &format!("state -> {}", st.label()));
         }
-        crate::engine::ObsInboundEvent::Warning { message } => {
-            logger.warn("obs_ws", &message);
-        }
-        crate::engine::ObsInboundEvent::Disconnected { reason } => {
-            if runtime.config().obs_websocket.on_disconnect
-                == crate::config::ObsDisconnectPolicy::FallbackSnapshot
-                && let Some(ref fb_id) = runtime.config().obs_websocket.fallback_snapshot
-            {
-                let fb_snap = match crate::fs::load_snapshot(path, fb_id) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS fallback snapshot: {err}"),
-                        );
-                        return;
-                    }
-                };
-                match crate::engine::apply_obs_disconnect_policy(runtime.config(), Some(&fb_snap)) {
-                    Ok(Some(desired)) => {
-                        let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                        if let Err(err) =
-                            commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
-                        {
-                            logger.warn(
-                                "obs_ws",
-                                &format!("OBS disconnect fallback ({reason}) failed: {err}"),
-                            );
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("OBS disconnect policy ({reason}) failed: {err}"),
-                        );
-                    }
-                }
-            }
-        }
-        crate::engine::ObsInboundEvent::ProgramSceneChanged { scene_name } => {
-            let Some(binding) =
-                crate::engine::find_obs_scene_binding(&runtime.config().obs_websocket, &scene_name)
-                    .cloned()
-            else {
-                logger.warn(
-                    "obs_ws",
-                    &format!("unbound OBS scene `{scene_name}`; keeping current preset"),
-                );
-                return;
-            };
-            let config_profile = match binding.config_profile_id {
-                Some(ref cp_id) => match crate::fs::load_config_profile(path, cp_id) {
-                    Ok(cp) => Some(cp),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound config profile `{cp_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            let snapshot = match binding.snapshot_id {
-                Some(ref snap_id) => match crate::fs::load_snapshot(path, snap_id) {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound snapshot `{snap_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            let profile = match binding.profile_id {
-                Some(ref prof_id) => match crate::fs::load_profile(path, prof_id) {
-                    Ok(p) => Some(p),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound profile `{prof_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            match crate::engine::apply_obs_scene_binding_with_config_profile(
-                runtime.config(),
-                &scene_name,
-                config_profile.as_ref(),
-                snapshot.as_ref(),
-                profile.as_ref(),
-            ) {
-                Ok(Some(desired)) => {
-                    let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                    if let Err(err) = commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
-                    {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to apply OBS scene `{scene_name}`: {err}"),
-                        );
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    logger.warn(
-                        "obs_ws",
-                        &format!("failed to build OBS scene `{scene_name}` config: {err}"),
-                    );
-                }
-            }
+        ObsInboundEvent::Warning { message } => logger.warn("obs_ws", &message),
+        event => {
+            waiting.receive_scene(path, runtime, io_driver, event, edits, file_waits, logger);
         }
     }
 }
 
 /// Commits what an OBS event selected. It does not count as an unsaved edit (root ADR 0241).
 #[cfg(not(target_arch = "wasm32"))]
-fn commit_scene(
+pub(super) fn commit_scene(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
     io_driver: Option<&mut PlatformAudioIoDriver>,

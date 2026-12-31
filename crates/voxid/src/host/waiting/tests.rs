@@ -1,0 +1,745 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use super::super::config_watch::{FileStamps, observe_config_files};
+use super::super::dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
+use super::super::preview::PreviewHost;
+use super::*;
+use crate::config::{
+    ChannelGroup, ConfigProfile, InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap,
+    VoxidConfig,
+};
+use crate::engine::{AudioGraph, EngineCommand, LiveCommitPayload, RuntimeMode};
+use crate::mixer::InputId;
+
+const FRAMES: usize = 128;
+
+/// A daemon without its loop and without devices. The test holds the audio graph during a recovery
+/// and decides what happens and when.
+struct Daemon {
+    dir: PathBuf,
+    path: PathBuf,
+    watch: ConfigWatch,
+    runtime: AudioEngineRuntime,
+    edits: UnsavedEdits,
+    waiting: Waiting,
+    logger: DaemonLogger,
+    /// The graph, while a recovery runs.
+    away: Option<AudioGraph>,
+    saves: u64,
+    now: Instant,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `mic` and `line` sound on `main`. The scenes `mic`, `line`, and `both` set the gain of what they
+/// are named after to -20 dB, `mute` mutes `line`, `off` turns `line` off, `on` has both ON, and
+/// `profile` switches to a configuration profile in which `line` has a gain of -9 dB.
+fn config() -> VoxidConfig {
+    let mut cfg = VoxidConfig::default();
+    for id in ["mic", "line"] {
+        cfg.inputs.push(InputDevice::new(id, id));
+        cfg.sends.push(MixerSend {
+            input_id: id.to_string(),
+            output_id: "main".to_string(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+    }
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    for name in ["mic", "line", "both", "mute", "off", "on"] {
+        cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+            scene_name: name.to_string(),
+            config_profile_id: None,
+            snapshot_id: Some(name.to_string()),
+            profile_id: None,
+        });
+    }
+    cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+        scene_name: "profile".to_string(),
+        config_profile_id: Some("profile".to_string()),
+        snapshot_id: None,
+        profile_id: None,
+    });
+    cfg.normalized()
+}
+
+fn input_mut<'a>(cfg: &'a mut VoxidConfig, id: &str) -> &'a mut InputDevice {
+    cfg.inputs.iter_mut().find(|input| input.id == id).unwrap()
+}
+
+impl Daemon {
+    fn new() -> Self {
+        Self::with_config(config())
+    }
+
+    fn with_config(cfg: VoxidConfig) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "vx287-wait-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        crate::fs::save_config(&path, &cfg).unwrap();
+        let scenes: [(&str, fn(&mut VoxidConfig)); 6] = [
+            ("mic", |cfg| input_mut(cfg, "mic").gain_db = -20.0),
+            ("line", |cfg| input_mut(cfg, "line").gain_db = -20.0),
+            ("both", |cfg| {
+                input_mut(cfg, "mic").gain_db = -20.0;
+                input_mut(cfg, "line").gain_db = -20.0;
+            }),
+            ("mute", |cfg| {
+                input_mut(cfg, "line").mute = true;
+                input_mut(cfg, "mic").gain_db = -20.0;
+            }),
+            ("off", |cfg| {
+                input_mut(cfg, "line").enabled = false;
+                input_mut(cfg, "mic").gain_db = -20.0;
+            }),
+            ("on", |cfg| {
+                input_mut(cfg, "line").enabled = true;
+                input_mut(cfg, "line").mute = false;
+                input_mut(cfg, "mic").gain_db = -20.0;
+            }),
+        ];
+        for (name, edit) in scenes {
+            let mut scene = cfg.clone();
+            edit(&mut scene);
+            let snapshot = crate::edit::capture_snapshot(&scene, name, name).unwrap();
+            crate::fs::save_snapshot(&path, &snapshot).unwrap();
+        }
+        let mut profile = cfg.clone();
+        input_mut(&mut profile, "line").gain_db = -9.0;
+        input_mut(&mut profile, "line").enabled = true;
+        crate::fs::save_config_profile(
+            &crate::fs::ConfigLock::acquire(&path, Duration::ZERO).unwrap(),
+            &ConfigProfile::from_config("profile", "Profile", None, false, &profile),
+        )
+        .unwrap();
+        let runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        Self {
+            watch: ConfigWatch::new(FileStamps::read(&path, runtime.config())),
+            edits: UnsavedEdits::new(runtime.config().clone()),
+            waiting: Waiting::default(),
+            logger: DaemonLogger::open(&cfg, Some(&dir.join("logs"))),
+            away: None,
+            saves: 0,
+            now: Instant::now(),
+            dir,
+            path,
+            runtime,
+        }
+    }
+
+    /// Starts a recovery during which the queue has room for `room` commands that are no stops.
+    fn lose_the_graph(&mut self, room: usize) {
+        self.play();
+        self.away = self.runtime.take_graph();
+        assert!(self.away.is_some());
+        self.fill_queue(room);
+    }
+
+    fn fill_queue(&mut self, room: usize) {
+        let mut probe =
+            AudioEngineRuntime::new_in_process(config(), RuntimeMode::HeadlessDaemon).unwrap();
+        let bypass = EngineCommand::SetMasterBypass(false);
+        let mut places = 0;
+        while probe.send_command(bypass.clone()).is_ok() {
+            places += 1;
+        }
+        for _ in 0..places - room {
+            self.runtime.send_command(bypass.clone()).unwrap();
+        }
+    }
+
+    fn fill_queue_up(&mut self) {
+        let bypass = EngineCommand::SetMasterBypass(false);
+        while self.runtime.send_command(bypass.clone()).is_ok() {}
+    }
+
+    /// Ends the recovery. The queue is still full.
+    fn return_the_graph(&mut self) {
+        self.runtime.restore_graph(self.away.take().unwrap());
+    }
+
+    /// One block of the audio thread, which empties the queue.
+    fn play(&mut self) {
+        let silence = [[0.0_f32; 2]; FRAMES];
+        let inputs = vec![&silence[..]; self.runtime.config().inputs.len()];
+        let (mut main, mut monitor) = ([[0.0_f32; 2]; FRAMES], [[0.0_f32; 2]; FRAMES]);
+        self.runtime
+            .process_block(&inputs, &mut [&mut main], &mut monitor, FRAMES);
+    }
+
+    fn with_host<T>(&mut self, run: impl FnOnce(&mut Waiting, &mut Host<'_>) -> T) -> T {
+        run(
+            &mut self.waiting,
+            &mut Host {
+                path: &self.path,
+                runtime: &mut self.runtime,
+                watch: &mut self.watch,
+                edits: &mut self.edits,
+                recent_io_warnings: &mut VecDeque::new(),
+                logger: &mut self.logger,
+            },
+        )
+    }
+
+    fn observe(&mut self) {
+        observe_config_files(
+            &self.path,
+            &mut self.watch,
+            &mut self.runtime,
+            &mut self.edits,
+            &mut self.logger,
+            self.now,
+        );
+    }
+
+    /// One turn of the loop, `ms` after the last one.
+    fn turn_after(&mut self, ms: u64) {
+        self.now += Duration::from_millis(ms);
+        self.observe();
+        let (now, is_recovering) = (self.now, self.away.is_some());
+        self.with_host(|waiting, host| waiting.run(host, None, is_recovering, now));
+    }
+
+    fn request(&mut self, request: IpcRequest) -> IpcResponse {
+        self.observe();
+        let note = self.with_host(|waiting, host| waiting.before_request(&request, host));
+        let history = crate::engine::TelemetryHistoryBuffer::new(1, 1);
+        let answer = handle_ipc_request(
+            &self.path,
+            &mut self.runtime,
+            None,
+            request,
+            &AtomicBool::new(false),
+            &DaemonTelemetryContext {
+                shm_name: None,
+                stream_shm: None,
+                history: &history,
+            },
+            &mut self.edits,
+            self.now,
+            &mut self.logger,
+            &mut VecDeque::new(),
+            &[],
+            &mut PreviewHost::new(),
+        );
+        self.with_host(|waiting, host| waiting.after_request(note, &answer, host));
+        answer
+    }
+
+    fn accept(&mut self, request: IpcRequest) {
+        let answer = self.request(request);
+        assert!(
+            !matches!(
+                answer,
+                IpcResponse::Error { .. } | IpcResponse::RevisionMismatch(_)
+            ),
+            "{answer:?}"
+        );
+    }
+
+    /// A client sends its whole configuration with `edit`.
+    fn commit(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
+        let mut cfg = self.runtime.config().clone();
+        edit(&mut cfg);
+        self.accept(IpcRequest::CommitConfig {
+            config: Box::new(cfg),
+        });
+    }
+
+    fn command(&mut self, command: EngineCommand) {
+        self.accept(IpcRequest::SendCommand(command));
+    }
+
+    fn scene(&mut self, name: &str) {
+        self.observe();
+        handle_daemon_obs_event(
+            &self.path,
+            &mut self.runtime,
+            None,
+            ObsInboundEvent::ProgramSceneChanged {
+                scene_name: name.to_string(),
+            },
+            &mut self.edits,
+            &mut self.waiting,
+            self.watch.reload_at().is_some(),
+            &mut self.logger,
+        );
+    }
+
+    fn file(&self) -> VoxidConfig {
+        VoxidConfig::from_toml_str(&fs::read_to_string(&self.path).unwrap()).unwrap()
+    }
+
+    /// Another program changes `config.toml`.
+    fn save(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
+        let mut cfg = self.file();
+        edit(&mut cfg);
+        self.write(&cfg.to_toml_string().unwrap());
+    }
+
+    fn write(&mut self, text: &str) {
+        self.saves += 1;
+        fs::write(&self.path, text).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&self.path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(self.saves))
+            .unwrap();
+    }
+
+    fn index(&self, id: &str) -> InputId {
+        let inputs = &self.runtime.config().inputs;
+        InputId(inputs.iter().position(|i| i.id == id).unwrap() as u32)
+    }
+
+    fn input(&self, id: &str) -> &InputDevice {
+        &self.runtime.config().inputs[self.index(id).0 as usize]
+    }
+
+    fn gains(&self) -> (f32, f32) {
+        (self.input("mic").gain_db, self.input("line").gain_db)
+    }
+
+    fn is_on(&self, id: &str) -> bool {
+        self.input(id).enabled
+    }
+
+    fn log(&self) -> String {
+        fs::read_dir(self.dir.join("logs"))
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect()
+    }
+
+    fn count_in_log(&self, line: &str) -> usize {
+        self.log().matches(line).count()
+    }
+
+    /// The recovery ends, and the audio thread empties the queue.
+    fn recover(&mut self) {
+        self.return_the_graph();
+        self.turn_after(100);
+        self.play();
+        self.turn_after(10);
+        self.play();
+        self.turn_after(10);
+    }
+}
+
+#[test]
+fn adr0287_i5_only_the_last_refused_scene_is_applied() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.scene("mic");
+    daemon.scene("line");
+    daemon.recover();
+    assert_eq!(daemon.gains(), (0.0, -20.0));
+    assert_eq!(daemon.runtime.config_revision(), 1);
+    assert_eq!(
+        daemon.count_in_log("scene `mic` waits for audio recovery"),
+        1
+    );
+    assert_eq!(
+        daemon.count_in_log("scene `line` waits for audio recovery"),
+        1
+    );
+    assert_eq!(daemon.count_in_log("applied waiting scene"), 1);
+    assert_eq!(daemon.count_in_log("applied waiting scene `line`"), 1);
+
+    // A scene that is applied at once ends the wait of the one before.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.scene("mic");
+    daemon.return_the_graph();
+    daemon.play();
+    daemon.scene("line");
+    daemon.turn_after(10);
+    assert_eq!(daemon.gains(), (0.0, -20.0));
+    assert_eq!(daemon.runtime.config_revision(), 1);
+
+    // An event that changes nothing does not.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.scene("mic");
+    daemon.scene("unbound");
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+}
+
+#[test]
+fn adr0287_i5_scene_is_retried_when_the_queue_has_room() {
+    // The recovery has ended, but no block has emptied the queue.
+    let full = || {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(0);
+        daemon.scene("mic");
+        daemon.return_the_graph();
+        for _ in 0..5 {
+            daemon.turn_after(10);
+        }
+        assert_eq!(daemon.runtime.config_revision(), 0);
+        assert_eq!(daemon.gains(), (0.0, 0.0));
+        daemon
+    };
+    let mut daemon = full();
+    daemon.play();
+    for _ in 0..5 {
+        daemon.turn_after(10);
+    }
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+    assert_eq!(daemon.runtime.config_revision(), 1);
+
+    let mut daemon = full();
+    daemon.scene("line");
+    daemon.play();
+    daemon.turn_after(10);
+    assert_eq!(daemon.gains(), (0.0, -20.0));
+
+    // The next recovery begins before there is room.
+    let mut daemon = full();
+    daemon.away = daemon.runtime.take_graph();
+    daemon.turn_after(10);
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+
+    // The client of OBS is made anew, and gets the scene itself.
+    let mut daemon = full();
+    daemon.save(|cfg| cfg.obs_websocket.crossfade_ms += 1.0);
+    daemon.play();
+    daemon.turn_after(10);
+    daemon.turn_after(100);
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+}
+
+#[test]
+fn adr0287_i5_scene_that_never_fits_is_dropped() {
+    let mut cfg = config();
+    for n in 0..1100 {
+        let mut group = ChannelGroup::new(format!("g{n:04}"), "G", crate::config::GroupKind::Dca);
+        group.gain_db = -1.0;
+        cfg.groups.push(group);
+    }
+    let mut daemon = Daemon::with_config(cfg);
+    let mut scene = daemon.runtime.config().clone();
+    for group in &mut scene.groups {
+        group.gain_db = -2.0;
+    }
+    let snapshot = crate::edit::capture_snapshot(&scene, "mic", "mic").unwrap();
+    crate::fs::save_snapshot(&daemon.path, &snapshot).unwrap();
+    daemon.lose_the_graph(0);
+    daemon.scene("mic");
+    daemon.recover();
+    for _ in 0..5 {
+        daemon.play();
+        daemon.turn_after(10);
+    }
+    assert_eq!(daemon.runtime.config().groups[0].gain_db, -1.0);
+    assert_eq!(daemon.count_in_log("failed to apply OBS scene `mic`"), 1);
+}
+
+#[test]
+fn adr0287_i7_scene_waits_while_the_worker_runs() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.scene("mute");
+    let mut expected = config();
+    input_mut(&mut expected, "line").mute = true;
+    for _ in 0..200 {
+        daemon.turn_after(1000);
+        assert_eq!(daemon.runtime.config(), &expected.normalized());
+    }
+    // There is room, but the devices are not back.
+    let mut graph = daemon.away.take().unwrap();
+    let (mut main, mut monitor) = ([[0.0_f32; 2]; FRAMES], [[0.0_f32; 2]; FRAMES]);
+    let silence = [[0.0_f32; 2]; FRAMES];
+    graph.process_block(
+        &[&silence, &silence],
+        &mut [&mut main],
+        &mut monitor,
+        FRAMES,
+    );
+    daemon.away = Some(graph);
+    daemon.turn_after(10);
+    assert_eq!(daemon.runtime.config(), &expected.normalized());
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+    assert!(daemon.input("line").mute);
+}
+
+#[test]
+fn adr0287_i6_stops_after_the_scene_stay() {
+    // The client turns `line`, which is off, on and off again. The scene has it on.
+    let mut cfg = config();
+    input_mut(&mut cfg, "line").enabled = false;
+    let mut daemon = Daemon::with_config(cfg);
+    daemon.lose_the_graph(2);
+    daemon.scene("on");
+    daemon.commit(|cfg| input_mut(cfg, "line").enabled = true);
+    daemon.commit(|cfg| input_mut(cfg, "line").enabled = false);
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+    assert!(!daemon.is_on("line"));
+
+    // Without the client, the scene turns it on.
+    let mut cfg = config();
+    input_mut(&mut cfg, "line").enabled = false;
+    let mut daemon = Daemon::with_config(cfg);
+    daemon.lose_the_graph(0);
+    daemon.scene("on");
+    daemon.recover();
+    assert!(daemon.is_on("line"));
+
+    // Another change after the scene stays too.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(1);
+    daemon.scene("both");
+    daemon.commit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, -3.0));
+
+    // A command, which does not change the configuration.
+    for name in ["on", "profile"] {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(0);
+        daemon.scene(name);
+        daemon.command(EngineCommand::SetInputEnabled {
+            id: daemon.index("line"),
+            enabled: false,
+        });
+        daemon.command(EngineCommand::SetInputMute {
+            id: daemon.index("mic"),
+            muted: true,
+        });
+        daemon.recover();
+        assert!(!daemon.is_on("line"), "{name}");
+        assert!(daemon.input("mic").mute, "{name}");
+    }
+
+    // A scene that switches the profile brings its own values, but no sound that was stopped.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(1);
+    daemon.scene("profile");
+    daemon.commit(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+    daemon.commit(|cfg| input_mut(cfg, "line").enabled = false);
+    daemon.commit(|cfg| cfg.outputs[0].mute = true);
+    daemon.recover();
+    assert_eq!(daemon.gains(), (0.0, -9.0));
+    assert!(!daemon.is_on("line"));
+    assert!(daemon.runtime.config().outputs[0].mute);
+}
+
+#[test]
+fn adr0287_i5_scene_and_file_apply_in_order() {
+    // The file comes first.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.scene("mic");
+    daemon.turn_after(100);
+    // Saved again, but its place does not change.
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -4.0);
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+
+    // The scene comes first.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.scene("mic");
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-3.0, 0.0));
+    assert_eq!(daemon.count_in_log("applied waiting scene `mic`"), 1);
+
+    // An invalid file does not hold up the scene.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.write("inputs = [");
+    daemon.turn_after(10);
+    daemon.scene("mic");
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+
+    // The OFF of the scene stays in both orders, although the file has the input on.
+    for is_file_first in [true, false] {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(0);
+        if !is_file_first {
+            daemon.scene("off");
+        }
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        if is_file_first {
+            daemon.scene("off");
+        }
+        daemon.recover();
+        assert!(!daemon.is_on("line"), "file first {is_file_first}");
+        assert!(daemon.file().inputs.iter().all(|input| input.enabled));
+    }
+}
+
+#[test]
+fn adr0287_i12_a_file_waits_for_the_recovery() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(100);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    for _ in 0..100 {
+        daemon.turn_after(1000);
+    }
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+    daemon.recover();
+    assert_eq!(daemon.gains(), (-3.0, 0.0));
+    assert_eq!(daemon.runtime.config_revision(), 1);
+
+    // Without a recovery, it waits only for room.
+    let mut daemon = Daemon::new();
+    daemon.play();
+    daemon.fill_queue(0);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.turn_after(100);
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+    daemon.play();
+    daemon.turn_after(10);
+    assert_eq!(daemon.gains(), (-3.0, 0.0));
+    assert_eq!(daemon.runtime.config_revision(), 1);
+}
+
+#[test]
+fn adr0287_i12_stops_outlive_a_waiting_file() {
+    let off = |daemon: &Daemon| EngineCommand::SetInputEnabled {
+        id: daemon.index("line"),
+        enabled: false,
+    };
+    type Stop = fn(&mut Daemon, EngineCommand);
+    let senders: [(&str, Stop); 6] = [
+        ("CommitConfig", |daemon, _| {
+            daemon.commit(|cfg| input_mut(cfg, "line").enabled = false);
+        }),
+        ("LiveCommit", |daemon, off| {
+            let line = daemon.index("line").0;
+            daemon.accept(IpcRequest::LiveCommit(LiveCommitPayload {
+                expected_revision: daemon.runtime.config_revision(),
+                commands: vec![off],
+                input_driver_toggles: vec![(line, false)],
+                output_driver_toggles: Vec::new(),
+            }));
+        }),
+        ("SendCommand", |daemon, off| daemon.command(off)),
+        ("applied scene", |daemon, _| daemon.scene("off")),
+        ("refused scene that is replaced", |daemon, _| {
+            daemon.fill_queue_up();
+            daemon.scene("off");
+            daemon.scene("mic");
+        }),
+        ("refused scene that is dropped", |daemon, _| {
+            daemon.fill_queue_up();
+            daemon.scene("off");
+            daemon.waiting = Waiting::default();
+        }),
+    ];
+    for (sender, stop) in senders {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(200);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        let command = off(&daemon);
+        stop(&mut daemon, command);
+        // Longer than an unsaved edit is kept.
+        daemon.turn_after(61_000);
+        daemon.save(|cfg| cfg.logging.max_files += 1);
+        daemon.turn_after(1000);
+        daemon.recover();
+        assert!(!daemon.is_on("line"), "{sender}");
+        assert!(
+            daemon.file().inputs.iter().all(|input| input.enabled),
+            "{sender}: the daemon does not write the file"
+        );
+        assert_eq!(daemon.watch.reload_at(), None, "{sender}");
+
+        // A file that is saved after that has its own value.
+        daemon.turn_after(61_000);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -6.0);
+        daemon.turn_after(10);
+        daemon.turn_after(100);
+        daemon.play();
+        daemon.turn_after(10);
+        assert!(daemon.is_on("line"), "{sender}");
+    }
+}
+
+#[test]
+fn adr0287_i12_last_accepted_on_wins_over_a_waiting_file() {
+    let command = |daemon: &Daemon, enabled| EngineCommand::SetInputEnabled {
+        id: daemon.index("line"),
+        enabled,
+    };
+    for is_command in [true, false] {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(200);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        for enabled in [false, true] {
+            if is_command {
+                let command = command(&daemon, enabled);
+                daemon.command(command);
+            } else {
+                daemon.commit(|cfg| input_mut(cfg, "line").enabled = enabled);
+            }
+        }
+        daemon.turn_after(61_000);
+        daemon.recover();
+        assert!(daemon.is_on("line"), "command {is_command}");
+        assert_eq!(daemon.gains(), (-3.0, 0.0));
+    }
+}
+
+/// The CLI writes the file and then asks for the value, which takes in the whole file.
+#[test]
+fn adr0287_i12_stops_outlive_a_file_that_a_request_takes_in() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(200);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.scene("off");
+    daemon.turn_after(61_000);
+    daemon.accept(IpcRequest::DevicesGain {
+        id: "mic".to_string(),
+        db: -3.0,
+    });
+    assert!(!daemon.is_on("line"));
+    daemon.recover();
+    assert!(!daemon.is_on("line"));
+
+    // An unmute by the CLI is the last word.
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(200);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.scene("mute");
+    daemon.accept(IpcRequest::DevicesMute {
+        id: "line".to_string(),
+        kind: Some("input".to_string()),
+        muted: false,
+    });
+    assert!(!daemon.input("line").mute);
+    daemon.recover();
+    assert!(!daemon.input("line").mute);
+}

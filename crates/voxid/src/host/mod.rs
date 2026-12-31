@@ -20,6 +20,7 @@ mod io_resync;
 mod logger;
 mod preview;
 mod virtual_slots;
+mod waiting;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -45,13 +46,14 @@ use config_watch::{
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
-    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart,
+    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart, is_recovering,
     prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
 use io_resync::resync_driver;
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
 use virtual_slots::{VirtualSlots, sync_virtual_toggles};
+use waiting::{Host, Waiting};
 
 /// Result type of the engine host entry points.
 pub type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -461,6 +463,7 @@ pub fn run_headless_daemon_with(
 
     let mut config_watch = ConfigWatch::new(start_stamps);
     let mut unsaved_edits = UnsavedEdits::new(runtime.config().clone());
+    let mut waiting = Waiting::default();
     let mut preview = PreviewHost::new();
     let mut logged_clip_locks = ClipLockReport::default();
     let mut logged_stream_error = None;
@@ -650,7 +653,16 @@ pub fn run_headless_daemon_with(
                     &mut logger,
                 );
             }
-            handle_ipc_request(
+            let mut host = Host {
+                path,
+                runtime: &mut runtime,
+                watch: &mut config_watch,
+                edits: &mut unsaved_edits,
+                recent_io_warnings: &mut recent_io_warnings,
+                logger: &mut logger,
+            };
+            let note = waiting.before_request(&req, &mut host);
+            let answer = handle_ipc_request(
                 path,
                 &mut runtime,
                 io_driver_opt.as_mut(),
@@ -663,7 +675,17 @@ pub fn run_headless_daemon_with(
                 &mut recent_io_warnings,
                 &faults_before_restart,
                 &mut preview,
-            )
+            );
+            let mut host = Host {
+                path,
+                runtime: &mut runtime,
+                watch: &mut config_watch,
+                edits: &mut unsaved_edits,
+                recent_io_warnings: &mut recent_io_warnings,
+                logger: &mut logger,
+            };
+            waiting.after_request(note, &answer, &mut host);
+            answer
         });
         if let Some(ref bridge) = local_bridge {
             let _ = bridge.poll(|req| {
@@ -686,7 +708,16 @@ pub fn run_headless_daemon_with(
                         &mut logger,
                     );
                 }
-                handle_ipc_request(
+                let mut host = Host {
+                    path,
+                    runtime: &mut runtime,
+                    watch: &mut config_watch,
+                    edits: &mut unsaved_edits,
+                    recent_io_warnings: &mut recent_io_warnings,
+                    logger: &mut logger,
+                };
+                let note = waiting.before_request(&req, &mut host);
+                let answer = handle_ipc_request(
                     path,
                     &mut runtime,
                     io_driver_opt.as_mut(),
@@ -699,7 +730,17 @@ pub fn run_headless_daemon_with(
                     &mut recent_io_warnings,
                     &faults_before_restart,
                     &mut preview,
-                )
+                );
+                let mut host = Host {
+                    path,
+                    runtime: &mut runtime,
+                    watch: &mut config_watch,
+                    edits: &mut unsaved_edits,
+                    recent_io_warnings: &mut recent_io_warnings,
+                    logger: &mut logger,
+                };
+                waiting.after_request(note, &answer, &mut host);
+                answer
             });
         }
         // After both request sources, so a `PreviewStatus` that waited behind a long pause of
@@ -718,6 +759,8 @@ pub fn run_headless_daemon_with(
                     io_driver_opt.as_mut(),
                     ev,
                     &mut unsaved_edits,
+                    &mut waiting,
+                    config_watch.reload_at().is_some(),
                     &mut logger,
                 );
             }
@@ -732,22 +775,20 @@ pub fn run_headless_daemon_with(
             &mut logger,
             now,
         );
-        let config_reloaded = config_watch.take_due(now)
-            && match reload_from_disk(
+        let is_recovering = is_recovering(io_driver_opt.as_ref());
+        let config_reloaded = waiting.run(
+            &mut Host {
                 path,
-                &mut runtime,
-                io_driver_opt.as_mut(),
-                &mut unsaved_edits,
-                now,
-                &mut recent_io_warnings,
-                &mut logger,
-            ) {
-                Ok(()) => true,
-                Err(err) => {
-                    logger.warn("hot_reload", &format!("ignored: {err}"));
-                    false
-                }
-            };
+                runtime: &mut runtime,
+                watch: &mut config_watch,
+                edits: &mut unsaved_edits,
+                recent_io_warnings: &mut recent_io_warnings,
+                logger: &mut logger,
+            },
+            io_driver_opt.as_mut(),
+            is_recovering,
+            now,
+        );
         if (config_adopted || config_reloaded) && runtime.config().obs_websocket != last_obs_config
         {
             last_obs_config = runtime.config().obs_websocket.clone();

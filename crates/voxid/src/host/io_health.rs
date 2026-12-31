@@ -92,6 +92,13 @@ pub(super) fn spawn_io_restart(
     rx
 }
 
+/// Whether another thread opens the devices, or a lost stream waits to be closed. `io_driver` is
+/// `None` while it is on that thread (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
+    io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream)
+}
+
 /// Takes the driver and the graph back from the thread of [`spawn_io_restart`], and brings the
 /// devices to the changes made meanwhile (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
@@ -527,9 +534,8 @@ pub(super) fn build_io_diagnostics_snapshot(
             .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
         faulted_devices.push(entry.clone());
     }
-    let is_recovering = io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream);
     IoDiagnosticsSnapshot {
-        io_state: if is_recovering {
+        io_state: if is_recovering(io_driver) {
             IoState::Recovering
         } else {
             IoState::Running

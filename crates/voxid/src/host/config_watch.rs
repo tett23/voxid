@@ -268,6 +268,7 @@ mod tests {
         DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request,
     };
     use super::super::preview::PreviewHost;
+    use super::super::waiting::Waiting;
     use super::*;
     use crate::config::{InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap};
     use crate::engine::{
@@ -283,6 +284,7 @@ mod tests {
         watch: ConfigWatch,
         runtime: AudioEngineRuntime,
         edits: UnsavedEdits,
+        waiting: Waiting,
         logger: DaemonLogger,
         saves: u64,
         now: Instant,
@@ -319,6 +321,7 @@ mod tests {
                 watch,
                 edits,
                 runtime,
+                waiting: Waiting::default(),
                 logger,
                 saves: 0,
                 now: Instant::now(),
@@ -368,17 +371,19 @@ mod tests {
         fn turn_after(&mut self, ms: u64) {
             self.now += Duration::from_millis(ms);
             self.observe();
-            if self.watch.take_due(self.now) {
-                let _ = super::super::reload_from_disk(
-                    &self.path,
-                    &mut self.runtime,
-                    None,
-                    &mut self.edits,
-                    self.now,
-                    &mut VecDeque::new(),
-                    &mut self.logger,
-                );
-            }
+            self.waiting.run(
+                &mut super::super::waiting::Host {
+                    path: &self.path,
+                    runtime: &mut self.runtime,
+                    watch: &mut self.watch,
+                    edits: &mut self.edits,
+                    recent_io_warnings: &mut VecDeque::new(),
+                    logger: &mut self.logger,
+                },
+                None,
+                false,
+                self.now,
+            );
         }
 
         fn gain(&self) -> f32 {
@@ -459,6 +464,8 @@ mod tests {
                 None,
                 event,
                 &mut self.edits,
+                &mut self.waiting,
+                self.watch.reload_at().is_some(),
                 &mut self.logger,
             );
         }
