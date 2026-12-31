@@ -481,7 +481,7 @@ pub(super) fn build_io_diagnostics_snapshot(
     }
     IoDiagnosticsSnapshot {
         io_state: io.state,
-        recording_closed: io.recording_closed,
+        recording_closed: runtime.is_recording_closed_by_loss(),
         clock_mode,
         faulted_slots,
         recent_warnings: crate::diagnostics::current_io_warnings(

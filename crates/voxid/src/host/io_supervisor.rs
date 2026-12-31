@@ -18,7 +18,8 @@ use crate::io::{
 
 use super::DaemonLogger;
 use super::io_health::{
-    DeviceRecovery, drain_io_driver_warnings, finish_io_restart, should_clear_recent_io_warnings,
+    DeviceRecovery, drain_io_driver_warnings, finish_io_restart, prepare_daemon_io_driver,
+    should_clear_recent_io_warnings,
 };
 use super::preview::PreviewHost;
 use super::waiting::{Host, Waiting};
@@ -91,7 +92,6 @@ pub(super) struct IoReport<'a> {
     pub(super) state: IoState,
     /// Faults of the driver that is away.
     pub(super) faults_before_restart: &'a [FaultedDeviceEntry],
-    pub(super) recording_closed: bool,
 }
 
 /// When the devices are opened.
@@ -149,6 +149,31 @@ pub(super) struct IoRestartOutcome {
 
 /// Makes a driver for the devices of the runtime, before anything is open.
 pub(super) type MakeDriver = Box<dyn Fn(&AudioEngineRuntime) -> PlatformAudioIoDriver>;
+
+/// How the daemon makes its first driver and each one after a loss.
+pub(super) fn daemon_driver_maker(
+    virtual_shm_arena: Option<crate::backend::SharedShmArena>,
+    #[cfg(target_os = "linux")] virtual_ring_arena: Option<Arc<crate::backend::VirtualRingArena>>,
+    process_taps: bool,
+) -> MakeDriver {
+    Box::new(move |runtime| {
+        let mut driver = prepare_daemon_io_driver(
+            runtime.config().audio.buffer_frames.max(64) as usize,
+            virtual_shm_arena.as_ref(),
+            #[cfg(target_os = "linux")]
+            virtual_ring_arena.as_ref(),
+            #[cfg(target_os = "linux")]
+            runtime.virtual_backend_device_ids(),
+        );
+        #[cfg(target_os = "macos")]
+        driver.set_process_taps_enabled(process_taps);
+        #[cfg(not(target_os = "macos"))]
+        let _ = process_taps;
+        #[cfg(any(unix, target_os = "windows"))]
+        driver.set_virtual_slots(runtime.virtual_slot_map());
+        driver
+    })
+}
 
 /// The thread that has the driver and the graph while it opens the devices.
 struct Worker {
@@ -218,7 +243,6 @@ pub(super) struct IoSupervisor {
     /// What `System Default` was opened on, for the next driver.
     default_devices: DefaultDevices,
     faults_before_restart: Vec<FaultedDeviceEntry>,
-    recording_closed: bool,
     is_stall_logged: bool,
     /// The driver was made for a change after the daemon had given up. When that fails, no other
     /// try follows by itself.
@@ -246,7 +270,6 @@ impl IoSupervisor {
             limiter: RebuildLimiter::default(),
             default_devices: DefaultDevices::default(),
             faults_before_restart: Vec::new(),
-            recording_closed: false,
             is_stall_logged: false,
             is_only_try: false,
             device_recovery: DeviceRecovery::default(),
@@ -282,7 +305,6 @@ impl IoSupervisor {
         let report = IoReport {
             state: self.state(now),
             faults_before_restart: &self.faults_before_restart,
-            recording_closed: self.recording_closed,
         };
         (self.driver.as_mut(), report)
     }
@@ -320,13 +342,6 @@ impl IoSupervisor {
         );
         // After that, so what waited is in the new graph.
         self.rebuild_when_due(host, now);
-        if self
-            .driver
-            .as_ref()
-            .is_some_and(PlatformAudioIoDriver::is_running)
-        {
-            self.recording_closed = false;
-        }
         has_file
     }
 
@@ -381,7 +396,7 @@ impl IoSupervisor {
             return;
         }
         // The recording first, while its queue still has what was played.
-        self.recording_closed |= close_recording(host.runtime, host.logger);
+        close_recording(host.runtime, host.logger);
         if let Some(mut driver) = self.driver.take() {
             let stopped = driver.stop();
             self.loss_reason.get_or_insert_with(|| LossReason {
@@ -594,13 +609,11 @@ impl IoSupervisor {
     }
 }
 
-/// Closes the file of a recording, and returns whether there was one.
-fn close_recording(runtime: &mut AudioEngineRuntime, logger: &mut DaemonLogger) -> bool {
-    if !runtime.has_recording_file() {
-        return false;
-    }
-    match runtime.stop_recording() {
-        Ok(summary) => logger.warn(
+/// Closes the file of a recording, if there is one.
+fn close_recording(runtime: &mut AudioEngineRuntime, logger: &mut DaemonLogger) {
+    match runtime.close_lost_recording() {
+        None => {}
+        Some(Ok(summary)) => logger.warn(
             "recording",
             &format!(
                 "stopped because audio stopped: frames={} path={}",
@@ -608,9 +621,8 @@ fn close_recording(runtime: &mut AudioEngineRuntime, logger: &mut DaemonLogger) 
                 summary.last_path.display()
             ),
         ),
-        Err(err) => logger.warn("recording", &err.to_string()),
+        Some(Err(err)) => logger.warn("recording", &err.to_string()),
     }
-    true
 }
 
 #[cfg(test)]

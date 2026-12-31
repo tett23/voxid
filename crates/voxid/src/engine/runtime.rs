@@ -611,6 +611,9 @@ pub struct AudioEngineRuntime {
     recording_error: Option<EngineError>,
     #[cfg(feature = "fs")]
     pending_recording_stop: bool,
+    /// The loss of the audio has closed a recording, and none was started since (root ADR 0289).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    recording_closed_by_loss: bool,
     /// 録音開始前に保持していた直近の有効録音パス（0 フレーム停止時の復元用、ADR 0207）。
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     prev_recording_output_path: Option<String>,
@@ -720,6 +723,8 @@ impl AudioEngineRuntime {
             recording_error: None,
             #[cfg(feature = "fs")]
             pending_recording_stop: false,
+            #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+            recording_closed_by_loss: false,
             prev_recording_output_path: None,
             profiler_aggregator,
             virtual_backend: None,
@@ -1585,6 +1590,10 @@ impl AudioEngineRuntime {
     #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     pub fn sync_stream_inputs(&mut self) -> Result<(), EngineError> {
         self.stream_swaps_in_flight -= self.stream_return_rx.drain_drop();
+        if self.cmd_tx.has_lost_graph() {
+            // None of them comes back.
+            self.stream_swaps_in_flight = 0;
+        }
         let Some(streams) = &mut self.stream_inputs else {
             return Ok(());
         };
@@ -2219,6 +2228,10 @@ impl AudioEngineRuntime {
         }
         self.recording_writer = Some(writer);
         self.recording_error = None;
+        #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+        {
+            self.recording_closed_by_loss = false;
+        }
         self.recording_wf_rx = Some(waveform_rx);
         self.prev_recording_output_path = self.recording_output_path.replace(path_str.clone());
         Ok(path_str)
@@ -2270,6 +2283,19 @@ impl AudioEngineRuntime {
             self.recording_output_path = Some(summary.last_path.display().to_string());
         }
         Ok(summary)
+    }
+
+    /// Closes the recording because its audio is lost, or does nothing without one (root ADR 0289).
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) fn close_lost_recording(&mut self) -> Option<Result<RecordingSummary, EngineError>> {
+        self.recording_writer.as_ref()?;
+        self.recording_closed_by_loss = true;
+        Some(self.stop_recording())
+    }
+
+    #[cfg(all(feature = "ipc", feature = "fs", not(target_arch = "wasm32")))]
+    pub(crate) const fn is_recording_closed_by_loss(&self) -> bool {
+        self.recording_closed_by_loss
     }
 
     /// Whether a recording is being written, also after the audio that it records was lost.

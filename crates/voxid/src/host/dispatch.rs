@@ -228,7 +228,8 @@ pub(super) fn handle_ipc_request(
         }
         // The loss of the audio has closed it.
         IpcRequest::StopRecording
-            if matches!(io.state, IoState::Rebuilding | IoState::GaveUp)
+            if (runtime.is_recording_closed_by_loss()
+                || matches!(io.state, IoState::Rebuilding | IoState::GaveUp))
                 && !runtime.has_recording_file()
                 && runtime.recording_error().is_none() =>
         {

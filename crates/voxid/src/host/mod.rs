@@ -47,9 +47,9 @@ use config_watch::{
     ConfigWatch, FileStamps, UnsavedEdits, log_dropped_edits, observe_config_files,
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
-use io_health::{drain_io_driver_warnings, prepare_daemon_io_driver};
+use io_health::drain_io_driver_warnings;
 use io_supervisor::{
-    IoSupervisor, MakeDriver, OpenDevices, Opening, WAIT_AT_THE_END, open_devices,
+    IoSupervisor, OpenDevices, Opening, WAIT_AT_THE_END, daemon_driver_maker, open_devices,
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
@@ -389,23 +389,12 @@ fn run_daemon(
         startup_warnings.push(msg);
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
-    let make_driver: MakeDriver = Box::new(move |runtime| {
-        let mut driver = prepare_daemon_io_driver(
-            runtime.config().audio.buffer_frames.max(64) as usize,
-            virtual_shm_arena.as_ref(),
-            #[cfg(target_os = "linux")]
-            virtual_ring_arena.as_ref(),
-            #[cfg(target_os = "linux")]
-            runtime.virtual_backend_device_ids(),
-        );
-        #[cfg(target_os = "macos")]
-        driver.set_process_taps_enabled(process_taps);
-        #[cfg(not(target_os = "macos"))]
-        let _ = process_taps;
-        #[cfg(any(unix, target_os = "windows"))]
-        driver.set_virtual_slots(runtime.virtual_slot_map());
-        driver
-    });
+    let make_driver = daemon_driver_maker(
+        virtual_shm_arena,
+        #[cfg(target_os = "linux")]
+        virtual_ring_arena,
+        process_taps,
+    );
     let mut io_driver = make_driver(&runtime);
     if let Some(graph) = runtime.take_graph() {
         let outcome = open(&mut io_driver, graph, runtime.config(), Opening::Startup);

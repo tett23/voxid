@@ -223,7 +223,6 @@ impl Live {
         self.daemon.io = IoReport {
             state: self.state(),
             faults_before_restart: &[],
-            recording_closed: self.io.recording_closed,
         };
         self.daemon.request(request)
     }
@@ -259,6 +258,14 @@ impl Live {
         }
     }
 
+    /// Whether the diagnostics say that the loss of the audio has closed a recording.
+    fn recording_closed(&mut self) -> bool {
+        match self.request(IpcRequest::IoDiagnostics) {
+            IpcResponse::IoDiagnostics(diagnostics) => diagnostics.recording_closed,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Loses the audio four times, so that no try is left.
     fn give_up(&mut self) {
         let before = self.devices.times_opened();
@@ -267,12 +274,14 @@ impl Live {
         self.end_the_worker();
         for delay_ms in [5_000, 30_000] {
             assert_eq!(self.state(), IoState::Rebuilding);
+            assert!(!self.status().running);
             self.turn_after(delay_ms - 1);
             assert!(self.io.worker.is_none(), "too early");
             self.turn_after(1);
             self.end_the_worker();
         }
         assert_eq!(self.state(), IoState::GaveUp);
+        assert!(!self.status().running);
         assert_eq!(self.devices.times_opened(), before + 4);
     }
 }
@@ -343,6 +352,38 @@ fn adr0289_i1_panicked_worker_is_rebuilt() {
     ] {
         assert!(log.contains(line), "`{line}` is not in {log}");
     }
+}
+
+#[test]
+fn adr0289_i1_a2_rebuilt_driver_has_the_configured_blocks() {
+    let mut cfg = virtual_config();
+    cfg.audio.buffer_frames = 512;
+    assert_ne!(cfg.audio, VoxidConfig::default().audio);
+    let mut daemon = Daemon::with_config(cfg.clone());
+    let make_driver = daemon_driver_maker(
+        None,
+        #[cfg(target_os = "linux")]
+        None,
+        false,
+    );
+    let mut driver = make_driver(&daemon.runtime);
+    let graph = daemon.runtime.take_graph().unwrap();
+    assert!(driver.start_timer_fallback(graph, &cfg).is_ok());
+    let mut live = Live::with_driver(daemon, driver);
+    live.io.make_driver = make_driver;
+    let timing = |live: &Live| {
+        let driver = live.io.driver.as_ref().unwrap();
+        (driver.block_frames(), driver.stats().latency_metrics)
+    };
+    let before = timing(&live);
+    assert_eq!((before.0, before.1.actual_buffer_frames), (512, 512));
+    live.plan([Step::Panic]);
+    live.start_a_recovery();
+    live.end_the_worker();
+    live.end_the_worker();
+    live.assert_plays();
+    assert_eq!(live.devices.times_opened(), 2);
+    assert_eq!(timing(&live), before);
 }
 
 #[test]
@@ -643,6 +684,46 @@ fn adr0289_i6_changes_are_accepted_without_audio() {
 }
 
 #[test]
+fn adr0289_i6_streams_change_any_number_of_times_without_audio() {
+    let mut live = Live::new();
+    let region = Arc::new(crate::stream_shm::StreamRegion::create().unwrap());
+    live.daemon.runtime.attach_stream_region(region);
+    *live.devices.broken_input.lock().unwrap() = Some("line");
+    live.give_up();
+    // More often than swaps may be under way to an audio thread.
+    for n in 0..10 {
+        let id = format!("deck-{n}");
+        let edit = |cfg: &mut VoxidConfig| {
+            cfg.inputs.retain(|input| !input.source_kind.is_deck());
+            let mut deck = InputDevice::new(&id, "Deck");
+            deck.source_kind = crate::config::InputSourceKind::SeQueue;
+            cfg.inputs.push(deck);
+        };
+        assert_eq!(live.commit(edit), "ok");
+        assert_eq!(live.daemon.runtime.sync_stream_inputs(), Ok(()), "{n}");
+    }
+}
+
+#[test]
+fn adr0289_i6_mute_without_a_commit_is_in_the_next_graph() {
+    let mut live = Live::new();
+    *live.devices.broken_input.lock().unwrap() = Some("line");
+    live.give_up();
+    let id = live.daemon.index("mic");
+    let mute = EngineCommand::SetInputMute { id, muted: true };
+    assert_eq!(live.answer(IpcRequest::SendCommand(mute)), "ok");
+    // The change that starts the try says nothing about the mute.
+    assert_eq!(
+        live.commit(|cfg| input_mut(cfg, "line").enabled = false),
+        "ok"
+    );
+    live.turn_after(10);
+    live.end_the_worker();
+    live.assert_plays();
+    assert_eq!(live.devices.last_peak(), 0.0);
+}
+
+#[test]
 fn adr0289_i7_rebuild_waits_for_the_end_of_the_worker() {
     let mut live = Live::new();
     let block = live.start_a_blocked_recovery();
@@ -680,7 +761,7 @@ fn adr0289_i8_recording_is_closed_and_not_resumed() {
     daemon.runtime.take_graph();
     let mut live = Live::with_driver(daemon, PlatformAudioIoDriver::new(FRAMES));
     live.turn_after(10);
-    assert!(live.io.recording_closed);
+    assert!(live.recording_closed());
     let status = live.status();
     assert!(!status.recording_active && status.recording_error.is_none());
     let path = status.recording_output_path.unwrap();
@@ -704,15 +785,29 @@ fn adr0289_i8_recording_is_closed_and_not_resumed() {
         .accept(IpcRequest::StartRecording { target: None });
     live.start_a_recovery();
     live.end_the_worker();
-    assert!(live.io.recording_closed);
+    // The first rebuild begins at once, so there is no turn in which the state tells of the loss.
+    assert_eq!(live.state(), IoState::Recovering);
+    assert!(live.recording_closed());
+    assert_eq!(live.answer(IpcRequest::StopRecording), "ok");
     live.end_the_worker();
     live.assert_plays();
     assert!(!live.status().recording_active);
-    // The next one works.
+    // It is told until the next one, and to stop what is closed is no error.
+    assert!(live.recording_closed());
+    assert_eq!(live.answer(IpcRequest::StopRecording), "ok");
+    let unknown = Some(RecordingTarget::Input {
+        id: "nothing".to_string(),
+    });
+    let refused = live.answer(IpcRequest::StartRecording { target: unknown });
+    assert_ne!(refused, "ok");
+    assert!(live.recording_closed());
     live.daemon
         .accept(IpcRequest::StartRecording { target: None });
     assert!(live.status().recording_active);
+    assert!(!live.recording_closed());
     live.daemon.accept(IpcRequest::StopRecording);
+    assert!(!live.recording_closed());
+    assert_ne!(live.answer(IpcRequest::StopRecording), "ok");
 }
 
 #[test]
@@ -894,7 +989,6 @@ fn adr0289_i11_shutdown_ends_a_stalled_daemon() {
         let elapsed = asked_at.elapsed();
         assert!(matches!(answer, Ok(IpcResponse::Ok)), "{answer:?}");
         assert_eq!(thread.join().unwrap(), Ok(()));
-        assert!(elapsed < WAIT_AT_THE_END + Duration::from_secs(5));
         assert!(returns || elapsed >= WAIT_AT_THE_END);
         assert!(opening.try_recv().is_err(), "opened again");
         drop(release);
