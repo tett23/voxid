@@ -19,6 +19,10 @@ use super::daemon_poll::PollKind;
 use super::*;
 use crate::state_actions::deck_item_path;
 
+mod recovery;
+
+use recovery::RecoveryWait;
+
 /// How long the daemon may take for one commit. It is shown as not responding only after this time.
 pub(super) const ANSWER_WAIT_MS: u64 = 60_000;
 
@@ -180,6 +184,8 @@ enum CommitOutcome {
     /// commit.
     Conflict,
     Refused {
+        /// Of the error of the daemon.
+        code: Option<String>,
         message: String,
     },
     /// The daemon may or may not have carried it out.
@@ -197,6 +203,12 @@ enum CommitState {
     Unknown { sent: VoxidConfig },
     /// The configuration of the daemon has been asked for.
     Reading { sent: VoxidConfig },
+    /// The rest waits for the end of a recovery. `sent` is what the daemon has, and `screen` the
+    /// configuration of the GUI at the last look.
+    Waiting {
+        sent: VoxidConfig,
+        screen: Box<VoxidConfig>,
+    },
 }
 
 pub(super) struct BackgroundCommit {
@@ -217,6 +229,7 @@ pub(super) struct BackgroundCommit {
     was_sent_live: bool,
     /// The daemon has once not run the current [`Step::Rest`], for an unknown reason.
     is_rest_resent: bool,
+    recovery_wait: RecoveryWait,
     /// How often the daemon has not taken the current silences.
     silence_failures: u8,
     /// How often in a row the daemon had another configuration than expected.
@@ -298,7 +311,8 @@ impl BackgroundCommit {
         match &self.state {
             CommitState::Sent { sent, .. }
             | CommitState::Unknown { sent }
-            | CommitState::Reading { sent } => sent,
+            | CommitState::Reading { sent }
+            | CommitState::Waiting { sent, .. } => sent,
         }
     }
 }
@@ -417,13 +431,13 @@ fn send_commit(endpoint: &IpcEndpoint, job: CommitJob) -> CommitOutcome {
 }
 
 fn failed_commit(answer: Result<IpcResponse, EngineError>) -> CommitOutcome {
-    let message = match answer {
-        Ok(IpcResponse::Error { message, .. }) => message,
-        Ok(_) => "unexpected IPC response to a commit".to_string(),
+    let (code, message) = match answer {
+        Ok(IpcResponse::Error { code, message }) => (Some(code), message),
+        Ok(_) => (None, "unexpected IPC response to a commit".to_string()),
         Err(EngineError::Ipc(_) | EngineError::NotRunning) => return CommitOutcome::Unknown,
-        Err(err) => err.to_string(),
+        Err(err) => (None, err.to_string()),
     };
-    CommitOutcome::Refused { message }
+    CommitOutcome::Refused { code, message }
 }
 
 /// What makes the daemon that runs `settled` run `target`, when a live request can carry it all.
@@ -551,6 +565,11 @@ impl GuiEngineBridge {
             let removed = commit_steps::removed_devices(&commit.settled, &self.config);
             labels.extend(removed.map(|name| format!("Removing {name}...")));
         }
+        let waiting = self.background_commit.as_ref();
+        if let Some(label) = waiting.and_then(|commit| commit.recovery_wait.label()) {
+            labels.push(label.to_string());
+            return labels;
+        }
         labels.push(
             if self.background_reasons.devices {
                 "Applying audio device changes... Other changes take effect after this."
@@ -617,9 +636,7 @@ impl GuiEngineBridge {
     pub(crate) fn is_silencing(&self) -> bool {
         self.background_commit.as_ref().is_some_and(|commit| {
             [&commit.settled, commit.sent()].into_iter().any(|daemon| {
-                commit_steps::removed_devices(daemon, &self.config)
-                    .next()
-                    .is_some()
+                commit_steps::removes_an_active_device(daemon, &self.config)
                     || silences(daemon, &self.config)
                         .iter()
                         .any(|silence| !commit.refused_silences.contains(silence))
@@ -759,6 +776,7 @@ impl GuiEngineBridge {
             step: Step::Rest,
             was_sent_live: false,
             is_rest_resent: false,
+            recovery_wait: RecoveryWait::None,
             silence_failures: 0,
             conflicts: 0,
             met_conflict: false,
@@ -784,6 +802,13 @@ impl GuiEngineBridge {
         else {
             return false;
         };
+        if step == Step::Rest && commit.recovery_wait.is_waiting() {
+            commit.state = CommitState::Waiting {
+                sent: commit.settled.clone(),
+                screen: Box::new(self.config.clone()),
+            };
+            return true;
+        }
         let job = CommitJob {
             config: target.clone(),
             expected_revision: revision,
@@ -801,6 +826,7 @@ impl GuiEngineBridge {
             sent: target,
             // Without a thread nothing reached the daemon.
             outcome: (!is_sent).then(|| CommitOutcome::Refused {
+                code: None,
                 message: "could not start the thread that sends the change".to_string(),
             }),
         };
@@ -990,7 +1016,10 @@ impl GuiEngineBridge {
             return;
         };
         if commit.has_stops()
-            || matches!(commit.state, CommitState::Sent { .. })
+            || matches!(
+                commit.state,
+                CommitState::Sent { .. } | CommitState::Waiting { .. }
+            )
             || self.poll.is_reattaching()
         {
             return;
@@ -1016,7 +1045,7 @@ impl GuiEngineBridge {
             CommitState::Sent {
                 outcome: Some(_),
                 ..
-            }
+            } | CommitState::Waiting { .. }
         ) {
             commit.send_stops(&self.endpoint);
         }
@@ -1031,13 +1060,20 @@ impl GuiEngineBridge {
                 self.take_in_read_config(&mut news);
                 return news;
             }
+            CommitState::Waiting { .. } => {
+                self.go_on_with_recovery_wait(&mut news);
+                return news;
+            }
         };
         let sent = commit.sent().clone();
         match outcome {
             Some(CommitOutcome::Accepted { config, revision }) => {
                 match commit.step {
                     Step::Mute | Step::TurnOff => commit.silence_failures = 0,
-                    Step::Rest => commit.is_rest_resent = false,
+                    Step::Rest => {
+                        commit.is_rest_resent = false;
+                        commit.recovery_wait = RecoveryWait::None;
+                    }
                 }
                 commit.conflicts = 0;
                 // Only a full commit brings what no live request carries.
@@ -1050,9 +1086,11 @@ impl GuiEngineBridge {
                 self.announce_dropped_edits(&dropped);
                 self.go_on_with(next, *config, &mut news);
             }
-            Some(CommitOutcome::Refused { message }) => {
+            Some(CommitOutcome::Refused { code, message }) => {
                 let settled = commit.settled.clone();
-                if commit.step == Step::Rest {
+                if commit.waits_for_recovery(code.as_deref()) {
+                    self.begin_recovery_wait();
+                } else if commit.step == Step::Rest {
                     news.refused = Some(message);
                     self.take_back(&sent, settled, &mut news);
                 } else {
@@ -1084,6 +1122,10 @@ impl GuiEngineBridge {
                     self.exchange(PollKind::Status, true, || IpcRequest::Status)
             {
                 self.observe_ipc_answer(&status);
+            }
+            let is_waiting = |commit: &BackgroundCommit| commit.recovery_wait.is_waiting();
+            if self.background_commit.as_ref().is_some_and(is_waiting) {
+                self.poll_io_diagnostics(true);
             }
             refused = self.poll_background_commit(false).refused.or(refused);
             std::thread::sleep(Duration::from_millis(2));
@@ -1249,6 +1291,9 @@ impl GuiEngineBridge {
         daemon: VoxidConfig,
         news: &mut BackgroundCommitNews,
     ) {
+        if let Some(commit) = &mut self.background_commit {
+            commit.recovery_wait = RecoveryWait::None;
+        }
         let ours = self.config.normalized();
         let (next, _) = lay_over(sent, &ours, &daemon, &daemon);
         self.go_on_with(next, daemon, news);

@@ -16,6 +16,8 @@ use crate::mixer::InputId;
 
 const FRAMES: usize = 128;
 
+type Edit = fn(&mut VoxidConfig);
+
 /// A daemon without its loop and without devices. The test holds the audio graph during a recovery
 /// and decides what happens and when.
 struct Daemon {
@@ -97,7 +99,7 @@ impl Daemon {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         crate::fs::save_config(&path, &cfg).unwrap();
-        let scenes: [(&str, fn(&mut VoxidConfig)); 6] = [
+        let scenes: [(&str, Edit); 6] = [
             ("mic", |cfg| input_mut(cfg, "mic").gain_db = -20.0),
             ("line", |cfg| input_mut(cfg, "line").gain_db = -20.0),
             ("both", |cfg| {

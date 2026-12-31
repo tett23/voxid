@@ -177,7 +177,10 @@ fn adr0287_i11_second_refusal_undoes_the_edits(cx: &mut TestAppContext) {
 fn adr0287_i11_edits_undone_by_hand_end_the_wait(cx: &mut TestAppContext) {
     with_app_of(cx, &device_config(), |driver, dir| {
         refuse_an_addition(driver, RECOVERING);
-        driver.undo();
+        let cfg = &driver.app.desired_config;
+        let is_added = |input: &&InputDevice| input.driver_device.as_deref() == Some("added-uid");
+        let id = cfg.inputs.iter().find(is_added).unwrap().id.clone();
+        remove(driver.app, &id);
         let cfg = driver.settle(dir);
         assert!(!has_added(&cfg));
         assert_eq!(driver.daemon.shared.commit_count(), 1);
