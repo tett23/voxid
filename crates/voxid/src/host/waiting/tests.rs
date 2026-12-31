@@ -1277,6 +1277,162 @@ fn adr0301_i1_only_off_stays_over_a_scene_that_switches_the_profile() {
     assert_eq!(send.level_db, -12.0);
 }
 
+/// The file that came before the scene brings the send. The CLI names no tap, so that of the scene
+/// stays, unless the scene does not have the send.
+#[test]
+fn adr0301_i2_tap_of_a_send_that_came_with_the_file_is_not_kept() {
+    for scene_has_send in [true, false] {
+        let with_send = config();
+        let mut without_send = with_send.clone();
+        drop_send(&mut without_send);
+        let mut daemon = Daemon::with_config(without_send.clone());
+        let scene = if scene_has_send {
+            &with_send
+        } else {
+            &without_send
+        };
+        let scene = crate::edit::capture_snapshot(scene, "both", "both").unwrap();
+        crate::fs::save_snapshot(&daemon.path, &scene).unwrap();
+        daemon.lose_the_graph(200);
+        daemon.save(|cfg| {
+            *cfg = with_send;
+            send_mut(cfg).tap = SendTap::PreFader;
+        });
+        daemon.turn_after(10);
+        daemon.scene("both");
+        cli_send(&mut daemon, -6.0, None);
+        daemon.recover();
+        assert_eq!(daemon.count_in_log("applied waiting scene `both`"), 1);
+        let send = send_of(daemon.runtime.config(), "line").unwrap();
+        assert!(send.enabled && send.level_db == -6.0);
+        let tap = if scene_has_send {
+            SendTap::PostFader
+        } else {
+            SendTap::PreFader
+        };
+        assert_eq!(send.tap, tap, "the scene has the send: {scene_has_send}");
+    }
+}
+
+/// The send is removed again in the file that came before the scene, so its removal does not count
+/// as a change after the scene. The scene, which does not have the send either, must not add it.
+#[test]
+fn adr0301_i1_send_that_a_file_removed_is_not_added_again() {
+    for is_asked in [false, true] {
+        let mut daemon = Daemon::new();
+        let mut scene = config();
+        input_mut(&mut scene, "mic").gain_db = -20.0;
+        drop_send(&mut scene);
+        if !is_asked {
+            scene.inputs.push(device_input("extra"));
+        }
+        let scene = crate::edit::capture_snapshot(&scene, "both", "both").unwrap();
+        crate::fs::save_snapshot(&daemon.path, &scene).unwrap();
+        daemon.lose_the_graph(200);
+        // Another input holds the file up.
+        daemon.save(|cfg| cfg.inputs.push(device_input("extra")));
+        daemon.turn_after(10);
+        daemon.scene("both");
+        cli_send(&mut daemon, -6.0, None);
+        assert!(daemon.watch.reload_at().is_some());
+        daemon.save(|cfg| {
+            drop_send(cfg);
+            if is_asked {
+                cfg.inputs.retain(|input| input.id != "extra");
+            }
+        });
+        if is_asked {
+            daemon.accept(IpcRequest::ReloadConfig);
+            assert!(send_of(daemon.runtime.config(), "line").is_none());
+        }
+        daemon.turn_after(10);
+        daemon.recover();
+        assert_eq!(daemon.count_in_log("applied waiting scene `both`"), 1);
+        assert_eq!(daemon.gains().0, -20.0);
+        assert!(
+            send_of(daemon.runtime.config(), "line").is_none(),
+            "asked {is_asked}"
+        );
+    }
+}
+
+/// The file does not fit into the full queue, but the value alone does, as it stops something.
+#[test]
+fn adr0301_i1_off_is_accepted_when_the_file_has_to_wait() {
+    for id in ["line", "main"] {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(0);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.scene("on");
+        cli_enabled(&mut daemon, id, false);
+        assert!(daemon.watch.reload_at().is_some(), "{id}");
+        assert_eq!(daemon.gains(), (0.0, 0.0), "{id}");
+        let is_on = |daemon: &Daemon| match id {
+            "main" => daemon.runtime.config().outputs[0].enabled,
+            _ => daemon.is_on(id),
+        };
+        assert!(!is_on(&daemon), "{id}");
+        daemon.recover();
+        assert_eq!(daemon.count_in_log("applied waiting scene `on`"), 1);
+        assert_eq!(daemon.gains(), (-20.0, 0.0), "{id}");
+        assert!(!is_on(&daemon), "{id}");
+    }
+}
+
+#[test]
+fn adr0301_refused_values_change_nothing_during_a_recovery() {
+    let send_set = IpcRequest::SendSet {
+        input_id: "line".to_string(),
+        output_id: "main".to_string(),
+        level_db: -6.0,
+        tap: None,
+    };
+    let enable = |id: &str| IpcRequest::DevicesEnabled {
+        id: id.to_string(),
+        kind: None,
+        enabled: true,
+    };
+    // A new monitor device opens all devices again. ON alone never does.
+    let monitor = IpcRequest::MonitorSet {
+        device: Some("Headphones".to_string()),
+    };
+    for (request, room, expected) in [
+        (send_set, 0, "command_queue_full"),
+        (enable("line"), 0, "command_queue_full"),
+        (monitor, 200, "io_recovering"),
+        // An input that only the file has.
+        (enable("extra"), 200, "device_not_found"),
+    ] {
+        let mut cfg = config();
+        input_mut(&mut cfg, "line").enabled = false;
+        let mut daemon = Daemon::with_config(cfg);
+        daemon.lose_the_graph(room);
+        daemon.save(|cfg| cfg.inputs.push(device_input("extra")));
+        let before = daemon.runtime.config().clone();
+        let answer = daemon.request(request);
+        assert!(
+            matches!(&answer, IpcResponse::Error { code, .. } if code == expected),
+            "{expected}: {answer:?}"
+        );
+        assert_eq!(daemon.runtime.config(), &before, "{expected}");
+        assert_eq!(daemon.runtime.config_revision(), 0, "{expected}");
+    }
+
+    // The file with the new input waits, but not the ON of another one.
+    let mut cfg = config();
+    input_mut(&mut cfg, "line").enabled = false;
+    let mut daemon = Daemon::with_config(cfg);
+    daemon.lose_the_graph(200);
+    daemon.save(|cfg| cfg.inputs.push(device_input("extra")));
+    cli_enabled(&mut daemon, "line", true);
+    assert!(daemon.is_on("line"));
+    assert_eq!(daemon.runtime.config().inputs.len(), 2);
+    daemon.recover();
+    assert!(daemon.is_on("line"));
+    assert_eq!(daemon.runtime.config().inputs.len(), 3);
+}
+
 /// The devices are virtual, so the driver opens no hardware.
 pub(in crate::host) fn virtual_config() -> VoxidConfig {
     let mut cfg = config();

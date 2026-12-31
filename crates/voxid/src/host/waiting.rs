@@ -1,11 +1,11 @@
 //! Changes that wait for the end of an audio recovery or for room in the command queue: the last
 //! refused OBS scene and the changed `config.toml` (root ADR 0287).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::time::Instant;
 
-use crate::config::{MixerSend, ObsWebSocketConfig, VoxidConfig};
+use crate::config::{ObsWebSocketConfig, VoxidConfig};
 use crate::config_merge::{ChangedValues, with_profile_of};
 use crate::engine::{
     AudioEngineRuntime, CommandRoom, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
@@ -58,8 +58,9 @@ struct WaitingScene {
     event: ObsInboundEvent,
     /// What was changed after the scene, which stays when the scene is applied.
     later: ChangedValues,
-    /// The sends that were set after the scene, which may not have them (root ADR 0301).
-    later_sends: Vec<MixerSend>,
+    /// The input and the output of the sends that were set after the scene, which may not have
+    /// them (root ADR 0301).
+    later_sends: BTreeSet<(String, String)>,
     /// The OFF and mutes among that, also those of commands, which change no configuration.
     later_stops: StopValues,
     /// A change of `config.toml` came before the scene and is not taken in yet.
@@ -79,13 +80,15 @@ impl WaitingScene {
         scene: &VoxidConfig,
     ) -> Result<(VoxidConfig, Vec<String>), EngineError> {
         let mut with_sends = scene.clone();
-        for send in &self.later_sends {
-            let is_same =
-                |s: &MixerSend| s.input_id == send.input_id && s.output_id == send.output_id;
-            if has_send_ends(scene, &send.input_id, &send.output_id)
-                && !scene.sends.iter().any(is_same)
-            {
-                with_sends.sends.push(send.clone());
+        for (input_id, output_id) in &self.later_sends {
+            let send_in = |cfg: &VoxidConfig| {
+                let mut sends = cfg.sends.iter();
+                sends
+                    .find(|send| send.input_id == *input_id && send.output_id == *output_id)
+                    .cloned()
+            };
+            if has_send_ends(scene, input_id, output_id) && send_in(scene).is_none() {
+                with_sends.sends.extend(send_in(running));
             }
         }
         let laid = self
@@ -200,8 +203,8 @@ impl Waiting {
         let requested = note
             .requested
             .filter(|_| is_accepted)
-            .and_then(|request| requested_change(&request, &note.before, after));
-        if let Some(change) = &requested {
+            .and_then(|request| Some((requested_change(&request, after)?, request)));
+        if let Some((change, _)) = &requested {
             values.extend(changed_stops(&change.before, &change.after));
         }
         // What a file brings that came before the scene is no change after it.
@@ -213,17 +216,23 @@ impl Waiting {
             let mut stops = changed_stops(before_scene_changes, after);
             stops.extend(values.clone());
             scene.later_stops.extend(stops);
-            if let Some(send) = requested.as_ref().and_then(|change| change.send.clone()) {
-                scene.later_sends.retain(|known| {
-                    known.input_id != send.input_id || known.output_id != send.output_id
-                });
-                scene.later_sends.push(send);
+            if let Some((
+                _,
+                IpcRequest::SendSet {
+                    input_id,
+                    output_id,
+                    ..
+                },
+            )) = &requested
+            {
+                let ends = (input_id.clone(), output_id.clone());
+                scene.later_sends.insert(ends);
             }
             let recorded = scene
                 .later
                 .record(before_scene_changes, after)
                 .and_then(|()| {
-                    requested.map_or(Ok(()), |change| {
+                    requested.map_or(Ok(()), |(change, _)| {
                         scene.later.record(&change.before, &change.after)
                     })
                 });
@@ -306,7 +315,7 @@ impl Waiting {
         self.scene = Some(WaitingScene {
             event,
             later: ChangedValues::default(),
-            later_sends: Vec::new(),
+            later_sends: BTreeSet::new(),
             later_stops: StopValues::new(),
             after_file,
             obs: host.edits.file().obs_websocket.clone(),

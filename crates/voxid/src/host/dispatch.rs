@@ -417,8 +417,6 @@ pub(super) struct RequestedChange {
     /// Has another value there, so that the value counts also when it is the one of before.
     pub(super) before: VoxidConfig,
     pub(super) after: VoxidConfig,
-    /// The send that was set. A scene that does not have it gets it as a whole.
-    pub(super) send: Option<MixerSend>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -432,15 +430,10 @@ pub(super) fn names_a_value(req: &IpcRequest) -> bool {
     requested_value(req).is_some()
 }
 
-/// Returns the change that `req` names, where `running` was the configuration before it and
-/// `config` is the one after it, or `None` when it names no single value or `config` has no such
-/// device.
+/// Returns the change of `config` that `req` names, or `None` when it names no single value or
+/// `config` has no such device. Without a tap in `req`, the one of a send is no part of it.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn requested_change(
-    req: &IpcRequest,
-    running: &VoxidConfig,
-    config: &VoxidConfig,
-) -> Option<RequestedChange> {
+pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option<RequestedChange> {
     if let IpcRequest::SendSet {
         input_id,
         output_id,
@@ -455,26 +448,17 @@ pub(super) fn requested_change(
             return None;
         }
         let mut before = after.clone();
-        if running.sends.iter().any(is_named) {
-            for send in before.sends.iter_mut().filter(|send| is_named(send)) {
-                send.level_db = other_number(send.level_db);
-                send.enabled = false;
-                if tap.is_some() {
-                    send.tap = match send.tap {
-                        SendTap::PreFader => SendTap::PostFader,
-                        SendTap::PostFader => SendTap::PreFader,
-                    };
-                }
+        for send in before.sends.iter_mut().filter(|send| is_named(send)) {
+            send.level_db = other_number(send.level_db);
+            send.enabled = false;
+            if tap.is_some() {
+                send.tap = match send.tap {
+                    SendTap::PreFader => SendTap::PostFader,
+                    SendTap::PostFader => SendTap::PreFader,
+                };
             }
-        } else {
-            before.sends.retain(|send| !is_named(send));
         }
-        let send = after.sends.iter().find(|send| is_named(send)).cloned();
-        return Some(RequestedChange {
-            before,
-            after,
-            send,
-        });
+        return Some(RequestedChange { before, after });
     }
     let mut other = req.clone();
     match &mut other {
@@ -514,7 +498,6 @@ pub(super) fn requested_change(
     Some(RequestedChange {
         before: with_value(&other)?,
         after: with_value(req)?,
-        send: None,
     })
 }
 
