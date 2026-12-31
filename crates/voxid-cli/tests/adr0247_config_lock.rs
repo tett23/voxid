@@ -273,6 +273,15 @@ mod refused {
 
     /// Runs `args` against a daemon that refuses the change after `before_refusal`.
     fn run_refused(case: &Case, args: &[&str], before_refusal: impl FnOnce(&Path)) -> Output {
+        run_refused_with("refused", case, args, before_refusal)
+    }
+
+    fn run_refused_with(
+        code: &str,
+        case: &Case,
+        args: &[&str],
+        before_refusal: impl FnOnce(&Path),
+    ) -> Output {
         let runtime_dir = case.dir.join("rt");
         ensure_private_dir(&runtime_dir).unwrap();
         let server = IpcServer::bind(engine_endpoint(&runtime_dir)).unwrap();
@@ -291,7 +300,7 @@ mod refused {
                         before_refusal(&case.path);
                     }
                     IpcResponse::Error {
-                        code: "refused".to_string(),
+                        code: code.to_string(),
                         message: "refused by the test".to_string(),
                     }
                 }
@@ -316,6 +325,42 @@ mod refused {
         let cfg = case.config();
         assert_eq!(cfg.inputs[0].gain_db, -6.0);
         assert!(!cfg.inputs[1].mute);
+    }
+
+    #[test]
+    fn adr0287_i8_undo_keeps_the_stops_that_the_daemon_applied() {
+        for has_other_writer in [false, true] {
+            let case = Case::with_config("stops");
+            let mut show = case.config();
+            show.inputs[0].enabled = false;
+            show.inputs[1].mute = true;
+            show.inputs[1].gain_db = -3.0;
+            fs::create_dir_all(case.dir.join("conf/config-profiles")).unwrap();
+            fs::write(
+                case.dir.join("conf/config-profiles/show.toml"),
+                ConfigProfile::from_config("show", "Show", None, false, &show)
+                    .to_toml_string()
+                    .unwrap(),
+            )
+            .unwrap();
+            run_refused_with(
+                "only_stops_applied",
+                &case,
+                &["config-profile", "switch", "show"],
+                |path| {
+                    if has_other_writer {
+                        other_writer_sets_gain(path);
+                    }
+                },
+            );
+            let cfg = case.config();
+            assert_eq!(cfg.active_config_profile, None);
+            assert!(!cfg.inputs[0].enabled);
+            assert!(cfg.inputs[1].mute);
+            assert_eq!(cfg.inputs[1].gain_db, 0.0);
+            let gain = if has_other_writer { -6.0 } else { 0.0 };
+            assert_eq!(cfg.inputs[0].gain_db, gain);
+        }
     }
 
     #[test]

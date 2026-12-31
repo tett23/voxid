@@ -245,25 +245,17 @@ fn adr0289_i3_refused_command_leaves_the_stops_as_they_were() {
         id: MIC,
         enabled: false,
     };
-    for (accepted, refused, is_silent) in [(Some(off.clone()), on, true), (None, off, false)] {
-        let cfg = config(false);
-        let mut rt = runtime(&cfg);
-        if let Some(command) = accepted {
-            rt.send_client_command(command).unwrap();
-        }
-        fill_queue(&mut rt);
-        assert_eq!(
-            rt.send_client_command(refused),
-            Err(EngineError::CommandQueueFull)
-        );
-        settle(&mut rt);
-        commit_config_on_runtime(&mut rt, with_added_input(&cfg), None).unwrap();
-        if is_silent {
-            assert_silent(&mut rt, "b-mic", "refused ON");
-        } else {
-            assert_audible(&mut rt, "b-mic", "refused OFF");
-        }
-    }
+    let cfg = config(false);
+    let mut rt = runtime(&cfg);
+    rt.send_client_command(off).unwrap();
+    fill_queue(&mut rt);
+    assert_eq!(
+        rt.send_client_command(on),
+        Err(EngineError::CommandQueueFull)
+    );
+    settle(&mut rt);
+    commit_config_on_runtime(&mut rt, with_added_input(&cfg), None).unwrap();
+    assert_silent(&mut rt, "b-mic", "refused ON");
 }
 
 #[test]

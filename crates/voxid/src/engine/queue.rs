@@ -70,6 +70,15 @@ pub struct EngineCommandProducer {
 }
 
 impl EngineCommandProducer {
+    /// Returns how many commands fit now. The consumer can only make it more.
+    #[must_use]
+    pub fn free(&self) -> usize {
+        let capacity = self.inner.capacity;
+        let tail = self.inner.tail.load(Ordering::Relaxed);
+        let head = self.inner.head.load(Ordering::Acquire);
+        (head + capacity - tail - 1) % capacity
+    }
+
     /// Pushes a command without blocking or allocating.
     ///
     /// Returns [`EngineError::CommandQueueFull`] when the queue is at capacity.

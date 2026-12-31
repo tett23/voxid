@@ -16,6 +16,7 @@ mod config_watch;
 mod device_watch;
 mod dispatch;
 mod io_health;
+mod io_resync;
 mod logger;
 mod preview;
 mod virtual_slots;
@@ -32,6 +33,7 @@ use std::time::{Duration, Instant};
 use crate::clip_lock::ClipLocks;
 use crate::clip_lock::{ClipLockReport, ClipUnlockedReason};
 use crate::config::VoxidConfig;
+use crate::config_merge::MergeOutcome;
 use crate::engine::{
     AudioEngineRuntime, EngineStateFile, RuntimeLock, RuntimeMode, default_runtime_dir,
 };
@@ -43,13 +45,13 @@ use config_watch::{
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
-    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings,
-    maybe_clear_recent_io_warnings_after_restart, prepare_daemon_io_driver,
-    should_clear_recent_io_warnings, spawn_io_restart,
+    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart,
+    prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
+use io_resync::resync_driver;
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
-use virtual_slots::VirtualSlots;
+use virtual_slots::{VirtualSlots, sync_virtual_toggles};
 
 /// Result type of the engine host entry points.
 pub type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -496,68 +498,14 @@ pub fn run_headless_daemon_with(
                 Ok(outcome) => {
                     io_restart_rx = None;
                     let recovery_info = pending_recovery.take();
-                    for warning in &outcome.warnings {
-                        logger.warn("io_recovery", warning);
-                        crate::diagnostics::push_recent_io_warning(
-                            &mut recent_io_warnings,
-                            warning.clone(),
-                        );
-                    }
-                    if let Some(graph) = outcome.restored_graph {
-                        runtime.restore_graph(graph);
-                    }
-                    let mut recovered_driver = outcome.driver;
-                    let recovered_stats = recovered_driver.stats();
-                    maybe_clear_recent_io_warnings_after_restart(
-                        &mut recovered_driver,
-                        runtime.config(),
-                        &outcome.warnings,
+                    io_driver_opt = Some(finish_io_restart(
+                        outcome,
+                        recovery_info,
+                        &mut runtime,
+                        &mut io_stall_monitor,
                         &mut recent_io_warnings,
                         &mut logger,
-                    );
-                    let new_gen = crate::io::coreaudio_restart_generation();
-                    let (trigger_desc, elapsed_ms) = match recovery_info {
-                        Some((trigger, started_at)) => (
-                            match trigger {
-                                crate::diagnostics::IoRecoveryTrigger::OutputTimingChanged => {
-                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                                }
-                                crate::diagnostics::IoRecoveryTrigger::CoreAudioGenerationBump {
-                                    from,
-                                    to,
-                                } => format!(
-                                    "trigger={} old_gen={from} new_gen={to}",
-                                    trigger.kind_str()
-                                ),
-                                crate::diagnostics::IoRecoveryTrigger::CallbackStall {
-                                    stalled_ms,
-                                    callbacks_processed,
-                                } => format!(
-                                    "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
-                                    trigger.kind_str()
-                                ),
-                                crate::diagnostics::IoRecoveryTrigger::DeviceLost
-                                | crate::diagnostics::IoRecoveryTrigger::DeviceReturned => {
-                                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                                }
-                            },
-                            started_at.elapsed().as_millis() as u64,
-                        ),
-                        None => (format!("trigger=unknown new_gen={new_gen}"), 0),
-                    };
-                    logger.info(
-                        "io_recovery",
-                        &format!(
-                            "completed {trigger_desc} elapsed_ms={elapsed_ms} callbacks={} clock_mode={:?}",
-                            recovered_stats.callbacks_processed, recovered_stats.clock_mode
-                        ),
-                    );
-                    io_stall_monitor.reset(
-                        new_gen,
-                        recovered_stats.callbacks_processed,
-                        Instant::now(),
-                    );
-                    io_driver_opt = Some(recovered_driver);
+                    ));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -575,6 +523,7 @@ pub fn run_headless_daemon_with(
             && let Some(driver) = io_driver_opt.as_mut()
         {
             let now = Instant::now();
+            let restart_generation = crate::io::coreaudio_restart_generation();
             let turn = device_recovery.turn(driver, now, &mut logger);
             let stats = driver.stats();
             if turn.reopened
@@ -597,12 +546,24 @@ pub fn run_headless_daemon_with(
                 .evaluate_with_reason(
                     monitored_mode,
                     stats.callbacks_processed,
-                    crate::io::coreaudio_restart_generation(),
+                    restart_generation,
                     now,
                     false,
                 )
                 .or(turn.restart)
                 .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
+            // A restart opens the devices as configured now. Otherwise the changes that waited for
+            // the lost streams reach the devices here (root ADR 0287).
+            if trigger.is_none()
+                && turn.closed_lost_streams
+                && resync_driver(driver, &mut runtime, &mut logger)
+            {
+                io_stall_monitor.reset(
+                    restart_generation,
+                    driver.stats().callbacks_processed,
+                    Instant::now(),
+                );
+            }
             if let Some(trigger) = trigger
                 && let Some(mut driver) = io_driver_opt.take()
             {
@@ -804,6 +765,12 @@ pub fn run_headless_daemon_with(
 
         // Every way to change the configuration in this loop has run by now.
         sync_stream_inputs(&mut runtime, &mut logged_stream_error, &mut logger);
+        sync_virtual_toggles(
+            &mut runtime,
+            Instant::now(),
+            &mut recent_io_warnings,
+            &mut logger,
+        );
         virtual_slots.save(&runtime, &mut logger);
         // And every way to load files.
         if let Some(report) = runtime.clip_lock_report() {
@@ -895,7 +862,22 @@ fn reload_changed_file(
     reloaded
 }
 
-/// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241).
+/// Reads `config.toml`, and lays the edits that it does not have yet over it.
+fn read_merged_file(
+    path: &Path,
+    running: &VoxidConfig,
+    edits: &UnsavedEdits,
+    now: Instant,
+) -> HostResult<(VoxidConfig, MergeOutcome)> {
+    let text = fs::read_to_string(path)?;
+    let file = VoxidConfig::from_toml_str(&text)
+        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
+    let merged = edits.merge_into(&file, running, now)?;
+    Ok((file, merged))
+}
+
+/// Takes in `config.toml` and keeps the edits that it does not have yet (root ADR 0241). Changes
+/// nothing when the command queue has no room for the whole file (root ADR 0287).
 fn reload_from_disk(
     path: &Path,
     runtime: &mut AudioEngineRuntime,
@@ -905,13 +887,30 @@ fn reload_from_disk(
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
-    let text = fs::read_to_string(path)?;
-    let file = VoxidConfig::from_toml_str(&text)
-        .map_err(|e| crate::engine::EngineError::InvalidConfig(e.to_string()))?;
-    let merged = edits.merge_into(&file, runtime.config(), now)?;
-    crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver)?;
+    let (file, merged) = read_merged_file(path, runtime.config(), edits, now)?;
+    crate::engine::commit_whole_config_on_runtime(runtime, &merged.config, io_driver)?;
+    file_applied(
+        file,
+        &merged.dropped_keys,
+        runtime,
+        edits,
+        recent_io_warnings,
+        logger,
+    );
+    Ok(())
+}
+
+/// Records that the engine runs `file` now.
+fn file_applied(
+    file: VoxidConfig,
+    dropped_keys: &[String],
+    runtime: &mut AudioEngineRuntime,
+    edits: &mut UnsavedEdits,
+    recent_io_warnings: &mut VecDeque<String>,
+    logger: &mut DaemonLogger,
+) {
     edits.file_taken_in(file);
-    log_dropped_edits(logger, &merged.dropped_keys);
+    log_dropped_edits(logger, dropped_keys);
     logger.sync_from_config(runtime.config());
     // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too
     // (ADR 0111, root ADR 0226).
@@ -919,7 +918,6 @@ fn reload_from_disk(
         logger.warn("backend", &warning);
         crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning);
     }
-    Ok(())
 }
 
 /// Writes one line to `daemon.log` when the locked clips changed since the last line

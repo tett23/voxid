@@ -170,6 +170,7 @@ fn adr0197_i1_a2_faulted_device_snapshot_compat_file_missing_and_redaction() {
         },
     ];
     let snap = IoDiagnosticsSnapshot {
+        io_state: voxid::engine::IoState::Running,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 1,
         recent_warnings: Vec::new(),
@@ -389,6 +390,7 @@ fn adr0197_i3_a4_modal_no_duplicate_title_and_advanced_collapsed(cx: &mut gpui::
         raw_error: "capture stream open failed for input in-7".to_string(),
     };
     let diag = IoDiagnosticsSnapshot {
+        io_state: voxid::engine::IoState::Running,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 1,
         recent_warnings: vec![entry.raw_error.clone()],
@@ -639,6 +641,7 @@ fn adr0197_i5_a4_reason_specific_actions_and_legacy_daemon_fallback() {
 
     // Legacy daemon fallback (`faulted_devices` empty, `faulted_slots == 1`) offers Retry.
     let legacy_diag = IoDiagnosticsSnapshot {
+        io_state: voxid::engine::IoState::Running,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 1,
         recent_warnings: Vec::new(),
@@ -852,6 +855,7 @@ fn adr0197_i6_a3_turn_off_and_file_reselect_restores_active_via_dispatch_action(
                 IpcRequest::IoDiagnostics => {
                     let rt = rt_srv.lock().unwrap();
                     IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
+                        io_state: voxid::engine::IoState::Running,
                         clock_mode: IoClockMode::OutputCallbackDirect,
                         faulted_slots: 0,
                         recent_warnings: Vec::new(),

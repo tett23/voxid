@@ -128,6 +128,21 @@ pub fn query_live_status() -> Option<AudioEngineStatus> {
     None
 }
 
+/// The answer of a live engine that refused a request.
+#[derive(Debug)]
+pub struct EngineRefusal {
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for EngineRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for EngineRefusal {}
+
 /// Notifies a running engine (if any) after a config mutation.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
@@ -151,7 +166,7 @@ pub fn notify_live_engine(request: IpcRequest) -> CliResult<()> {
         Ok(IpcResponse::RevisionMismatch(mm)) => {
             Err(format!("config revision mismatch (current={})", mm.current_revision).into())
         }
-        Ok(IpcResponse::Error { message, .. }) => Err(message.into()),
+        Ok(IpcResponse::Error { code, message }) => Err(EngineRefusal { code, message }.into()),
         Err(EngineError::NotRunning) => Ok(()),
         Err(err) => Err(err.into()),
     }

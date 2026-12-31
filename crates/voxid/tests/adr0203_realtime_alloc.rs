@@ -7,7 +7,7 @@ use voxid::backend::SAMPLE_RATE_HZ;
 use voxid::capture::{AsrcConfig, CaptureBridgePool, CaptureSlotConfig};
 use voxid::config::{InputDevice, InputSourceKind, OutputDevice, OutputTargetKind, VoxidConfig};
 use voxid::diagnostics::CaptureDiagnosticCounters;
-use voxid::engine::{AudioGraph, EngineCommandQueue};
+use voxid::engine::{AudioGraph, EngineCommand, EngineCommandQueue};
 use voxid::profiler::alloc::{
     CountingAllocator, reset_thread_counters, set_thread_counting, thread_alloc_count,
     thread_dealloc_count,
@@ -121,7 +121,7 @@ fn adr0203_i6_a5_rt_xrun_isolation_and_startup_gate_zero_alloc() {
         vcfg.outputs.push(out);
 
         let plan = select_clock_plan_with_resolver(&vcfg, |_| None);
-        let (_vtx, vrx) = EngineCommandQueue::new(64);
+        let (mut vtx, vrx) = EngineCommandQueue::new(64);
         let (vwf_tx, _vwf_rx) = WaveformRing::new(16);
         let vgraph = AudioGraph::from_config(&vcfg, vrx, vwf_tx).expect("vgraph");
         let mut proc = DirectCallbackProcessor::from_plan_with_counters(
@@ -164,6 +164,44 @@ fn adr0203_i6_a5_rt_xrun_isolation_and_startup_gate_zero_alloc() {
         let v_allocs = thread_alloc_count();
         let v_deallocs = thread_dealloc_count();
         set_thread_counting(false);
+
+        // Clearing old sound and the switches of a device (root ADR 0290 I8).
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(2),
+                name: "Main".to_string(),
+                direction: DeviceDirection::Output,
+                format: AudioFormat::stereo_48khz(block),
+                enabled: true,
+            })
+            .unwrap();
+        let out_slot = arena.slot(voxid::backend::SHM_ARENA_INPUT_SLOTS).unwrap();
+        let old = vec![0.75_f32; voxid::backend::SHM_SLOT_FRAMES * 2];
+        let _ = out_slot.write_frames(&old);
+        let mut switch = |enabled| {
+            let id = voxid::mixer::InputId(1);
+            vtx.push(EngineCommand::SetInputEnabled { id, enabled })
+                .unwrap();
+        };
+        reset_thread_counters();
+        for round in 0..200 {
+            match round {
+                50 => switch(false),
+                100 => switch(true),
+                _ => {}
+            }
+            set_thread_counting(true);
+            let _ = proc.process_single_chunk(None, block);
+            set_thread_counting(false);
+        }
+        assert_eq!((thread_alloc_count(), thread_dealloc_count()), (0, 0));
+        assert!(
+            out_slot
+                .samples_bits
+                .iter()
+                .all(|bits| f32::from_bits(bits.load(Ordering::Relaxed)) == 0.0),
+            "the old sound must be gone, or this measured nothing"
+        );
 
         let _ = std::fs::remove_file(&shm_path);
         assert_eq!(

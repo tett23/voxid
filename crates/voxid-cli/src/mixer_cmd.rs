@@ -11,10 +11,10 @@ use voxid::config::{
 };
 use voxid::config_merge::merge_unsaved;
 use voxid::edit::{self, DeviceKind, DuckingRuleUpdate};
-use voxid::engine::IpcRequest;
+use voxid::engine::{IpcRequest, with_stops_of};
 use voxid::fs::{self as vfs, CONFIG_LOCK_WAIT, ConfigLock};
 
-use crate::engine_cmd::{self, CliResult, ToggleState};
+use crate::engine_cmd::{self, CliResult, EngineRefusal, ToggleState};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SoloArg {
@@ -304,12 +304,15 @@ impl<'a> ConfigChange<'a> {
         })
     }
 
-    /// Sends `request` to the live engine without the lock, and undoes the change on failure.
+    /// Sends `request` to the live engine without the lock, and undoes the change on failure. The
+    /// OFF and mutes stay when the engine has applied them (root ADR 0287).
     pub fn notify_or_undo(self, request: IpcRequest) -> CliResult<()> {
         let Err(err) = engine_cmd::notify_live_engine(request) else {
             return Ok(());
         };
-        if self.undo().is_err() {
+        let refusal = err.downcast_ref::<EngineRefusal>();
+        let keeps_stops = refusal.is_some_and(|refusal| refusal.code == "only_stops_applied");
+        if self.undo(keeps_stops).is_err() {
             eprintln!(
                 "voxid: warning: could not undo the change in `{}`",
                 self.path.display()
@@ -319,16 +322,24 @@ impl<'a> ConfigChange<'a> {
     }
 
     /// Takes back this change and keeps what other programs have changed since.
-    fn undo(&self) -> CliResult<()> {
+    fn undo(&self, keeps_stops: bool) -> CliResult<()> {
+        let before = if keeps_stops {
+            with_stops_of(&self.before, &self.after)?
+        } else {
+            self.before.clone()
+        };
         let lock = lock_config(self.path)?;
         if read_optional_bytes(self.path)? == self.written {
+            if keeps_stops {
+                return Ok(lock.save_config(&before)?);
+            }
             return Ok(restore_optional_bytes(self.path, self.original.as_deref())?);
         }
         // Another program deleted the file, and the change with it.
         let Some(current) = lock.load_config()? else {
             return Ok(());
         };
-        let undone = merge_unsaved(&self.after, &self.before, &current)?;
+        let undone = merge_unsaved(&self.after, &before, &current)?;
         lock.save_config(&undone.config)?;
         if undone.dropped_keys.is_empty() {
             Ok(())
@@ -680,7 +691,7 @@ mod tests {
         })
         .unwrap();
         ConfigLock::acquire(&path, Duration::ZERO).unwrap();
-        change.undo().unwrap();
+        change.undo(false).unwrap();
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
