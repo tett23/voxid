@@ -103,8 +103,20 @@ impl WaitingScene {
 /// Whether a change that was refused with `err` can be applied later as it is.
 fn may_fit_later(err: &EngineError) -> bool {
     match err {
-        EngineError::CommandQueueFull | EngineError::IoRecoveryStalled => true,
+        EngineError::CommandQueueFull
+        | EngineError::IoRecovering
+        | EngineError::IoRecoveryStalled => true,
         EngineError::OnlyStopsApplied(reason) => may_fit_later(reason),
+        _ => false,
+    }
+}
+
+/// Whether a change that was refused with `err` fits in once the recovery ends, whatever room the
+/// queue has now.
+fn waits_for_recovery(err: &EngineError) -> bool {
+    match err {
+        EngineError::IoRecovering | EngineError::IoRecoveryStalled => true,
+        EngineError::OnlyStopsApplied(reason) => waits_for_recovery(reason),
         _ => false,
     }
 }
@@ -254,7 +266,7 @@ impl Waiting {
                 host.note_snapshot_of(&scene);
                 return;
             }
-            Err(err) if may_fit_later(&err) && is_stalled => None,
+            Err(err) if waits_for_recovery(&err) || (may_fit_later(&err) && is_stalled) => None,
             Err(err) if may_fit_later(&err) && (after_file || !room.is_whole) => Some(room),
             Err(err) => {
                 scene.warn_not_applied(&err, host.logger);
@@ -294,6 +306,17 @@ impl Waiting {
         self.scene = self.scene.take().filter(|scene| scene.obs == *obs);
         self.note_file_taken_in(host);
         self.scene.as_ref().is_some_and(|scene| !scene.after_file)
+    }
+
+    /// When the loop has to run for a changed `config.toml`. One that has to wait does not wake it.
+    pub(super) fn file_wakes_at(
+        &self,
+        watch: &ConfigWatch,
+        is_recovering: bool,
+    ) -> Option<Instant> {
+        watch
+            .wakes_at()
+            .filter(|_| self.lets_file_in(is_recovering))
     }
 
     /// Whether `config.toml` may be taken in now, before the scene.
@@ -408,6 +431,10 @@ impl Waiting {
         );
         if let Err(err) = result {
             let reason = err.downcast_ref::<EngineError>();
+            if reason.is_some_and(waits_for_recovery) {
+                // A stream was lost just now. The end of the recovery brings the next try.
+                return false;
+            }
             if reason.is_some_and(may_fit_later) && !room.is_whole {
                 host.watch.wait_for_room(room);
                 return false;
@@ -463,6 +490,10 @@ impl Waiting {
                         ),
                     );
                 }
+            }
+            Err(err) if waits_for_recovery(&err) => {
+                waiting.refused_at = None;
+                self.scene = Some(waiting);
             }
             Err(err) if may_fit_later(&err) && !room.is_whole => {
                 waiting.refused_at = Some(room);

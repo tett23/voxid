@@ -3,6 +3,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod input_swap;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 pub(super) mod stream_input;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
@@ -51,6 +53,14 @@ pub trait MeteringTap: Send {
     /// Preallocates per-channel metering state for `num_channels` channels.
     fn reset(&mut self, num_channels: usize);
 
+    /// Gives each channel the state of the channel with the number in `from`, which only grows, and
+    /// starts the others anew. Runs on the audio thread, so it must not allocate or free for up to
+    /// [`MAX_METER_CHANNELS`] channels (root ADR 0279). Without an implementation, all channels start
+    /// anew by [`Self::reset`], which then has to keep that rule.
+    fn move_channels(&mut self, from: &[Option<usize>]) {
+        self.reset(from.len());
+    }
+
     /// Feeds one audio block for `channel_index` and pushes [`WaveformBucket`]s
     /// into `producer` when a 10 ms window completes.
     fn process_channel(
@@ -61,6 +71,38 @@ pub trait MeteringTap: Send {
         sample_rate_hz: u32,
         producer: &mut WaveformProducer,
     );
+}
+
+/// Inputs and outputs that a graph can have.
+pub const MAX_METER_CHANNELS: usize =
+    crate::config::MAX_MIXER_INPUTS + crate::config::MAX_MIXER_OUTPUTS;
+
+/// Vector of `len` channels with written memory for all that a swap of the inputs may bring.
+fn new_channels<T>(len: usize, mut new: impl FnMut() -> T) -> Vec<T> {
+    let mut channels = Vec::with_capacity(len.max(MAX_METER_CHANNELS));
+    channels.resize_with(len.max(MAX_METER_CHANNELS), &mut new);
+    channels.truncate(len);
+    channels
+}
+
+/// See [`MeteringTap::move_channels`].
+fn move_channels<T>(channels: &mut Vec<T>, from: &[Option<usize>], mut new: impl FnMut() -> T) {
+    // First all to the left, so that none is overwritten when they go to the right after that.
+    let mut kept = 0;
+    let old_len = channels.len();
+    for old in from.iter().flatten().filter(|old| **old < old_len) {
+        channels.swap(kept, *old);
+        kept += 1;
+    }
+    channels.resize_with(from.len(), &mut new);
+    for (to, old) in from.iter().enumerate().rev() {
+        if old.is_some_and(|old| old < old_len) {
+            kept -= 1;
+            channels.swap(kept, to);
+        } else {
+            channels[to] = new();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,16 +133,18 @@ impl BasicWaveformTap {
     #[must_use]
     pub fn new(num_channels: usize) -> Self {
         Self {
-            channels: vec![ChannelMeterAcc::default(); num_channels],
+            channels: new_channels(num_channels, ChannelMeterAcc::default),
         }
     }
 }
 
 impl MeteringTap for BasicWaveformTap {
     fn reset(&mut self, num_channels: usize) {
-        self.channels.clear();
-        self.channels
-            .resize_with(num_channels, ChannelMeterAcc::default);
+        self.channels = new_channels(num_channels, ChannelMeterAcc::default);
+    }
+
+    fn move_channels(&mut self, from: &[Option<usize>]) {
+        move_channels(&mut self.channels, from, ChannelMeterAcc::default);
     }
 
     fn process_channel(
@@ -196,12 +240,8 @@ impl Bs1770MeteringTap {
     /// Creates a preallocated BS.1770-4 metering tap for `num_channels`.
     #[must_use]
     pub fn new(num_channels: usize) -> Self {
-        let mut channels = Vec::with_capacity(num_channels);
-        for _ in 0..num_channels {
-            channels.push(ChannelTapState::new());
-        }
         Self {
-            channels,
+            channels: new_channels(num_channels, ChannelTapState::new),
             dropped_buckets: AtomicU64::new(0),
         }
     }
@@ -215,11 +255,11 @@ impl Bs1770MeteringTap {
 
 impl MeteringTap for Bs1770MeteringTap {
     fn reset(&mut self, num_channels: usize) {
-        self.channels.clear();
-        self.channels.reserve(num_channels);
-        for _ in 0..num_channels {
-            self.channels.push(ChannelTapState::new());
-        }
+        self.channels = new_channels(num_channels, ChannelTapState::new);
+    }
+
+    fn move_channels(&mut self, from: &[Option<usize>]) {
+        move_channels(&mut self.channels, from, ChannelTapState::new);
     }
 
     fn process_channel(
@@ -293,6 +333,12 @@ struct GraphInput {
     sends: Vec<GraphSend>,
     compiled_scratch: Vec<StereoFrame>,
     eq: ParametricEqProcessor,
+    /// Fades out, because a swap of the inputs ends it (root ADR 0279).
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "no driver swaps there")
+    )]
+    is_ending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -556,7 +602,6 @@ pub struct AudioGraph {
     master_bypass: bool,
     inputs: Vec<GraphInput>,
     /// Persistent config IDs, absent for graphs built from a mixer snapshot.
-    #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     config_input_ids: Option<Vec<String>>,
     #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     stream_region: Option<Arc<StreamRegion>>,
@@ -600,6 +645,11 @@ pub struct AudioGraph {
     stream_return_tx: Option<GraphReturnProducer<Box<StreamBindings>>>,
     /// Swaps up to this serial number were queued before the last rebuild (root ADR 0252).
     stale_track_list_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    input_topology_rx: Option<input_swap::InputTopologyRx>,
+    /// Change whose ending inputs are not known to be silent yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    silence_seq: Option<u64>,
     file_return_tx: Option<FileClipReturnProducer>,
     recording_tx: Option<RecordingProducer>,
     recording_active: bool,
@@ -654,11 +704,7 @@ impl AudioGraph {
             &graph.foley_tracks,
         ));
         let norm = config.normalized();
-        #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-        {
-            graph.config_input_ids =
-                Some(norm.inputs.iter().map(|input| input.id.clone()).collect());
-        }
+        graph.config_input_ids = Some(norm.inputs.iter().map(|input| input.id.clone()).collect());
         let deck_input = |kind| norm.inputs.iter().position(|d| d.source_kind == kind);
         graph.bgm_deck_input_index = deck_input(InputSourceKind::BgmDeck);
         graph.foley_input_index = deck_input(InputSourceKind::FoleyLoops);
@@ -821,6 +867,7 @@ impl AudioGraph {
                     sends,
                     compiled_scratch: vec![[0.0, 0.0]; alloc_frames],
                     eq: ParametricEqProcessor::default(),
+                    is_ending: false,
                 }
             })
             .collect();
@@ -840,7 +887,6 @@ impl AudioGraph {
             ramp_samples,
             master_bypass: false,
             inputs,
-            #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             config_input_ids: None,
             #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             stream_region: None,
@@ -880,6 +926,10 @@ impl AudioGraph {
             #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             stream_return_tx: None,
             stale_track_list_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            input_topology_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            silence_seq: None,
             file_return_tx: None,
             recording_tx: None,
             recording_active: false,
@@ -943,6 +993,10 @@ impl AudioGraph {
         );
         #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
         std::mem::swap(&mut self.stream_return_tx, &mut rebuilt.stream_return_tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rebuilt.input_topology_rx = self.input_topology_rx.take();
+        }
         std::mem::swap(&mut self.file_return_tx, &mut rebuilt.file_return_tx);
         std::mem::swap(&mut self.preview_slot, &mut rebuilt.preview_slot);
         std::mem::swap(
@@ -977,6 +1031,18 @@ impl AudioGraph {
         rebuilt.publish_deck_playback();
         rebuilt.recording_active = self.recording_active;
         rebuilt.recording_tap = self.recording_tap;
+        if let (RecordingTap::Input(InputId(old)), Some(old_ids), Some(new_ids)) = (
+            self.recording_tap,
+            &self.config_input_ids,
+            &rebuilt.config_input_ids,
+        ) {
+            // The recording goes on with the input of the same id, or ends with it (root ADR 0279).
+            let id = old_ids.get(old as usize);
+            match id.and_then(|id| new_ids.iter().position(|new| new == id)) {
+                Some(new) => rebuilt.recording_tap = RecordingTap::Input(InputId(new as u32)),
+                None => rebuilt.recording_active = false,
+            }
+        }
         rebuilt.stats = self.stats;
         self.metering_tap
             .reset(rebuilt.inputs.len() + rebuilt.buses.len());
@@ -1308,14 +1374,44 @@ impl AudioGraph {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_block(|_| {});
+        #[cfg(target_arch = "wasm32")]
+        self.begin_block();
+        self.process_begun_block(inputs, outputs, monitor, frames)
+    }
+
+    /// Runs the queued commands.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn begin_block(&mut self) {
+        self.run_commands_to_input_swap();
+    }
+
+    /// Like [`Self::process_block`], after [`Self::begin_block`] has run the queued commands.
+    pub(crate) fn process_begun_block(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
+        let processed = self.render_block(inputs, outputs, monitor, frames);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.report_silence();
+        processed
+    }
+
+    fn render_block(
+        &mut self,
+        inputs: &[&[StereoFrame]],
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
         profile_scope!(SPAN_GRAPH_PROCESS_BLOCK);
         let n = frames.min(self.max_block_frames).min(monitor.len());
 
-        // Stage 1: Drain SPSC command queue non-blockingly at block boundary.
-        {
-            profile_scope!(SPAN_GRAPH_STAGE1_COMMANDS);
-            self.drain_commands();
-        }
+        // Stage 1, the queued commands, ran before the caller read the inputs.
 
         // Render the BGM deck, foley loops, and SE FIFO queues once per block (zero allocation).
         let (bgm_target_input, foley_target_input) = {
@@ -1744,7 +1840,9 @@ impl AudioGraph {
         }
     }
 
-    fn drain_commands(&mut self) {
+    /// Runs the queued commands, and returns whether it stopped behind one that swaps the inputs.
+    fn run_commands_to_input_swap(&mut self) -> bool {
+        profile_scope!(SPAN_GRAPH_STAGE1_COMMANDS);
         while let Some(cmd) = self.cmd_rx.pop() {
             let ramp = self.ramp_samples;
             if cmd.is_deck_playback() {
@@ -2023,6 +2121,18 @@ impl AudioGraph {
                         let _ = tx.push(lists);
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                EngineCommand::SilenceInput { id, seq } => {
+                    if let Some(input) = self.inputs.iter_mut().find(|i| i.id == id) {
+                        input.is_ending = true;
+                        input.active_gain.set_target(0.0, ramp);
+                    }
+                    if seq.is_some() {
+                        self.silence_seq = seq;
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                EngineCommand::SwapInputTopology => return true,
                 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
                 EngineCommand::SwapStreamInputs(mut bindings) => {
                     bindings.swap_into(self);
@@ -2269,6 +2379,7 @@ impl AudioGraph {
                 }
             }
         }
+        false
     }
 
     fn mix_preview_to_monitor(&mut self, monitor: &mut [StereoFrame], frames: usize) {

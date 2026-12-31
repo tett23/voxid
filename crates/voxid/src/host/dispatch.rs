@@ -142,7 +142,7 @@ pub(super) fn handle_ipc_request(
             match crate::engine::commit_config_on_runtime(
                 runtime,
                 *config,
-                io_driver.as_deref_mut(),
+                io_driver.as_deref_mut().map(|io| io as _),
             ) {
                 Ok(_plan) => {
                     edits.note_client_edit(now);
@@ -162,7 +162,7 @@ pub(super) fn handle_ipc_request(
             match crate::engine::apply_live_commit_on_runtime(
                 runtime,
                 &payload,
-                io_driver.as_deref_mut(),
+                io_driver.as_deref_mut().map(|io| io as _),
             ) {
                 Ok(Ok(ack)) => {
                     edits.note_client_edit(now);
@@ -478,7 +478,9 @@ fn apply_requested_value(
     if file_is_current && !undoes_a_stop && (value.set)(&mut file) && file == *edits.file() {
         return IpcResponse::Ok;
     }
-    if let Err(err) = crate::engine::commit_config_on_runtime(runtime, next, io_driver) {
+    if let Err(err) =
+        crate::engine::commit_config_on_runtime(runtime, next, io_driver.map(|io| io as _))
+    {
         return engine_err_response(err);
     }
     edits.note_client_edit(now);
@@ -575,6 +577,7 @@ pub(super) fn engine_err_response(err: EngineError) -> IpcResponse {
         code: match err {
             EngineError::OnlyStopsApplied(_) => "only_stops_applied",
             EngineError::CommandQueueFull => "command_queue_full",
+            EngineError::IoRecovering => "io_recovering",
             EngineError::IoRecoveryStalled => "io_recovery_stalled",
             EngineError::AudioStopped => "audio_stopped",
             _ => "engine_error",
@@ -617,7 +620,11 @@ fn reload_for_client(
         Ok(read) => read,
         Err(err) => return error_response("reload_failed", err.to_string()),
     };
-    match crate::engine::commit_config_on_runtime(runtime, merged.config, io_driver) {
+    match crate::engine::commit_config_on_runtime(
+        runtime,
+        merged.config,
+        io_driver.map(|io| io as _),
+    ) {
         Ok(_) => {
             file_applied(
                 file,
@@ -632,7 +639,8 @@ fn reload_for_client(
         Err(
             err @ (EngineError::OnlyStopsApplied(_)
             | EngineError::CommandQueueFull
-            | EngineError::IoRecoveryStalled),
+            | EngineError::IoRecoveryStalled
+            | EngineError::IoRecovering),
         ) => refuse_client_edit(err, runtime, edits, now, logger),
         Err(err) => error_response("reload_failed", err.to_string()),
     }
@@ -833,7 +841,7 @@ pub(super) fn commit_scene(
     let committed = crate::engine::commit_config_on_runtime_with_crossfade(
         runtime,
         desired,
-        io_driver,
+        io_driver.map(|io| io as _),
         Some(crossfade_ms),
     );
     // Also when only its OFF and mutes were applied (root ADR 0287).

@@ -9,6 +9,10 @@
 //! The [`mixer`] module holds the stereo mixer, routing engine, and
 //! snapshots (docs/adr/0003-stereo-mixer-routing-and-snapshots.md).
 
+// The unit tests share helpers with the tests of the crate, which name it `voxid`.
+#[cfg(test)]
+extern crate self as voxid;
+
 pub mod asset_catalog;
 pub mod backend;
 pub mod capture;

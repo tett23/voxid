@@ -540,7 +540,7 @@ impl CaptureProducer {
     }
 }
 
-struct CaptureSlot {
+pub(crate) struct CaptureSlot {
     _id: String,
     source_sample_rate_hz: u32,
     asrc: AsrcConfig,
@@ -580,6 +580,8 @@ pub struct CaptureBridgePool {
     output_request: Option<(usize, bool)>,
     counters: Arc<crate::diagnostics::CaptureDiagnosticCounters>,
     consumer_ready: Arc<AtomicBool>,
+    /// Xruns of the slots that are gone, so that the total never goes down (root ADR 0279).
+    retired_xruns: u64,
 }
 
 impl CaptureBridgePool {
@@ -654,7 +656,43 @@ impl CaptureBridgePool {
             output_request: None,
             counters,
             consumer_ready: Arc::new(AtomicBool::new(true)),
+            retired_xruns: 0,
         }
+    }
+
+    /// Capacity of the ring, and how the slot follows it.
+    #[cfg(test)]
+    pub(crate) fn slot_shape(&self, index: usize) -> (usize, AsrcConfig) {
+        let slot = &self.slots[index];
+        (slot.ring.as_view().capacity_frames(), slot.asrc)
+    }
+
+    /// The slots alone, with their memory written, to be swapped into a running pool.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_slots(mut self) -> Vec<CaptureSlot> {
+        use crate::engine::touch;
+
+        for slot in &mut self.slots {
+            touch(&mut slot.read_scratch);
+            touch(&mut slot.stereo_scratch);
+            touch(&mut slot.discard_tail_interleaved);
+        }
+        self.slots
+    }
+
+    /// Exchanges the slots for `next`. The slot with the number in `from` goes on in the new place,
+    /// with its ring, so its producer notices nothing. Neither allocates nor frees: the old slots stay
+    /// in `next` (root ADR 0279).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn swap_slots(&mut self, next: &mut Vec<CaptureSlot>, from: &[Option<usize>]) {
+        let before = self.xrun_count();
+        for (slot, old) in next.iter_mut().zip(from) {
+            if let Some(kept) = old.and_then(|old| self.slots.get_mut(old)) {
+                std::mem::swap(slot, kept);
+            }
+        }
+        std::mem::swap(&mut self.slots, next);
+        self.retired_xruns += before.saturating_sub(self.xrun_count());
     }
 
     /// Enables the startup priming gate so producers drop writes until the first
@@ -804,10 +842,11 @@ impl CaptureBridgePool {
     /// Returns total xruns observed across all capture slots.
     #[must_use]
     pub fn xrun_count(&self) -> u64 {
-        self.slots
-            .iter()
-            .map(|s| s.ring.as_view().header().xrun_count.load(Ordering::Relaxed))
-            .sum()
+        let slots = self.slots.iter();
+        self.retired_xruns
+            + slots
+                .map(|s| s.ring.as_view().header().xrun_count.load(Ordering::Relaxed))
+                .sum::<u64>()
     }
 
     /// Returns the number of configured capture slots.
@@ -1100,6 +1139,24 @@ impl CaptureBridgePool {
         monitor: &mut [StereoFrame],
         frames: usize,
     ) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        graph.begin_block(|io| io.swap_slots_of(self));
+        #[cfg(target_arch = "wasm32")]
+        graph.begin_block();
+        self.process_begun_graph_block(graph, direct_slots, direct_input, outputs, monitor, frames)
+    }
+
+    /// Like [`Self::process_graph_block_with_direct`], after the caller has run the queued commands
+    /// of `graph`.
+    pub(crate) fn process_begun_graph_block(
+        &mut self,
+        graph: &mut crate::engine::AudioGraph,
+        direct_slots: &[bool],
+        direct_input: Option<&[StereoFrame]>,
+        outputs: &mut [&mut [StereoFrame]],
+        monitor: &mut [StereoFrame],
+        frames: usize,
+    ) -> usize {
         let n = frames
             .min(self.max_block_frames)
             .min(monitor.len())
@@ -1119,7 +1176,7 @@ impl CaptureBridgePool {
             }
         }
 
-        graph.process_block(&slice_refs[..count], outputs, monitor, n)
+        graph.process_begun_block(&slice_refs[..count], outputs, monitor, n)
     }
 
     /// Consumes `frames` from all capture slots without allocating or locking,

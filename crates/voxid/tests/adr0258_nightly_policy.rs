@@ -104,7 +104,7 @@ fn check_i1(nightly: &str) -> Check {
 fn check_i2(nightly: &str) -> Check {
     let jobs = keys(&block(&significant_lines(nightly), 0, "jobs"), 2);
     ensure(
-        jobs == ["build", "test"],
+        jobs == ["build", "swap-time", "test"],
         format!("unexpected jobs {jobs:?}"),
     )?;
     for name in jobs {
@@ -114,6 +114,28 @@ fn check_i2(nightly: &str) -> Check {
         )?;
     }
     Ok(())
+}
+
+/// The time of the swap is measured on a schedule or by hand, and never for a release (root ADR
+/// 0279 A3).
+fn check_swap_time(nightly: &str) -> Check {
+    let measures = |name: &str| {
+        let job = job(nightly, name);
+        let steps = steps(&job);
+        steps
+            .iter()
+            .flat_map(|step| commands(step))
+            .any(|command| command.contains("adr0279_a3"))
+    };
+    ensure(
+        measures("swap-time") && !measures("build") && !measures("test"),
+        "only `swap-time` may measure",
+    )?;
+    ensure(
+        value(&job(nightly, "swap-time"), "if")
+            == Some("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"),
+        "a release must not measure",
+    )
 }
 
 fn check_i3(yaml: &str, name: &str, only_linux: bool) -> Check {
@@ -255,6 +277,21 @@ fn adr0258_i2_build_and_test_are_independent() {
         let needs = format!("    needs: {other}\n    steps:");
         let edited = edit_job(NIGHTLY, name, "    steps:", &needs);
         assert!(check_i2(&edited).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn adr0279_a3_is_measured_apart_from_releases() {
+    assert_eq!(check_swap_time(NIGHTLY), Ok(()));
+    for (from, to) in [
+        (
+            "github.event_name == 'schedule'",
+            "github.event_name == 'push'",
+        ),
+        ("adr0279_a3", "adr0279_i3"),
+    ] {
+        let edited = edit_job(NIGHTLY, "swap-time", from, to);
+        assert!(check_swap_time(&edited).is_err(), "{from:?}");
     }
 }
 

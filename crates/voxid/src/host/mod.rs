@@ -755,9 +755,7 @@ fn run_daemon(
         }
 
         let wait_timeout = compute_daemon_wait_timeout(
-            config_watch
-                .wakes_at()
-                .filter(|_| waiting.lets_file_in(is_away)),
+            waiting.file_wakes_at(&config_watch, is_away),
             Instant::now(),
         );
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
@@ -863,7 +861,11 @@ fn reload_from_disk(
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
     let (file, merged) = read_merged_file(path, runtime.config(), edits, now)?;
-    crate::engine::commit_whole_config_on_runtime(runtime, &merged.config, io_driver)?;
+    crate::engine::commit_whole_config_on_runtime(
+        runtime,
+        &merged.config,
+        io_driver.map(|io| io as _),
+    )?;
     file_applied(
         file,
         &merged.dropped_keys,

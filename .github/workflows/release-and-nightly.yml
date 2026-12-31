@@ -170,6 +170,23 @@ jobs:
           path: target/tray-preview-${{ matrix.target }}/
           if-no-files-found: error
 
+  # Apart from the build, so that a slow shared runner keeps no release from its packages. Its limit
+  # holds only for a release build (docs/budgets.md, root ADR 0279 A3).
+  swap-time:
+    name: Swap of the inputs (time)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: bash scripts/ci-rust-toolchain.sh
+      - run: cargo test -p voxid --features ipc --release --test adr0279_realtime_alloc adr0279_a3 -- --nocapture
+
   # The conditions are those of ci.yml, with two differences:
   # - macOS, and every package on Windows, are tested only here: they do not fit into the
   #   5-minute budget of ci.yml (docs/adr/0027-standard-ci-duration-budget.md).

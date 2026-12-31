@@ -137,6 +137,11 @@ impl DeviceWatch {
         !self.missing.is_empty()
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn is_missing(&self, id: &str) -> bool {
+        self.missing.iter().any(|device| device.key.id == id)
+    }
+
     /// Whether lost streams wait to be closed. AUHAL may still be moving them to another device,
     /// and its callbacks pause meanwhile.
     pub(super) const fn waits_to_close(&self) -> bool {

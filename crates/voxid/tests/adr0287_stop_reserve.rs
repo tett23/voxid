@@ -91,7 +91,11 @@ fn fill_queue(rt: &mut AudioEngineRuntime) {
 }
 
 fn only_stops() -> EngineError {
-    EngineError::OnlyStopsApplied(Box::new(EngineError::CommandQueueFull))
+    only_stops_for(EngineError::CommandQueueFull)
+}
+
+fn only_stops_for(reason: EngineError) -> EngineError {
+    EngineError::OnlyStopsApplied(Box::new(reason))
 }
 
 type Change = fn(&mut VoxidConfig);
@@ -168,11 +172,20 @@ fn adr0300_i1_stops_in_the_configuration_fit_in_a_full_queue() {
 
 #[test]
 fn adr0287_i9_adr0300_i1_stops_are_split_from_the_rest() {
-    let rests: [(&str, Change); 2] = [
-        ("gain", |cfg| cfg.inputs[0].gain_db = -6.0),
-        ("added input", |cfg| *cfg = with_added_input(cfg)),
+    let rests: [(&str, Change, EngineError); 2] = [
+        (
+            "gain",
+            |cfg| cfg.inputs[0].gain_db = -6.0,
+            EngineError::CommandQueueFull,
+        ),
+        // Refused during a recovery whatever room there is (root ADR 0279).
+        (
+            "added input",
+            |cfg| *cfg = with_added_input(cfg),
+            EngineError::IoRecovering,
+        ),
     ];
-    for (rest_name, rest) in rests {
+    for (rest_name, rest, reason) in rests {
         for (name, stop) in STOPS {
             let case = format!("{name} with {rest_name}");
             let mut stopped = config(false);
@@ -183,7 +196,7 @@ fn adr0287_i9_adr0300_i1_stops_are_split_from_the_rest() {
             rest(&mut desired);
             assert_eq!(
                 commit_config_on_runtime(&mut rt, desired, None).unwrap_err(),
-                only_stops(),
+                only_stops_for(reason.clone()),
                 "{case}"
             );
             assert_eq!(rt.config(), &stopped.normalized(), "{case}");
@@ -204,7 +217,7 @@ fn adr0300_i1_removed_devices_are_silent_at_once() {
     desired.groups.clear();
     assert_eq!(
         commit_config_on_runtime(&mut rt, desired, None).unwrap_err(),
-        only_stops()
+        only_stops_for(EngineError::IoRecovering)
     );
     assert!(rt.config().inputs.iter().all(|input| !input.enabled));
     assert_eq!(rt.config().inputs.len(), 2);
@@ -255,10 +268,9 @@ fn adr0300_i1_stops_of_a_live_commit_and_a_snapshot_are_split() {
 fn adr0287_i9_refused_change_touches_nothing() {
     let mut cfg = config(false);
     cfg.inputs[1].enabled = false;
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 2] = [
         ("on", |cfg| cfg.inputs[1].enabled = true),
         ("gain", |cfg| cfg.inputs[0].gain_db = -6.0),
-        ("added input", |cfg| *cfg = with_added_input(cfg)),
     ];
     for (name, change) in changes {
         let (mut rt, mut graph) = recovering(&cfg);
@@ -283,12 +295,18 @@ fn adr0287_i9_file_is_not_split() {
     let cfg = config(false);
     let (mut rt, mut graph) = recovering(&cfg);
     fill_queue(&mut rt);
-    let mut desired = with_added_input(&cfg);
-    desired.outputs[0].mute = true;
-    assert_eq!(
-        commit_whole_config_on_runtime(&mut rt, &desired, None).unwrap_err(),
-        EngineError::CommandQueueFull
-    );
+    let mut louder = cfg.clone();
+    louder.inputs[0].gain_db = 6.0;
+    for (mut desired, reason) in [
+        (louder, EngineError::CommandQueueFull),
+        (with_added_input(&cfg), EngineError::IoRecovering),
+    ] {
+        desired.outputs[0].mute = true;
+        assert_eq!(
+            commit_whole_config_on_runtime(&mut rt, &desired, None).unwrap_err(),
+            reason
+        );
+    }
     assert_eq!(rt.config(), &cfg.normalized());
     assert!(peak(&mut graph, 1) > 0.1);
 }

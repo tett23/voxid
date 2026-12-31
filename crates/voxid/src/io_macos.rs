@@ -1544,10 +1544,11 @@ impl StreamWatch {
     }
 
     /// Compares the current device with the opened one, for when no notification arrives.
-    /// A lost stream is not asked: the call would wait until AUHAL has moved to another device.
+    /// A lost stream is not asked: the call would wait until AUHAL has moved to another device. A
+    /// stream without a unit has none to ask.
     #[cfg_attr(not(feature = "ipc"), allow(dead_code))]
     pub(crate) fn check_device(&self) {
-        if self.gate.is_lost() {
+        if self.gate.is_lost() || self.unit.is_null() {
             return;
         }
         check_current_device(
