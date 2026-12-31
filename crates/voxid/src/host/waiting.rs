@@ -14,7 +14,7 @@ use crate::engine::{
 use crate::io::{AudioIoDriver, IoStallMonitor, PlatformAudioIoDriver};
 
 use super::config_watch::{ConfigWatch, UnsavedEdits};
-use super::dispatch::{LoadedScene, commit_scene};
+use super::dispatch::{LoadedScene, RequestedChange, commit_scene, requested_change};
 use super::io_resync::{ResyncPart, resync_driver};
 use super::stop_items::{StopValues, changed_stops, commanded_stops, stop_values, stops_of_scene};
 use super::{DaemonLogger, reload_from_disk};
@@ -48,6 +48,9 @@ pub(super) struct RequestNote {
     before: VoxidConfig,
     commanded: StopValues,
     is_command: bool,
+    /// The value that the request names. It may come in with the file, whose values do not count as
+    /// changes after the scene.
+    requested: Option<RequestedChange>,
 }
 
 /// The last scene that was refused.
@@ -135,6 +138,7 @@ impl Waiting {
             before: host.runtime.config().clone(),
             commanded: commanded_stops(request, host.runtime.config()),
             is_command: matches!(request, IpcRequest::SendCommand(_)),
+            requested: requested_change(request, host.runtime.config()),
         })
     }
 
@@ -169,6 +173,10 @@ impl Waiting {
             let now = stop_values(after);
             values.retain(|item, is_stopped| *is_stopped && now.get(item) == Some(&true));
         }
+        let requested = note.requested.filter(|_| is_accepted);
+        if let Some(change) = &requested {
+            values.extend(changed_stops(&change.before, &change.after));
+        }
         // What a file brings that came before the scene is no change after it.
         let before_scene_changes = match &after_file {
             Some(config) if was_after_file => config,
@@ -178,7 +186,15 @@ impl Waiting {
             let mut stops = changed_stops(before_scene_changes, after);
             stops.extend(values.clone());
             scene.later_stops.extend(stops);
-            if let Err(err) = scene.later.record(before_scene_changes, after) {
+            let recorded = scene
+                .later
+                .record(before_scene_changes, after)
+                .and_then(|()| {
+                    requested.map_or(Ok(()), |change| {
+                        scene.later.record(&change.before, &change.after)
+                    })
+                });
+            if let Err(err) = recorded {
                 host.logger
                     .warn("obs_ws", &format!("a change is not kept: {err}"));
             }

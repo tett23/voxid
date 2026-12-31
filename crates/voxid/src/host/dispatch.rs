@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::config::{
-    ChannelGroup, ConfigProfile, InputDevice, MixerSnapshot, ObsDisconnectPolicy, OutputDevice,
-    VoiceProfileConfig, VoxidConfig,
+    ChannelGroup, ConfigProfile, InputDevice, InputSoloMode, MixerSnapshot, ObsDisconnectPolicy,
+    OutputDevice, VoiceProfileConfig, VoxidConfig,
 };
 use crate::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
@@ -366,6 +366,59 @@ fn requested_value(req: &IpcRequest) -> Option<RequestedValue<'_>> {
             not_found: IpcResponse::Ok,
         },
         _ => return None,
+    })
+}
+
+/// The value that a mixer request sets, as a change of the configuration.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct RequestedChange {
+    /// Has another value there, so that the value counts also when it is the one of before.
+    pub(super) before: VoxidConfig,
+    pub(super) after: VoxidConfig,
+}
+
+/// Returns the change of `config` that `req` names, or `None` when it names no single value or
+/// `config` has no such device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option<RequestedChange> {
+    let other_number = |value: f32| if value == 0.0 { 1.0 } else { 0.0 };
+    let mut other = req.clone();
+    match &mut other {
+        IpcRequest::DevicesGain { db: value, .. }
+        | IpcRequest::GroupGain { db: value, .. }
+        | IpcRequest::BusGain { db: value, .. }
+        | IpcRequest::DevicesPan { pan: value, .. }
+        | IpcRequest::DevicesDelay { ms: value, .. } => *value = other_number(*value),
+        IpcRequest::DevicesMute { muted: flag, .. }
+        | IpcRequest::BusMute { muted: flag, .. }
+        | IpcRequest::DevicesPhase {
+            phase_invert: flag, ..
+        }
+        | IpcRequest::DevicesBypass { bypass: flag, .. }
+        | IpcRequest::GroupEnabled { enabled: flag, .. }
+        | IpcRequest::GroupSolo { solo: flag, .. }
+        | IpcRequest::BusMonitor { enabled: flag, .. } => *flag = !*flag,
+        IpcRequest::DevicesSolo { solo, .. } => {
+            *solo = match solo {
+                InputSoloMode::Off => InputSoloMode::Pfl,
+                _ => InputSoloMode::Off,
+            };
+        }
+        IpcRequest::MonitorSet { device } => {
+            *device = match device {
+                Some(_) => None,
+                None => Some("other".to_string()),
+            };
+        }
+        _ => return None,
+    }
+    let with_value = |req| {
+        let mut config = config.clone();
+        (requested_value(req)?.set)(&mut config).then_some(config)
+    };
+    Some(RequestedChange {
+        before: with_value(&other)?,
+        after: with_value(req)?,
     })
 }
 

@@ -917,6 +917,116 @@ fn adr0287_i12_stops_outlive_a_file_that_a_request_takes_in() {
     assert!(!daemon.input("line").mute);
 }
 
+/// The CLI writes the value into the file that waits before the scene, and then asks for it. That is
+/// later than the scene, although the value comes in with the file.
+#[test]
+fn adr0287_i6_value_of_a_request_stays_when_it_comes_with_the_file() {
+    type Case = (
+        &'static str,
+        Edit,
+        Edit,
+        IpcRequest,
+        fn(&VoxidConfig) -> bool,
+    );
+    let id = || "line".to_string();
+    let cases: [Case; 5] = [
+        (
+            "mute",
+            |_| {},
+            |cfg| input_mut(cfg, "line").mute = true,
+            IpcRequest::DevicesMute {
+                id: id(),
+                kind: Some("input".to_string()),
+                muted: true,
+            },
+            |cfg| cfg.inputs.iter().any(|i| i.id == "line" && i.mute),
+        ),
+        (
+            "mute again",
+            |cfg| input_mut(cfg, "line").mute = true,
+            |cfg| input_mut(cfg, "line").mute = true,
+            IpcRequest::DevicesMute {
+                id: id(),
+                kind: Some("input".to_string()),
+                muted: true,
+            },
+            |cfg| cfg.inputs.iter().any(|i| i.id == "line" && i.mute),
+        ),
+        (
+            "off",
+            |_| {},
+            |cfg| cfg.groups[0].enabled = false,
+            IpcRequest::GroupEnabled {
+                id: "band".to_string(),
+                enabled: false,
+            },
+            |cfg| !cfg.groups[0].enabled,
+        ),
+        (
+            "gain",
+            |_| {},
+            |cfg| input_mut(cfg, "line").gain_db = -6.0,
+            IpcRequest::DevicesGain { id: id(), db: -6.0 },
+            |cfg| {
+                cfg.inputs
+                    .iter()
+                    .any(|i| i.id == "line" && i.gain_db == -6.0)
+            },
+        ),
+        (
+            "gain as before",
+            |_| {},
+            |cfg| input_mut(cfg, "line").gain_db = 0.0,
+            IpcRequest::DevicesGain { id: id(), db: 0.0 },
+            |cfg| {
+                cfg.inputs
+                    .iter()
+                    .any(|i| i.id == "line" && i.gain_db == 0.0)
+            },
+        ),
+    ];
+    let mut lost = Vec::new();
+    for (name, at_first, by_cli, request, is_kept) in cases {
+        let mut cfg = config();
+        cfg.groups.push(ChannelGroup::new(
+            "band",
+            "Band",
+            crate::config::GroupKind::Dca,
+        ));
+        // The scene has all of it audible, at -20 dB.
+        let mut scene = cfg.clone();
+        input_mut(&mut scene, "mic").gain_db = -20.0;
+        input_mut(&mut scene, "line").gain_db = -20.0;
+        at_first(&mut cfg);
+        let mut daemon = Daemon::with_config(cfg);
+        let scene = crate::edit::capture_snapshot(&scene, "both", "both").unwrap();
+        crate::fs::save_snapshot(&daemon.path, &scene).unwrap();
+        daemon.lose_the_graph(200);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.scene("both");
+        daemon.save(by_cli);
+        daemon.accept(request);
+        assert_eq!(daemon.watch.reload_at(), None, "{name}");
+        assert_eq!(daemon.gains().0, -3.0, "{name}");
+        daemon.recover();
+        assert_eq!(
+            daemon.count_in_log("applied waiting scene `both`"),
+            1,
+            "{name}"
+        );
+        if !is_kept(daemon.runtime.config()) {
+            lost.push(name);
+        }
+        // What the file has and the request does not name comes before the scene.
+        assert_eq!(daemon.gains().0, -20.0, "{name}");
+        if !name.starts_with("gain") {
+            assert_eq!(daemon.gains().1, -20.0, "{name}");
+        }
+    }
+    assert!(lost.is_empty(), "the scene undoes {lost:?}");
+}
+
 /// The devices are virtual, so the driver opens no hardware.
 fn virtual_config() -> VoxidConfig {
     let mut cfg = config();
