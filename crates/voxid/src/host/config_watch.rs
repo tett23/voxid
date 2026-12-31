@@ -32,9 +32,10 @@ const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
 const UNSAVED_EDIT_LIFETIME: Duration = Duration::from_secs(60);
 
 /// Modification times of the watched files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FileStamps {
     config: Option<SystemTime>,
+    snapshot_path: Option<PathBuf>,
     snapshot: Option<SystemTime>,
 }
 
@@ -56,10 +57,19 @@ impl FileStamps {
     }
 
     pub(super) fn read(path: &Path, config: &VoxidConfig) -> Self {
+        let snapshot_path = active_snapshot_path(path, config);
         Self {
             config: file_mtime(path),
-            snapshot: active_snapshot_path(path, config).and_then(|p| file_mtime(&p)),
+            snapshot: snapshot_path.as_deref().and_then(file_mtime),
+            snapshot_path,
         }
+    }
+
+    /// Whether a watched file was saved after `earlier`. That an OBS scene selected another snapshot
+    /// is no save, and must not bring the file back over the scene.
+    fn is_save_after(&self, earlier: &Self) -> bool {
+        self.config != earlier.config
+            || (self.snapshot_path == earlier.snapshot_path && self.snapshot != earlier.snapshot)
     }
 }
 
@@ -82,10 +92,11 @@ impl ConfigWatch {
     /// `true` means there is nothing left to reload, `false` schedules a reload.
     /// Returns whether the change settled. `settle` does not run for unchanged stamps.
     fn observe(&mut self, stamps: FileStamps, now: Instant, settle: impl FnOnce() -> bool) -> bool {
-        if stamps == self.seen {
+        let is_save = stamps.is_save_after(&self.seen);
+        self.seen = stamps;
+        if !is_save {
             return false;
         }
-        self.seen = stamps;
         let settled = settle();
         self.reload_at = (!settled).then(|| now + RELOAD_DEBOUNCE);
         settled
@@ -629,7 +640,7 @@ mod tests {
     fn adr0005_a3_unchanged_files_are_not_read() {
         let host = Host::new("unchanged");
         let stamps = FileStamps::read(&host.path, host.runtime.config());
-        let mut watch = ConfigWatch::new(stamps);
+        let mut watch = ConfigWatch::new(stamps.clone());
         assert!(!watch.observe(stamps, host.now, || panic!("read an unchanged file")));
         assert_eq!(watch.reload_at(), None);
     }
@@ -1037,6 +1048,34 @@ mod tests {
         host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
         host.turns_keep_gain(-12.0);
         assert_eq!(host.input("line").gain_db, 0.0);
+    }
+
+    #[test]
+    fn adr0287_i5_scene_with_a_snapshot_stays_until_a_save() {
+        let mut cfg = two_inputs();
+        cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+            scene_name: "Live".to_string(),
+            config_profile_id: None,
+            snapshot_id: Some("live".to_string()),
+            profile_id: None,
+        });
+        let mut host = Host::with_config("scene-snapshot", cfg);
+        let mut live = host.runtime.config().clone();
+        input_mut(&mut live, "line").enabled = false;
+        let live = crate::edit::capture_snapshot(&live, "live", "Live").unwrap();
+        crate::fs::save_snapshot(&host.path, &live).unwrap();
+        host.obs_event(ObsInboundEvent::ProgramSceneChanged {
+            scene_name: "Live".to_string(),
+        });
+        host.heard_db("mic");
+        host.turn_after(10);
+        host.turn_after(100);
+        assert!(!host.input("line").enabled);
+
+        host.external_edit(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        host.turn_after(10);
+        host.turn_after(100);
+        assert!(host.input("line").enabled);
     }
 
     fn fill_queue(host: &mut Host) {
