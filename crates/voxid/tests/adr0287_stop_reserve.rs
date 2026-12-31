@@ -407,3 +407,94 @@ fn adr0287_i8_stops_reach_the_recording_as_they_reach_the_output() {
     assert_recorded_as_heard(true, &mic_target(), &STOPS[..2]);
     assert_recorded_as_heard(true, &mic_target(), &STOPS[4..]);
 }
+
+/// Two queues of sound effects, `se-a` and `se-b`, with a button and a clip of its own each.
+fn se_config() -> VoxidConfig {
+    use voxid::config::{InputSourceKind, SeButtonConfig, SeQueueConfig};
+
+    let mut cfg = VoxidConfig::default();
+    cfg.outputs.push(OutputDevice::new("main", "Main"));
+    for id in ["se-a", "se-b"] {
+        let mut input = InputDevice::new(id, id);
+        input.source_kind = InputSourceKind::SeQueue;
+        cfg.inputs.push(input);
+        cfg.sends.push(MixerSend {
+            input_id: id.to_string(),
+            output_id: "main".to_string(),
+            level_db: 0.0,
+            tap: SendTap::PostFader,
+            enabled: true,
+        });
+        cfg.se_queues.push(SeQueueConfig {
+            id: id.to_string(),
+            name: id.to_string(),
+            max_queue_len: 8,
+        });
+        cfg.se_buttons.push(SeButtonConfig {
+            id: format!("hit-{id}"),
+            label: id.to_string(),
+            queue_id: id.to_string(),
+            asset_path: format!("{id}.wav"),
+            shortcut: None,
+        });
+    }
+    cfg
+}
+
+/// Peaks of the output `main`, one for each block.
+fn se_peaks(graph: &mut voxid::engine::AudioGraph, blocks: usize) -> Vec<f32> {
+    let silence = [[0.0_f32; 2]; FRAMES];
+    (0..blocks)
+        .map(|_| {
+            let mut main = [[0.0_f32; 2]; FRAMES];
+            let mut monitor = [[0.0_f32; 2]; FRAMES];
+            graph.process_block(
+                &[&silence[..], &silence[..]],
+                &mut [&mut main[..]],
+                &mut monitor,
+                FRAMES,
+            );
+            main.iter()
+                .flatten()
+                .fold(0.0_f32, |max, s| max.max(s.abs()))
+        })
+        .collect()
+}
+
+#[test]
+fn adr0300_i3_clearing_an_se_queue_fits_in_a_full_queue() {
+    const CLIP_BLOCKS: usize = 8;
+    let mut rt =
+        AudioEngineRuntime::new_in_process(se_config(), RuntimeMode::HeadlessDaemon).unwrap();
+    for clip_idx in 0..2 {
+        rt.send_command(EngineCommand::SeLoadClip {
+            clip_idx,
+            clip: voxid::file_source::DecodedAudioClip {
+                sample_rate_hz: 48_000,
+                frames: vec![[0.5_f32; 2]; CLIP_BLOCKS * FRAMES].into(),
+            },
+        })
+        .unwrap();
+    }
+    let mut graph = rt.take_graph().unwrap();
+
+    // One sound plays and two wait.
+    for _ in 0..3 {
+        rt.se_enqueue("se-a", "hit-se-a").unwrap();
+    }
+    assert!(se_peaks(&mut graph, 1)[0] > 0.1);
+    fill_queue(&mut rt);
+    assert_eq!(rt.se_clear_queue("se-a"), Ok(()));
+    assert_eq!(rt.se_clear_queue("se-a"), Ok(()));
+    // The queue that is empty.
+    assert_eq!(rt.se_clear_queue("se-b"), Ok(()));
+    assert_eq!(
+        rt.se_enqueue("se-a", "hit-se-a"),
+        Err(EngineError::CommandQueueFull)
+    );
+
+    let peaks = se_peaks(&mut graph, 4 * CLIP_BLOCKS);
+    let (rest, after) = peaks.split_at(CLIP_BLOCKS - 1);
+    assert!(rest.iter().all(|peak| *peak > 0.1), "{rest:?}");
+    assert!(after.iter().all(|peak| *peak == 0.0), "{after:?}");
+}

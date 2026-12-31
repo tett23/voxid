@@ -140,3 +140,26 @@ pub fn with_stops_of(
     }
     EngineReconciler::sync_endpoints(running, &stopped)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0300_i3_second_clearing_of_a_queue_takes_no_place() {
+        let (mut sender, _rx) = CommandSender::with_queue();
+        while sender
+            .push_other(EngineCommand::SetMasterBypass(false))
+            .is_ok()
+        {}
+        let mut clear = |queue_idx| {
+            let cmd = EngineCommand::SeClearQueue { queue_idx };
+            let stop = StopTarget::of(&cmd, |_| false);
+            sender.push(cmd, stop)
+        };
+        assert_eq!(clear(0), Ok(true));
+        assert_eq!(clear(0), Ok(false));
+        assert_eq!(clear(1), Ok(true));
+        assert_eq!(sender.tx.free(), STOP_COMMAND_RESERVE - 2);
+    }
+}
