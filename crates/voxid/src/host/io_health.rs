@@ -17,7 +17,6 @@ use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
 use super::device_watch::{DeviceAction, DeviceChange, DeviceWatch, ReopenedDevice};
-use super::io_resync::resync_driver;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
@@ -92,8 +91,22 @@ pub(super) fn spawn_io_restart(
     rx
 }
 
-/// Takes the driver and the graph back from the thread of [`spawn_io_restart`], and brings the
-/// devices to the changes made meanwhile (root ADR 0287).
+/// Whether another thread opens the devices, or a lost stream waits to be closed. `io_driver` is
+/// `None` while it is on that thread (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
+    io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream)
+}
+
+/// Whether changes have to wait, because that thread works or a lost stream is not closed yet. A
+/// driver that was lost with its thread never comes back, so nothing waits for it (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_to_wait(is_restarting: bool, io_driver: Option<&PlatformAudioIoDriver>) -> bool {
+    is_restarting || io_driver.is_some_and(PlatformAudioIoDriver::has_lost_stream)
+}
+
+/// Takes the driver and the graph back from the thread of [`spawn_io_restart`]. `end_recovery` brings
+/// the devices to the changes made meanwhile (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn finish_io_restart(
     outcome: IoRestartOutcome,
@@ -102,6 +115,12 @@ pub(super) fn finish_io_restart(
     io_stall_monitor: &mut crate::io::IoStallMonitor,
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
+    end_recovery: impl FnOnce(
+        &mut PlatformAudioIoDriver,
+        &mut AudioEngineRuntime,
+        &mut VecDeque<String>,
+        &mut DaemonLogger,
+    ),
 ) -> PlatformAudioIoDriver {
     for warning in &outcome.warnings {
         logger.warn("io_recovery", warning);
@@ -151,7 +170,7 @@ pub(super) fn finish_io_restart(
             recovered_stats.callbacks_processed, recovered_stats.clock_mode
         ),
     );
-    resync_driver(&mut recovered_driver, runtime, logger);
+    end_recovery(&mut recovered_driver, runtime, recent_io_warnings, logger);
     io_stall_monitor.reset(
         new_gen,
         recovered_driver.stats().callbacks_processed,
@@ -527,9 +546,8 @@ pub(super) fn build_io_diagnostics_snapshot(
             .retain(|e| !(e.device_id == entry.device_id && e.source_kind == entry.source_kind));
         faulted_devices.push(entry.clone());
     }
-    let is_recovering = io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream);
     IoDiagnosticsSnapshot {
-        io_state: if is_recovering {
+        io_state: if is_recovering(io_driver) {
             IoState::Recovering
         } else {
             IoState::Running
@@ -547,6 +565,7 @@ pub(super) fn build_io_diagnostics_snapshot(
 
 #[cfg(test)]
 mod tests {
+    use super::super::io_resync::{ResyncPart, resync_driver};
     use super::*;
     #[cfg(unix)]
     use crate::backend::MacOsShmAudioBackend;
@@ -810,6 +829,75 @@ mod tests {
     }
 
     #[test]
+    fn adr0287_i5_changes_wait_only_for_what_ends() {
+        assert!(has_to_wait(true, None));
+        // The thread is gone, and has taken the driver along.
+        assert!(!has_to_wait(false, None));
+        assert!(!has_to_wait(false, Some(&PlatformAudioIoDriver::new(128))));
+    }
+
+    /// What waits must not wait forever, so every lost stream is closed or restarted in time,
+    /// whatever else happens meanwhile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i10_lost_streams_do_not_stay_open() {
+        use crate::io::tests::{driver_with_open_devices, physical_devices_config};
+
+        // `headphones` is the master output, `speakers` an extra one.
+        for (first, second) in [("mic", "guitar"), ("mic", "speakers"), ("speakers", "mic")] {
+            let cfg = physical_devices_config().normalized();
+            let mut runtime = AudioEngineRuntime::new_in_process(
+                cfg.clone(),
+                crate::engine::RuntimeMode::HeadlessDaemon,
+            )
+            .unwrap();
+            let mut driver = driver_with_open_devices(&cfg);
+            let dir = std::env::temp_dir().join(format!("vx287-lost-{}", std::process::id()));
+            let mut logger = DaemonLogger::open(&cfg, Some(&dir));
+            // No real device is asked for: neither the thread nor the periodic check runs.
+            let (_devices, observations) = std::sync::mpsc::channel();
+            let start = Instant::now();
+            let mut recovery = DeviceRecovery {
+                probe: Some(DeviceProbe {
+                    stop: Arc::new(AtomicBool::new(false)),
+                    observations,
+                }),
+                seen_stream_epoch: Some(driver.stream_epoch()),
+                ..DeviceRecovery::default()
+            };
+            driver.lose(first);
+            let mut closed_at = None;
+            for step in 0..40_u32 {
+                let now = start + Duration::from_millis(100) * step;
+                if step == 8 {
+                    driver.lose(second);
+                }
+                // A client goes on turning devices off and on.
+                let mut next = runtime.config().clone();
+                for input in &mut next.inputs {
+                    input.enabled = step % 2 == 1;
+                }
+                crate::engine::commit_config_on_runtime(&mut runtime, next, Some(&mut driver))
+                    .unwrap();
+                recovery.checked_at = Some(now);
+                let turn = recovery.turn(&mut driver, now, &mut logger);
+                assert_eq!(turn.restart, None);
+                if turn.closed_lost_streams {
+                    closed_at = Some(step);
+                    break;
+                }
+                assert!(has_to_wait(false, Some(&driver)));
+            }
+            assert!(
+                closed_at.is_some_and(|step| step <= 30),
+                "{first}, {second}: {closed_at:?}"
+            );
+            assert!(!driver.has_lost_stream(), "{first}, {second}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
     fn adr0287_i1_changes_made_during_a_restart_are_in_the_returned_driver() {
         let cfg = virtual_config();
         let mut runtime = AudioEngineRuntime::new_in_process(
@@ -841,6 +929,9 @@ mod tests {
             &mut monitor,
             &mut VecDeque::new(),
             &mut logger,
+            |driver, runtime, _, logger| {
+                resync_driver(driver, runtime, logger, ResyncPart::All);
+            },
         );
         let diagnose = |driver| {
             build_io_diagnostics_snapshot(&runtime, driver, &[], &VecDeque::new()).io_state

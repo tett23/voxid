@@ -18,7 +18,7 @@ use voxid::config::{InputDevice, OutputDevice, SeButtonConfig, SeQueueConfig, Vo
 use voxid::edit::TrackDeck;
 use voxid::engine::{
     AckPayload, BgmPlaybackPhase, FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot,
+    IoDiagnosticsSnapshot, IoState, IpcRequest, IpcResponse, IpcServer, PlaybackSnapshot,
     RevisionMismatchPayload, RuntimeLock, config_after_live_commit, engine_endpoint,
     negotiate_hello_response,
 };
@@ -118,6 +118,8 @@ pub enum Commit {
     ApplyThenCut,
     CutWithoutApply,
     Refuse,
+    /// Refuses with this code, and still turns off and mutes what the commit does or removes.
+    OnlyStops(&'static str),
 }
 
 #[derive(Default)]
@@ -151,6 +153,7 @@ pub struct Shared {
     pub dir: Mutex<PathBuf>,
     pub config: Mutex<VoxidConfig>,
     pub revision: AtomicU64,
+    pub io_state: Mutex<IoState>,
     pub recording: Mutex<Option<String>>,
     pub recording_start_path: Mutex<Option<String>>,
     /// Requests that change something, in the order in which they arrived.
@@ -304,6 +307,7 @@ impl Shared {
             IpcRequest::SeQueueStatus { .. } => IpcResponse::SeQueueStatus(Vec::new()),
             IpcRequest::IoDiagnostics => IpcResponse::IoDiagnostics(IoDiagnosticsSnapshot {
                 faulted_devices: self.faults(),
+                io_state: *self.io_state.lock().unwrap(),
                 ..IoDiagnosticsSnapshot::default()
             }),
             IpcRequest::PollTelemetry { .. } => IpcResponse::Ok,
@@ -343,6 +347,15 @@ impl Shared {
                     message: "refused by the test".to_string(),
                 });
             }
+            Some(Commit::OnlyStops(code)) => {
+                let stopped = with_stops_of(&self.config(), &next);
+                *self.config.lock().unwrap() = stopped;
+                self.revision.fetch_add(1, Ordering::Relaxed);
+                return Some(IpcResponse::Error {
+                    code: code.to_string(),
+                    message: format!("{code} by the test"),
+                });
+            }
             Some(Commit::Apply | Commit::ApplyThenCut) | None => {}
         }
         *self.config.lock().unwrap() = next.clone();
@@ -358,6 +371,22 @@ impl Shared {
         self.note(request);
         IpcResponse::Ok
     }
+}
+
+/// `running` without the inputs and nodes that `next` turns off, mutes, or does not have.
+fn with_stops_of(running: &VoxidConfig, next: &VoxidConfig) -> VoxidConfig {
+    let mut cfg = running.clone();
+    for input in &mut cfg.inputs {
+        let wanted = next.inputs.iter().find(|wanted| wanted.id == input.id);
+        input.enabled &= wanted.is_some_and(|wanted| wanted.enabled);
+        input.mute |= wanted.is_some_and(|wanted| wanted.mute);
+        for node in cfg.graph.iter_mut().flat_map(|graph| &mut graph.nodes) {
+            if node.device_id.as_deref() == Some(input.id.as_str()) {
+                node.enabled &= input.enabled;
+            }
+        }
+    }
+    cfg.normalized()
 }
 
 /// Counts `count` down on the thread of the daemon, which is the only one to do so.
@@ -436,6 +465,10 @@ impl FakeDaemon {
 
     pub fn plan(&self, commits: impl IntoIterator<Item = Commit>) {
         self.shared.commits.lock().unwrap().extend(commits);
+    }
+
+    pub fn set_io_state(&self, state: IoState) {
+        *self.shared.io_state.lock().unwrap() = state;
     }
 
     pub fn is_holding_commit(&self) -> bool {

@@ -6,16 +6,23 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::config::{ChannelGroup, InputDevice, OutputDevice, VoxidConfig};
-use crate::engine::{AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse};
+use crate::config::{
+    ChannelGroup, ConfigProfile, InputDevice, InputSoloMode, MixerSnapshot, ObsDisconnectPolicy,
+    OutputDevice, VoiceProfileConfig, VoxidConfig,
+};
+use crate::engine::{
+    AudioEngineRuntime, EngineCommand, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
+};
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
-use super::config_watch::UnsavedEdits;
+use super::config_watch::{SnapshotStamp, UnsavedEdits};
 use super::io_health::{
     build_io_diagnostics_snapshot, drain_io_driver_warnings,
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
+use super::stop_items::changed_stops;
+use super::waiting::{Host, Waiting};
 use super::{DaemonLogger, file_applied, read_merged_file, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -362,6 +369,59 @@ fn requested_value(req: &IpcRequest) -> Option<RequestedValue<'_>> {
     })
 }
 
+/// The value that a mixer request sets, as a change of the configuration.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct RequestedChange {
+    /// Has another value there, so that the value counts also when it is the one of before.
+    pub(super) before: VoxidConfig,
+    pub(super) after: VoxidConfig,
+}
+
+/// Returns the change of `config` that `req` names, or `None` when it names no single value or
+/// `config` has no such device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option<RequestedChange> {
+    let other_number = |value: f32| if value == 0.0 { 1.0 } else { 0.0 };
+    let mut other = req.clone();
+    match &mut other {
+        IpcRequest::DevicesGain { db: value, .. }
+        | IpcRequest::GroupGain { db: value, .. }
+        | IpcRequest::BusGain { db: value, .. }
+        | IpcRequest::DevicesPan { pan: value, .. }
+        | IpcRequest::DevicesDelay { ms: value, .. } => *value = other_number(*value),
+        IpcRequest::DevicesMute { muted: flag, .. }
+        | IpcRequest::BusMute { muted: flag, .. }
+        | IpcRequest::DevicesPhase {
+            phase_invert: flag, ..
+        }
+        | IpcRequest::DevicesBypass { bypass: flag, .. }
+        | IpcRequest::GroupEnabled { enabled: flag, .. }
+        | IpcRequest::GroupSolo { solo: flag, .. }
+        | IpcRequest::BusMonitor { enabled: flag, .. } => *flag = !*flag,
+        IpcRequest::DevicesSolo { solo, .. } => {
+            *solo = match solo {
+                InputSoloMode::Off => InputSoloMode::Pfl,
+                _ => InputSoloMode::Off,
+            };
+        }
+        IpcRequest::MonitorSet { device } => {
+            *device = match device {
+                Some(_) => None,
+                None => Some("other".to_string()),
+            };
+        }
+        _ => return None,
+    }
+    let with_value = |req| {
+        let mut config = config.clone();
+        (requested_value(req)?.set)(&mut config).then_some(config)
+    };
+    Some(RequestedChange {
+        before: with_value(&other)?,
+        after: with_value(req)?,
+    })
+}
+
 /// Takes in the file, to which the CLI has usually saved the value before it asks. A value that
 /// the file does not have becomes an unsaved edit, so that the configuration and the engine stay
 /// on one value (root ADR 0241 section 4).
@@ -377,6 +437,12 @@ fn apply_requested_value(
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
 ) -> IpcResponse {
+    let mut requested = runtime.config().clone();
+    // The file cannot undo a stop that came while it waited, but this request does (root ADR 0287).
+    let undoes_a_stop = (value.set)(&mut requested)
+        && edits
+            .stopped
+            .is_undone_by(&changed_stops(runtime.config(), &requested));
     let file_is_current = reload_from_disk(
         config_path,
         runtime,
@@ -392,7 +458,7 @@ fn apply_requested_value(
         return value.not_found;
     }
     let mut file = edits.file().clone();
-    if file_is_current && (value.set)(&mut file) && file == *edits.file() {
+    if file_is_current && !undoes_a_stop && (value.set)(&mut file) && file == *edits.file() {
         return IpcResponse::Ok;
     }
     if let Err(err) = crate::engine::commit_config_on_runtime(runtime, next, io_driver) {
@@ -515,140 +581,190 @@ fn reload_for_client(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn handle_daemon_obs_event(
-    path: &Path,
-    runtime: &mut AudioEngineRuntime,
-    io_driver: Option<&mut PlatformAudioIoDriver>,
-    event: crate::engine::ObsInboundEvent,
-    edits: &mut UnsavedEdits,
-    logger: &mut DaemonLogger,
-) {
-    match event {
-        crate::engine::ObsInboundEvent::StateChanged(st) => {
-            logger.info("obs_ws", &format!("state -> {}", st.label()));
-        }
-        crate::engine::ObsInboundEvent::Warning { message } => {
-            logger.warn("obs_ws", &message);
-        }
-        crate::engine::ObsInboundEvent::Disconnected { reason } => {
-            if runtime.config().obs_websocket.on_disconnect
-                == crate::config::ObsDisconnectPolicy::FallbackSnapshot
-                && let Some(ref fb_id) = runtime.config().obs_websocket.fallback_snapshot
-            {
-                let fb_snap = match crate::fs::load_snapshot(path, fb_id) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS fallback snapshot: {err}"),
-                        );
-                        return;
-                    }
-                };
-                match crate::engine::apply_obs_disconnect_policy(runtime.config(), Some(&fb_snap)) {
-                    Ok(Some(desired)) => {
-                        let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                        if let Err(err) =
-                            commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
-                        {
-                            logger.warn(
-                                "obs_ws",
-                                &format!("OBS disconnect fallback ({reason}) failed: {err}"),
-                            );
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("OBS disconnect policy ({reason}) failed: {err}"),
-                        );
-                    }
+pub(super) struct StampedSnapshot {
+    snapshot: MixerSnapshot,
+    /// Read before the file.
+    stamp: SnapshotStamp,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StampedSnapshot {
+    fn load(path: &Path, id: &str) -> Result<Box<Self>, crate::fs::FsError> {
+        let stamp = SnapshotStamp::read(path, id);
+        let snapshot = crate::fs::load_snapshot(path, id)?;
+        Ok(Box::new(Self { snapshot, stamp }))
+    }
+}
+
+/// What an OBS event selects, read from its files.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) enum LoadedScene {
+    Program {
+        scene_name: String,
+        config_profile: Option<Box<ConfigProfile>>,
+        snapshot: Option<Box<StampedSnapshot>>,
+        profile: Option<Box<VoiceProfileConfig>>,
+    },
+    Fallback {
+        reason: String,
+        snapshot: Box<StampedSnapshot>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LoadedScene {
+    /// Reads what `event` selects. Returns `None` after a warning when it selects nothing that can
+    /// be read.
+    pub(super) fn load(
+        path: &Path,
+        config: &VoxidConfig,
+        event: &ObsInboundEvent,
+        logger: &mut DaemonLogger,
+    ) -> Option<Self> {
+        let obs = &config.obs_websocket;
+        let mut failed = |what: String| logger.warn("obs_ws", &format!("failed to load {what}"));
+        match event {
+            ObsInboundEvent::StateChanged(_) | ObsInboundEvent::Warning { .. } => None,
+            ObsInboundEvent::Disconnected { reason } => {
+                if obs.on_disconnect != ObsDisconnectPolicy::FallbackSnapshot {
+                    return None;
                 }
+                StampedSnapshot::load(path, obs.fallback_snapshot.as_ref()?)
+                    .map_err(|err| failed(format!("OBS fallback snapshot: {err}")))
+                    .ok()
+                    .map(|snapshot| Self::Fallback {
+                        reason: reason.clone(),
+                        snapshot,
+                    })
             }
-        }
-        crate::engine::ObsInboundEvent::ProgramSceneChanged { scene_name } => {
-            let Some(binding) =
-                crate::engine::find_obs_scene_binding(&runtime.config().obs_websocket, &scene_name)
-                    .cloned()
-            else {
-                logger.warn(
-                    "obs_ws",
-                    &format!("unbound OBS scene `{scene_name}`; keeping current preset"),
-                );
-                return;
-            };
-            let config_profile = match binding.config_profile_id {
-                Some(ref cp_id) => match crate::fs::load_config_profile(path, cp_id) {
-                    Ok(cp) => Some(cp),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound config profile `{cp_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            let snapshot = match binding.snapshot_id {
-                Some(ref snap_id) => match crate::fs::load_snapshot(path, snap_id) {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound snapshot `{snap_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            let profile = match binding.profile_id {
-                Some(ref prof_id) => match crate::fs::load_profile(path, prof_id) {
-                    Ok(p) => Some(p),
-                    Err(err) => {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to load OBS bound profile `{prof_id}`: {err}"),
-                        );
-                        return;
-                    }
-                },
-                None => None,
-            };
-            match crate::engine::apply_obs_scene_binding_with_config_profile(
-                runtime.config(),
-                &scene_name,
-                config_profile.as_ref(),
-                snapshot.as_ref(),
-                profile.as_ref(),
-            ) {
-                Ok(Some(desired)) => {
-                    let crossfade_ms = runtime.config().obs_websocket.crossfade_ms;
-                    if let Err(err) = commit_scene(runtime, desired, io_driver, crossfade_ms, edits)
-                    {
-                        logger.warn(
-                            "obs_ws",
-                            &format!("failed to apply OBS scene `{scene_name}`: {err}"),
-                        );
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
+            ObsInboundEvent::ProgramSceneChanged { scene_name } => {
+                let Some(binding) = crate::engine::find_obs_scene_binding(obs, scene_name) else {
                     logger.warn(
                         "obs_ws",
-                        &format!("failed to build OBS scene `{scene_name}` config: {err}"),
+                        &format!("unbound OBS scene `{scene_name}`; keeping current preset"),
+                    );
+                    return None;
+                };
+                let mut config_profile = None;
+                if let Some(id) = &binding.config_profile_id {
+                    config_profile = Some(
+                        crate::fs::load_config_profile(path, id)
+                            .map_err(|err| {
+                                failed(format!("OBS bound config profile `{id}`: {err}"));
+                            })
+                            .ok()?,
                     );
                 }
+                let mut snapshot = None;
+                if let Some(id) = &binding.snapshot_id {
+                    snapshot = Some(
+                        StampedSnapshot::load(path, id)
+                            .map_err(|err| failed(format!("OBS bound snapshot `{id}`: {err}")))
+                            .ok()?,
+                    );
+                }
+                let mut profile = None;
+                if let Some(id) = &binding.profile_id {
+                    profile = Some(
+                        crate::fs::load_profile(path, id)
+                            .map_err(|err| failed(format!("OBS bound profile `{id}`: {err}")))
+                            .ok()?,
+                    );
+                }
+                Some(Self::Program {
+                    scene_name: scene_name.clone(),
+                    config_profile: config_profile.map(Box::new),
+                    snapshot,
+                    profile: profile.map(Box::new),
+                })
             }
         }
+    }
+
+    /// Lays the scene over `config`. `None` when nothing is bound.
+    pub(super) fn apply(&self, config: &VoxidConfig) -> Result<Option<VoxidConfig>, EngineError> {
+        match self {
+            Self::Program {
+                scene_name,
+                config_profile,
+                snapshot,
+                profile,
+            } => crate::engine::apply_obs_scene_binding_with_config_profile(
+                config,
+                scene_name,
+                config_profile.as_deref(),
+                snapshot.as_deref().map(|stamped| &stamped.snapshot),
+                profile.as_deref(),
+            ),
+            Self::Fallback { snapshot, .. } => {
+                crate::engine::apply_obs_disconnect_policy(config, Some(&snapshot.snapshot))
+            }
+        }
+    }
+
+    /// The snapshot that was read.
+    pub(super) fn snapshot_stamp(&self) -> Option<&SnapshotStamp> {
+        match self {
+            Self::Program { snapshot, .. } => snapshot.as_ref().map(|stamped| &stamped.stamp),
+            Self::Fallback { snapshot, .. } => Some(&snapshot.stamp),
+        }
+    }
+
+    /// The name for `daemon.log`.
+    pub(super) fn name(&self) -> String {
+        match self {
+            Self::Program { scene_name, .. } => format!("scene `{scene_name}`"),
+            Self::Fallback { snapshot, .. } => {
+                format!("fallback snapshot `{}`", snapshot.snapshot.id)
+            }
+        }
+    }
+
+    pub(super) fn warn_not_built(&self, err: &EngineError, logger: &mut DaemonLogger) {
+        let message = match self {
+            Self::Program { scene_name, .. } => {
+                format!("failed to build OBS scene `{scene_name}` config: {err}")
+            }
+            Self::Fallback { reason, .. } => {
+                format!("OBS disconnect policy ({reason}) failed: {err}")
+            }
+        };
+        logger.warn("obs_ws", &message);
+    }
+
+    pub(super) fn warn_not_applied(&self, err: &EngineError, logger: &mut DaemonLogger) {
+        let message = match self {
+            Self::Program { scene_name, .. } => {
+                format!("failed to apply OBS scene `{scene_name}`: {err}")
+            }
+            Self::Fallback { reason, .. } => {
+                format!("OBS disconnect fallback ({reason}) failed: {err}")
+            }
+        };
+        logger.warn("obs_ws", &message);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn handle_daemon_obs_event(
+    host: &mut Host<'_>,
+    io_driver: Option<&mut PlatformAudioIoDriver>,
+    event: ObsInboundEvent,
+    waiting: &mut Waiting,
+) {
+    match event {
+        ObsInboundEvent::StateChanged(st) => {
+            host.logger
+                .info("obs_ws", &format!("state -> {}", st.label()));
+        }
+        ObsInboundEvent::Warning { message } => host.logger.warn("obs_ws", &message),
+        event => waiting.receive_scene(host, io_driver, event),
     }
 }
 
 /// Commits what an OBS event selected. It does not count as an unsaved edit (root ADR 0241).
 #[cfg(not(target_arch = "wasm32"))]
-fn commit_scene(
+pub(super) fn commit_scene(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
     io_driver: Option<&mut PlatformAudioIoDriver>,

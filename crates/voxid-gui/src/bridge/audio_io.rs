@@ -925,6 +925,10 @@ impl GuiEngineBridge {
                     .iter()
                     .any(|dev| dev.source_kind == voxid::engine::FaultedSourceKind::MasterOutput),
             );
+            self.poll.note_io_state(snap.io_state);
+            if let Some(commit) = &mut self.background_commit {
+                commit.note_io_state(snap.io_state);
+            }
             self.last_attached_io_diagnostics = Some(snap);
         } else {
             self.last_attached_io_diagnostics = None;

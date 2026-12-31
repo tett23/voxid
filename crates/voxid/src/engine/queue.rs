@@ -79,6 +79,18 @@ impl EngineCommandProducer {
         (head + capacity - tail - 1) % capacity
     }
 
+    /// Whether the consumer has taken every command.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.free() + 1 == self.inner.capacity
+    }
+
+    /// Whether the consumer is gone, so that nobody will take a command out again.
+    #[must_use]
+    pub fn is_abandoned(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1
+    }
+
     /// Pushes a command without blocking or allocating.
     ///
     /// Returns [`EngineError::CommandQueueFull`] when the queue is at capacity.

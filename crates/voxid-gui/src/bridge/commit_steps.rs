@@ -163,6 +163,15 @@ pub(super) fn next_step(
     (rest != *daemon).then_some((Step::Rest, rest))
 }
 
+/// Whether `next` does not have a device that is ON in `daemon`.
+pub(super) fn removes_an_active_device(daemon: &VoxidConfig, next: &VoxidConfig) -> bool {
+    let mut inputs = daemon.inputs.iter();
+    let mut outputs = daemon.outputs.iter();
+    inputs.any(|known| {
+        known.enabled && !known.source_kind.is_deck() && input(next, &known.id).is_none()
+    }) || outputs.any(|known| known.enabled && output(next, &known.id).is_none())
+}
+
 /// Names of the devices of `daemon` that `next` no longer has.
 pub(super) fn removed_devices<'a>(
     daemon: &'a VoxidConfig,

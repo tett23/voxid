@@ -185,7 +185,7 @@ pub fn config_to_snapshot(config: &VoxidConfig) -> Result<MixerSnapshot, EngineE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ChannelKind {
+pub(crate) enum ChannelKind {
     Input,
     Output,
     Group,
@@ -193,14 +193,14 @@ enum ChannelKind {
 
 /// What an [`EngineCommand`] does to the OFF or the mute of one channel.
 #[derive(Debug, Clone, Copy)]
-struct StopChange {
-    kind: ChannelKind,
-    index: u32,
-    value: StopValue,
+pub(crate) struct StopChange {
+    pub(crate) kind: ChannelKind,
+    pub(crate) index: u32,
+    pub(crate) value: StopValue,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum StopValue {
+pub(crate) enum StopValue {
     Off(bool),
     Muted(bool),
 }
@@ -234,7 +234,8 @@ impl StopChange {
     }
 }
 
-fn stop_changes(cmd: &EngineCommand) -> Vec<StopChange> {
+/// What `cmd` turns off, mutes, or undoes of that.
+pub(crate) fn stop_changes(cmd: &EngineCommand) -> Vec<StopChange> {
     let change = |kind, index, value| StopChange { kind, index, value };
     match cmd {
         EngineCommand::SetInputEnabled { id, enabled } => {
@@ -354,6 +355,23 @@ impl CommandOnlyStops {
             group.mute |= has(&self.muted, ChannelKind::Group, &group.id);
         }
         laid
+    }
+}
+
+/// Room in the command queue at one time.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandRoom {
+    free: usize,
+    /// There will never be more, so what does not fit now never does.
+    pub(crate) is_whole: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CommandRoom {
+    /// Whether a change that was refused at `earlier` may fit now.
+    pub(crate) fn is_worth_a_try_after(self, earlier: Option<Self>) -> bool {
+        earlier.is_none_or(|earlier| self.is_whole || self.free > earlier.free)
     }
 }
 
@@ -870,6 +888,10 @@ impl AudioEngineRuntime {
     /// those in replaced track lists. Returns how many came back outside of a list.
     pub fn drain_returned_clips(&mut self) -> usize {
         self.track_lists_in_flight -= self.track_list_return_rx.drain_drop();
+        if self.cmd_tx.has_lost_graph() {
+            // None of them comes back.
+            self.track_lists_in_flight = 0;
+        }
         let drained = self.file_return_rx.drain_drop();
         if let Some(locks) = self.clip_locks.as_mut() {
             locks.release_unused();
@@ -1497,6 +1519,16 @@ impl AudioEngineRuntime {
         self.deck_playback = deck_playback;
         self.loaded_track_slots.clear();
         Ok(())
+    }
+
+    /// What room the command queue has now. The audio thread can only make it more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn command_room(&mut self) -> CommandRoom {
+        self.drain_returned_clips();
+        CommandRoom {
+            free: self.cmd_tx.free(),
+            is_whole: self.cmd_tx.is_empty() && self.track_lists_in_flight == 0,
+        }
     }
 
     /// Whether the queue has room for all commands of a change that sends `commands` and switches

@@ -19,10 +19,12 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::config::VoxidConfig;
 use crate::config_merge::{MergeOutcome, merge_unsaved};
 use crate::engine::{
-    AudioEngineRuntime, EngineError, EngineReconciler, ReconcilePlan, commit_config_on_runtime,
+    AudioEngineRuntime, CommandRoom, EngineError, EngineReconciler, ReconcilePlan,
+    commit_config_on_runtime,
 };
 
 use super::DaemonLogger;
+use super::stop_items::StopsOverFile;
 
 /// How long a changed file must rest before it is reloaded (ADR 0005 section 4).
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -32,9 +34,10 @@ const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
 const UNSAVED_EDIT_LIFETIME: Duration = Duration::from_secs(60);
 
 /// Modification times of the watched files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FileStamps {
     config: Option<SystemTime>,
+    snapshot_path: Option<PathBuf>,
     snapshot: Option<SystemTime>,
 }
 
@@ -56,9 +59,38 @@ impl FileStamps {
     }
 
     pub(super) fn read(path: &Path, config: &VoxidConfig) -> Self {
+        let snapshot_path = config
+            .active_snapshot
+            .as_deref()
+            .map(|id| snapshot_path(path, id));
         Self {
             config: file_mtime(path),
-            snapshot: active_snapshot_path(path, config).and_then(|p| file_mtime(&p)),
+            snapshot: snapshot_path.as_deref().and_then(file_mtime),
+            snapshot_path,
+        }
+    }
+
+    /// Whether a watched file was saved after `earlier`. That an OBS scene selected another snapshot
+    /// is no save, and must not bring the file back over the scene.
+    fn is_save_after(&self, earlier: &Self) -> bool {
+        self.config != earlier.config
+            || (self.snapshot_path == earlier.snapshot_path && self.snapshot != earlier.snapshot)
+    }
+}
+
+/// Modification time that a snapshot file had just before it was read.
+#[derive(Debug)]
+pub(super) struct SnapshotStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl SnapshotStamp {
+    pub(super) fn read(config_path: &Path, id: &str) -> Self {
+        let path = snapshot_path(config_path, id);
+        Self {
+            modified: file_mtime(&path),
+            path,
         }
     }
 }
@@ -68,6 +100,8 @@ impl FileStamps {
 pub(super) struct ConfigWatch {
     seen: FileStamps,
     reload_at: Option<Instant>,
+    /// The room in the command queue when it was too little for the reload (root ADR 0287).
+    refused_at: Option<CommandRoom>,
 }
 
 impl ConfigWatch {
@@ -75,6 +109,7 @@ impl ConfigWatch {
         Self {
             seen,
             reload_at: None,
+            refused_at: None,
         }
     }
 
@@ -82,26 +117,57 @@ impl ConfigWatch {
     /// `true` means there is nothing left to reload, `false` schedules a reload.
     /// Returns whether the change settled. `settle` does not run for unchanged stamps.
     fn observe(&mut self, stamps: FileStamps, now: Instant, settle: impl FnOnce() -> bool) -> bool {
-        if stamps == self.seen {
+        let is_save = stamps.is_save_after(&self.seen);
+        self.seen = stamps;
+        if !is_save {
             return false;
         }
-        self.seen = stamps;
         let settled = settle();
         self.reload_at = (!settled).then(|| now + RELOAD_DEBOUNCE);
+        self.refused_at = None;
         settled
     }
 
-    /// Returns `true` once when the scheduled reload is due.
-    pub(super) fn take_due(&mut self, now: Instant) -> bool {
-        let due = self.reload_at.is_some_and(|deadline| now >= deadline);
-        if due {
-            self.reload_at = None;
+    /// An OBS scene was applied and may have selected the snapshot of `stamp`. A save of it since it
+    /// was read is a change, although nobody has looked at the files yet.
+    pub(super) fn snapshot_selected(
+        &mut self,
+        path: &Path,
+        config: &VoxidConfig,
+        stamp: &SnapshotStamp,
+    ) {
+        let is_selected = config
+            .active_snapshot
+            .as_deref()
+            .is_some_and(|id| snapshot_path(path, id) == stamp.path);
+        if is_selected && self.seen.snapshot_path.as_ref() != Some(&stamp.path) {
+            self.seen.snapshot_path = Some(stamp.path.clone());
+            self.seen.snapshot = stamp.modified;
         }
-        due
+    }
+
+    /// Whether the scheduled reload is due and may fit into a queue with `room`.
+    pub(super) fn is_due(&self, now: Instant, room: CommandRoom) -> bool {
+        self.reload_at.is_some_and(|deadline| now >= deadline)
+            && room.is_worth_a_try_after(self.refused_at)
+    }
+
+    /// The reload did not fit into a queue with `room`, and waits for more.
+    pub(super) const fn wait_for_room(&mut self, room: CommandRoom) {
+        self.refused_at = Some(room);
     }
 
     pub(super) const fn cancel_reload(&mut self) {
         self.reload_at = None;
+        self.refused_at = None;
+    }
+
+    /// When the loop has to run for the reload, unless something else has to happen first.
+    pub(super) const fn wakes_at(&self) -> Option<Instant> {
+        if self.refused_at.is_some() {
+            return None;
+        }
+        self.reload_at
     }
 
     pub(super) const fn reload_at(&self) -> Option<Instant> {
@@ -118,6 +184,10 @@ pub(super) struct UnsavedEdits {
     /// The active profile in that file. An OBS scene can change the one in `base`.
     file_profile: Option<String>,
     last_client_edit_at: Option<Instant>,
+    /// What the next file must not undo (root ADR 0287).
+    pub(super) stopped: StopsOverFile,
+    /// The configuration after a file was taken in, until [`Self::take_config_after_file`].
+    config_after_file: Option<VoxidConfig>,
 }
 
 impl UnsavedEdits {
@@ -126,6 +196,8 @@ impl UnsavedEdits {
             file_profile: file.active_config_profile.clone(),
             base: file,
             last_client_edit_at: None,
+            stopped: StopsOverFile::default(),
+            config_after_file: None,
         }
     }
 
@@ -146,8 +218,19 @@ impl UnsavedEdits {
         Ok(())
     }
 
-    /// Lays the unsaved edits in `running` over `file`.
+    /// Lays the unsaved edits in `running` over `file`, and what was stopped while it waited.
     pub(super) fn merge_into(
+        &self,
+        file: &VoxidConfig,
+        running: &VoxidConfig,
+        now: Instant,
+    ) -> Result<MergeOutcome, EngineError> {
+        let mut merged = self.merge_edits_into(file, running, now)?;
+        self.stopped.lay_over(&mut merged.config);
+        Ok(merged)
+    }
+
+    fn merge_edits_into(
         &self,
         file: &VoxidConfig,
         running: &VoxidConfig,
@@ -177,13 +260,22 @@ impl UnsavedEdits {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))
     }
 
-    /// Records that the running configuration now contains `file`.
-    pub(super) fn file_taken_in(&mut self, file: VoxidConfig) {
+    /// Records that the `running` configuration now contains `file`.
+    pub(super) fn file_taken_in(&mut self, file: VoxidConfig, running: &VoxidConfig) {
         self.file_profile.clone_from(&file.active_config_profile);
         self.base = file;
+        self.stopped.lay_over_without_edits(&mut self.base);
+        self.stopped.clear();
+        self.config_after_file = Some(running.clone());
     }
 
-    /// The configuration in the file. Only a scene since the last read makes it differ.
+    /// Returns the configuration right after the last file was taken in, once.
+    pub(super) const fn take_config_after_file(&mut self) -> Option<VoxidConfig> {
+        self.config_after_file.take()
+    }
+
+    /// The configuration in the file. Only a scene makes it differ, or a command that stopped
+    /// something while the file waited.
     pub(super) const fn file(&self) -> &VoxidConfig {
         &self.base
     }
@@ -230,7 +322,7 @@ fn adopt_equivalent_file(
     {
         return false;
     }
-    edits.file_taken_in(file);
+    edits.file_taken_in(file, runtime.config());
     log_dropped_edits(logger, &merged.dropped_keys);
     logger.sync_from_config(runtime.config());
     true
@@ -252,10 +344,9 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<PathBuf> {
-    let id = config.active_snapshot.as_deref()?;
+fn snapshot_path(config_path: &Path, id: &str) -> PathBuf {
     let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
-    Some(parent.join("snapshots").join(format!("{id}.toml")))
+    parent.join("snapshots").join(format!("{id}.toml"))
 }
 
 #[cfg(test)]
@@ -268,6 +359,7 @@ mod tests {
         DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request,
     };
     use super::super::preview::PreviewHost;
+    use super::super::waiting::{Host as LoopHost, Waiting};
     use super::*;
     use crate::config::{InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap};
     use crate::engine::{
@@ -283,6 +375,7 @@ mod tests {
         watch: ConfigWatch,
         runtime: AudioEngineRuntime,
         edits: UnsavedEdits,
+        waiting: Waiting,
         logger: DaemonLogger,
         saves: u64,
         now: Instant,
@@ -319,6 +412,7 @@ mod tests {
                 watch,
                 edits,
                 runtime,
+                waiting: Waiting::default(),
                 logger,
                 saves: 0,
                 now: Instant::now(),
@@ -368,17 +462,19 @@ mod tests {
         fn turn_after(&mut self, ms: u64) {
             self.now += Duration::from_millis(ms);
             self.observe();
-            if self.watch.take_due(self.now) {
-                let _ = super::super::reload_from_disk(
-                    &self.path,
-                    &mut self.runtime,
-                    None,
-                    &mut self.edits,
-                    self.now,
-                    &mut VecDeque::new(),
-                    &mut self.logger,
-                );
-            }
+            self.waiting.run(
+                &mut super::super::waiting::Host {
+                    path: &self.path,
+                    runtime: &mut self.runtime,
+                    watch: &mut self.watch,
+                    edits: &mut self.edits,
+                    recent_io_warnings: &mut VecDeque::new(),
+                    logger: &mut self.logger,
+                },
+                None,
+                false,
+                self.now,
+            );
         }
 
         fn gain(&self) -> f32 {
@@ -454,12 +550,17 @@ mod tests {
 
         fn obs_event(&mut self, event: ObsInboundEvent) {
             handle_daemon_obs_event(
-                &self.path,
-                &mut self.runtime,
+                &mut LoopHost {
+                    path: &self.path,
+                    runtime: &mut self.runtime,
+                    watch: &mut self.watch,
+                    edits: &mut self.edits,
+                    recent_io_warnings: &mut VecDeque::new(),
+                    logger: &mut self.logger,
+                },
                 None,
                 event,
-                &mut self.edits,
-                &mut self.logger,
+                &mut self.waiting,
             );
         }
 
@@ -622,7 +723,7 @@ mod tests {
     fn adr0005_a3_unchanged_files_are_not_read() {
         let host = Host::new("unchanged");
         let stamps = FileStamps::read(&host.path, host.runtime.config());
-        let mut watch = ConfigWatch::new(stamps);
+        let mut watch = ConfigWatch::new(stamps.clone());
         assert!(!watch.observe(stamps, host.now, || panic!("read an unchanged file")));
         assert_eq!(watch.reload_at(), None);
     }
@@ -1030,6 +1131,34 @@ mod tests {
         host.external_edit(|cfg| input_mut(cfg, "line").mute = true);
         host.turns_keep_gain(-12.0);
         assert_eq!(host.input("line").gain_db, 0.0);
+    }
+
+    #[test]
+    fn adr0287_i5_scene_with_a_snapshot_stays_until_a_save() {
+        let mut cfg = two_inputs();
+        cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+            scene_name: "Live".to_string(),
+            config_profile_id: None,
+            snapshot_id: Some("live".to_string()),
+            profile_id: None,
+        });
+        let mut host = Host::with_config("scene-snapshot", cfg);
+        let mut live = host.runtime.config().clone();
+        input_mut(&mut live, "line").enabled = false;
+        let live = crate::edit::capture_snapshot(&live, "live", "Live").unwrap();
+        crate::fs::save_snapshot(&host.path, &live).unwrap();
+        host.obs_event(ObsInboundEvent::ProgramSceneChanged {
+            scene_name: "Live".to_string(),
+        });
+        host.heard_db("mic");
+        host.turn_after(10);
+        host.turn_after(100);
+        assert!(!host.input("line").enabled);
+
+        host.external_edit(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        host.turn_after(10);
+        host.turn_after(100);
+        assert!(host.input("line").enabled);
     }
 
     fn fill_queue(host: &mut Host) {

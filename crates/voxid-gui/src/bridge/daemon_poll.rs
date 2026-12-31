@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use voxid::config_merge::merge_unsaved;
-use voxid::engine::is_ipc_timeout_message;
+use voxid::engine::{IoState, is_ipc_timeout_message};
 
 use super::*;
 use crate::tray::DaemonLifecycleState;
@@ -145,6 +145,8 @@ pub(super) struct DaemonPoll {
     /// A device picker has opened since the devices were listed (root ADR 0278).
     pub(super) catalog_wanted: bool,
     master_output_faulted: bool,
+    /// When the daemon first reported the recovery that still goes on (root ADR 0287).
+    pub(super) recovering_since_ms: Option<u64>,
     pub(super) reattach_needed: bool,
     reattached: bool,
     /// An operation ended in a timeout after the last question to attach again, so what the daemon
@@ -158,6 +160,18 @@ pub(super) struct DaemonPoll {
 }
 
 impl DaemonPoll {
+    pub(super) fn note_io_state(&mut self, state: IoState) {
+        if state == IoState::Recovering {
+            self.recovering_since_ms.get_or_insert(self.now_ms);
+        } else {
+            self.recovering_since_ms = None;
+        }
+    }
+
+    pub(super) const fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
     }

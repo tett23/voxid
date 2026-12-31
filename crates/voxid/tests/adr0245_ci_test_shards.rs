@@ -7,7 +7,7 @@ const GIT_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 
 /// Sharded jobs, the shards of each one, and the packages it tests.
 const SHARDED_JOBS: [(&str, &str, &[&str]); 3] = [
-    ("test-gui", "[1, 2, 3, 4]", &["voxid-gui"]),
+    ("test-gui", "[1, 2, 3, 4, 5, 6]", &["voxid-gui"]),
     ("wasi-test", "[1, 2]", &["voxid", "voxid-shm"]),
     (
         "windows-test",
