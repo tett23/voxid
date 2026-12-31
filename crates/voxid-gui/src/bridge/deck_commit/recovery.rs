@@ -11,13 +11,14 @@ const STALLED_LABEL: &str =
     "Audio devices are not responding. If audio does not come back, press Restart Daemon.";
 
 const NOT_RECOVERED_MESSAGE: &str =
-    "Audio devices have not recovered for over a minute, so the change was undone.";
+    "Audio devices have not recovered for over two minutes, so the change was undone.";
 
 /// How long edits are kept while the daemon goes on reporting a recovery, counted from its start. A
-/// lost device may take 3 s to be closed before that, the daemon calls a recovery of 60 s a
-/// standstill (root ADR 0289), and this is asked for every second. So a daemon that tells a
-/// standstill has done so by then, and one that cannot does not hold the edits forever.
-const RECOVERY_WAIT_LIMIT_MS: u64 = 65_000;
+/// lost device may take 3 s to be closed. Then the thread that opens the devices may take 60 s until
+/// it counts as a standstill, and another one, when it fails, as long again (root ADR 0289). This is
+/// asked for every second, so after that the daemon has told a standstill or an end, and one that
+/// tells neither does not hold the edits forever.
+const RECOVERY_WAIT_LIMIT_MS: u64 = 130_000;
 
 /// How far the current [`Step::Rest`] is that was refused because of a recovery.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

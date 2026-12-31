@@ -128,7 +128,13 @@ impl VoxidApp {
         if due {
             self.last_io_diagnostics_poll_ms = Some(now_ms);
         }
-        let prev_degraded = self.is_top_bar_degraded();
+        let shown = |app: &Self| {
+            let bridge = app.bridge.as_ref();
+            let diagnostics = bridge.and_then(GuiEngineBridge::cached_io_diagnostics);
+            let stopped = diagnostics.map(|d| (d.io_state, d.recording_closed));
+            (app.is_top_bar_degraded(), stopped)
+        };
+        let before = shown(self);
         let Some(bridge) = &mut self.bridge else {
             return false;
         };
@@ -138,7 +144,7 @@ impl VoxidApp {
         if due {
             bridge.refresh_io_diagnostics();
         }
-        self.is_top_bar_degraded() != prev_degraded
+        shown(self) != before
     }
 
     /// Shared daemon restart path used by both `TrayAction::RestartDaemon` and the diagnosis modal (ADR 0174, ADR 0192, root ADR 0220).

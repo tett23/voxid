@@ -6,7 +6,7 @@ use voxid::driver::{
 };
 use voxid::engine::{
     FaultReasonKind, FaultedDeviceDirection, FaultedDeviceEntry, FaultedSourceKind,
-    IoDiagnosticsSnapshot, RuntimeMode,
+    IoDiagnosticsSnapshot, IoState, RECORDING_CLOSED_TEXT, RuntimeMode,
 };
 use voxid::ui_state::{AudioEngineStatus, IoClockMode};
 
@@ -43,6 +43,10 @@ pub enum DegradedReason {
     /// root ADR 0243
     DaemonNotResponding,
     DaemonStarting,
+    /// The daemon answers, but lost its audio (root ADR 0289).
+    AudioStopped {
+        state: IoState,
+    },
     ProtocolMismatch {
         details: String,
     },
@@ -266,6 +270,27 @@ pub fn describe_faulted_device(
     }
 }
 
+/// What the attached daemon says about the audio that it lost (root ADR 0289). A daemon that is gone,
+/// or does not answer, says nothing any more.
+fn stopped_audio(input: &DegradedDiagnosisInput<'_>) -> Option<DegradedReasonEntry> {
+    let is_answering = input.runtime_mode == Some(RuntimeMode::AttachedClient)
+        && matches!(input.daemon_lifecycle, DaemonLifecycleState::Running { .. });
+    if !is_answering || input.audio_status.running {
+        return None;
+    }
+    let diagnostics = input.io_diagnostics?;
+    let state = diagnostics.io_state;
+    let mut explanation = state.stopped_text()?.to_string();
+    if diagnostics.recording_closed {
+        explanation = format!("{explanation} {RECORDING_CLOSED_TEXT}");
+    }
+    Some(DegradedReasonEntry {
+        reason: DegradedReason::AudioStopped { state },
+        title: "Audio stopped".to_string(),
+        explanation,
+    })
+}
+
 /// Classifies the current audio status, warnings, preflight report, and daemon lifecycle into
 /// a user-facing diagnosis and prioritized terminal-free recovery actions (ADR 0192, ADR 0197).
 #[must_use]
@@ -457,8 +482,12 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
     let mut has_timer_fallback = false;
     let mut has_buffer_or_rate_mismatch = false;
 
-    // 1. DaemonDisconnected
-    let attached_disconnected = input.runtime_mode == Some(RuntimeMode::AttachedClient)
+    // 1. AudioStopped and DaemonDisconnected
+    let stopped_audio = stopped_audio(input);
+    let has_stopped_audio = stopped_audio.is_some();
+    reasons.extend(stopped_audio);
+    let attached_disconnected = !has_stopped_audio
+        && input.runtime_mode == Some(RuntimeMode::AttachedClient)
         && (matches!(input.daemon_lifecycle, DaemonLifecycleState::Disconnected)
             || (!input.audio_status.running
                 && !matches!(
@@ -742,6 +771,7 @@ pub fn diagnose_degraded_status(input: &DegradedDiagnosisInput<'_>) -> DegradedD
         input,
         severity,
         attached_disconnected,
+        has_stopped_audio,
         suggest_safe_buffer,
         has_permission_issue,
         mic_perm,
@@ -961,6 +991,7 @@ fn build_main_actions(
     input: &DegradedDiagnosisInput<'_>,
     severity: DiagnosisSeverity,
     attached_disconnected: bool,
+    has_stopped_audio: bool,
     suggest_safe_buffer: bool,
     has_permission_issue: bool,
     mic_perm: MicrophonePermission,
@@ -1043,10 +1074,12 @@ fn build_main_actions(
     // Always provide a friendly Retry / Reconnect Audio Service action in the main area when non-healthy (I5).
     let retry_label = if attached_disconnected {
         "Reconnect Audio Service".to_string()
-    } else if matches!(
-        input.daemon_lifecycle,
-        DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
-    ) {
+    } else if has_stopped_audio
+        || matches!(
+            input.daemon_lifecycle,
+            DaemonLifecycleState::NotResponding { .. } | DaemonLifecycleState::Starting { .. }
+        )
+    {
         "Restart Daemon".to_string()
     } else {
         "Retry".to_string()
@@ -1243,5 +1276,99 @@ mod tests {
              Voxid uses it again automatically when it comes back. You can also choose another \
              device, or turn it off if you do not need it right now."
         );
+    }
+
+    /// The connection is there, so the text says what happened to the audio instead.
+    #[test]
+    fn adr0289_i9_status_shows_stopped_audio() {
+        let preflight = PreflightReport {
+            compatibility: Compatibility::Compatible,
+            microphone: MicrophonePermission::Authorized,
+            system_audio: SystemAudioPermission::Authorized,
+            warnings: Vec::new(),
+            virtual_routing_ready: true,
+        };
+        let diagnose =
+            |daemon_lifecycle: &DaemonLifecycleState, io_state, running, recording_closed| {
+                let status = AudioEngineStatus {
+                    running,
+                    sample_rate_hz: 48_000,
+                    block_size_frames: 512,
+                    estimated_latency_ms: 0.0,
+                    latency_metrics: voxid::telemetry::DeviceLatencyMetrics::default(),
+                    clock_mode: IoClockMode::TimerFallback,
+                    howling_mode: voxid::config::HowlingProtectionMode::default(),
+                    howling_tripped: false,
+                    current_attenuation_db: 0.0,
+                    recording_active: false,
+                    recording_elapsed_ms: 0,
+                    recording_dropped_frames: 0,
+                    recording_output_path: None,
+                    recording_start_path: None,
+                    recording_error: None,
+                    config_revision: 0,
+                };
+                let diagnostics = IoDiagnosticsSnapshot {
+                    io_state,
+                    recording_closed,
+                    ..IoDiagnosticsSnapshot::default()
+                };
+                diagnose_degraded_status(&DegradedDiagnosisInput {
+                    runtime_mode: Some(RuntimeMode::AttachedClient),
+                    audio_status: &status,
+                    planned_clock_mode: IoClockMode::TimerFallback,
+                    configured_buffer_frames: 512,
+                    is_degraded: false,
+                    has_io_driver: false,
+                    io_diagnostics: Some(&diagnostics),
+                    io_diagnostics_unavailable_over_ipc: false,
+                    daemon_lifecycle,
+                    preflight: &preflight,
+                    last_error: None,
+                    secrets: &[],
+                    io_driver_restarting: false,
+                    buffer_switch_in_progress: false,
+                    driver_operation_in_progress: false,
+                    os_settings_supported: true,
+                })
+            };
+        let connected = DaemonLifecycleState::Running { pid: Some(42) };
+        let texts = [
+            (
+                IoState::Rebuilding,
+                "Audio stopped unexpectedly. Voxid is starting it again.",
+            ),
+            (
+                IoState::Stalled,
+                "Audio devices are not responding. If audio does not come back, press Restart Daemon.",
+            ),
+            (
+                IoState::GaveUp,
+                "Audio could not be started again. Turn off or change the device that fails, or press Restart Daemon.",
+            ),
+        ];
+        for (state, text) in texts {
+            let diagnosis = diagnose(&connected, state, false, false);
+            assert_eq!(diagnosis.severity, DiagnosisSeverity::StoppedOrDisconnected);
+            assert_eq!(diagnosis.reasons.len(), 1, "{state:?}");
+            assert_eq!(diagnosis.reasons[0].explanation, text);
+            let mut actions = diagnosis.actions.iter();
+            assert!(actions.any(|action| action.label == "Restart Daemon"
+                && action.action == DegradedAction::RestartDaemon
+                && action.enabled));
+
+            let with_recording = diagnose(&connected, state, false, true);
+            assert_eq!(
+                with_recording.reasons[0].explanation,
+                format!("{text} Recording stopped because audio stopped.")
+            );
+
+            // What it said last is no news of a daemon that is gone.
+            let gone = diagnose(&DaemonLifecycleState::Disconnected, state, false, true);
+            assert_eq!(gone.reasons.len(), 1);
+            assert_eq!(gone.reasons[0].reason, DegradedReason::DaemonDisconnected);
+        }
+        let running = diagnose(&connected, IoState::Running, true, false);
+        assert_eq!(running.severity, DiagnosisSeverity::Healthy);
     }
 }
