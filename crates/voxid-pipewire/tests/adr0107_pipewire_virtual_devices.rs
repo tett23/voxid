@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+use std::time::{Duration, Instant};
+
 use voxid::backend::{AudioBackend, DeviceDirection, DeviceLifecycleState};
 use voxid::config::{
     InputDevice, InputSoloMode, InputSourceKind, OutputDevice, OutputTargetKind, VoxidConfig,
@@ -74,6 +76,9 @@ fn adr0107_i1_i2_pipewire_runtime_sync_add_rename_enable_remove() {
 
     let toml_str = toml::to_string(&next).unwrap();
     runtime.reload_config_str(&toml_str).unwrap();
+    assert!(runtime.take_backend_warnings().is_empty());
+    // An OFF reaches the device one second later (root ADR 0290).
+    runtime.sync_virtual_toggles(Instant::now() + Duration::from_secs(1));
     assert!(runtime.take_backend_warnings().is_empty());
 
     let after_rename = runtime.virtual_backend_devices();

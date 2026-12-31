@@ -18,8 +18,8 @@ pub use super::SharedShmArena;
 use super::ring::{SHARED_RING_MAGIC, SHARED_RING_VERSION};
 use super::shm::{
     SHM_ARENA_INPUT_SLOTS, SHM_ARENA_MAGIC, SHM_ARENA_OUTPUT_SLOTS, SHM_ARENA_TOTAL_SLOTS,
-    SHM_DEVICE_NAME_MAX_BYTES, ShmArenaHeader, ShmArenaLayout, ShmSlotRegion, discard_unread,
-    shm_slot_index, slot_of_device_id, slot_range, truncate_utf8_bytes,
+    SHM_DEVICE_NAME_MAX_BYTES, ShmArenaHeader, ShmArenaLayout, ShmDeviceNameSlot, ShmSlotRegion,
+    discard_unread, shm_slot_index, slot_of_device_id, slot_range, truncate_utf8_bytes,
 };
 use super::{
     AudioBackend, AudioBackendError, BackendCapabilities, DeviceDirection, DeviceId,
@@ -385,6 +385,12 @@ impl WindowsShmArena {
     #[must_use]
     pub fn slot(&self, index: usize) -> Option<&ShmSlotRegion> {
         self.mapping.layout().slots.get(index)
+    }
+
+    /// Returns the metadata of slot `index`, if in range.
+    #[must_use]
+    pub fn device_name_slot(&self, index: usize) -> Option<&ShmDeviceNameSlot> {
+        self.mapping.layout().device_names.get(index)
     }
 
     /// Updates `present`, `enabled`, and `name` for `index` using odd/even generation fencing.

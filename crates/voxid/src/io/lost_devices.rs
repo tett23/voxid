@@ -119,12 +119,52 @@ impl PlatformAudioIoDriver {
     pub(crate) const fn stream_epoch(&self) -> u64 {
         self.stream_epoch
     }
+
+    /// The configuration of the last start, with the ON and OFF of each device as the driver has it.
+    pub(crate) const fn running_config(&self) -> Option<&VoxidConfig> {
+        self.active_config.as_ref()
+    }
+
+    /// Opens and closes the devices that a change of the configuration turned on or off, each given
+    /// by its number. Leaves the rest once a stream has lost its device; the engine host brings
+    /// them to the configuration after that stream is closed (root ADR 0287). A device that does
+    /// not open is in `faulted_devices`.
+    pub(crate) fn switch_devices(&mut self, inputs: &[(usize, bool)], outputs: &[(usize, bool)]) {
+        for &(index, enabled) in inputs {
+            if self.has_lost_stream() {
+                return;
+            }
+            let _ = self.set_input_enabled(index, enabled);
+        }
+        for &(index, enabled) in outputs {
+            if self.has_lost_stream() {
+                return;
+            }
+            let _ = self.set_output_enabled(index, enabled);
+        }
+    }
+
+    pub(crate) fn record_warnings(&mut self, warnings: Vec<String>) {
+        self.warnings.extend(warnings);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
 impl PlatformAudioIoDriver {
     pub(crate) const fn check_devices(&self) {}
+
+    pub(crate) const fn has_lost_stream(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn needs_restart_for(
+        &self,
+        _next: &VoxidConfig,
+        _switches_system_audio: bool,
+    ) -> bool {
+        false
+    }
 
     pub(crate) const fn take_new_losses(&mut self) -> Vec<LostDevice> {
         Vec::new()
@@ -365,6 +405,14 @@ impl PlatformAudioIoDriver {
         for (_, watch) in self.watched_streams() {
             watch.check_device();
         }
+    }
+
+    /// Whether an open stream has lost its device. Until it is closed, AUHAL may still be moving it
+    /// to another device, so no device is opened or closed meanwhile (root ADR 0287).
+    pub(crate) fn has_lost_stream(&self) -> bool {
+        self.watched_streams()
+            .iter()
+            .any(|(_, watch)| watch.loss().is_some())
     }
 
     /// Devices lost since the last call. They are reported as faulted at once, and a lost input

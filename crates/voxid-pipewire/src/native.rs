@@ -16,7 +16,7 @@ use std::io::Cursor;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pipewire::spa;
@@ -29,6 +29,7 @@ use voxid::backend::{
     AudioBackendError, CHANNELS, DeviceDirection, DeviceId, SAMPLE_RATE_HZ, VirtualDeviceSpec,
     VirtualRingArena,
 };
+use voxid::io::old_sound::VirtualOutputReader;
 use voxid::rt_workgroup::RtScheduleConfig;
 
 use crate::linux::{
@@ -92,6 +93,8 @@ struct PwStreamData {
     node_name: String,
     rt_config: RtScheduleConfig,
     rt_checked: bool,
+    /// Only for a virtual output.
+    reader: Option<VirtualOutputReader>,
 }
 
 struct PwNodeEntry {
@@ -218,6 +221,11 @@ fn process_output_stream(stream: &pw::stream::Stream, data: &mut PwStreamData) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
     };
+    if let Some(reader) = &mut data.reader
+        && let Some(slot) = data.arena.slot(DeviceDirection::Output, data.slot_index)
+    {
+        reader.called(slot.ring.as_view().header(), Instant::now());
+    }
     let datas = buffer.datas_mut();
     let Some(pw_data) = datas.first_mut() else {
         return;
@@ -244,7 +252,11 @@ fn process_output_stream(stream: &pw::stream::Stream, data: &mut PwStreamData) {
             while frames_left > 0 {
                 let take_frames = frames_left.min(max_chunk_frames);
                 let take_samples = take_frames * (CHANNELS as usize);
+                let read_pos = view.header().read_pos.load(Ordering::Relaxed);
                 let _ = view.read_frames(&mut stack[..take_samples]);
+                if let Some(reader) = &data.reader {
+                    reader.mute(read_pos, &mut stack[..take_samples]);
+                }
                 for (&sample, dst) in stack[..take_samples]
                     .iter()
                     .zip(raw[cursor..].as_chunks_mut::<4>().0)
@@ -290,6 +302,12 @@ fn create_stream_entry(
         block_frames: spec.format.frames_per_buffer.max(64) as u32,
         rt_priority: 70,
     };
+    let reader = match spec.direction {
+        DeviceDirection::Input => None,
+        DeviceDirection::Output => arena
+            .slot(DeviceDirection::Output, slot_index)
+            .map(|slot| VirtualOutputReader::new(slot.ring.as_view().header(), Instant::now())),
+    };
     let user_data = PwStreamData {
         direction: spec.direction,
         slot_index,
@@ -298,6 +316,7 @@ fn create_stream_entry(
         node_name: node_name.clone(),
         rt_config,
         rt_checked: false,
+        reader,
     };
 
     let listener = stream

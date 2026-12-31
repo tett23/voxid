@@ -158,6 +158,7 @@ async fn adr0203_i3_i6_a3_settings_audio_tab_switches_capture_block_policy(
 #[test]
 fn adr0203_degraded_diagnosis_excludes_short_cycle_policy_hint_from_main_mismatch() {
     let diag = IoDiagnosticsSnapshot {
+        io_state: voxid::engine::IoState::Running,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 0,
         recent_warnings: vec![

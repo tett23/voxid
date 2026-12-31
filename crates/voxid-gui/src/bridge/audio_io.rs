@@ -849,6 +849,7 @@ impl GuiEngineBridge {
                     faulted_devices.push(entry);
                 }
                 return Some(voxid::engine::IoDiagnosticsSnapshot {
+                    io_state: voxid::engine::IoState::Running,
                     clock_mode: stats.clock_mode,
                     faulted_slots: stats.faulted_slots,
                     recent_warnings,

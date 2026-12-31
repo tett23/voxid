@@ -22,6 +22,8 @@ pub use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
 // Used by the engine host, and beyond that only on macOS.
 #[cfg_attr(not(all(feature = "ipc", target_os = "macos")), allow(dead_code))]
 mod lost_devices;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod old_sound;
 
 #[cfg(target_os = "macos")]
 pub(crate) use lost_devices::LossDetection;
@@ -658,11 +660,10 @@ pub fn select_clock_mode(config: &VoxidConfig) -> IoClockMode {
 }
 
 #[cfg(any(unix, target_os = "windows"))]
-struct VirtualShmRoute {
-    bus_idx: usize,
+struct VirtualShmInput {
     shm_slot_idx: usize,
     producer: Option<CaptureProducer>,
-    enabled: Arc<AtomicBool>,
+    switch: VirtualInputSwitch,
     reset_generation: Arc<AtomicU64>,
     observed_generation: u64,
     /// `write_pos` of the ring when the route was made. A daemon start keeps it (root ADR 0292),
@@ -671,10 +672,46 @@ struct VirtualShmRoute {
 }
 
 #[cfg(any(unix, target_os = "windows"))]
+struct VirtualShmOutput {
+    bus_idx: usize,
+    shm_slot_idx: usize,
+    idle: old_sound::VirtualOutputIdle,
+}
+
+/// ON and OFF of a virtual input, as the audio thread sees it. What was written before the route
+/// was made, or before the last switch to ON, is old (root ADR 0290).
+#[cfg(any(unix, target_os = "windows"))]
+struct VirtualInputSwitch {
+    enabled: Arc<AtomicBool>,
+    was_enabled: bool,
+    stale: old_sound::VirtualInputStale,
+}
+
+#[cfg(any(unix, target_os = "windows"))]
+impl VirtualInputSwitch {
+    fn new(enabled: Arc<AtomicBool>, header: &crate::backend::SharedRingHeader) -> Self {
+        Self {
+            was_enabled: enabled.load(Ordering::Acquire),
+            enabled,
+            stale: old_sound::VirtualInputStale::new(header),
+        }
+    }
+
+    fn is_on(&mut self, header: &crate::backend::SharedRingHeader) -> bool {
+        let is_on = self.enabled.load(Ordering::Acquire);
+        if is_on && !self.was_enabled {
+            self.stale = old_sound::VirtualInputStale::new(header);
+        }
+        self.was_enabled = is_on;
+        is_on
+    }
+}
+
+#[cfg(any(unix, target_os = "windows"))]
 struct VirtualShmIo {
     arena: crate::backend::SharedShmArena,
-    inputs: Vec<VirtualShmRoute>,
-    outputs: Vec<VirtualShmRoute>,
+    inputs: Vec<VirtualShmInput>,
+    outputs: Vec<VirtualShmOutput>,
     scratch: Vec<f32>,
     enable_fades: bool,
 }
@@ -708,6 +745,9 @@ impl VirtualShmIo {
                 skipped += 1;
                 continue;
             };
+            let Some(slot) = arena.slot(shm_slot_idx) else {
+                continue;
+            };
             let enabled = input_enabled_flags
                 .get(bus_idx)
                 .and_then(Clone::clone)
@@ -716,16 +756,13 @@ impl VirtualShmIo {
                 .slot_reset_handle(bus_idx)
                 .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
             let observed_generation = reset_generation.load(Ordering::Acquire);
-            inputs.push(VirtualShmRoute {
-                bus_idx,
+            inputs.push(VirtualShmInput {
                 shm_slot_idx,
                 producer: pool.producer(bus_idx),
-                enabled,
+                switch: VirtualInputSwitch::new(enabled, &slot.header),
                 reset_generation,
                 observed_generation,
-                first_write_pos: arena
-                    .slot(shm_slot_idx)
-                    .map_or(0, |slot| slot.header.write_pos.load(Ordering::Acquire)),
+                first_write_pos: slot.header.write_pos.load(Ordering::Acquire),
             });
         }
 
@@ -740,14 +777,13 @@ impl VirtualShmIo {
                 skipped += 1;
                 continue;
             };
-            outputs.push(VirtualShmRoute {
+            let Some(slot) = arena.slot(shm_slot_idx) else {
+                continue;
+            };
+            outputs.push(VirtualShmOutput {
                 bus_idx,
                 shm_slot_idx,
-                producer: None,
-                enabled: Arc::new(AtomicBool::new(out.enabled)),
-                reset_generation: Arc::new(AtomicU64::new(0)),
-                observed_generation: 0,
-                first_write_pos: 0,
+                idle: old_sound::VirtualOutputIdle::new(&slot.header),
             });
         }
 
@@ -770,7 +806,10 @@ impl VirtualShmIo {
         }
         let sample_len = chunk_frames * 2;
         for route in &mut self.inputs {
-            if !route.enabled.load(Ordering::Acquire) {
+            let Some(slot) = self.arena.slot(route.shm_slot_idx) else {
+                continue;
+            };
+            if !route.switch.is_on(&slot.header) {
                 continue;
             }
             if let Some(ref producer) = route.producer {
@@ -779,16 +818,16 @@ impl VirtualShmIo {
                     route.observed_generation = generation;
                     producer.reset_for_reconnect(self.enable_fades);
                 }
-                if let Some(slot) = self.arena.slot(route.shm_slot_idx) {
-                    let write_pos = slot.header.write_pos.load(Ordering::Acquire);
-                    let is_unfed = write_pos == route.first_write_pos
-                        && write_pos == slot.header.read_pos.load(Ordering::Relaxed);
-                    if !slot.header.peer_alive.load(Ordering::Acquire) || is_unfed {
-                        continue;
-                    }
-                    let _ = slot.read_frames_or_silence(&mut self.scratch[..sample_len]);
-                    let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
+                let write_pos = slot.header.write_pos.load(Ordering::Acquire);
+                let read_pos = slot.header.read_pos.load(Ordering::Relaxed);
+                let is_unfed = write_pos == route.first_write_pos && write_pos == read_pos;
+                if !slot.header.peer_alive.load(Ordering::Acquire) || is_unfed {
+                    continue;
                 }
+                let samples = &mut self.scratch[..sample_len];
+                let _ = slot.read_frames_or_silence(samples);
+                route.switch.stale.mute(read_pos, samples);
+                let _ = producer.push_interleaved_frames(samples, 2);
             }
         }
     }
@@ -799,7 +838,12 @@ impl VirtualShmIo {
             return;
         }
         let sample_len = chunk_frames * 2;
-        for route in &self.outputs {
+        for route in &mut self.outputs {
+            // The driver does not read then, and a full ring would delay the sound after the
+            // switch to ON.
+            if !self.arena.is_device_enabled(route.shm_slot_idx) {
+                continue;
+            }
             if let Some(buf) = out_bufs.get(route.bus_idx)
                 && let Some(slot) = self.arena.slot(route.shm_slot_idx)
             {
@@ -808,26 +852,35 @@ impl VirtualShmIo {
                     self.scratch[f * 2 + 1] = if r.is_finite() { r } else { 0.0 };
                 }
                 let _ = slot.write_frames(&self.scratch[..sample_len]);
+                route
+                    .idle
+                    .after_write(&slot.header, &slot.samples_bits, chunk_frames);
             }
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-struct VirtualRingRoute {
-    bus_idx: usize,
+struct VirtualRingInput {
     slot_idx: usize,
     producer: Option<CaptureProducer>,
-    enabled: Arc<AtomicBool>,
+    switch: VirtualInputSwitch,
     reset_generation: Arc<AtomicU64>,
     observed_generation: u64,
+}
+
+/// The state of the slot says whether the output is ON (root ADR 0290).
+#[cfg(target_os = "linux")]
+struct VirtualRingOutput {
+    bus_idx: usize,
+    slot_idx: usize,
 }
 
 #[cfg(target_os = "linux")]
 struct VirtualRingIo {
     arena: Arc<crate::backend::VirtualRingArena>,
-    inputs: Vec<VirtualRingRoute>,
-    outputs: Vec<VirtualRingRoute>,
+    inputs: Vec<VirtualRingInput>,
+    outputs: Vec<VirtualRingOutput>,
     scratch: Vec<f32>,
     enable_fades: bool,
 }
@@ -866,6 +919,9 @@ impl VirtualRingIo {
             else {
                 continue;
             };
+            let Some(slot) = arena.slot(crate::backend::DeviceDirection::Input, slot_idx) else {
+                continue;
+            };
             let enabled = input_enabled_flags
                 .get(bus_idx)
                 .and_then(Clone::clone)
@@ -874,11 +930,10 @@ impl VirtualRingIo {
                 .slot_reset_handle(bus_idx)
                 .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
             let observed_generation = reset_generation.load(Ordering::Acquire);
-            inputs.push(VirtualRingRoute {
-                bus_idx,
+            inputs.push(VirtualRingInput {
                 slot_idx,
                 producer: pool.producer(bus_idx),
-                enabled,
+                switch: VirtualInputSwitch::new(enabled, slot.ring.as_view().header()),
                 reset_generation,
                 observed_generation,
             });
@@ -903,14 +958,7 @@ impl VirtualRingIo {
             else {
                 continue;
             };
-            outputs.push(VirtualRingRoute {
-                bus_idx,
-                slot_idx,
-                producer: None,
-                enabled: Arc::new(AtomicBool::new(out.enabled)),
-                reset_generation: Arc::new(AtomicU64::new(0)),
-                observed_generation: 0,
-            });
+            outputs.push(VirtualRingOutput { bus_idx, slot_idx });
         }
 
         (
@@ -932,7 +980,14 @@ impl VirtualRingIo {
         }
         let sample_len = chunk_frames * 2;
         for route in &mut self.inputs {
-            if !route.enabled.load(Ordering::Acquire) {
+            let Some(slot) = self
+                .arena
+                .slot(crate::backend::DeviceDirection::Input, route.slot_idx)
+            else {
+                continue;
+            };
+            let ring = slot.ring.as_view();
+            if !route.switch.is_on(ring.header()) {
                 continue;
             }
             let Some(ref producer) = route.producer else {
@@ -943,20 +998,14 @@ impl VirtualRingIo {
                 route.observed_generation = generation;
                 producer.reset_for_reconnect(self.enable_fades);
             }
-            let Some(slot) = self
-                .arena
-                .slot(crate::backend::DeviceDirection::Input, route.slot_idx)
-            else {
-                continue;
-            };
             if !slot.is_streaming_ready() {
                 continue;
             }
-            let _ = slot
-                .ring
-                .as_view()
-                .read_frames(&mut self.scratch[..sample_len]);
-            let _ = producer.push_interleaved_frames(&self.scratch[..sample_len], 2);
+            let samples = &mut self.scratch[..sample_len];
+            let read_pos = ring.header().read_pos.load(Ordering::Relaxed);
+            let _ = ring.read_frames(samples);
+            route.switch.stale.mute(read_pos, samples);
+            let _ = producer.push_interleaved_frames(samples, 2);
         }
     }
 
@@ -967,9 +1016,6 @@ impl VirtualRingIo {
         }
         let sample_len = chunk_frames * 2;
         for route in &self.outputs {
-            if !route.enabled.load(Ordering::Acquire) {
-                continue;
-            }
             let Some(buf) = out_bufs.get(route.bus_idx) else {
                 continue;
             };
@@ -2186,28 +2232,11 @@ impl PlatformAudioIoDriver {
         }
 
         #[cfg(target_os = "macos")]
-        let needs_reconfig = matches!(
-            self.backend,
-            IoDriverBackend::MacOsDirect { .. } | IoDriverBackend::MacOsFullDuplex { .. }
-        ) && self
-            .active_config
-            .as_ref()
-            .zip(self.active_clock_plan.as_ref())
-            .is_some_and(|(next_cfg, old_plan)| {
-                let next_plan = compute_updated_clock_plan(
-                    &self.with_remembered_devices(next_cfg),
-                    crate::io_macos::default_device_uid,
-                    |uid| {
-                        crate::io_macos::full_duplex_device_sample_rate_hz(uid).is_some_and(
-                            crate::io_macos::should_fallback_full_duplex_for_sample_rate,
-                        )
-                    },
-                );
-                should_reconfigure_clock_plan(old_plan, &next_plan)
-                    || (was_enabled != enabled
-                        && inp.source_kind == InputSourceKind::SystemAudio
-                        && self.capture_profile_changed(next_cfg, &next_plan))
-            });
+        let needs_reconfig = self.active_config.as_ref().is_some_and(|next_cfg| {
+            let switches_system_audio =
+                was_enabled != enabled && inp.source_kind == InputSourceKind::SystemAudio;
+            self.needs_restart_for(next_cfg, switches_system_audio)
+        });
 
         #[cfg(target_os = "macos")]
         if needs_reconfig {
@@ -2321,6 +2350,32 @@ impl PlatformAudioIoDriver {
         }
     }
 
+    /// Whether switching devices to the ON and OFF of `next` takes a restart of all streams.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn needs_restart_for(
+        &self,
+        next: &VoxidConfig,
+        switches_system_audio: bool,
+    ) -> bool {
+        let is_direct = matches!(
+            self.backend,
+            IoDriverBackend::MacOsDirect { .. } | IoDriverBackend::MacOsFullDuplex { .. }
+        );
+        let Some(plan) = self.active_clock_plan.as_ref().filter(|_| is_direct) else {
+            return false;
+        };
+        let next_plan = compute_updated_clock_plan(
+            &self.with_remembered_devices(next),
+            crate::io_macos::default_device_uid,
+            |uid| {
+                crate::io_macos::full_duplex_device_sample_rate_hz(uid)
+                    .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+            },
+        );
+        should_reconfigure_clock_plan(plan, &next_plan)
+            || (switches_system_audio && self.capture_profile_changed(next, &next_plan))
+    }
+
     #[cfg(target_os = "macos")]
     const fn input_streams_mut(
         &mut self,
@@ -2363,8 +2418,8 @@ impl PlatformAudioIoDriver {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn set_driver_output_enabled(&mut self, bus_idx: usize, enabled: bool) {
+        #[cfg(target_os = "macos")]
         if let Some(out) = self.output_configs.get_mut(bus_idx) {
             out.enabled = enabled;
         }
@@ -2514,6 +2569,7 @@ impl PlatformAudioIoDriver {
                     self.forget_device(crate::engine::FaultedSourceKind::OutputBus, &id);
                     self.clear_faulted_device(&id, crate::engine::FaultedSourceKind::OutputBus);
                 }
+                self.set_driver_output_enabled(bus_idx, enabled);
                 return Ok(());
             };
             if out.enabled != enabled {
@@ -2565,7 +2621,7 @@ impl PlatformAudioIoDriver {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (bus_idx, enabled);
+            self.set_driver_output_enabled(bus_idx, enabled);
             Ok(())
         }
     }
@@ -4038,14 +4094,15 @@ mod tests {
             .expect("start_with_config_recoverable");
 
         let mut timer_nonzero = false;
-        for _ in 0..50 {
+        // The first use of CoreAudio in a process stops the timer thread after its first block, for
+        // 0.1 to over 0.7 s on a busy machine. The limit is far above that and only ends a test that
+        // would fail anyway.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !timer_nonzero && std::time::Instant::now() < deadline {
             let _ = in_slot.write_frames(&in_samples);
             std::thread::sleep(std::time::Duration::from_millis(5));
             let _ = out_slot.read_frames_or_silence(&mut out_samples);
-            if out_samples.iter().any(|&s| s.abs() > 1e-4) {
-                timer_nonzero = true;
-                break;
-            }
+            timer_nonzero = out_samples.iter().any(|&s| s.abs() > 1e-4);
         }
         let _ = driver.stop();
         assert!(
@@ -4152,6 +4209,90 @@ mod tests {
             };
             watch.expect("open stream").lose();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i10_no_device_is_touched_while_losses_wait() {
+        use crate::engine::{FaultedSourceKind, LiveCommitPayload};
+
+        // The runtime sorts by `id`: `guitar`, `mic`, and `headphones`, `speakers`.
+        let cfg = physical_devices_config().normalized();
+        let mut wanted = cfg.clone();
+        wanted.inputs[1].enabled = false;
+        wanted.outputs[1].enabled = false;
+        for is_live_commit in [false, true] {
+            let mut runtime =
+                AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+                    .unwrap();
+            let mut driver = driver_with_open_devices(&cfg);
+            assert!(!driver.has_lost_stream());
+            // The mark is there before the main loop has seen it.
+            driver.lose("mic");
+            assert!(driver.has_lost_stream());
+            let epoch = driver.stream_epoch();
+            if is_live_commit {
+                let payload = LiveCommitPayload {
+                    expected_revision: 0,
+                    commands: vec![crate::engine::EngineCommand::SetInputEnabled {
+                        id: crate::mixer::InputId(1),
+                        enabled: false,
+                    }],
+                    input_driver_toggles: vec![(1, false)],
+                    output_driver_toggles: vec![(1, false)],
+                };
+                crate::engine::apply_live_commit_on_runtime(
+                    &mut runtime,
+                    &payload,
+                    Some(&mut driver),
+                )
+                .unwrap()
+                .unwrap();
+            } else {
+                crate::engine::commit_config_on_runtime(
+                    &mut runtime,
+                    wanted.clone(),
+                    Some(&mut driver),
+                )
+                .unwrap();
+            }
+            assert!(!runtime.config().inputs[1].enabled);
+            assert_eq!(driver.stream_epoch(), epoch);
+            assert!(driver.is_input_stream_open(1));
+            assert_eq!(driver.active_config, Some(cfg.clone()));
+
+            driver.take_new_losses();
+            driver.close_lost_stream(&DeviceKey::new(FaultedSourceKind::Input, "mic"));
+            assert!(!driver.has_lost_stream());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i9_refused_change_touches_no_device() {
+        let cfg = physical_devices_config().normalized();
+        let mut runtime =
+            AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon).unwrap();
+        let mut driver = driver_with_open_devices(&cfg);
+        while runtime
+            .send_command(crate::engine::EngineCommand::SetMasterBypass(false))
+            .is_ok()
+        {}
+        let epoch = driver.stream_epoch();
+        let mut wanted = cfg.clone();
+        wanted.inputs[0].gain_db = -6.0;
+        wanted.inputs[1].enabled = false;
+        // A whole file is not split, so its OFF is refused as well.
+        crate::engine::commit_whole_config_on_runtime(&mut runtime, &wanted, Some(&mut driver))
+            .unwrap_err();
+        assert_eq!(driver.stream_epoch(), epoch);
+        assert_eq!(driver.active_config, Some(cfg));
+
+        crate::engine::commit_config_on_runtime(&mut runtime, wanted, Some(&mut driver))
+            .unwrap_err();
+        assert!(!driver.is_input_stream_open(1));
+        assert!(!runtime.config().inputs[1].enabled);
+        assert_eq!(runtime.config().inputs[0].gain_db, 0.0);
     }
 
     #[cfg(target_os = "macos")]
@@ -4561,7 +4702,16 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join("voxid-shm-disable");
         let _ = std::fs::remove_file(&path);
-        let backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
+        let mut backend = MacOsShmAudioBackend::open_file(&path).expect("open_file");
+        backend
+            .add_device(VirtualDeviceSpec {
+                id: DeviceId(0),
+                name: "Virtual Out".to_string(),
+                direction: DeviceDirection::Output,
+                format: AudioFormat::stereo_48khz(128),
+                enabled: true,
+            })
+            .expect("add virtual out");
         let arena = backend.shared_arena();
 
         let mut cfg = VoxidConfig::default();
@@ -4604,7 +4754,7 @@ mod tests {
         {
             let vshm = proc.virtual_shm.as_ref().expect("virtual_shm initialized");
             assert!(vshm.inputs[0].producer.is_some());
-            assert!(!vshm.inputs[0].enabled.load(Ordering::Acquire));
+            assert!(!vshm.inputs[0].switch.enabled.load(Ordering::Acquire));
         }
 
         let in_slot = arena.slot(0).expect("input slot 0");
@@ -4832,8 +4982,7 @@ mod tests {
         assert_eq!(truncated, 0);
         let route_b_in = vring
             .inputs
-            .iter()
-            .find(|r| r.bus_idx == cfg.inputs.iter().position(|i| i.id == "in-b").unwrap())
+            .get(cfg.inputs.iter().position(|i| i.id == "in-b").unwrap())
             .expect("route b in");
         assert_eq!(route_b_in.slot_idx, slot_b_in);
         assert_ne!(route_b_in.slot_idx, slot_a_in);

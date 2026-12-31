@@ -326,12 +326,12 @@ fn adr0238_i4_settled_only_after_commands_applied() {
     rt.send_command(other).unwrap();
     assert!(rt.playback_snapshot().settled);
 
-    // A command the full queue rejects is not counted.
+    // A command the full queue rejects is not counted. It never rejects a stop (root ADR 0287).
     while rt
         .send_command(EngineCommand::BgmSetFade { fade_seconds: 1.0 })
         .is_ok()
     {}
-    assert!(rt.bgm_stop(Some(Instant), None).is_err());
+    assert!(rt.bgm_play(None, Some(Instant), None).is_err());
     assert!(rt.playback_snapshot().settled);
 }
 

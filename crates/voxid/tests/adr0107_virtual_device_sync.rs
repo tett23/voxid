@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use std::time::{Duration, Instant};
+
 use voxid::backend::{
     AudioBackend, AudioBackendError, BackendCapabilities, DeviceId, DeviceLifecycleState,
     MemoryAudioBackend, VirtualDeviceSpec,
@@ -93,6 +95,8 @@ fn adr0107_i2_runtime_syncs_virtual_device_enabled_state_and_warns_on_error() {
     runtime
         .reload_config_str(&toml::to_string(&disabled_cfg).unwrap())
         .unwrap();
+    // OFF reaches the backend after the bus has faded out (root ADR 0290).
+    runtime.sync_virtual_toggles(Instant::now() + Duration::from_secs(1));
     assert!(runtime.take_backend_warnings().is_empty());
     assert!(!runtime.virtual_backend_devices()[0].enabled);
 
@@ -104,6 +108,7 @@ fn adr0107_i2_runtime_syncs_virtual_device_enabled_state_and_warns_on_error() {
     fail_rt
         .reload_config_str(&toml::to_string(&disabled_cfg).unwrap())
         .unwrap();
+    fail_rt.sync_virtual_toggles(Instant::now() + Duration::from_secs(1));
     let warnings = fail_rt.take_backend_warnings();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("OS enabled sync failed"));
