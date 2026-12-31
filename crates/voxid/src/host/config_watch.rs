@@ -1027,6 +1027,27 @@ mod tests {
                 |c| c.outputs[0].monitor,
             ),
             (
+                IpcRequest::DevicesEnabled {
+                    id: main(),
+                    kind: None,
+                    enabled: false,
+                },
+                |c| !c.outputs[0].enabled,
+            ),
+            (
+                IpcRequest::SendSet {
+                    input_id: mic(),
+                    output_id: main(),
+                    level_db: -4.0,
+                    tap: Some(SendTap::PreFader),
+                },
+                |c| {
+                    c.sends.iter().any(|s| {
+                        s.input_id == "mic" && s.level_db == -4.0 && s.tap == SendTap::PreFader
+                    })
+                },
+            ),
+            (
                 IpcRequest::MonitorSet {
                     device: Some("Headphones".to_string()),
                 },
@@ -1048,6 +1069,118 @@ mod tests {
             host.turn_after(50);
             assert!(holds(host.runtime.config()), "{req:?}");
         }
+    }
+
+    /// The CLI has saved the value, and nothing waits or is unsaved.
+    #[test]
+    fn adr0301_i3_requests_leave_what_a_reload_leaves() {
+        use crate::edit;
+
+        type Edit = fn(&VoxidConfig) -> VoxidConfig;
+        let enabled = |id: &str, kind: Option<&str>, enabled| IpcRequest::DevicesEnabled {
+            id: id.to_string(),
+            kind: kind.map(str::to_string),
+            enabled,
+        };
+        let send = |id: &str, level_db, tap| IpcRequest::SendSet {
+            input_id: id.to_string(),
+            output_id: "main".to_string(),
+            level_db,
+            tap,
+        };
+        let cases: Vec<(Edit, IpcRequest)> = vec![
+            (
+                |c| edit::set_enabled(c, None, "mic", false).unwrap(),
+                enabled("mic", None, false),
+            ),
+            (
+                |c| edit::set_enabled(c, None, "line", true).unwrap(),
+                enabled("line", Some("input"), true),
+            ),
+            (
+                |c| edit::set_enabled(c, None, "main", false).unwrap(),
+                enabled("main", None, false),
+            ),
+            (
+                |c| edit::set_enabled(c, None, "main", true).unwrap(),
+                enabled("main", Some("output"), true),
+            ),
+            (
+                |c| edit::set_send(c, "mic", "main", -6.0, None).unwrap(),
+                send("mic", -6.0, None),
+            ),
+            (
+                |c| edit::set_send(c, "mic", "main", -6.0, Some(SendTap::PreFader)).unwrap(),
+                send("mic", -6.0, Some(SendTap::PreFader)),
+            ),
+            (
+                |c| edit::set_send(c, "line", "main", -6.0, None).unwrap(),
+                send("line", -6.0, None),
+            ),
+        ];
+        for (index, (edit, request)) in cases.into_iter().enumerate() {
+            for has_graph in [false, true] {
+                let mut cfg = two_inputs();
+                input_mut(&mut cfg, "line").enabled = false;
+                cfg.sends.retain(|send| send.input_id == "mic");
+                if has_graph {
+                    cfg.graph = Some(crate::config::AudioGraphConfig::from_legacy_sends(&cfg));
+                }
+                let after = |request: IpcRequest, way: &str| {
+                    let label = format!("same-as-reload-{index}-{has_graph}-{way}");
+                    let mut host = Host::with_config(&label, cfg.clone());
+                    host.external_edit(|cfg| *cfg = edit(cfg));
+                    host.accept(request);
+                    let at_once = host.runtime.config().clone();
+                    host.turn_after(0);
+                    host.turn_after(50);
+                    assert_eq!(host.runtime.config(), &at_once);
+                    assert_eq!(at_once, host.file());
+                    // Nothing is an unsaved edit: the next file has its own values.
+                    host.external_edit(|file| *file = cfg.clone());
+                    host.turn_after(0);
+                    host.turn_after(50);
+                    assert_eq!(host.runtime.config(), &cfg.normalized());
+                    at_once
+                };
+                assert_eq!(
+                    after(request.clone(), "value"),
+                    after(IpcRequest::ReloadConfig, "reload"),
+                    "{request:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adr0301_refusals_of_the_requests_change_nothing() {
+        let mut host = Host::with_two_inputs("refused-values");
+        let before = host.runtime.config().clone();
+        let enabled = |id: &str, kind: &str| IpcRequest::DevicesEnabled {
+            id: id.to_string(),
+            kind: Some(kind.to_string()),
+            enabled: false,
+        };
+        let send = |input_id: &str, output_id: &str, level_db| IpcRequest::SendSet {
+            input_id: input_id.to_string(),
+            output_id: output_id.to_string(),
+            level_db,
+            tap: None,
+        };
+        for (request, expected) in [
+            (enabled("none", "input"), "device_not_found"),
+            (enabled("mic", "output"), "device_not_found"),
+            (send("mic", "main", f32::NAN), "invalid_gain"),
+            (send("none", "main", -6.0), "send_target_not_found"),
+            (send("mic", "none", -6.0), "send_target_not_found"),
+        ] {
+            let answer = host.request(request);
+            assert!(
+                matches!(&answer, IpcResponse::Error { code, .. } if code == expected),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(host.runtime.config(), &before);
     }
 
     #[test]

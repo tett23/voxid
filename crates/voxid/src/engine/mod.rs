@@ -547,6 +547,13 @@ pub enum IpcRequest {
         kind: Option<String>,
         muted: bool,
     },
+    /// Turns an input or an output ON or OFF (root ADR 0301). `kind` is as in
+    /// [`Self::DevicesMute`].
+    DevicesEnabled {
+        id: String,
+        kind: Option<String>,
+        enabled: bool,
+    },
     DevicesSolo {
         id: String,
         solo: InputSoloMode,

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::config::{
-    ChannelGroup, ConfigProfile, InputDevice, InputSoloMode, MixerSnapshot, ObsDisconnectPolicy,
-    OutputDevice, VoiceProfileConfig, VoxidConfig,
+    ChannelGroup, ConfigProfile, InputDevice, InputSoloMode, MixerSend, MixerSnapshot,
+    ObsDisconnectPolicy, OutputDevice, SendTap, VoiceProfileConfig, VoxidConfig,
 };
 use crate::engine::{
     AudioEngineRuntime, EngineCommand, EngineError, IoState, IpcRequest, IpcResponse,
@@ -58,7 +58,9 @@ pub(super) fn handle_ipc_request(
     if let Some(resp) = runtime.handle_bgm_se_ipc_request(&req) {
         return resp;
     }
-    if let Some(refusal) = refuse_invalid_value(&req) {
+    if let Some(refusal) =
+        refuse_invalid_value(&req).or_else(|| refuse_unknown_send(&req, runtime.config()))
+    {
         return refusal;
     }
     if let Some(value) = requested_value(&req) {
@@ -99,34 +101,6 @@ pub(super) fn handle_ipc_request(
         }
         IpcRequest::Status => status(runtime, io_driver.as_deref()),
         IpcRequest::DevicesList { .. } => IpcResponse::Config(runtime.config().clone()),
-        IpcRequest::SendSet {
-            input_id,
-            output_id,
-            level_db,
-            ..
-        } => {
-            if !level_db.is_finite() {
-                return IpcResponse::Error {
-                    code: "invalid_gain".to_string(),
-                    message: format!("send level must be finite, got {level_db}"),
-                };
-            }
-            if runtime.input_id(&input_id).is_none() || runtime.bus_id(&output_id).is_none() {
-                return IpcResponse::Error {
-                    code: "send_target_not_found".to_string(),
-                    message: format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
-                };
-            }
-            reload_for_client(
-                config_path,
-                runtime,
-                io_driver,
-                edits,
-                now,
-                logger,
-                recent_io_warnings,
-            )
-        }
         IpcRequest::SnapshotApply { .. }
         | IpcRequest::ProfileUse { .. }
         | IpcRequest::ReloadConfig => reload_for_client(
@@ -278,6 +252,7 @@ pub(super) fn handle_ipc_request(
         IpcRequest::DevicesGain { .. }
         | IpcRequest::DevicesPan { .. }
         | IpcRequest::DevicesMute { .. }
+        | IpcRequest::DevicesEnabled { .. }
         | IpcRequest::DevicesSolo { .. }
         | IpcRequest::DevicesPhase { .. }
         | IpcRequest::DevicesDelay { .. }
@@ -285,6 +260,7 @@ pub(super) fn handle_ipc_request(
         | IpcRequest::GroupGain { .. }
         | IpcRequest::GroupEnabled { .. }
         | IpcRequest::GroupSolo { .. }
+        | IpcRequest::SendSet { .. }
         | IpcRequest::BusGain { .. }
         | IpcRequest::BusMute { .. }
         | IpcRequest::BusMonitor { .. }
@@ -324,6 +300,10 @@ fn refuse_invalid_value(req: &IpcRequest) -> Option<IpcResponse> {
                 format!("gain must be finite, got {db}"),
             ))
         }
+        IpcRequest::SendSet { level_db, .. } if !level_db.is_finite() => Some(error_response(
+            "invalid_gain",
+            format!("send level must be finite, got {level_db}"),
+        )),
         IpcRequest::DevicesPan { pan, .. } if !(-1.0..=1.0).contains(pan) => Some(error_response(
             "invalid_pan",
             format!("pan must be finite and within -1.0..=1.0, got {pan}"),
@@ -334,6 +314,35 @@ fn refuse_invalid_value(req: &IpcRequest) -> Option<IpcResponse> {
         )),
         _ => None,
     }
+}
+
+/// Returns the refusal of a send between devices that `config` does not have.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_unknown_send(req: &IpcRequest, config: &VoxidConfig) -> Option<IpcResponse> {
+    match req {
+        IpcRequest::SendSet {
+            input_id,
+            output_id,
+            ..
+        } if !has_send_ends(config, input_id, output_id) => {
+            Some(send_target_not_found(input_id, output_id))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_send_ends(config: &VoxidConfig, input_id: &str, output_id: &str) -> bool {
+    config.inputs.iter().any(|input| input.id == input_id)
+        && config.outputs.iter().any(|output| output.id == output_id)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn send_target_not_found(input_id: &str, output_id: &str) -> IpcResponse {
+    error_response(
+        "send_target_not_found",
+        format!("unknown send endpoint `{input_id}` -> `{output_id}`"),
+    )
 }
 
 /// Returns the value that `req` sets, or `None` for other requests.
@@ -348,17 +357,18 @@ fn requested_value(req: &IpcRequest) -> Option<RequestedValue<'_>> {
             not_found: IpcResponse::Ok,
         },
         IpcRequest::DevicesPan { id, pan } => input_value(id, |input| input.pan = *pan),
-        IpcRequest::DevicesMute { id, kind, muted } => {
-            let kind = kind.as_deref();
-            RequestedValue {
-                set: Box::new(move |cfg| {
-                    (kind != Some("output") && set_input(cfg, id, |input| input.mute = *muted))
-                        || (kind != Some("input")
-                            && set_output(cfg, id, |output| output.mute = *muted))
-                }),
-                not_found: error_response("device_not_found", format!("no device with id `{id}`")),
-            }
-        }
+        IpcRequest::DevicesMute { id, kind, muted } => device_value(
+            id,
+            kind.as_deref(),
+            |input| input.mute = *muted,
+            |output| output.mute = *muted,
+        ),
+        IpcRequest::DevicesEnabled { id, kind, enabled } => device_value(
+            id,
+            kind.as_deref(),
+            |input| input.enabled = *enabled,
+            |output| output.enabled = *enabled,
+        ),
         IpcRequest::DevicesSolo { id, solo } => input_value(id, |input| input.solo = *solo),
         IpcRequest::DevicesPhase { id, phase_invert } => {
             input_value(id, |input| input.phase_invert = *phase_invert)
@@ -370,6 +380,21 @@ fn requested_value(req: &IpcRequest) -> Option<RequestedValue<'_>> {
             group_value(id, |group| group.enabled = *enabled)
         }
         IpcRequest::GroupSolo { id, solo } => group_value(id, |group| group.solo = *solo),
+        IpcRequest::SendSet {
+            input_id,
+            output_id,
+            level_db,
+            tap,
+        } => RequestedValue {
+            set: Box::new(move |cfg| {
+                let has_ends = has_send_ends(cfg, input_id, output_id);
+                if has_ends {
+                    crate::edit::put_send(cfg, input_id, output_id, *level_db, *tap);
+                }
+                has_ends
+            }),
+            not_found: send_target_not_found(input_id, output_id),
+        },
         IpcRequest::BusGain { id, db } => output_value(id, |output| output.gain_db = *db),
         IpcRequest::BusMute { id, muted } => output_value(id, |output| output.mute = *muted),
         IpcRequest::BusMonitor { id, enabled } => {
@@ -392,13 +417,65 @@ pub(super) struct RequestedChange {
     /// Has another value there, so that the value counts also when it is the one of before.
     pub(super) before: VoxidConfig,
     pub(super) after: VoxidConfig,
+    /// The send that was set. A scene that does not have it gets it as a whole.
+    pub(super) send: Option<MixerSend>,
 }
 
-/// Returns the change of `config` that `req` names, or `None` when it names no single value or
-/// `config` has no such device.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option<RequestedChange> {
-    let other_number = |value: f32| if value == 0.0 { 1.0 } else { 0.0 };
+const fn other_number(value: f32) -> f32 {
+    if value == 0.0 { 1.0 } else { 0.0 }
+}
+
+/// Whether `req` names a single value.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn names_a_value(req: &IpcRequest) -> bool {
+    requested_value(req).is_some()
+}
+
+/// Returns the change that `req` names, where `running` was the configuration before it and
+/// `config` is the one after it, or `None` when it names no single value or `config` has no such
+/// device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn requested_change(
+    req: &IpcRequest,
+    running: &VoxidConfig,
+    config: &VoxidConfig,
+) -> Option<RequestedChange> {
+    if let IpcRequest::SendSet {
+        input_id,
+        output_id,
+        tap,
+        ..
+    } = req
+    {
+        let is_named =
+            |send: &MixerSend| send.input_id == *input_id && send.output_id == *output_id;
+        let mut after = config.clone();
+        if !(requested_value(req)?.set)(&mut after) {
+            return None;
+        }
+        let mut before = after.clone();
+        if running.sends.iter().any(is_named) {
+            for send in before.sends.iter_mut().filter(|send| is_named(send)) {
+                send.level_db = other_number(send.level_db);
+                send.enabled = false;
+                if tap.is_some() {
+                    send.tap = match send.tap {
+                        SendTap::PreFader => SendTap::PostFader,
+                        SendTap::PostFader => SendTap::PreFader,
+                    };
+                }
+            }
+        } else {
+            before.sends.retain(|send| !is_named(send));
+        }
+        let send = after.sends.iter().find(|send| is_named(send)).cloned();
+        return Some(RequestedChange {
+            before,
+            after,
+            send,
+        });
+    }
     let mut other = req.clone();
     match &mut other {
         IpcRequest::DevicesGain { db: value, .. }
@@ -407,6 +484,7 @@ pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option
         | IpcRequest::DevicesPan { pan: value, .. }
         | IpcRequest::DevicesDelay { ms: value, .. } => *value = other_number(*value),
         IpcRequest::DevicesMute { muted: flag, .. }
+        | IpcRequest::DevicesEnabled { enabled: flag, .. }
         | IpcRequest::BusMute { muted: flag, .. }
         | IpcRequest::DevicesPhase {
             phase_invert: flag, ..
@@ -436,6 +514,7 @@ pub(super) fn requested_change(req: &IpcRequest, config: &VoxidConfig) -> Option
     Some(RequestedChange {
         before: with_value(&other)?,
         after: with_value(req)?,
+        send: None,
     })
 }
 
@@ -497,6 +576,23 @@ fn set_input(cfg: &mut VoxidConfig, id: &str, set: impl Fn(&mut InputDevice)) ->
 fn set_output(cfg: &mut VoxidConfig, id: &str, set: impl Fn(&mut OutputDevice)) -> bool {
     let output = cfg.outputs.iter_mut().find(|output| output.id == id);
     output.map(set).is_some()
+}
+
+/// A value of the input or the output `id`. Without `kind`, the input comes first.
+#[cfg(not(target_arch = "wasm32"))]
+fn device_value<'a>(
+    id: &'a str,
+    kind: Option<&'a str>,
+    on_input: impl Fn(&mut InputDevice) + 'a,
+    on_output: impl Fn(&mut OutputDevice) + 'a,
+) -> RequestedValue<'a> {
+    RequestedValue {
+        set: Box::new(move |cfg| {
+            (kind != Some("output") && set_input(cfg, id, &on_input))
+                || (kind != Some("input") && set_output(cfg, id, &on_output))
+        }),
+        not_found: error_response("device_not_found", format!("no device with id `{id}`")),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

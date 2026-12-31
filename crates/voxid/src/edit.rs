@@ -1076,7 +1076,19 @@ pub fn set_send(
         return Err(EditError::InvalidGain { db: level_db });
     }
     let mut next = config.clone();
-    if let Some(existing) = next
+    put_send(&mut next, input_id, output_id, level_db, tap);
+    validated(next)
+}
+
+/// Same as [`set_send`], in place and without validation.
+pub(crate) fn put_send(
+    config: &mut VoxidConfig,
+    input_id: &str,
+    output_id: &str,
+    level_db: f32,
+    tap: Option<SendTap>,
+) {
+    if let Some(existing) = config
         .sends
         .iter_mut()
         .find(|s| s.input_id == input_id && s.output_id == output_id)
@@ -1087,7 +1099,7 @@ pub fn set_send(
             existing.tap = tap;
         }
     } else {
-        next.sends.push(MixerSend {
+        config.sends.push(MixerSend {
             input_id: input_id.to_string(),
             output_id: output_id.to_string(),
             level_db,
@@ -1095,7 +1107,6 @@ pub fn set_send(
             enabled: true,
         });
     }
-    validated(next)
 }
 
 /// Removes a send between an input and an output bus.

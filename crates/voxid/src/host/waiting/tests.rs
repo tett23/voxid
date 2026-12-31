@@ -1036,6 +1036,247 @@ fn adr0287_i6_value_of_a_request_stays_when_it_comes_with_the_file() {
     assert!(lost.is_empty(), "the scene undoes {lost:?}");
 }
 
+fn send_of<'a>(cfg: &'a VoxidConfig, input_id: &str) -> Option<&'a MixerSend> {
+    cfg.sends.iter().find(|send| send.input_id == input_id)
+}
+
+fn send_mut(cfg: &mut VoxidConfig) -> &mut MixerSend {
+    let mut sends = cfg.sends.iter_mut();
+    sends.find(|send| send.input_id == "line").unwrap()
+}
+
+fn drop_send(cfg: &mut VoxidConfig) {
+    cfg.sends.retain(|send| send.input_id != "line");
+}
+
+/// `voxid devices enable` or `disable`, which saves the file and then asks.
+fn cli_enabled(daemon: &mut Daemon, id: &str, enabled: bool) {
+    daemon.save(|cfg| *cfg = crate::edit::set_enabled(cfg, None, id, enabled).unwrap());
+    daemon.accept(IpcRequest::DevicesEnabled {
+        id: id.to_string(),
+        kind: None,
+        enabled,
+    });
+}
+
+/// `voxid send set` for the send of `line`.
+fn cli_send(daemon: &mut Daemon, level_db: f32, tap: Option<SendTap>) {
+    daemon.save(|cfg| *cfg = crate::edit::set_send(cfg, "line", "main", level_db, tap).unwrap());
+    daemon.accept(IpcRequest::SendSet {
+        input_id: "line".to_string(),
+        output_id: "main".to_string(),
+        level_db,
+        tap,
+    });
+}
+
+/// A file is saved, a scene comes, and then the CLI changes one value. The value stays over the
+/// scene, and what the file has besides does not.
+#[test]
+fn adr0301_i1_i2_value_of_the_cli_stays_over_a_waiting_scene() {
+    struct Case {
+        name: &'static str,
+        at_first: Edit,
+        in_scene: Edit,
+        by_cli: fn(&mut Daemon),
+        is_kept: fn(&VoxidConfig) -> bool,
+    }
+    fn is_on(cfg: &VoxidConfig) -> bool {
+        cfg.inputs.iter().any(|i| i.id == "line" && i.enabled)
+    }
+    fn has_send(cfg: &VoxidConfig, tap: SendTap) -> bool {
+        send_of(cfg, "line").is_some_and(|s| s.enabled && s.level_db == -6.0 && s.tap == tap)
+    }
+    let send_set: fn(&mut Daemon) = |daemon| cli_send(daemon, -6.0, None);
+    let cases = [
+        Case {
+            name: "input off",
+            at_first: |_| {},
+            in_scene: |_| {},
+            by_cli: |daemon| cli_enabled(daemon, "line", false),
+            is_kept: |cfg| !is_on(cfg),
+        },
+        Case {
+            name: "input off again",
+            at_first: |cfg| input_mut(cfg, "line").enabled = false,
+            in_scene: |_| {},
+            by_cli: |daemon| cli_enabled(daemon, "line", false),
+            is_kept: |cfg| !is_on(cfg),
+        },
+        Case {
+            name: "input on",
+            at_first: |_| {},
+            in_scene: |cfg| input_mut(cfg, "line").enabled = false,
+            by_cli: |daemon| cli_enabled(daemon, "line", true),
+            is_kept: is_on,
+        },
+        Case {
+            name: "output off",
+            at_first: |_| {},
+            in_scene: |_| {},
+            by_cli: |daemon| cli_enabled(daemon, "main", false),
+            is_kept: |cfg| !cfg.outputs[0].enabled,
+        },
+        Case {
+            name: "output off again",
+            at_first: |cfg| cfg.outputs[0].enabled = false,
+            in_scene: |_| {},
+            by_cli: |daemon| cli_enabled(daemon, "main", false),
+            is_kept: |cfg| !cfg.outputs[0].enabled,
+        },
+        Case {
+            name: "output on",
+            at_first: |_| {},
+            in_scene: |cfg| cfg.outputs[0].enabled = false,
+            by_cli: |daemon| cli_enabled(daemon, "main", true),
+            is_kept: |cfg| cfg.outputs[0].enabled,
+        },
+        Case {
+            name: "send",
+            at_first: |_| {},
+            in_scene: |_| {},
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "send with the value of before",
+            at_first: |cfg| send_mut(cfg).level_db = -6.0,
+            in_scene: |cfg| send_mut(cfg).enabled = false,
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "send that is off",
+            at_first: |cfg| send_mut(cfg).enabled = false,
+            in_scene: |cfg| send_mut(cfg).enabled = false,
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "send whose tap the scene changes",
+            at_first: |_| {},
+            in_scene: |cfg| send_mut(cfg).tap = SendTap::PreFader,
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PreFader),
+        },
+        Case {
+            name: "send with a tap",
+            at_first: |_| {},
+            in_scene: |_| {},
+            by_cli: |daemon| cli_send(daemon, -6.0, Some(SendTap::PreFader)),
+            is_kept: |cfg| has_send(cfg, SendTap::PreFader),
+        },
+        Case {
+            name: "new send",
+            at_first: drop_send,
+            in_scene: drop_send,
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "new send that the scene has too",
+            at_first: drop_send,
+            in_scene: |_| {},
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "send that the scene removes",
+            at_first: |_| {},
+            in_scene: drop_send,
+            by_cli: send_set,
+            is_kept: |cfg| has_send(cfg, SendTap::PostFader),
+        },
+        Case {
+            name: "send that the CLI removes after it",
+            at_first: |_| {},
+            in_scene: |_| {},
+            by_cli: |daemon| {
+                cli_send(daemon, -6.0, None);
+                daemon.save(drop_send);
+                daemon.accept(IpcRequest::ReloadConfig);
+            },
+            is_kept: |cfg| send_of(cfg, "line").is_none(),
+        },
+    ];
+    let mut lost = Vec::new();
+    for case in &cases {
+        for has_graph in [false, true] {
+            let name = format!("{}, graph {has_graph}", case.name);
+            let mut cfg = config();
+            if has_graph {
+                cfg.graph = Some(crate::config::AudioGraphConfig::from_legacy_sends(&cfg));
+            }
+            // The scene has another gain of `mic` and another level of the send of `line`.
+            let mut scene = cfg.clone();
+            input_mut(&mut scene, "mic").gain_db = -20.0;
+            send_mut(&mut scene).level_db = -12.0;
+            (case.in_scene)(&mut scene);
+            (case.at_first)(&mut cfg);
+            let mut daemon = Daemon::with_config(cfg);
+            let scene = crate::edit::capture_snapshot(&scene, "both", "both").unwrap();
+            crate::fs::save_snapshot(&daemon.path, &scene).unwrap();
+            daemon.lose_the_graph(200);
+            daemon.save(|cfg| {
+                input_mut(cfg, "mic").gain_db = -3.0;
+                input_mut(cfg, "mic").enabled = false;
+            });
+            daemon.turn_after(10);
+            daemon.scene("both");
+            (case.by_cli)(&mut daemon);
+            assert_eq!(daemon.watch.reload_at(), None, "{name}");
+            assert_eq!(daemon.gains().0, -3.0, "{name}");
+            assert!(!daemon.is_on("mic"), "{name}");
+            daemon.recover();
+            assert_eq!(
+                daemon.count_in_log("applied waiting scene `both`"),
+                1,
+                "{name}"
+            );
+            if !(case.is_kept)(daemon.runtime.config()) {
+                lost.push(name.clone());
+            }
+            // The file came before the scene, and the CLI named nothing of this.
+            assert_eq!(daemon.gains().0, -20.0, "{name}");
+            assert!(daemon.is_on("mic"), "{name}");
+            if !case.name.contains("send") {
+                let send = send_of(daemon.runtime.config(), "line").unwrap();
+                assert_eq!(send.level_db, -12.0, "{name}");
+            }
+        }
+    }
+    assert!(lost.is_empty(), "the scene undoes {lost:?}");
+}
+
+/// The scene brings the values of its profile, but no sound that was stopped after it.
+#[test]
+fn adr0301_i1_only_off_stays_over_a_scene_that_switches_the_profile() {
+    let mut daemon = Daemon::new();
+    let mut profile = config();
+    input_mut(&mut profile, "mic").enabled = false;
+    send_mut(&mut profile).level_db = -12.0;
+    crate::fs::save_config_profile(
+        &crate::fs::ConfigLock::acquire(&daemon.path, Duration::ZERO).unwrap(),
+        &ConfigProfile::from_config("profile", "Profile", None, false, &profile),
+    )
+    .unwrap();
+    daemon.lose_the_graph(200);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.scene("profile");
+    cli_enabled(&mut daemon, "line", false);
+    cli_enabled(&mut daemon, "mic", true);
+    cli_send(&mut daemon, -6.0, None);
+    assert!(daemon.is_on("mic"));
+    daemon.recover();
+    let active = daemon.runtime.config().active_config_profile.as_deref();
+    assert_eq!(active, Some("profile"));
+    assert!(!daemon.is_on("line"));
+    assert!(!daemon.is_on("mic"));
+    let send = send_of(daemon.runtime.config(), "line").unwrap();
+    assert_eq!(send.level_db, -12.0);
+}
+
 /// The devices are virtual, so the driver opens no hardware.
 pub(in crate::host) fn virtual_config() -> VoxidConfig {
     let mut cfg = config();
