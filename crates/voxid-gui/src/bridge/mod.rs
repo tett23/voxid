@@ -833,20 +833,16 @@ impl GuiEngineBridge {
         desired: &VoxidConfig,
     ) -> Result<voxid::engine::ReconcilePlan, EngineError> {
         let plan = voxid::engine::EngineReconciler::diff(&self.config, desired)?;
+        if plan.swaps_graph() {
+            self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
+        }
+        #[cfg(test)]
         if let voxid::engine::ReconcilePlan::Structural {
-            requires_stream_rebuild,
+            requires_stream_rebuild: true,
             ..
         } = &plan
         {
-            self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
-            #[cfg(test)]
-            {
-                self.structural_rebuilds = self
-                    .structural_rebuilds
-                    .saturating_add(u64::from(*requires_stream_rebuild));
-            }
-            #[cfg(not(test))]
-            let _ = requires_stream_rebuild;
+            self.structural_rebuilds = self.structural_rebuilds.saturating_add(1);
         }
         Ok(plan)
     }
@@ -874,10 +870,11 @@ impl GuiEngineBridge {
         #[cfg(not(target_family = "wasm"))]
         let requires_stream_rebuild = matches!(
             plan,
-            voxid::engine::ReconcilePlan::Structural {
-                requires_stream_rebuild: true,
-                ..
-            }
+            voxid::engine::ReconcilePlan::InputTopology(_)
+                | voxid::engine::ReconcilePlan::Structural {
+                    requires_stream_rebuild: true,
+                    ..
+                }
         );
         #[cfg(not(target_family = "wasm"))]
         if requires_stream_rebuild && self.runtime.is_some() {
@@ -886,7 +883,11 @@ impl GuiEngineBridge {
 
         if let Some(rt) = &mut self.runtime {
             #[cfg(not(target_family = "wasm"))]
-            voxid::engine::commit_config_on_runtime(rt, norm.clone(), self.io_driver.as_mut())?;
+            voxid::engine::commit_config_on_runtime(
+                rt,
+                norm.clone(),
+                self.io_driver.as_mut().map(|io| io as _),
+            )?;
             #[cfg(target_family = "wasm")]
             voxid::engine::commit_config_on_runtime(rt, norm.clone())?;
             self.backend_warnings.extend(rt.take_backend_warnings());
@@ -1004,6 +1005,21 @@ impl GuiEngineBridge {
         } else {
             norm.clone()
         };
+
+        // The driver takes part in the swap, and may have to open all devices again.
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(plan, voxid::engine::ReconcilePlan::InputTopology(_)) && self.runtime.is_some()
+        {
+            self.wait_for_monitor_device_switch();
+            if let Some(rt) = &mut self.runtime {
+                let io = self.io_driver.as_mut().map(|io| io as _);
+                voxid::engine::commit_config_on_runtime(rt, norm.clone(), io)?;
+                self.backend_warnings.extend(rt.take_backend_warnings());
+            }
+            self.config = norm;
+            self.pending_save = false;
+            return Ok(());
+        }
 
         if stream_preserving_swap {
             if let Some(rt) = &mut self.runtime {

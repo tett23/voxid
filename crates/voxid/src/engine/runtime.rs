@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod input_topology;
+
 use super::virtual_slots::{VirtualSlotMap, VirtualSlotTable};
 use crate::backend::{
     AudioBackend, AudioBackendError, AudioFormat, DeviceDirection, DeviceId, VirtualDeviceSpec,
@@ -42,12 +45,16 @@ use crate::telemetry::{AudioEngineStatus, WaveformBucket, WaveformConsumer, Wave
 use super::compiled_graph::{
     CompiledAudioGraph, DEFAULT_GRAPH_RETURN_CAPACITY, GraphReturnConsumer, GraphReturnQueue,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::graph::input_swap::InputTopologyTx;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
 use super::graph::stream_input::{StreamBindings, StreamSlots};
 use super::graph::{AudioGraph, DeckPlaybackTelemetry, SeQueueTelemetry, TrackListState};
 use super::howling_guard::HowlingGuardTelemetry;
 #[cfg(not(target_arch = "wasm32"))]
 use super::queue::DEFAULT_COMMAND_QUEUE_CAPACITY;
+#[cfg(not(target_arch = "wasm32"))]
+use super::reconciler::InputTopologyPlan;
 use super::reconciler::{only_track_lists_differ, track_lists_differ};
 use super::stops::{CommandSender, StopTarget};
 use super::{
@@ -493,6 +500,8 @@ struct GraphEnds {
     track_list_return_rx: GraphReturnConsumer<Box<TrackListState>>,
     #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     stream_return_rx: GraphReturnConsumer<Box<StreamBindings>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    input_topology: InputTopologyTx,
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     recording_consumer: RecordingConsumer,
@@ -525,6 +534,12 @@ impl GraphEnds {
             graph.set_stream_return_producer(tx);
             rx
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let input_topology = {
+            let (tx, rx) = InputTopologyTx::new();
+            graph.set_input_topology_rx(rx);
+            tx
+        };
         graph.set_file_return_producer(file_return_tx);
         graph.set_recording_producer(rec_tx);
         Ok(Self {
@@ -533,6 +548,8 @@ impl GraphEnds {
             track_list_return_rx,
             #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             stream_return_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            input_topology,
             file_return_rx,
             wf_rx,
             recording_consumer,
@@ -592,6 +609,8 @@ pub struct AudioEngineRuntime {
     /// Binding swaps queued and not yet returned.
     #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     stream_swaps_in_flight: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    input_topology: InputTopologyTx,
     file_return_rx: FileClipReturnConsumer,
     wf_rx: WaveformConsumer,
     /// Buckets of the running or last recording (root ADR 0237).
@@ -644,6 +663,8 @@ impl AudioEngineRuntime {
             track_list_return_rx,
             #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             stream_return_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            input_topology,
             file_return_rx,
             wf_rx,
             recording_consumer,
@@ -706,6 +727,8 @@ impl AudioEngineRuntime {
             stream_return_rx,
             #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
             stream_swaps_in_flight: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            input_topology,
             file_return_rx,
             wf_rx,
             recording_wf_rx: None,
@@ -915,6 +938,8 @@ impl AudioEngineRuntime {
             graph_return_rx,
             track_list_return_rx,
             stream_return_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            input_topology,
             file_return_rx,
             wf_rx,
             recording_consumer,
@@ -934,6 +959,7 @@ impl AudioEngineRuntime {
         self.track_lists_in_flight = 0;
         self.stream_return_rx = stream_return_rx;
         self.stream_swaps_in_flight = 0;
+        self.input_topology = input_topology;
         self.file_return_rx = file_return_rx;
         self.wf_rx = wf_rx;
         self.recording_consumer = Some(recording_consumer);
@@ -1683,6 +1709,40 @@ impl AudioEngineRuntime {
         inputs: &[(usize, bool)],
         next: &VoxidConfig,
     ) -> bool {
+        let (count, are_stops) = self.count_commands(commands, inputs, next);
+        are_stops || self.cmd_tx.has_room_for(count)
+    }
+
+    /// Whether the queue has room for the swap of the inputs in `plan` and for its rest, which leads
+    /// to `next`. Counts all before the first is sent, as the swap is not undone (root ADR 0279).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_room_for_topology(&mut self, plan: &InputTopologyPlan, next: &VoxidConfig) -> bool {
+        let rest = match plan.rest() {
+            super::ReconcilePlan::LiveCommands {
+                commands,
+                input_driver_toggles,
+                ..
+            } => Some(self.count_commands(commands, input_driver_toggles, next).0),
+            super::ReconcilePlan::Structural { .. } => {
+                self.count_structure(plan.intermediate(), next, false)
+            }
+            super::ReconcilePlan::NoOp | super::ReconcilePlan::InputTopology(_) => Some(0),
+        };
+        let swap = input_topology::swap_command_count(plan);
+        rest.is_some_and(|rest| {
+            let count = (swap + rest).min(DEFAULT_COMMAND_QUEUE_CAPACITY);
+            self.cmd_tx.has_room_for(count)
+        })
+    }
+
+    /// Counts the commands of [`Self::has_room_for_commands`], and tells whether all are stops.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn count_commands(
+        &self,
+        commands: &[EngineCommand],
+        inputs: &[(usize, bool)],
+        next: &VoxidConfig,
+    ) -> (usize, bool) {
         let is_stop = |cmd: &&EngineCommand| {
             StopTarget::of(cmd, |node_index| self.is_endpoint_node(node_index)).is_some()
         };
@@ -1704,13 +1764,10 @@ impl AudioEngineRuntime {
                 };
             }
         }
-        if others + loads == 0 {
-            return true;
-        }
         // As in `has_room_for_structure`, too many files are no reason to refuse the change.
         let count = commands.len() + deck_stops;
-        let loads = loads.min(DEFAULT_COMMAND_QUEUE_CAPACITY.saturating_sub(count));
-        self.cmd_tx.has_room_for(count + loads)
+        let fitting = loads.min(DEFAULT_COMMAND_QUEUE_CAPACITY.saturating_sub(count));
+        (count + fitting, others + loads == 0)
     }
 
     /// Whether the queue has room for what [`Self::reload_config`] and the loading of the files
@@ -1718,13 +1775,23 @@ impl AudioEngineRuntime {
     #[cfg(not(target_arch = "wasm32"))]
     fn has_room_for_structure(&mut self, next: &VoxidConfig, rebuilds: bool) -> bool {
         self.drain_returned_clips();
-        let swaps_lists = track_lists_differ(&self.config, next);
+        self.count_structure(&self.config, next, rebuilds)
+            .is_some_and(|count| count == 0 || self.cmd_tx.has_room_for(count))
+    }
+
+    /// Counts the commands that lead from `from` to `next`. `None` when too many track lists are on
+    /// their way.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn count_structure(
+        &self,
+        from: &VoxidConfig,
+        next: &VoxidConfig,
+        rebuilds: bool,
+    ) -> Option<usize> {
+        let swaps_lists = track_lists_differ(from, next);
         let was_on = [
-            (TrackDeck::Bgm, self.config.has_enabled_bgm_deck_input()),
-            (
-                TrackDeck::Foley,
-                self.config.has_enabled_foley_loops_input(),
-            ),
+            (TrackDeck::Bgm, from.has_enabled_bgm_deck_input()),
+            (TrackDeck::Foley, from.has_enabled_foley_loops_input()),
         ];
         let is_on = [
             next.has_enabled_bgm_deck_input(),
@@ -1740,7 +1807,7 @@ impl AudioEngineRuntime {
             tracks + next.se_buttons.len()
         } else {
             if swaps_lists && self.track_lists_in_flight >= TRACK_LIST_RETURN_CAPACITY {
-                return false;
+                return None;
             }
             let has = |buttons: &[crate::config::SeButtonConfig], id: &str, path: &str| {
                 buttons.iter().any(|b| b.id == id && b.asset_path == path)
@@ -1753,14 +1820,18 @@ impl AudioEngineRuntime {
             };
             // Graph, snapshot, clearing and setting the ducking rules, and the track lists.
             let swaps = 4 + next.ducking.len().min(super::MAX_DUCKING_RULES);
-            swaps + tracks + changed(&self.config, next) + changed(next, &self.config)
+            swaps + tracks + changed(from, next) + changed(next, from)
         };
         // More files than the queue holds are reported as faults of the files, not refused: such a
         // change would never fit.
-        count == 0
-            || self
-                .cmd_tx
-                .has_room_for(count.min(DEFAULT_COMMAND_QUEUE_CAPACITY))
+        Some(count.min(DEFAULT_COMMAND_QUEUE_CAPACITY))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_file_sources_with_warnings(&mut self) {
+        for (id, err) in self.load_file_sources(&crate::file_source::SymphoniaAudioDecoder) {
+            self.push_backend_warning(format!("failed to load audio file for `{id}`: {err}"));
+        }
     }
 
     /// Validates `next` and applies it to the running graph without dropping previous state on error.
@@ -2790,7 +2861,7 @@ impl AudioEngineRuntime {
 pub fn commit_config_on_runtime(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
-    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    io_driver: Option<&mut dyn crate::io::ReconfigurableIo>,
 ) -> Result<super::ReconcilePlan, EngineError> {
     commit_config_on_runtime_with_crossfade(runtime, desired, io_driver, None)
 }
@@ -2798,20 +2869,27 @@ pub fn commit_config_on_runtime(
 /// Applies `desired` onto `runtime` using `crossfade_ms` as the linear ramp duration
 /// for live parameter commands (ADR 0161).
 ///
-/// When the command queue has no room for the change, or the devices do not respond, only its OFF
-/// and mutes are applied, and the result is [`EngineError::OnlyStopsApplied`] (root ADR 0287, root
-/// ADR 0289).
+/// When the command queue has no room for the change, the devices do not respond, or a change of
+/// streams comes while they are being opened again, only its OFF and mutes are applied, and the
+/// result is [`EngineError::OnlyStopsApplied`] (root ADR 0279, root ADR 0287, root ADR 0289).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn commit_config_on_runtime_with_crossfade(
     runtime: &mut AudioEngineRuntime,
     desired: VoxidConfig,
-    mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    mut io_driver: Option<&mut dyn crate::io::ReconfigurableIo>,
     crossfade_ms: Option<f32>,
 ) -> Result<super::ReconcilePlan, EngineError> {
-    match commit_whole_config(runtime, &desired, io_driver.as_deref_mut(), crossfade_ms) {
-        Err(reason @ (EngineError::CommandQueueFull | EngineError::IoRecoveryStalled)) => {
-            commit_only_stops(runtime, &desired, io_driver, reason)
-        }
+    match commit_whole_config(
+        runtime,
+        &desired,
+        io_driver.as_mut().map(|io| &mut **io as _),
+        crossfade_ms,
+    ) {
+        Err(
+            reason @ (EngineError::CommandQueueFull
+            | EngineError::IoRecoveryStalled
+            | EngineError::IoRecovering),
+        ) => commit_only_stops(runtime, &desired, io_driver, reason),
         result => result,
     }
 }
@@ -2822,7 +2900,7 @@ pub fn commit_config_on_runtime_with_crossfade(
 pub fn commit_whole_config_on_runtime(
     runtime: &mut AudioEngineRuntime,
     desired: &VoxidConfig,
-    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    io_driver: Option<&mut dyn crate::io::ReconfigurableIo>,
 ) -> Result<super::ReconcilePlan, EngineError> {
     commit_whole_config(runtime, desired, io_driver, None)
 }
@@ -2832,7 +2910,7 @@ pub fn commit_whole_config_on_runtime(
 fn commit_only_stops(
     runtime: &mut AudioEngineRuntime,
     desired: &VoxidConfig,
-    io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    io_driver: Option<&mut dyn crate::io::ReconfigurableIo>,
     reason: EngineError,
 ) -> Result<super::ReconcilePlan, EngineError> {
     use super::{EngineReconciler, ReconcilePlan};
@@ -2861,49 +2939,91 @@ fn commit_only_stops(
 fn commit_whole_config(
     runtime: &mut AudioEngineRuntime,
     desired: &VoxidConfig,
-    mut io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    mut io: Option<&mut dyn crate::io::ReconfigurableIo>,
     crossfade_ms: Option<f32>,
 ) -> Result<super::ReconcilePlan, EngineError> {
-    use crate::file_source::SymphoniaAudioDecoder;
-    use crate::io::AudioIoDriver;
+    use super::ReconcilePlan;
 
-    let plan =
+    let reopen_all = || ReconcilePlan::Structural {
+        requires_stream_rebuild: true,
+        output_driver_toggles: Vec::new(),
+        input_driver_toggles: Vec::new(),
+    };
+    let mut plan =
         super::EngineReconciler::diff_with_crossfade(runtime.config(), desired, crossfade_ms)?;
     let norm = desired.normalized();
-    if runtime.is_io_stalled
-        && matches!(
-            plan,
-            super::ReconcilePlan::Structural {
+    if matches!(
+        plan,
+        ReconcilePlan::InputTopology(_)
+            | ReconcilePlan::Structural {
                 requires_stream_rebuild: true,
                 ..
             }
-        )
-    {
-        return Err(EngineError::IoRecoveryStalled);
+    ) {
+        if runtime.is_io_stalled {
+            return Err(EngineError::IoRecoveryStalled);
+        }
+        let is_recovering = match &io {
+            Some(io) => io.has_lost_stream(),
+            // Another thread has the driver and the graph.
+            None => runtime.graph.is_none() && !runtime.cmd_tx.has_lost_graph(),
+        };
+        if is_recovering {
+            return Err(EngineError::IoRecovering);
+        }
+    }
+    if matches!(plan, ReconcilePlan::InputTopology(_)) {
+        let driver_has_graph = runtime.graph.is_none() && !runtime.cmd_tx.has_lost_graph();
+        if !driver_has_graph || io.as_deref().is_none_or(|io| io.must_restart_for(&norm)) {
+            plan = reopen_all();
+        }
     }
     // Counted before any device is touched, so that a refused change leaves all as it was.
     let has_room = match &plan {
-        super::ReconcilePlan::NoOp => true,
-        super::ReconcilePlan::LiveCommands {
+        ReconcilePlan::NoOp => true,
+        ReconcilePlan::LiveCommands {
             commands,
             input_driver_toggles,
             ..
         } => runtime.has_room_for_commands(commands, input_driver_toggles, &norm),
-        super::ReconcilePlan::Structural {
+        ReconcilePlan::Structural {
             requires_stream_rebuild,
             ..
         } => {
-            let rebuilds =
-                runtime.graph.is_some() || (*requires_stream_rebuild && io_driver.is_some());
+            let rebuilds = runtime.graph.is_some() || (*requires_stream_rebuild && io.is_some());
             runtime.has_room_for_structure(&norm, rebuilds)
+        }
+        ReconcilePlan::InputTopology(topology) => {
+            runtime.drain_returned_clips();
+            runtime.has_room_for_topology(topology, &norm)
         }
     };
     if !has_room {
         return Err(EngineError::CommandQueueFull);
     }
 
-    match &plan {
-        super::ReconcilePlan::NoOp => {
+    let (ReconcilePlan::InputTopology(topology), Some(io)) = (&plan, io.as_deref_mut()) else {
+        apply_plan(runtime, &plan, norm, io)?;
+        return Ok(plan);
+    };
+    if !input_topology::apply_topology(runtime, topology, &norm, io)? {
+        plan = reopen_all();
+        apply_plan(runtime, &plan, norm, Some(io))?;
+    }
+    Ok(plan)
+}
+
+/// Applies `plan`, which leads to `norm`. The caller has checked that there is room for it, and has
+/// done the swap of an [`super::ReconcilePlan::InputTopology`].
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_plan(
+    runtime: &mut AudioEngineRuntime,
+    plan: &super::ReconcilePlan,
+    norm: VoxidConfig,
+    mut io: Option<&mut dyn crate::io::ReconfigurableIo>,
+) -> Result<(), EngineError> {
+    match plan {
+        super::ReconcilePlan::NoOp | super::ReconcilePlan::InputTopology(_) => {
             if runtime.config() != &norm {
                 runtime.sync_config(norm);
             }
@@ -2913,8 +3033,8 @@ fn commit_whole_config(
             output_driver_toggles,
             input_driver_toggles,
         } => {
-            if let Some(driver) = io_driver.as_deref_mut() {
-                driver.switch_devices(input_driver_toggles, output_driver_toggles);
+            if let Some(io) = io {
+                io.switch_devices(input_driver_toggles, output_driver_toggles);
             }
             for cmd in commands {
                 runtime.send_command(cmd.clone())?;
@@ -2931,88 +3051,44 @@ fn commit_whole_config(
             }
             runtime.sync_config(norm);
             if needs_file_reload {
-                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-                    runtime.push_backend_warning(format!(
-                        "failed to load audio file for `{id}`: {err}"
-                    ));
+                runtime.load_file_sources_with_warnings();
+            }
+        }
+        super::ReconcilePlan::Structural {
+            requires_stream_rebuild: true,
+            ..
+        } => {
+            if let Some(graph) = io.as_deref_mut().and_then(|io| io.stop_streams()) {
+                runtime.restore_graph(graph);
+            }
+            runtime.finish_commands_of_stopped_graph();
+            runtime.reload_config(norm.clone())?;
+            runtime.load_file_sources_with_warnings();
+            if let Some(io) = io
+                && let Some(graph) = runtime.take_graph()
+            {
+                let outcome = io.start_streams(graph, &norm, runtime);
+                if let Some(graph) = outcome.unrecovered_graph {
+                    runtime.restore_graph(graph);
+                }
+                for warning in outcome.warnings {
+                    runtime.push_backend_warning(warning);
                 }
             }
         }
         super::ReconcilePlan::Structural {
-            requires_stream_rebuild,
             output_driver_toggles,
             input_driver_toggles,
+            ..
         } => {
-            if *requires_stream_rebuild {
-                if let Some(driver) = io_driver.as_deref_mut()
-                    && let Ok(Some(graph)) = AudioIoDriver::stop(driver)
-                {
-                    runtime.restore_graph(graph);
-                }
-                runtime.reload_config(norm.clone())?;
-                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-                    runtime.push_backend_warning(format!(
-                        "failed to load audio file for `{id}`: {err}"
-                    ));
-                }
-                if let Some(driver) = io_driver.as_deref_mut() {
-                    if let Err(err) = driver.set_block_frames(norm.audio.buffer_frames as usize) {
-                        runtime.push_backend_warning(format!(
-                            "failed to update audio driver block frames ({err})"
-                        ));
-                    }
-                    if let Some(graph) = runtime.take_graph() {
-                        #[cfg(target_os = "linux")]
-                        driver.set_virtual_device_ids(runtime.virtual_backend_device_ids().clone());
-                        #[cfg(any(unix, target_os = "windows"))]
-                        driver.set_virtual_slots(runtime.virtual_slot_map());
-                        if let Err((graph, err)) =
-                            driver.start_with_config_recoverable(graph, &norm)
-                        {
-                            let preserved_faults: Vec<_> = driver
-                                .faulted_devices()
-                                .iter()
-                                .filter(|f| {
-                                    matches!(
-                                        f.source_kind,
-                                        super::FaultedSourceKind::MasterOutput
-                                            | super::FaultedSourceKind::OutputBus
-                                    )
-                                })
-                                .cloned()
-                                .collect();
-                            runtime.push_backend_warning(format!(
-                                "audio driver config reload failed ({err}); falling back to timer mode"
-                            ));
-                            if let Err((graph, fb_err)) = driver.start_timer_fallback(graph, &norm)
-                            {
-                                runtime.push_backend_warning(format!(
-                                    "audio driver config reload timer fallback failed ({fb_err})"
-                                ));
-                                runtime.restore_graph(graph);
-                            }
-                            driver.restore_faulted_devices(&preserved_faults);
-                        }
-                        for warning in driver.take_warnings() {
-                            runtime.push_backend_warning(warning);
-                        }
-                    }
-                }
-            } else {
-                runtime.reload_config(norm)?;
-                for (id, err) in runtime.load_file_sources(&SymphoniaAudioDecoder) {
-                    runtime.push_backend_warning(format!(
-                        "failed to load audio file for `{id}`: {err}"
-                    ));
-                }
-                if let Some(driver) = io_driver {
-                    driver.switch_devices(input_driver_toggles, output_driver_toggles);
-                }
+            runtime.reload_config(norm)?;
+            runtime.load_file_sources_with_warnings();
+            if let Some(io) = io {
+                io.switch_devices(input_driver_toggles, output_driver_toggles);
             }
         }
     }
-
-    Ok(plan)
+    Ok(())
 }
 
 /// Returns the configuration that a daemon which runs `config` has after it applied `payload`.
@@ -3049,7 +3125,7 @@ pub fn config_after_live_commit(
 pub fn apply_live_commit_on_runtime(
     runtime: &mut AudioEngineRuntime,
     payload: &super::LiveCommitPayload,
-    #[cfg(not(target_arch = "wasm32"))] io_driver: Option<&mut crate::io::PlatformAudioIoDriver>,
+    #[cfg(not(target_arch = "wasm32"))] io_driver: Option<&mut dyn crate::io::ReconfigurableIo>,
 ) -> Result<Result<super::AckPayload, super::RevisionMismatchPayload>, EngineError> {
     let current_rev = runtime.config_revision();
     if payload.expected_revision != current_rev {
@@ -3643,7 +3719,7 @@ pub fn commit_config_on_runtime_with_crossfade(
             }
             runtime.sync_config(norm);
         }
-        super::ReconcilePlan::Structural { .. } => {
+        super::ReconcilePlan::Structural { .. } | super::ReconcilePlan::InputTopology(_) => {
             runtime.reload_config(norm)?;
         }
     }

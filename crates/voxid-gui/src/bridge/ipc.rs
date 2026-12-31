@@ -866,7 +866,8 @@ impl GuiEngineBridge {
                     self.send_full_config_commit(norm)
                 }
             }
-            voxid::engine::ReconcilePlan::Structural { .. } => self.send_full_config_commit(norm),
+            voxid::engine::ReconcilePlan::Structural { .. }
+            | voxid::engine::ReconcilePlan::InputTopology(_) => self.send_full_config_commit(norm),
         }
     }
 

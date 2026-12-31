@@ -1179,3 +1179,79 @@ fn adr0287_i5_what_waited_is_applied_when_the_lost_stream_is_closed() {
     assert_eq!(driver.stream_epoch(), epoch);
     assert_eq!(monitor.last_progress_at, now);
 }
+
+fn device_input(id: &str) -> InputDevice {
+    InputDevice {
+        source_kind: crate::config::InputSourceKind::PhysicalDevice,
+        driver_device: Some(format!("uid-{id}")),
+        ..InputDevice::new(id, id)
+    }
+}
+
+/// A file that brings another input waits as a whole, and does not undo a mute that came meanwhile.
+/// The same change from a client is refused, but its mute is not.
+#[test]
+fn adr0279_i7_file_and_edit_with_another_input_during_a_recovery() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(500);
+    daemon.save(|cfg| cfg.inputs.push(device_input("extra")));
+    let mut edit = daemon.runtime.config().clone();
+    edit.inputs.push(device_input("other"));
+    let code_of = |answer: IpcResponse| match answer {
+        IpcResponse::Error { code, message } => (code, message),
+        other => panic!("{other:?}"),
+    };
+    let config = Box::new(edit.clone());
+    let (code, _) = code_of(daemon.request(IpcRequest::CommitConfig { config }));
+    assert_eq!(code, "io_recovering");
+    assert_eq!(daemon.runtime.config_revision(), 0);
+    input_mut(&mut edit, "mic").mute = true;
+    let config = Box::new(edit);
+    let (code, message) = code_of(daemon.request(IpcRequest::CommitConfig { config }));
+    assert_eq!(code, "only_stops_applied");
+    assert!(message.contains("being opened again"), "{message}");
+    assert_eq!(daemon.runtime.config_revision(), 1);
+
+    for is_stalled in [false, true] {
+        daemon.runtime.set_io_stalled(is_stalled);
+        for _ in 0..100 {
+            daemon.turn_after(100);
+        }
+        assert_eq!(daemon.runtime.config().inputs.len(), 2);
+        assert!(daemon.watch.reload_at().is_some());
+    }
+    daemon.runtime.set_io_stalled(false);
+    daemon.recover();
+    let ids: Vec<&str> = (daemon.runtime.config().inputs.iter())
+        .map(|input| input.id.as_str())
+        .collect();
+    assert_eq!(ids, ["extra", "line", "mic"]);
+    assert!(daemon.input("mic").mute);
+    assert_eq!(daemon.runtime.config_revision(), 2, "taken in once");
+    assert_eq!(daemon.watch.reload_at(), None);
+}
+
+/// A scene that swaps the inputs waits, whatever room the queue has.
+#[test]
+fn adr0279_i7_scene_with_another_input_waits_for_the_recovery() {
+    let mut daemon = Daemon::new();
+    let mut with_input = config();
+    with_input.inputs.push(device_input("extra"));
+    input_mut(&mut with_input, "line").mute = true;
+    crate::fs::save_config_profile(
+        &crate::fs::ConfigLock::acquire(&daemon.path, Duration::ZERO).unwrap(),
+        &ConfigProfile::from_config("profile", "Profile", None, false, &with_input),
+    )
+    .unwrap();
+    daemon.play();
+    daemon.away = daemon.runtime.take_graph();
+    daemon.scene("profile");
+    assert_eq!(daemon.runtime.config().inputs.len(), 2);
+    assert!(daemon.input("line").mute);
+    assert_eq!(daemon.count_in_log("waits for audio recovery"), 1);
+    daemon.turn_after(1000);
+    assert_eq!(daemon.runtime.config().inputs.len(), 2);
+    daemon.recover();
+    assert_eq!(daemon.runtime.config().inputs.len(), 3);
+    assert_eq!(daemon.count_in_log("applied waiting"), 1);
+}

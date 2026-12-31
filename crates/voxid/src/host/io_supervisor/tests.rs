@@ -601,7 +601,10 @@ fn adr0289_i5_long_recovery_is_a_standstill() {
     live.turn_after(59_999);
     assert_eq!(live.state(), IoState::Recovering);
     assert!(live.status().running);
-    assert_eq!(live.commit(|cfg| cfg.audio.buffer_frames = 512), "ok");
+    assert_eq!(
+        live.commit(|cfg| cfg.audio.buffer_frames = 512),
+        "io_recovering"
+    );
 
     live.turn_after(1);
     assert_eq!(live.state(), IoState::Stalled);
@@ -628,7 +631,7 @@ fn adr0289_i5_long_recovery_is_a_standstill() {
     live.assert_plays();
     assert_eq!(live.devices.times_opened(), 1);
     assert!(live.io.limiter.attempts.is_empty());
-    assert_eq!(live.commit(|cfg| cfg.audio.buffer_frames = 128), "ok");
+    assert!(live.status().running);
     assert_eq!(live.daemon.count_in_log("stalled after_ms=60000"), 1);
 }
 

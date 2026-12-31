@@ -542,12 +542,12 @@ impl GuiEngineBridge {
             let p = commit_config_on_runtime_with_crossfade(
                 rt,
                 candidate.clone(),
-                self.io_driver.as_mut(),
+                self.io_driver.as_mut().map(|io| io as _),
                 crossfade_ms,
             )?;
             #[cfg(target_family = "wasm")]
             let p = commit_config_on_runtime_with_crossfade(rt, candidate.clone(), crossfade_ms)?;
-            if matches!(p, voxid::engine::ReconcilePlan::Structural { .. }) {
+            if p.swaps_graph() {
                 self.structural_graph_swap_count = self.structural_graph_swap_count.wrapping_add(1);
             }
             p
@@ -590,7 +590,7 @@ impl GuiEngineBridge {
                     let _ = commit_config_on_runtime_with_crossfade(
                         rt,
                         prev_config,
-                        self.io_driver.as_mut(),
+                        self.io_driver.as_mut().map(|io| io as _),
                         crossfade_ms,
                     );
                 }

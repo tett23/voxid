@@ -19,11 +19,19 @@ use crate::mixer::StereoFrame;
 pub use crate::telemetry::{DeviceLatencyMetrics, IoClockMode};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod input_swap;
+#[cfg(not(target_arch = "wasm32"))]
 // Used by the engine host, and beyond that only on macOS.
 #[cfg_attr(not(all(feature = "ipc", target_os = "macos")), allow(dead_code))]
 mod lost_devices;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod old_sound;
+#[cfg(not(target_arch = "wasm32"))]
+pub use input_swap::{IoInputHandles, IoInputs};
+#[cfg(not(target_arch = "wasm32"))]
+mod reconfigure;
+#[cfg(not(target_arch = "wasm32"))]
+pub use reconfigure::ReconfigurableIo;
 
 #[cfg(target_os = "macos")]
 pub(crate) use lost_devices::LossDetection;
@@ -1278,13 +1286,15 @@ impl DirectCallbackProcessor {
         self.virtual_input_enabled.clone()
     }
 
-    #[cfg(target_os = "macos")]
-    fn slot_reset_handle(&self, slot: usize) -> Option<Arc<AtomicU64>> {
+    /// Returns the counter that makes input slot `slot` start anew when it grows.
+    #[must_use]
+    pub fn slot_reset_handle(&self, slot: usize) -> Option<Arc<AtomicU64>> {
         self.pool.slot_reset_handle(slot)
     }
 
-    #[cfg(target_os = "macos")]
-    fn slot_enabled_handle(&self, slot: usize) -> Option<Arc<AtomicBool>> {
+    /// Returns the switch of input slot `slot`.
+    #[must_use]
+    pub fn slot_enabled_handle(&self, slot: usize) -> Option<Arc<AtomicBool>> {
         self.pool.slot_enabled_handle(slot)
     }
 
@@ -1394,6 +1404,17 @@ impl DirectCallbackProcessor {
             *dst = &mut buf[..frames];
         }
 
+        // The slots, the graph, and the routes of the virtual inputs change between two blocks.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.graph.begin_block(|io| {
+            io.swap_slots_of(&mut self.pool);
+            io.renumber_direct_slots(&mut self.direct_input_slots);
+            #[cfg(unix)]
+            io.swap_virtual_switches(&mut self.virtual_input_enabled);
+        });
+        #[cfg(target_arch = "wasm32")]
+        self.graph.begin_block();
+
         #[cfg(unix)]
         {
             self.pool.sync_reset_generations();
@@ -1402,7 +1423,7 @@ impl DirectCallbackProcessor {
             }
         }
 
-        let processed = self.pool.process_graph_block_with_direct(
+        let processed = self.pool.process_begun_graph_block(
             &mut self.graph,
             &self.direct_input_slots,
             direct_input,
@@ -1891,6 +1912,9 @@ pub struct PlatformAudioIoDriver {
     direct_input_slots: [bool; MAX_IO_SLOTS],
     #[cfg(target_os = "macos")]
     input_producers: Vec<Option<CaptureProducer>>,
+    /// Streams of inputs that a swap has ended and that are not closed yet (root ADR 0279).
+    #[cfg(target_os = "macos")]
+    ending_inputs: Vec<crate::io_macos::MacOsCaptureStream>,
     #[cfg(target_os = "macos")]
     output_configs: Vec<crate::config::OutputDevice>,
     last_output_enabled_call: Option<(usize, bool)>,
@@ -1960,6 +1984,8 @@ impl PlatformAudioIoDriver {
             direct_input_slots: [false; MAX_IO_SLOTS],
             #[cfg(target_os = "macos")]
             input_producers: Vec::new(),
+            #[cfg(target_os = "macos")]
+            ending_inputs: Vec::new(),
             #[cfg(target_os = "macos")]
             output_configs: Vec::new(),
             last_output_enabled_call: None,
@@ -2766,6 +2792,7 @@ impl PlatformAudioIoDriver {
                 *dst = &mut buf[..n];
             }
             if let Some(ref mut pool) = pool_opt {
+                graph.begin_block(|io| io.swap_slots_of(pool));
                 #[cfg(any(unix, target_os = "windows"))]
                 {
                     pool.sync_reset_generations();
@@ -2777,8 +2804,10 @@ impl PlatformAudioIoDriver {
                         vring.pump_inputs(n);
                     }
                 }
-                let _ = pool.process_graph_block(
+                let _ = pool.process_begun_graph_block(
                     &mut graph,
+                    &[],
+                    None,
                     &mut out_slices[..out_count],
                     &mut monitor[..n],
                     n,
@@ -3375,12 +3404,25 @@ impl PlatformAudioIoDriver {
 
     #[cfg(target_os = "macos")]
     fn capture_profile_changed(&self, config: &VoxidConfig, plan: &IoClockPlan) -> bool {
-        self.capture_profile_changed_with(config, plan, |stream| stream.validated_output())
+        self.capture_profile_changed_from(self.capture_profile, config, plan)
+    }
+
+    /// Like [`Self::capture_profile_changed`], for a running profile `now` with the numbers of
+    /// `config`.
+    #[cfg(target_os = "macos")]
+    fn capture_profile_changed_from(
+        &self,
+        now: MacOsCaptureProfile,
+        config: &VoxidConfig,
+        plan: &IoClockPlan,
+    ) -> bool {
+        self.capture_profile_changed_with(now, config, plan, |stream| stream.validated_output())
     }
 
     #[cfg(target_os = "macos")]
     fn capture_profile_changed_with(
         &self,
+        now: MacOsCaptureProfile,
         config: &VoxidConfig,
         plan: &IoClockPlan,
         probe: impl FnOnce(&crate::io_macos::MacOsDirectOutputDriver) -> (bool, Option<(u32, u32)>),
@@ -3396,7 +3438,7 @@ impl PlatformAudioIoDriver {
             self.process_taps_enabled,
             model_matches,
             timing,
-        ) != self.capture_profile
+        ) != now
     }
 
     /// Checks whether the physical output's negotiated timing changed while running.
@@ -5577,21 +5619,36 @@ mod validated_system_tap_tests {
             );
             let probe = |_: &crate::io_macos::MacOsDirectOutputDriver| (true, Some((512, 44_100)));
             if failed_stage.is_none() {
-                assert!(!driver.capture_profile_changed_with(&config, &plan, probe));
+                assert!(!driver.capture_profile_changed_with(
+                    driver.capture_profile,
+                    &config,
+                    &plan,
+                    probe
+                ));
                 let mut without_tap = config.clone();
                 without_tap.inputs[0].enabled = false;
-                assert!(driver.capture_profile_changed_with(&without_tap, &plan, probe));
+                assert!(driver.capture_profile_changed_with(
+                    driver.capture_profile,
+                    &without_tap,
+                    &plan,
+                    probe
+                ));
                 let mut second_tap = config.clone();
                 let mut another = second_tap.inputs[0].clone();
                 another.id = "second-tap".into();
                 second_tap.inputs.push(another);
-                assert!(driver.capture_profile_changed_with(&second_tap, &plan, probe));
-                assert!(
-                    driver.capture_profile_changed_with(&config, &plan, |_| (
-                        true,
-                        Some((512, 48_000))
-                    ))
-                );
+                assert!(driver.capture_profile_changed_with(
+                    driver.capture_profile,
+                    &second_tap,
+                    &plan,
+                    probe
+                ));
+                assert!(driver.capture_profile_changed_with(
+                    driver.capture_profile,
+                    &config,
+                    &plan,
+                    |_| (true, Some((512, 48_000)))
+                ));
                 driver.set_driver_input_enabled(1, false);
                 driver.refresh_input_latency();
                 assert_eq!(driver.stats().latency_metrics.asrc_buffer_frames, 64);

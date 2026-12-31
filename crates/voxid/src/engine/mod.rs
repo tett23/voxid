@@ -6,6 +6,8 @@ pub mod audio_edit;
 pub mod binaural;
 pub mod compiled_graph;
 pub mod graph;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use graph::input_swap::touch;
 pub mod howling_guard;
 #[cfg(all(any(unix, windows), feature = "ipc"))]
 pub mod ipc;
@@ -167,7 +169,7 @@ pub use queue::{
     DEFAULT_COMMAND_QUEUE_CAPACITY, EngineCommandConsumer, EngineCommandProducer,
     EngineCommandQueue,
 };
-pub use reconciler::{EngineReconciler, ReconcilePlan};
+pub use reconciler::{EngineReconciler, InputTopologyPlan, ReconcilePlan};
 pub use reverb::ReverbProcessor;
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::commit_whole_config_on_runtime;
@@ -221,6 +223,9 @@ pub enum EngineError {
     UnsupportedTarget(String),
     /// The thread that opens the audio devices does not come back (root ADR 0289).
     IoRecoveryStalled,
+    /// The audio devices are being opened again, or a lost one is about to be closed. The same change
+    /// can be made after that (root ADR 0279).
+    IoRecovering,
     /// The audio was lost and is not running again yet (root ADR 0289).
     AudioStopped,
 }
@@ -242,6 +247,7 @@ impl fmt::Display for EngineError {
             Self::ProtocolMismatch { message, .. } => write!(f, "IPC protocol mismatch: {message}"),
             Self::UnsupportedTarget(msg) => write!(f, "unsupported target: {msg}"),
             Self::IoRecoveryStalled => write!(f, "audio devices are not responding"),
+            Self::IoRecovering => write!(f, "audio devices are being opened again"),
             Self::AudioStopped => write!(f, "audio is stopped"),
         }
     }
@@ -350,6 +356,18 @@ pub enum EngineCommand {
     /// Replaces the BGM and foley track lists (root ADR 0252).
     #[serde(skip)]
     SwapTrackLists(Box<graph::TrackListState>),
+    /// Fades out an input that the next swap of the inputs ends. `seq` comes with the last of them;
+    /// the audio thread reports it when all are silent (root ADR 0279).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    SilenceInput {
+        id: InputId,
+        seq: Option<u64>,
+    },
+    /// Takes the inputs that wait in their own queue (root ADR 0279).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    SwapInputTopology,
     /// Connects the deck inputs to the streams of the player (root ADR 0262).
     #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
     #[serde(skip)]

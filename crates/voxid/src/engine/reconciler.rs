@@ -16,6 +16,10 @@ use super::compiled_graph::{
 };
 use super::{EngineCommand, EngineError};
 
+mod input_topology;
+
+pub use input_topology::InputTopologyPlan;
+
 /// Outcome of diffing `committed` and `desired` [`VoxidConfig`] trees.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReconcilePlan {
@@ -33,6 +37,9 @@ pub enum ReconcilePlan {
         output_driver_toggles: Vec<(usize, bool)>,
         input_driver_toggles: Vec<(usize, bool)>,
     },
+    /// Inputs with a device are added, removed, or selected anew, which leaves the other streams
+    /// running unless the driver needs a restart for it (root ADR 0279).
+    InputTopology(Box<InputTopologyPlan>),
 }
 
 impl ReconcilePlan {
@@ -56,7 +63,14 @@ impl ReconcilePlan {
                     || !output_driver_toggles.is_empty()
                     || !input_driver_toggles.is_empty()
             }
+            Self::InputTopology(_) => true,
         }
+    }
+
+    /// Whether the audio graph gets new nodes, inputs, or outputs, and not only values.
+    #[must_use]
+    pub const fn swaps_graph(&self) -> bool {
+        matches!(self, Self::Structural { .. } | Self::InputTopology(_))
     }
 }
 
@@ -117,6 +131,9 @@ impl EngineReconciler {
         let mut input_toggles = collect_input_driver_toggles(&committed, &desired);
 
         if requires_stream_rebuild(&committed, &desired) {
+            if let Some(plan) = InputTopologyPlan::new(&committed, &desired, crossfade_ms)? {
+                return Ok(ReconcilePlan::InputTopology(Box::new(plan)));
+            }
             return Ok(ReconcilePlan::Structural {
                 requires_stream_rebuild: true,
                 output_driver_toggles: output_toggles,

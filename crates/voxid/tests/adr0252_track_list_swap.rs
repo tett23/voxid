@@ -563,6 +563,7 @@ fn adr0252_i8_rebuild_discards_older_swaps() {
 
 /// While the driver keeps the graph, even a change that needs a rebuild reaches it by commands.
 /// The lists must follow, or the next swap would take one track for another.
+/// The change is refused, because another thread has the graph (root ADR 0279).
 #[test]
 fn adr0252_i6_combined_change_without_the_graph_keeps_the_lists_in_step() {
     let assets = Assets::new();
@@ -575,7 +576,10 @@ fn adr0252_i6_combined_change_without_the_graph_keeps_the_lists_in_step() {
         cfg.inputs[0].gain_db = -0.01;
     });
     assert!(reopens(rig.rt.config(), &next));
-    commit_config_on_runtime(&mut rig.rt, next, None).unwrap();
+    assert_eq!(
+        commit_config_on_runtime(&mut rig.rt, next, None).unwrap_err(),
+        EngineError::IoRecovering
+    );
     rig.render(4);
     assert_eq!(rig.bgm(), playing("a"));
     rig.set_tracks(&["b", "a"], &[]);

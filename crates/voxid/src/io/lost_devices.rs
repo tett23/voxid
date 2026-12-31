@@ -363,7 +363,12 @@ impl PlatformAudioIoDriver {
         }
     }
 
-    const fn input_streams(&self) -> &[Option<crate::io_macos::MacOsCaptureStream>] {
+    pub(super) fn has_lost_master_output(&self) -> bool {
+        self.master_watch()
+            .is_some_and(|watch| watch.loss().is_some())
+    }
+
+    pub(super) const fn input_streams(&self) -> &[Option<crate::io_macos::MacOsCaptureStream>] {
         match &self.backend {
             IoDriverBackend::Idle => &[],
             IoDriverBackend::TimerThread { keep_inputs, .. }

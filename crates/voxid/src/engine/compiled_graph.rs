@@ -1534,6 +1534,74 @@ impl CompiledAudioGraph {
         }))
     }
 
+    /// Moves the state of the kept nodes, groups, rules, and devices of `kept` to their new numbers.
+    /// What they are connected to belongs to this graph. Neither allocates nor frees
+    /// (root ADR 0279).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_over(&mut self, kept: &mut Self, map: &super::graph::input_swap::SwapMap) {
+        use std::mem::swap;
+
+        for (new, old) in map.nodes.iter().enumerate() {
+            let Some(old) = *old else { continue };
+            if let (Some(node), Some(kept)) = (self.nodes.get_mut(new), kept.nodes.get_mut(old)) {
+                swap(node, kept);
+                swap(&mut node.device_index, &mut kept.device_index);
+                swap(&mut node.input_sources, &mut kept.input_sources);
+                swap(&mut node.ref_sources, &mut kept.ref_sources);
+                swap(&mut node.group_index, &mut kept.group_index);
+                swap(&mut node.group_kind, &mut kept.group_kind);
+            }
+        }
+        for (new, old) in map.node_groups.iter().enumerate() {
+            let Some(old) = *old else { continue };
+            if let (Some(group), Some(kept)) =
+                (self.node_groups.get_mut(new), kept.node_groups.get_mut(old))
+            {
+                swap(group, kept);
+                swap(&mut group.kind, &mut kept.kind);
+                swap(&mut group.input_sources, &mut kept.input_sources);
+                swap(&mut group.member_indices, &mut kept.member_indices);
+            }
+        }
+        for (new, old) in map.inputs.iter().enumerate() {
+            let old = old.and_then(|old| kept.input_eqs.get(old));
+            if let (Some(eq), Some(old)) = (self.input_eqs.get_mut(new), old) {
+                *eq = *old;
+            }
+        }
+        swap(&mut self.output_eqs, &mut kept.output_eqs);
+        swap(&mut self.master_eqs, &mut kept.master_eqs);
+        super::graph::input_swap::take_over_ducking(
+            &mut self.ducking_rules,
+            &kept.ducking_rules,
+            &map.ducking_rules,
+        );
+        self.max_block_frames = kept.max_block_frames;
+    }
+
+    /// Writes to the memory of the work buffers, so that the audio thread does not wait for its
+    /// pages.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn touch_memory(&mut self) {
+        use super::graph::input_swap::touch;
+
+        for node in &mut self.nodes {
+            touch(&mut node.output_buffer);
+        }
+        for group in &mut self.node_groups {
+            touch(&mut group.output_buffer);
+        }
+        for gains in self
+            .input_duck_gains
+            .iter_mut()
+            .chain(&mut self.output_duck_gains)
+        {
+            touch(gains);
+        }
+        touch(&mut self.scratch);
+        touch(&mut self.ref_scratch);
+    }
+
     /// Returns the minimum preallocated length across all internal work buffers.
     #[must_use]
     pub fn min_work_buffer_len(&self) -> usize {

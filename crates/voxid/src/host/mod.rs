@@ -863,7 +863,11 @@ fn reload_from_disk(
     logger: &mut DaemonLogger,
 ) -> HostResult<()> {
     let (file, merged) = read_merged_file(path, runtime.config(), edits, now)?;
-    crate::engine::commit_whole_config_on_runtime(runtime, &merged.config, io_driver)?;
+    crate::engine::commit_whole_config_on_runtime(
+        runtime,
+        &merged.config,
+        io_driver.map(|io| io as _),
+    )?;
     file_applied(
         file,
         &merged.dropped_keys,
