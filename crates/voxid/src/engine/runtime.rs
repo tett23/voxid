@@ -2633,6 +2633,9 @@ fn commit_only_stops(
 ) -> Result<super::ReconcilePlan, EngineError> {
     use super::{EngineReconciler, ReconcilePlan};
 
+    // With the graph nodes that follow their devices. Taken before the stops change the nodes, which
+    // would make an old node of `desired` look like a change.
+    let whole = EngineReconciler::sync_endpoints(runtime.config(), desired)?;
     let stops = super::with_stops_of(runtime.config(), desired)?;
     if stops == *runtime.config() {
         return Err(reason);
@@ -2641,10 +2644,10 @@ fn commit_only_stops(
         return Err(reason);
     };
     if matches!(
-        EngineReconciler::diff(runtime.config(), desired),
+        EngineReconciler::diff(runtime.config(), &whole),
         Ok(ReconcilePlan::NoOp)
     ) {
-        runtime.sync_config(EngineReconciler::sync_endpoints(runtime.config(), desired)?);
+        runtime.sync_config(whole);
         return Ok(plan);
     }
     Err(EngineError::OnlyStopsApplied(Box::new(reason)))
