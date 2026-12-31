@@ -967,18 +967,23 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 #### 復旧の終わりを待つ変更
 
 空きの不足で断られた OBS のシーンと、復旧中に変わった `config.toml` は、捨てずに待たせ、復旧の後に適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`host/waiting.rs`）。
-復旧中とは、`IoDiagnostics` の `io_state` が `recovering` の間である。
+復旧中とは、別のスレッドが機器を開き直しているか、失ったストリームをまだ閉じていない間である。
 
-- 待つシーン: 最後に断られた一つだけを覚える。新しいシーンが適用されるか、待つことになれば、それに替わる。シーンの OFF とミュートは、断ったときに適用してある。
+復旧中に届いたシーンは、キューに空きがあり、`config.toml` が待っていなければ、すぐに今の設定へ入れる。OFF とミュートのほかの値も変わり、音には、戻ったグラフの最初のブロックから効く。
+復旧中であることだけを理由に断る `io_recovering` は、まだ無い（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
+
+- 待つシーン: 最後に断られたか、`config.toml` の後に届いた一つだけを覚える。新しいシーンが適用されるか、待つことになれば、それに替わる。シーンの OFF とミュートは、待たせるときに適用する。
 - シーンの後の変更: 待つ間に受け付けた変更は、最後の値を控え（`config_merge/changes.rs`）、シーンを今の設定から組み立て直した上に重ねる。シーンが構成プロファイルを替えるときは、入出力はプロファイルの値にし、OFF とミュートだけを重ねる。
 - 待つ `config.toml`: 一つだけ待ち、始めるときのファイルを読む。エンジンの変更を要しない差は、待たずに取り込む。IPC の要求がファイルを読み直すときも待たない。
 - 止めたもの: `config.toml` が待つ間に受け付けた OFF とミュートは、指令やシーンのものも含めて控え（`host/stop_items.rs`）、取り込む設定に重ねる。後から受け付けた ON とミュートの解除は、控えから除く。デーモンは `config.toml` に書かないので、ファイルには ON のまま残ることがある。
-- 順序: ドライバーが戻った周回か、失ったストリームを閉じた周回で、OFF の当て直し、待つシーン、残りの当て直しの順に行う。`config.toml` のほうが先に変わっていれば、シーンはその取り込みの後に適用し、もう一度当て直す。
+- 順序: ドライバーが戻った周回か、失ったストリームを閉じた周回で、OFF の当て直し、待つシーン、残りの当て直しの順に行う。`config.toml` のほうが先に変わっていれば、キューに空きがあっても、シーンはその取り込みの後に適用し、もう一度当て直す。復旧していないときに、`config.toml` が 50 ms のデバウンスを待つ間も同じである。
+- スナップショットの保存: シーンが選んだスナップショットのファイルが、シーンが読んだ後にまた保存されたら、ほかの保存と同じく変更として扱う。
 - 空きの不足: 復旧の後もキューに空きが無ければ待ち続け、空きが増えるたびに、IPC の要求を処理する前にやり直す。復旧していないときの `config.toml` の読み直しも、同じように空きを待つ。
 - 終わり: キューが空でも入らない変更と、ほかの理由で失敗した変更は、警告を書いて捨てる。`config.toml` で OBS の接続の設定が変わったときは、つなぎ直した OBS が今のシーンを送るので、待つシーンを捨てる。
-- 記録: シーンを待たせると ``INFO obs_ws: scene `Live` waits for audio recovery``、適用すると ``INFO obs_ws: applied waiting scene `Live` `` と `daemon.log` に書く。
+- 記録: シーンを待たせると ``INFO obs_ws: scene `Live` waits for audio recovery``（`config.toml` の後なら `waits for config.toml`）、適用すると ``INFO obs_ws: applied waiting scene `Live` `` と `daemon.log` に書く。
 
-開き直すスレッドが異常終了すると、`io_state` は `recovering` のままになり、待つシーンと `config.toml` はデーモンの再起動まで適用されない。[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md) の実装で直す。
+開き直すスレッドが結果を返さずに終わると、音声グラフも失われ、デーモンの再起動まで音は出ない。待つ `config.toml` とシーンは、終わったことが分かった周回で設定に入れ、後の変更も待たせず、空きの不足でも断らない。`io_state` は `recovering` のままである。音声の作り直しは [root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md) の実装で行う。
+スレッドが終わらなければ、待つ変更は待ったままになる。
 
 #### 止める指令の空き
 
@@ -1033,7 +1038,7 @@ OBS WebSocket v5 連携によるシーン連動プリセット切替は、`[obs_
 非ループバックの平文 `ws://` URL は `allow_insecure_remote = true` が無い限り設定検証で拒否し、リモート `wss://` は TLS 未同梱エラー `EngineError::UnsupportedTarget` として安全に失敗させる。
 `password` は `Debug` 出力、ログ、GUI、および `voxid obs status` のいずれでも `[REDACTED]` にマスクし、`password_env` は環境変数名と設定有無のみを表示する。
 シーン変更（初期 `GetCurrentProgramScene` 応答および `CurrentProgramSceneChanged` イベント）は `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` を経由し、`EngineCommand::SetSmoothingMs` で `crossfade_ms`（`0.0..=500.0` ms）の線形ランプ長を適用して `SwapCompiledGraph` を伴わず切り替える。
-指令のキューの空きの不足で断られたシーンは、「復旧の終わりを待つ変更」のとおり、待ってから適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
+指令のキューの空きの不足で断られたシーンと、`config.toml` が変わってから取り込むまでの間に届いたシーンは、「復旧の終わりを待つ変更」のとおり、待ってから適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
 GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態、マスク済みパスワード、非ループバック警告、切断時ポリシー、および `scene_bindings` 編集を提供し、CLI は `voxid obs`（`status`、`set`、`bind`、`unbind`、`list-bindings`、`--password` 引数なし）を提供する。
 
 デスクトップ常駐時のメニューバー（macOS）とシステムトレイ（Windows、Linux `ksni`）は、`voxid-gui` の任意 feature `system-tray` 配下（`tray_native.rs`）に分離し、`wasm32` および既定ビルドへ OS トレイ依存（`tray-icon`、`muda`）を含めない（[ADR 0164](adr/0164-system-tray-menubar-status-and-bypass.md)）。
@@ -1146,6 +1151,8 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 復旧の終わりを待つ間は、次のように動く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`bridge/deck_commit/recovery.rs`）。
 
 - 終わりの判定: `IoDiagnostics` を 1 秒ごとに読み、`io_state` が `recovering` でも `stalled` でもなくなったら、溜めた変更を合わせて一度だけ送り直す。それも断られたら、理由によらず、断られたときと同じに戻す。戻った機器は OFF のままである。
+- 待つ上限: `recovering` を最初に見てから 65 秒たっても続くか、断られてから 65 秒たっても `io_state` が分からなければ、溜めた変更を戻し、`Audio devices have not recovered for over a minute, so the change was undone.` と示す。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
+- 今この待ちに入る場面: 今のデーモンが返す理由は `only_stops_applied` だけである。復旧中でも、キューに空きがあれば変更は認められ、OFF もミュートも含まない変更は、空きが無いと `command_queue_full` で断られてすぐに戻る。どちらの場合も待ちにならない。
 - 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す。`stalled` を返すデーモンは、まだ無い（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 - 待たないもの: ミュート、OFF、録音と再生の停止はすぐに送る。元に戻して差が無くなれば、送らずに待ちを終える。
 
