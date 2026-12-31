@@ -693,7 +693,7 @@ OFF とミュートの音は、当て直しを待たず、指令のキューを�
 - 待つ間: 開いているストリームの喪失の印が一つでも真なら、ON/OFF の変更も当て直しも、機器に触れない。印は、機器を開け閉めする直前に毎回見る。
 - 記録: 切り替わった機器だけを、`io_recovery` の行に `resynced inputs_off=mic inputs_on=line outputs_off= outputs_on=` のように書く。
 
-開き直す間に届いた、入力の追加のような構造の変更は、グラフには入るが、機器には届かない。[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に直す。
+開き直す間に届いた、入力の追加のような構造の変更は、`io_recovering` で断る（「入力の差し替え」、[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
 待たせた OBS のシーンと `config.toml` は、当て直しと合わせて適用する（「復旧の終わりを待つ変更」）。
 
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
@@ -945,7 +945,7 @@ macOS ドライバ導入とローカルブリッジおよび CoreAudio 境界で
 `io_macos.rs` と `voxid-hal-driver/src/macos.rs` は `AudioBufferList`、UID 変換 `qualifier_data`、および `do_io_operation` バッファ長（上限 16,384 フレーム）を `unsafe` 参照前に検証する。
 
 GUI とエンジン間の状態同期は、単一正本 `VoxidConfig`（`desired_config`）と純粋差分計算器 `EngineReconciler::diff(committed, desired)` に基づく単方向パイプラインへ統合している（[ADR 0158](adr/0158-declarative-state-reconciler-architecture.md)）。
-UI 操作は `StateAction` と `reduce` を経由して `desired_config` を更新し、`GuiEngineBridge::commit` が `NoOp`、`LiveCommands`（`input_driver_toggles` と `output_driver_toggles` を含む）、または `Structural` を最小差分で適用する。
+UI 操作は `StateAction` と `reduce` を経由して `desired_config` を更新し、`GuiEngineBridge::commit` が `NoOp`、`LiveCommands`（`input_driver_toggles` と `output_driver_toggles` を含む）、`InputTopology`、または `Structural` を最小差分で適用する。
 `AttachedClient`（ライブ変更は `LiveCommitReq`、構造変更や非対応コマンド時は `CommitConfigFullReq`、[ADR 0166](adr/0166-binary-ipc-and-live-diff-commit.md)）および `HeadlessDaemon` のディスク監視リロードはいずれも `commit_config_on_runtime` または `apply_live_commit_on_runtime` を共有し、`InputDevice::pan` は `VoxidConfig` 上で `[-1.0, 1.0]` に統一して `EngineCommand::SetInputPan` 送信時のみ `100.0` 倍する。
 Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）に一元化し、グループ名確定とノードまたはグループ枠ドラッグ確定時は即時保存（`save_config_now()`）を維持する。
 
@@ -953,6 +953,7 @@ Undo/Redo 履歴は `undo_stack` と `redo_stack`（`VoxidConfig` ベース）�
 BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並び）だけが変わるときは偽とし、マイクなどほかの音を止めない（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
 曲の名前、`bgm_deck.active_track_id`、`bgm_deck.transition_mode`、`ui_layout` は、曲の一覧と同時に変わっていてもよい。
 そのほかの値が同時に変わるときは真とする。デッキの入力が無い構成に一曲目を足すと、入力も増えるので、開き直す。
+機器の入力（`PhysicalDevice`、`SystemAudio`、`Application`）の追加、削除、選び直しは、`Structural` ではなく `InputTopology` になり、普段は開き直さない（「入力の差し替え」）。
 
 曲の一覧だけの変更は、機器を動かしたまま `EngineCommand::SwapTrackLists` で音声スレッドに渡す（[root ADR 0252](adr/0252-swap-track-lists-without-reopening-audio-devices.md)）。
 制御スレッドは、新しい一覧の再生の場所と、古い番号から新しい番号への対応を `TrackListState` に入れて送り、続く `load_file_sources` で曲を渡す。展開するのは新しい曲だけである。
@@ -961,16 +962,53 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 返っていない差し替えが 32 件あるときと、指令のキューに空きが足りないときは、設定を変えずに `EngineError::CommandQueueFull` を返す。
 差し替えは通し番号を持ち、グラフの作り直しより前に積まれたものは、作り直した後のグラフでは使わずに返す。
 
+#### 入力の差し替え
+
+機器の入力を足す、消す、選び直す変更では、ほかの入力と出力のストリームを開き直さない（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
+選び直しとは、同じ `id` の入力の、種類、機器、アプリ、`mute_system_output` のどれかを変えることである。
+
+計画 `InputTopology` は、変更を二段に分ける（`engine/reconciler/input_topology.rs`）。
+一段目は、入力とそれを指すものだけを変えた「途中の設定」への差し替えである。二段目は、途中の設定から目的の設定までの残りの差分で、普段の経路で適用する。
+次のどれかなら差し替えず、目的の設定で全体を一度だけ開き直す。
+
+- 残りの差分に開き直しが要る。バッファの長さ、`monitor_device`、出力、仮想入出力、デッキと SE キューの入力の追加や削除が、これに当たる。
+- 全二重にするかどうかか、全二重で受ける入力が変わる。入力は `id` で比べ、タイマーで動く間は比べない。
+- 差し替えると、macOS のシステム音声の取り込みの方式（`MacOsCaptureProfile`）が変わる。
+- グラフが制御スレッドの手元にある。
+
+差し替えは、次の順で進む（`engine/runtime/input_topology.rs`）。
+
+1. 差し替えと残りの差分で積む指令の全部が、止める指令のための 512 件を除いた空きに入ることを確かめる。入らなければ、含まれる OFF とミュートだけを適用する。続けて、新しい枠とグラフの状態を作り、そのメモリーに一度書きこむ。
+2. 消える入力と、選び直す入力を、グラフの中で約 10 ms かけて無音にし、終わるのを待つ。
+3. `EngineCommand::SwapInputTopology` を積み、古い状態が返るのを待つ。中身は、容量 1 の別の列で渡す。
+4. ドライバーの配列と設定の控えを新しい番号に直し、消えた機器の故障と、覚えた `System Default` の機器を忘れる。
+5. 消えた機器を閉じ、古い状態を解放する。閉じる機器が外れていたら、見つけてから 1 秒待って閉じる。
+6. 残りの差分を適用する。OFF は、新しい機器が開くのを待たずに効く。
+7. 足した入力のうち、有効なものの機器を開く。開けなければ、その入力だけを `faulted_devices` に載せる。
+
+音声スレッドは、ブロックの始めに枠を読む前に指令を取り出し、枠、グラフ、仮想入力の有効の印を同じ境目で入れ替える。
+残る入力とノードは、リング、ASRC、遅延、EQ、リバーブ、ダッキング、メーターの状態を、番号だけを替えて引き継ぐ。ヒープの確保も解放もせず、全出力のフェードもしない。
+閉じた枠の xrun は合計に残すので、`capture_xruns` は減らない。
+
+2 と 3 の待ちは、合わせて 1 秒までとする。待つ間に主の出力の機器を失ったら、3 秒まで延ばす。過ぎたら、音声スレッドが止まっているとみて、全体を開き直す。
+待つ間に残る機器を失ったら、設定と指令だけを進め、機器の開け閉めは、復旧の後の当て直しに任せる。
+
+設定の変更で全体を開き直すときは、グラフを作り直す前に、列に残った指令を止めたグラフへ順に働かせ、差し替えの指令は捨てる。古い番号の指令が、新しい番号の別の入力に働くのを防ぐためである。
+録音の対象は `id` で追う。差し替えでも開き直しでも同じ `id` の入力を録り続け、その入力が消えたら何も書き足さない。
+
+復旧中は、`InputTopology` と、全体の開き直しが要る変更を、`EngineError::IoRecovering` で断る。版番号も番号の表も変えない。
+含まれる OFF とミュートは適用し、`only_stops_applied` を返す。入力と出力の削除は、OFF として扱う。
+
 `SendCommand` で届いた OFF とミュートは、設定に入らないが、設定からグラフかスナップショットを作り直しても残る（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
-ランタイムは、入力の OFF、グループの OFF、入力、出力、グループのミュートを、`SendCommand` の `ApplySnapshot` に含まれる値も合わせて、設定の `id` ごとに控える（`CommandOnlyStops`）。`reload_config` は、設定に控えを重ねてからグラフかスナップショットを作るので、最初のブロックから無音になる。`GetConfig` が返す設定と版番号は変わらない。
+ランタイムは、入力の OFF、グループの OFF、入力、出力、グループのミュートを、`SendCommand` の `ApplySnapshot` に含まれる値も合わせて、設定の `id` ごとに控える（`CommandOnlyStops`）。`reload_config` と入力の差し替えは、設定に控えを重ねてからグラフかスナップショットを作るので、最初のブロックから無音になる。`GetConfig` が返す設定と版番号は変わらない。
 
 #### 復旧の終わりを待つ変更
 
-空きの不足で断られた OBS のシーンと、復旧中に変わった `config.toml` は、捨てずに待たせ、復旧の後に適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`host/waiting.rs`）。
+空きの不足か復旧を理由に断られた OBS のシーンと、復旧中に変わった `config.toml` は、捨てずに待たせ、復旧の後に適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`host/waiting.rs`）。
 復旧中とは、別のスレッドが機器を開き直しているか、失ったストリームをまだ閉じていない間である。
 
-復旧中に届いたシーンは、キューに空きがあり、`config.toml` が待っていなければ、すぐに今の設定へ入れる。OFF とミュートのほかの値も変わり、音には、戻ったグラフの最初のブロックから効く。
-復旧中であることだけを理由に断る `io_recovering` は、まだ無い（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
+復旧中に届いたシーンは、機器の入力の追加、削除、選び直しも、全体の開き直しも要らず、キューに空きがあり、`config.toml` が待っていなければ、すぐに今の設定へ入れる。OFF とミュートのほかの値も変わり、音には、戻ったグラフの最初のブロックから効く。
+入出力を入れ替える構成プロファイルのシーンは、`io_recovering` で断られ、復旧の終わりを待つ（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
 
 - 待つシーン: 最後に断られたか、`config.toml` の後に届いた一つだけを覚える。新しいシーンが適用されるか、待つことになれば、それに替わる。シーンの OFF とミュートは、待たせるときに適用する。
 - シーンの後の変更: 待つ間に受け付けた変更は、最後の値を控え（`config_merge/changes.rs`）、シーンを今の設定から組み立て直した上に重ねる。シーンが構成プロファイルを替えるときは、入出力はプロファイルの値にし、OFF とミュートだけを重ねる。CLI の `DevicesGain` のように一つの値を指す要求は、CLI が先に書いたファイルと一緒に値が入っても、また今と同じ値でも、控える。ファイルのほかの値は控えない。
@@ -1019,7 +1057,8 @@ BGM、フォーリー、SE、試聴は止まった状態で始まり、録音も
 
 | 状態 | 全体の開き直しが要る変更 | ほかの設定の変更 | 再生、SE、試聴、録音の開始 |
 | --- | --- | --- | --- |
-| `Running`、`Recovering` | 適用する。`Recovering` では設定だけが先に変わる | 適用する | 受け付ける |
+| `Running` | 適用する | 適用する | 受け付ける |
+| `Recovering` | `io_recovering` で断る。機器の入力の追加、削除、選び直しも同じである。含まれる OFF とミュートは適用し、`only_stops_applied` を返す。`config.toml` とシーンは待たせる | 適用する。機器の開け閉めは、復旧の後に当て直す | 受け付ける |
 | `Stalled` | `io_recovery_stalled` で断る。含まれる OFF とミュートは適用し、`only_stops_applied` を返す。`config.toml` とシーンは待たせる | `Recovering` と同じ | `io_recovery_stalled` で断る |
 | `Rebuilding`、`GaveUp` | 設定に入れる | 設定に入れる | `audio_stopped` で断る |
 
@@ -1058,7 +1097,7 @@ GUI は、接続中のデーモンが `Rebuilding`、`Stalled`、`GaveUp` のど
 - 断る変更に、今ある `id` の OFF かミュートが含まれていれば、それだけを適用し、残りを断って `EngineError::OnlyStopsApplied` を返す。設定が変わるので、版番号は一つ進む（設定を変えない `SendCommand` では進まない）。入力と出力の削除は、OFF として扱う。`CommitConfig`、`LiveCommit`、OBS の場面、`ApplySnapshot` の `SendCommand`、ファイルを読み直す IPC の要求が、これに当たる。
 - デーモンが `config.toml` の変更を見つけて読み直すときだけは、分けずに丸ごと断り、空きができてからやり直す。
 
-IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full`、`IoRecoveryStalled` が `io_recovery_stalled`、`AudioStopped` が `audio_stopped` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
+IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full`、`IoRecovering` が `io_recovering`、`IoRecoveryStalled` が `io_recovery_stalled`、`AudioStopped` が `audio_stopped` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
 控えは項目ごとに、逆向きの指令を受け付けたとき、設定の変更でその項目が変わったとき、対象が設定から消えたときに捨てる。指令の列が満ちるなどして断った指令では、控えは変わらない。
 
 下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
@@ -1211,7 +1250,7 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 
 - 終わりの判定: `IoDiagnostics` を 1 秒ごとに読み、`io_state` が `recovering` でも `stalled` でもなくなったら、溜めた変更を合わせて一度だけ送り直す。それも断られたら、理由によらず、断られたときと同じに戻す。戻った機器は OFF のままである。
 - 待つ上限: GUI がその復旧を最初に見た時（変更を断られた時か、`recovering` を読んだ時の早いほう）から数えて、130 秒たっても終わらなければ、溜めた変更を戻し、`Audio devices have not recovered for over two minutes, so the change was undone.` と示す。130 秒は、失ったストリームを閉じる 3 秒、開き直しを停滞とみなす 60 秒、直後の作り直しを停滞とみなす 60 秒の和に、読む間隔などの余裕を足した値である（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
-- 今この待ちに入る場面: 今のデーモンが返す理由は `only_stops_applied` だけである。復旧中でも、キューに空きがあれば変更は認められ、OFF もミュートも含まない変更は、空きが無いと `command_queue_full` で断られてすぐに戻る。どちらの場合も待ちにならない。
+- 今この待ちに入る場面: 復旧中に、機器の入力の追加、削除、選び直しか、全体の開き直しが要る変更を送ると、`io_recovering` か `only_stops_applied` で断られて待つ。ほかの変更は、キューに空きがあれば認められる。OFF もミュートも含まない変更は、空きが無いと `command_queue_full` で断られてすぐに戻る。
 - 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 - 待たないもの: ミュート、OFF、録音と再生の停止はすぐに送る。元に戻して差が無くなれば、送らずに待ちを終える。
 
