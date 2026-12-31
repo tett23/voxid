@@ -1,6 +1,6 @@
 # ADR 0301: CLI は、変えた値をデーモンへの要求で伝える
 
-Status: proposed {"depends":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0247-lock-config-read-modify-write.md","docs/adr/0287-apply-changes-made-during-io-recovery.md"]}
+Status: accepted-pending {"depends":["docs/adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md","docs/adr/0247-lock-config-read-modify-write.md","docs/adr/0287-apply-changes-made-during-io-recovery.md"]}
 
 ## 文脈
 
