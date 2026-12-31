@@ -421,7 +421,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 
 | コマンド | 振る舞い |
 | --- | --- |
-| `voxid status` | 設定ファイルのパス、`schema_version`、音声設定、選択中のスナップショットとプロファイル、各配列の件数、およびデバイスの一覧を表示する。デーモンが動いていれば、音声の状態を `audio_state` に出す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)） |
+| `voxid status` | 設定ファイルのパス、`schema_version`、音声設定、選択中のスナップショットとプロファイル、各配列の件数、およびデバイスの一覧を表示する。デーモンが動いていれば、音声の状態を `audio_state` に出す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。Windows では `audio_state` を出さない |
 | `voxid devices list [--kind input\|output]` | デバイスを 1 行に 1 件ずつ、種類、`id`、有効か無効か、ゲイン、名前のタブ区切りで表示する |
 | `voxid devices discover [--json]` | OS 上の物理入出力デバイス（`NativeAudioSourceCatalog::snapshot()`）と仮想オーディオバックエンド状態を表示する。macOS では `MacOsShmAudioBackend::inspect_default` / `inspect_file` により SHM を初期化・`peer_alive` 変更せず非破壊 read-only で検査し、バンドル導入確認と SHM ヘッダ/`peer_alive` 有効性で `driver_attached` を判定する（`--json` で JSON 出力、[ADR 0121](adr/0121-ci-verify-windows-linux-audio-devices.md)、[ADR 0146](adr/0146-readonly-shm-discovery-for-cli.md)） |
 | `voxid devices add --kind input\|output --id <ID> [--name <NAME>]` | 中立のパラメータを持つ有効なデバイスを追加する。`--name` を省くと `id` を名前に使う |
@@ -1024,10 +1024,11 @@ BGM、フォーリー、SE、試聴は止まった状態で始まり、録音も
 | `Rebuilding`、`GaveUp` | 設定に入れる | 設定に入れる | `audio_stopped` で断る |
 
 `Rebuilding` と `GaveUp` では指令をキューに積まないので、変更は何度でも受け付ける。止める要求には成功を返す。
+`recording_closed` が真の間の `StopRecording` にも、音声が戻った後を含めて成功を返す。録音はもう止まっているからである。ただし、閉じるときにファイルの書き込みに失敗していれば、その誤りを返す。
 
 `Shutdown` を受けると、待つシーンも `config.toml` も適用せずに主ループを抜ける。開き直すスレッドがあれば、録音を閉じてから最長 2 秒待ち、終わらなければそのまま終了する。
 
-`Status` の `running` は、`Running` と `Recovering` だけで真になる。`IoDiagnostics` は、状態を `io_state` で、喪失で録音を閉じたことを `recording_closed` で返す。`recording_closed` は、ドライバーがまた動くと偽に戻る。
+`Status` の `running` は、`Running` と `Recovering` だけで真になる。`IoDiagnostics` は、状態を `io_state` で、喪失で録音を閉じたことを `recording_closed` で返す。`recording_closed` は、音声が戻っても真のままで、次の録音の開始が成功すると偽に戻る。
 `daemon.log` には、喪失（`ERROR io_recovery: lost reason=worker_panicked message="..." attempt=1 retry_in_ms=0`）、`stalled`、`gave_up`、`rebuilding`、開き直しの開始（`started`）と終わり（`completed`）を 1 行ずつ書く。
 
 GUI は、接続中のデーモンが `Rebuilding`、`Stalled`、`GaveUp` のどれかを返すと、診断に `Audio stopped` と次の文を出し、`Restart Daemon` を案内する。
@@ -1039,7 +1040,10 @@ GUI は、接続中のデーモンが `Rebuilding`、`Stalled`、`GaveUp` のど
 | `Stalled` | `Audio devices are not responding. If audio does not come back, press Restart Daemon.` |
 | `GaveUp` | `Audio could not be started again. Turn off or change the device that fails, or press Restart Daemon.` |
 
-喪失で録音を閉じたときは、`Recording stopped because audio stopped.` を続ける。
+喪失で録音を閉じたときは、`Recording stopped because audio stopped.` も出す。すぐに作り直せて音声が動いているときも同じである。
+
+- GUI: 上の文に続ける。加えて、`recording_closed` が真になったのを初めて見たときに、誤りとして一度だけ出し、上部の表示を `DEGRADED` にして、診断に `Recording stopped` の項目を置く。後から接続した GUI も一度は出す。上の文に続けて出ている間は、項目を重ねない。
+- `voxid status`: `recording_closed` が偽に戻るまで、`audio_state:` の行に出す。
 
 #### 止める指令の空き
 
