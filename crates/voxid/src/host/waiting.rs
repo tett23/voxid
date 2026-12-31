@@ -308,6 +308,17 @@ impl Waiting {
         self.scene.as_ref().is_some_and(|scene| !scene.after_file)
     }
 
+    /// When the loop has to run for a changed `config.toml`. One that has to wait does not wake it.
+    pub(super) fn file_wakes_at(
+        &self,
+        watch: &ConfigWatch,
+        is_recovering: bool,
+    ) -> Option<Instant> {
+        watch
+            .wakes_at()
+            .filter(|_| self.lets_file_in(is_recovering))
+    }
+
     /// Whether `config.toml` may be taken in now, before the scene.
     pub(super) fn lets_file_in(&self, is_recovering: bool) -> bool {
         !is_recovering && self.scene.as_ref().is_none_or(|scene| scene.after_file)

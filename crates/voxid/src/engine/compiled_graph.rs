@@ -1587,6 +1587,7 @@ impl CompiledAudioGraph {
 
         for node in &mut self.nodes {
             touch(&mut node.output_buffer);
+            touch(&mut node.delay_ring);
         }
         for group in &mut self.node_groups {
             touch(&mut group.output_buffer);

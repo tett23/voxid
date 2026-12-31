@@ -755,9 +755,7 @@ fn run_daemon(
         }
 
         let wait_timeout = compute_daemon_wait_timeout(
-            config_watch
-                .wakes_at()
-                .filter(|_| waiting.lets_file_in(is_away)),
+            waiting.file_wakes_at(&config_watch, is_away),
             Instant::now(),
         );
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {

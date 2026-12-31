@@ -166,12 +166,12 @@ impl AudioEngineRuntime {
     }
 
     /// Leaves no command for the graph at hand, whose numbers are about to change, and drops a swap
-    /// that nobody waits for any more.
+    /// that nobody waits for any more. A graph that did not come back may still make that swap.
     pub(super) fn finish_commands_of_stopped_graph(&mut self) {
         if let Some(graph) = &mut self.graph {
             graph.finish_commands();
+            self.input_topology.clear();
         }
-        self.input_topology.clear();
         self.drain_returned_graphs();
         self.drain_returned_clips();
     }
@@ -186,6 +186,7 @@ mod tests {
     use super::fake_io::{FakeIo, add_input, config_with, input_mut, mic};
     use super::*;
     use crate::engine::{EngineReconciler, ReconcilePlan, RuntimeMode};
+    use crate::io::IoInputs;
 
     /// No configuration that passes the checks makes the rest fail, so the test hands in one that
     /// does not.
@@ -253,7 +254,7 @@ mod tests {
         let mut runtime =
             AudioEngineRuntime::new_in_process(config.clone(), RuntimeMode::HeadlessDaemon)
                 .unwrap();
-        let io = FakeIo::started(&mut runtime);
+        let mut io = FakeIo::started(&mut runtime);
         let mut next = config.clone();
         add_input(&mut next, mic("in-10", "mic 10"));
         let plan = EngineReconciler::diff(&config, &next).unwrap();
@@ -261,13 +262,19 @@ mod tests {
             panic!("{plan:?}");
         };
         let state = || {
-            let (inputs, _) = io.new_inputs(&plan.intermediate, &plan.inputs);
+            let (inputs, _) = IoInputs::new(&plan.intermediate, &plan.inputs, 128, 128);
             Box::new(InputTopologyState::new(&plan, &plan.intermediate, inputs).unwrap())
         };
         runtime.input_topology.send(state()).unwrap();
-        assert_eq!(
-            runtime.input_topology.send(state()),
-            Err(EngineError::CommandQueueFull)
-        );
+        let refused = Err(EngineError::CommandQueueFull);
+        assert_eq!(runtime.input_topology.send(state()), refused);
+        // After a stop that failed, the graph still makes the swap.
+        runtime.finish_commands_of_stopped_graph();
+        let swap = EngineCommand::SwapInputTopology;
+        runtime.cmd_tx.push_other(swap).unwrap();
+        io.run_blocks(1);
+        assert_eq!(runtime.input_topology.send(state()), refused);
+        assert!(runtime.input_topology.receive().is_some());
+        runtime.input_topology.send(state()).unwrap();
     }
 }

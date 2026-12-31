@@ -2,9 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-use std::collections::BTreeSet;
-
 use super::input_swap::{IoInputHandles, IoInputs, move_kept};
 use super::{AudioIoDriver, IoStartupOutcome, PlatformAudioIoDriver};
 #[cfg(target_os = "macos")]
@@ -41,7 +38,12 @@ pub trait ReconfigurableIo {
     fn has_lost_master(&self) -> bool;
 
     /// Whether the inputs of `next` take a restart of all streams, or none of them runs.
-    fn must_restart_for(&self, next: &VoxidConfig) -> bool;
+    fn must_restart_for(
+        &self,
+        committed: &VoxidConfig,
+        next: &VoxidConfig,
+        from: &[Option<usize>],
+    ) -> bool;
 
     /// Makes the slots for the inputs of `config`, with the block and the capture period of the
     /// running streams. `from` is the old number of each input that stays.
@@ -113,20 +115,31 @@ impl ReconfigurableIo for PlatformAudioIoDriver {
         false
     }
 
-    fn must_restart_for(&self, next: &VoxidConfig) -> bool {
+    fn must_restart_for(
+        &self,
+        committed: &VoxidConfig,
+        next: &VoxidConfig,
+        from: &[Option<usize>],
+    ) -> bool {
         if !self.is_running() {
             return true;
         }
         #[cfg(target_os = "macos")]
-        return self.inputs_need_restart(next, |config| {
-            compute_updated_clock_plan(config, crate::io_macos::default_device_uid, |uid| {
-                crate::io_macos::full_duplex_device_sample_rate_hz(uid)
-                    .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
-            })
-        });
+        return self.inputs_need_restart(
+            committed,
+            next,
+            from,
+            |config| {
+                compute_updated_clock_plan(config, crate::io_macos::default_device_uid, |uid| {
+                    crate::io_macos::full_duplex_device_sample_rate_hz(uid)
+                        .is_some_and(crate::io_macos::should_fallback_full_duplex_for_sample_rate)
+                })
+            },
+            crate::io_macos::MacOsDirectOutputDriver::validated_output,
+        );
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = next;
+            let _ = (committed, next, from);
             false
         }
     }
@@ -234,12 +247,17 @@ impl ReconfigurableIo for PlatformAudioIoDriver {
 
 #[cfg(target_os = "macos")]
 impl PlatformAudioIoDriver {
-    /// Inputs are compared by `id`, as their numbers may move. While the timer runs, the devices of
-    /// the master stream are absent, and there is nothing to compare.
+    /// `from` is the old number of each input that stays. Such an input counts as ON or OFF as the
+    /// driver has it, unless the change switches it: one that did not open is no difference.
+    /// While the timer runs, the devices of the master stream are absent, and there is nothing to
+    /// compare.
     fn inputs_need_restart(
         &self,
+        committed: &VoxidConfig,
         next: &VoxidConfig,
+        from: &[Option<usize>],
         plan_of: impl FnOnce(&VoxidConfig) -> IoClockPlan,
+        probe: impl FnOnce(&crate::io_macos::MacOsDirectOutputDriver) -> (bool, Option<(u32, u32)>),
     ) -> bool {
         let is_direct = matches!(
             self.backend,
@@ -251,10 +269,29 @@ impl PlatformAudioIoDriver {
         if !is_direct {
             return false;
         }
+        // The input of the validated profile is gone or selected anew. The new slots are not made for
+        // the profile, and the output would keep its cycle usage.
+        if self.capture_profile.slot().is_some()
+            && self.capture_profile.renumbered(from).slot().is_none()
+        {
+            return true;
+        }
+        let mut next = next.clone();
+        for (input, old) in next.inputs.iter_mut().zip(from) {
+            let Some(old) = *old else { continue };
+            let is_on = |config: &VoxidConfig| config.inputs.get(old).map(|input| input.enabled);
+            if is_on(committed) == Some(input.enabled) {
+                input.enabled = is_on(running).unwrap_or(input.enabled);
+            }
+        }
+        let next = &next;
         let next_plan = plan_of(&self.with_remembered_devices(next));
+        // An input that is selected anew loses its place in the master stream, too.
+        let kept = renumbered(&plan.direct_input_slots, from);
+        let count = |slots: &[bool; MAX_IO_SLOTS]| slots.iter().filter(|is_on| **is_on).count();
         if plan.mode != next_plan.mode
-            || direct_inputs(running, &plan.direct_input_slots)
-                != direct_inputs(next, &next_plan.direct_input_slots)
+            || kept != next_plan.direct_input_slots
+            || count(&kept) != count(&plan.direct_input_slots)
         {
             return true;
         }
@@ -272,12 +309,12 @@ impl PlatformAudioIoDriver {
         if now.iter().map(source).eq(then.iter().map(source)) {
             return false;
         }
-        let from: Vec<Option<usize>> = next
-            .inputs
-            .iter()
-            .map(|input| running.inputs.iter().position(|old| old.id == input.id))
-            .collect();
-        self.capture_profile_changed_from(self.capture_profile.renumbered(&from), next, &next_plan)
+        self.capture_profile_changed_with(
+            self.capture_profile.renumbered(from),
+            next,
+            &next_plan,
+            probe,
+        )
     }
 
     fn renumber_streams(
@@ -302,17 +339,8 @@ impl PlatformAudioIoDriver {
 }
 
 #[cfg(target_os = "macos")]
-fn direct_inputs<'a>(config: &'a VoxidConfig, slots: &[bool; MAX_IO_SLOTS]) -> BTreeSet<&'a str> {
-    let inputs = config.inputs.iter().zip(slots);
-    inputs
-        .filter(|(_, is_direct)| **is_direct)
-        .map(|(input, _)| input.id.as_str())
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
 impl MacOsCaptureProfile {
-    /// The same profile with the new number of its input.
+    /// The same profile with the new number of its input, or `Legacy` when that does not stay.
     fn renumbered(self, from: &[Option<usize>]) -> Self {
         match self.slot() {
             None => self,
@@ -325,7 +353,7 @@ impl MacOsCaptureProfile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::{InputDevice, InputSourceKind, OutputDevice, VoxidConfig};
     use crate::engine::{ReconcilePlan, RuntimeMode, commit_config_on_runtime};
@@ -336,6 +364,106 @@ mod tests {
             driver_device: Some(format!("uid-{id}")),
             enabled,
             ..InputDevice::new(id, id)
+        }
+    }
+
+    /// Old number of each input of `next` that stays, as the plan has it.
+    #[cfg(target_os = "macos")]
+    fn from_of(committed: &VoxidConfig, next: &VoxidConfig) -> Vec<Option<usize>> {
+        match crate::engine::EngineReconciler::diff(committed, next).unwrap() {
+            ReconcilePlan::InputTopology(plan) => plan.inputs().to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A driver whose audio thread goes on by `beat`. It never opens all devices again, as that
+    /// would open those of this machine: its time runs so slowly that no swap comes too late.
+    pub(crate) struct Driven<'a> {
+        driver: &'a mut PlatformAudioIoDriver,
+        beat: fn(&mut PlatformAudioIoDriver),
+        since: Instant,
+    }
+
+    impl<'a> Driven<'a> {
+        pub(crate) fn new(
+            driver: &'a mut PlatformAudioIoDriver,
+            beat: fn(&mut PlatformAudioIoDriver),
+        ) -> Self {
+            let since = Instant::now();
+            Self {
+                driver,
+                beat,
+                since,
+            }
+        }
+    }
+
+    impl ReconfigurableIo for Driven<'_> {
+        fn stop_streams(&mut self) -> Option<AudioGraph> {
+            panic!("the streams must go on");
+        }
+
+        fn start_streams(
+            &mut self,
+            _graph: AudioGraph,
+            _config: &VoxidConfig,
+            _runtime: &AudioEngineRuntime,
+        ) -> IoStartupOutcome {
+            unreachable!()
+        }
+
+        fn switch_devices(&mut self, inputs: &[(usize, bool)], outputs: &[(usize, bool)]) {
+            self.driver.switch_devices(inputs, outputs);
+        }
+
+        fn has_lost_stream(&self) -> bool {
+            self.driver.has_lost_stream()
+        }
+
+        fn has_lost_master(&self) -> bool {
+            self.driver.has_lost_master()
+        }
+
+        fn must_restart_for(
+            &self,
+            committed: &VoxidConfig,
+            next: &VoxidConfig,
+            from: &[Option<usize>],
+        ) -> bool {
+            self.driver.must_restart_for(committed, next, from)
+        }
+
+        fn new_inputs(
+            &self,
+            config: &VoxidConfig,
+            from: &[Option<usize>],
+        ) -> (IoInputs, IoInputHandles) {
+            self.driver.new_inputs(config, from)
+        }
+
+        fn adopt_inputs(
+            &mut self,
+            config: &VoxidConfig,
+            from: &[Option<usize>],
+            handles: IoInputHandles,
+        ) {
+            self.driver.adopt_inputs(config, from, handles);
+        }
+
+        fn has_lost_ending_input(&self) -> bool {
+            self.driver.has_lost_ending_input()
+        }
+
+        fn close_ending_inputs(&mut self) {
+            self.driver.close_ending_inputs();
+        }
+
+        fn now(&self) -> Instant {
+            self.since + self.since.elapsed() / 1_000
+        }
+
+        fn wait_a_moment(&mut self) {
+            (self.beat)(self.driver);
         }
     }
 
@@ -352,15 +480,13 @@ mod tests {
         let mut driver = PlatformAudioIoDriver::new(128);
         let graph = runtime.take_graph().unwrap();
         assert!(driver.start_timer_fallback(graph, &config).is_ok());
-        // A busy machine may hold the thread up for longer than the swap waits.
-        let has_swapped = (0..10).any(|_| {
-            let mut next = config.clone();
-            commit_config_on_runtime(&mut runtime, next.clone(), Some(&mut driver)).unwrap();
-            next.inputs.push(mic("in-1", false));
-            let plan = commit_config_on_runtime(&mut runtime, next, Some(&mut driver)).unwrap();
-            matches!(plan, ReconcilePlan::InputTopology(_))
+        let mut next = config.clone();
+        next.inputs.push(mic("in-1", false));
+        let mut io = Driven::new(&mut driver, |_| {
+            std::thread::sleep(Duration::from_millis(1));
         });
-        assert!(has_swapped);
+        let plan = commit_config_on_runtime(&mut runtime, next, Some(&mut io)).unwrap();
+        assert!(matches!(plan, ReconcilePlan::InputTopology(_)));
         assert!(driver.is_running());
         let ids: Vec<&str> = driver.input_configs.iter().map(|i| &*i.id).collect();
         assert_eq!(ids, ["in-1", "in-2"]);
@@ -405,16 +531,6 @@ mod tests {
             }
         }
 
-        fn opened(driver: &PlatformAudioIoDriver) -> Vec<Option<String>> {
-            let streams = driver.input_streams().iter();
-            streams
-                .map(|stream| {
-                    let watch = stream.as_ref()?.watch()?;
-                    watch.opened_uid().map(str::to_string)
-                })
-                .collect()
-        }
-
         #[test]
         fn adr0279_i1_i6_streams_and_records_follow_the_ids() {
             let mut config = config_of(&["b", "c", "d"]);
@@ -435,6 +551,10 @@ mod tests {
             assert!(driver.has_lost_stream());
             driver.capture_profile = MacOsCaptureProfile::validated(2);
             driver.direct_input_slots[2] = true;
+            driver.direct_input_slots[1] = true;
+            let mut plan = select_clock_plan_with_resolver(&config, |_| None);
+            plan.direct_input_slots = driver.direct_input_slots;
+            driver.active_clock_plan = Some(plan);
             let kept_switch = driver.slot_enabled_handles[2].clone().unwrap();
             let epoch = driver.stream_epoch;
 
@@ -445,7 +565,7 @@ mod tests {
             driver.adopt_inputs(&next, &from, handles);
 
             assert_eq!(
-                opened(&driver),
+                driver.opened_inputs(),
                 [None, None, Some("opened-in-2".to_string())]
             );
             let running = driver.active_config.as_ref().unwrap();
@@ -459,6 +579,8 @@ mod tests {
             assert_eq!(driver.input_producers.len(), 3);
             assert_eq!(driver.capture_profile.slot(), Some(2));
             assert_eq!(driver.direct_input_slots[..4], [false, false, true, false]);
+            let plan = driver.active_clock_plan.as_ref().unwrap();
+            assert_eq!(plan.direct_input_slots, driver.direct_input_slots);
             let faults: Vec<&str> = driver
                 .faulted_devices
                 .iter()
@@ -495,16 +617,144 @@ mod tests {
             // The direct input only gets another number.
             let mut next = config.clone();
             next.inputs.insert(0, mic("a", true));
-            assert!(!driver.inputs_need_restart(&next, plan_of));
+            let need = |driver: &PlatformAudioIoDriver, next: &VoxidConfig| {
+                let from = from_of(&config, next);
+                driver.inputs_need_restart(&config, next, &from, plan_of, |_| (false, None))
+            };
+            assert!(!need(&driver, &next));
+            let mut anew = config.clone();
+            anew.inputs[1].mute_system_output = !anew.inputs[1].mute_system_output;
+            assert!(need(&driver, &anew));
             let mut without = config.clone();
             without.inputs.remove(1);
-            assert!(driver.inputs_need_restart(&without, plan_of));
+            assert!(need(&driver, &without));
             next.inputs[0].driver_device = Some("uid-headphones".to_string());
-            assert!(driver.inputs_need_restart(&next, plan_of));
+            assert!(need(&driver, &next));
             next.inputs[0].enabled = false;
-            assert!(!driver.inputs_need_restart(&next, plan_of));
+            assert!(!need(&driver, &next));
             // A driver that does not run opens all.
-            assert!(PlatformAudioIoDriver::new(128).must_restart_for(&next));
+            assert!(PlatformAudioIoDriver::new(128).must_restart_for(
+                &config,
+                &next,
+                &from_of(&config, &next)
+            ));
+        }
+
+        /// A driver on a 44.1 kHz output with the validated tap of `system`, and its configuration.
+        fn driver_with_validated_tap() -> (VoxidConfig, PlatformAudioIoDriver) {
+            let mut config = config_of(&["b", "system"]);
+            config.inputs[1].source_kind = InputSourceKind::SystemAudio;
+            config.inputs[1].driver_device = None;
+            config.audio.buffer_frames = 512;
+            config.audio.capture_block_policy = crate::config::CaptureBlockPolicy::MatchOutput;
+            let config = config.normalized();
+            let mut driver = driver_with_open_devices(&config);
+            driver.block_frames = 512;
+            driver.process_taps_enabled = true;
+            driver.capture_profile = MacOsCaptureProfile::validated(1);
+            driver.active_clock_plan = Some(select_clock_plan_with_resolver(&config, |_| None));
+            (config, driver)
+        }
+
+        /// Whether `change` opens all devices again on an output that lets the validated tap run.
+        fn restarts(
+            driver: &PlatformAudioIoDriver,
+            config: &VoxidConfig,
+            change: impl FnOnce(&mut VoxidConfig),
+        ) -> bool {
+            let mut next = config.clone();
+            change(&mut next);
+            let next = next.normalized();
+            driver.inputs_need_restart(
+                config,
+                &next,
+                &from_of(config, &next),
+                |config| select_clock_plan_with_resolver(config, |_| None),
+                |_| (true, Some((512, 44_100))),
+            )
+        }
+
+        #[test]
+        fn adr0279_i9_change_of_the_validated_tap_opens_all_again() {
+            let (config, mut driver) = driver_with_validated_tap();
+            let tap = |config: &mut VoxidConfig, id: &str| {
+                config.inputs.push(InputDevice {
+                    source_kind: InputSourceKind::SystemAudio,
+                    ..InputDevice::new(id, id)
+                });
+            };
+            assert!(!restarts(&driver, &config, |c| c
+                .inputs
+                .push(mic("a", true))));
+            assert!(!restarts(&driver, &config, |c| {
+                c.inputs.remove(0);
+            }));
+            // The cycle usage of the output belongs to the tap.
+            assert!(restarts(&driver, &config, |c| {
+                c.inputs.remove(1);
+            }));
+            assert!(restarts(&driver, &config, |c| {
+                c.inputs[1].mute_system_output = !c.inputs[1].mute_system_output;
+            }));
+            assert!(restarts(&driver, &config, |c| {
+                c.inputs.push(mic("a", true));
+                c.inputs[1].enabled = false;
+            }));
+            assert!(restarts(&driver, &config, |c| tap(c, "tap")));
+
+            // Without the profile, only a first tap would bring it.
+            driver.capture_profile = MacOsCaptureProfile::Legacy;
+            let mut two = config.clone();
+            tap(&mut two, "tap");
+            let two = two.normalized();
+            driver.active_config = Some(two.clone());
+            driver.input_configs.clone_from(&two.inputs);
+            assert!(!restarts(&driver, &two, |c| tap(c, "zap")));
+            assert!(restarts(&driver, &two, |c| {
+                c.inputs.pop();
+            }));
+        }
+
+        /// The device of `b` is the one of the master output, but did not open.
+        #[test]
+        fn adr0279_i7_input_that_did_not_open_is_no_reason_to_restart() {
+            let plan_of = |config: &VoxidConfig| select_clock_plan_with_resolver(config, |_| None);
+            let mut config = config_of(&["b", "c"]);
+            config.inputs[0].driver_device = Some("uid-headphones".to_string());
+            config.monitor_device = Some("uid-headphones".to_string());
+            let mut driver = driver_with_open_devices(&config);
+            let mut running = config.clone();
+            running.inputs[0].enabled = false;
+            driver.active_clock_plan = Some(plan_of(&running));
+            driver.input_configs.clone_from(&running.inputs);
+            driver.active_config = Some(running);
+
+            let with_a = |c: &mut VoxidConfig| c.inputs.push(mic("a", true));
+            assert!(!restarts(&driver, &config, with_a));
+            // Switched ON by the same change, it needs one restart and no swap before that.
+            let mut off = config.clone();
+            off.inputs[0].enabled = false;
+            assert!(restarts(&driver, &off, |c| {
+                with_a(c);
+                c.inputs[0].enabled = true;
+            }));
+        }
+
+        #[test]
+        fn adr0279_i9_new_slots_have_the_period_of_the_output() {
+            let config = config_of(&["a", "b"]);
+            let mut driver = driver_with_open_devices(&config);
+            driver.block_frames = 512;
+            driver.capture_period_frames = 128;
+            let shape = |(mut inputs, _): (IoInputs, IoInputHandles)| {
+                let mut pool = crate::capture::CaptureBridgePool::new(&[], 512);
+                inputs.swap_slots_of(&mut pool);
+                pool.slot_shape(0)
+            };
+            let from = [None, Some(1)];
+            let slot = shape(driver.new_inputs(&config, &from));
+            assert_eq!(slot, shape(IoInputs::new(&config, &from, 512, 128)));
+            assert_ne!(slot, shape(IoInputs::new(&config, &from, 512, 512)));
         }
 
         #[test]
@@ -512,7 +762,9 @@ mod tests {
             let profile = MacOsCaptureProfile::validated(1);
             let slot = |from: &[Option<usize>]| profile.renumbered(from).slot();
             assert_eq!(slot(&[None, Some(0), Some(1)]), Some(2));
+            // Removed, and selected anew. Either opens all again.
             assert_eq!(slot(&[Some(0)]), None);
+            assert_eq!(slot(&[Some(0), None]), None);
         }
     }
 }

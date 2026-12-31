@@ -381,7 +381,12 @@ impl ReconfigurableIo for FakeIo {
         self.has_lost_master
     }
 
-    fn must_restart_for(&self, next: &VoxidConfig) -> bool {
+    fn must_restart_for(
+        &self,
+        _committed: &VoxidConfig,
+        next: &VoxidConfig,
+        _from: &[Option<usize>],
+    ) -> bool {
         let running = self.config.as_ref();
         self.processor.is_none()
             || running.is_none_or(|config| {

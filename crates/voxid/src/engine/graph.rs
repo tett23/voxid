@@ -55,8 +55,11 @@ pub trait MeteringTap: Send {
 
     /// Gives each channel the state of the channel with the number in `from`, which only grows, and
     /// starts the others anew. Runs on the audio thread, so it must not allocate or free for up to
-    /// [`MAX_METER_CHANNELS`] channels (root ADR 0279).
-    fn move_channels(&mut self, from: &[Option<usize>]);
+    /// [`MAX_METER_CHANNELS`] channels (root ADR 0279). Without an implementation, all channels start
+    /// anew by [`Self::reset`], which then has to keep that rule.
+    fn move_channels(&mut self, from: &[Option<usize>]) {
+        self.reset(from.len());
+    }
 
     /// Feeds one audio block for `channel_index` and pushes [`WaveformBucket`]s
     /// into `producer` when a 10 ms window completes.

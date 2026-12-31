@@ -2972,9 +2972,12 @@ fn commit_whole_config(
             return Err(EngineError::IoRecovering);
         }
     }
-    if matches!(plan, ReconcilePlan::InputTopology(_)) {
+    if let ReconcilePlan::InputTopology(topology) = &plan {
         let driver_has_graph = runtime.graph.is_none() && !runtime.cmd_tx.has_lost_graph();
-        if !driver_has_graph || io.as_deref().is_none_or(|io| io.must_restart_for(&norm)) {
+        let must_restart = |io: &dyn crate::io::ReconfigurableIo| {
+            io.must_restart_for(runtime.config(), &norm, topology.inputs())
+        };
+        if !driver_has_graph || io.as_deref().is_none_or(must_restart) {
             plan = reopen_all();
         }
     }

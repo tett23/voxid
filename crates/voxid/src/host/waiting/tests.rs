@@ -1219,7 +1219,11 @@ fn adr0279_i7_file_and_edit_with_another_input_during_a_recovery() {
         }
         assert_eq!(daemon.runtime.config().inputs.len(), 2);
         assert!(daemon.watch.reload_at().is_some());
+        // The time of the reload has passed, but would only make the loop run without a pause.
+        assert!(daemon.watch.wakes_at().is_some_and(|at| at < daemon.now));
+        assert_eq!(daemon.waiting.file_wakes_at(&daemon.watch, true), None);
     }
+    assert!(daemon.waiting.file_wakes_at(&daemon.watch, false).is_some());
     daemon.runtime.set_io_stalled(false);
     daemon.recover();
     let ids: Vec<&str> = (daemon.runtime.config().inputs.iter())

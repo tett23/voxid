@@ -32,6 +32,8 @@ pub use input_swap::{IoInputHandles, IoInputs};
 mod reconfigure;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reconfigure::ReconfigurableIo;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use reconfigure::tests::Driven;
 
 #[cfg(target_os = "macos")]
 pub(crate) use lost_devices::LossDetection;
@@ -1808,6 +1810,12 @@ fn open_macos_capture_stream(
     requested_frames: u32,
     process_taps_enabled: bool,
 ) -> Result<Option<crate::io_macos::MacOsCaptureStream>, EngineError> {
+    #[cfg(test)]
+    if tests::OPENS_MADE_UP_DEVICES.get() {
+        let uid = inp.driver_device.as_deref().unwrap_or_default();
+        let stream = crate::io_macos::MacOsInputStream::without_unit(uid, producer);
+        return Ok(Some(crate::io_macos::MacOsCaptureStream::AuHal(stream)));
+    }
     match inp.source_kind {
         InputSourceKind::SystemAudio | InputSourceKind::Application if !process_taps_enabled => {
             Ok(None)
@@ -3404,21 +3412,12 @@ impl PlatformAudioIoDriver {
 
     #[cfg(target_os = "macos")]
     fn capture_profile_changed(&self, config: &VoxidConfig, plan: &IoClockPlan) -> bool {
-        self.capture_profile_changed_from(self.capture_profile, config, plan)
+        self.capture_profile_changed_with(self.capture_profile, config, plan, |stream| {
+            stream.validated_output()
+        })
     }
 
-    /// Like [`Self::capture_profile_changed`], for a running profile `now` with the numbers of
-    /// `config`.
-    #[cfg(target_os = "macos")]
-    fn capture_profile_changed_from(
-        &self,
-        now: MacOsCaptureProfile,
-        config: &VoxidConfig,
-        plan: &IoClockPlan,
-    ) -> bool {
-        self.capture_profile_changed_with(now, config, plan, |stream| stream.validated_output())
-    }
-
+    /// For a running profile `now` with the numbers of `config`.
     #[cfg(target_os = "macos")]
     fn capture_profile_changed_with(
         &self,
@@ -4189,13 +4188,33 @@ pub(crate) mod tests {
     /// devices.
     #[cfg(target_os = "macos")]
     pub(crate) fn driver_with_open_devices(cfg: &VoxidConfig) -> PlatformAudioIoDriver {
+        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
+            .unwrap()
+            .into_graph();
+        driver_on_open_devices(graph, cfg)
+    }
+
+    #[cfg(target_os = "macos")]
+    thread_local! {
+        /// Whether this thread opens streams that no device feeds.
+        pub(super) static OPENS_MADE_UP_DEVICES: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_made_up_devices() {
+        OPENS_MADE_UP_DEVICES.set(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn driver_on_open_devices(
+        graph: AudioGraph,
+        cfg: &VoxidConfig,
+    ) -> PlatformAudioIoDriver {
         use crate::io_macos::{
             MacOsCaptureStream, MacOsDirectOutputDriver, MacOsInputStream, MacOsOutputStream,
         };
 
-        let graph = AudioEngineRuntime::new_in_process(cfg.clone(), RuntimeMode::HeadlessDaemon)
-            .unwrap()
-            .into_graph();
         let mut driver = PlatformAudioIoDriver::new(128);
         let plan = select_clock_plan_with_resolver(cfg, |_| None);
         let processor = DirectCallbackProcessor::from_plan_with_counters(
@@ -4258,7 +4277,22 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "macos")]
     impl PlatformAudioIoDriver {
-        fn run_master_callback(&mut self) {
+        /// Device of the open stream of each input.
+        pub(crate) fn opened_inputs(&self) -> Vec<Option<String>> {
+            let (IoDriverBackend::MacOsDirect { keep_inputs, .. }
+            | IoDriverBackend::MacOsFullDuplex { keep_inputs, .. }
+            | IoDriverBackend::TimerThread { keep_inputs, .. }) = &self.backend
+            else {
+                return Vec::new();
+            };
+            let uid = |stream: &Option<crate::io_macos::MacOsCaptureStream>| {
+                let watch = stream.as_ref()?.watch()?;
+                watch.opened_uid().map(str::to_string)
+            };
+            keep_inputs.iter().map(uid).collect()
+        }
+
+        pub(crate) fn run_master_callback(&mut self) {
             let IoDriverBackend::MacOsDirect { stream, .. } = &mut self.backend else {
                 panic!("the master output must keep running");
             };

@@ -631,8 +631,13 @@ fn adr0289_i5_long_recovery_is_a_standstill() {
     live.assert_plays();
     assert_eq!(live.devices.times_opened(), 1);
     assert!(live.io.limiter.attempts.is_empty());
-    assert!(live.status().running);
     assert_eq!(live.daemon.count_in_log("stalled after_ms=60000"), 1);
+    // A change that opens all devices is taken again. The runtime gets the graph for it, so that no
+    // device of this machine is opened.
+    let graph = live.io.driver.as_mut().unwrap().stop().unwrap().unwrap();
+    live.daemon.runtime.restore_graph(graph);
+    assert_ne!(live.daemon.runtime.config().audio.buffer_frames, 512);
+    assert_eq!(live.commit(|cfg| cfg.audio.buffer_frames = 512), "ok");
 }
 
 #[test]

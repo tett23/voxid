@@ -648,6 +648,160 @@ mod tests {
         assert_eq!(recovery.timing_restart(|| true), None);
     }
 
+    /// A driver on made-up devices that does all the runtime asks for, and what watches it.
+    #[cfg(target_os = "macos")]
+    struct Watched {
+        runtime: AudioEngineRuntime,
+        driver: PlatformAudioIoDriver,
+        recovery: DeviceRecovery,
+        logger: DaemonLogger,
+        now: Instant,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Watched {
+        fn new(ids: &[&str]) -> Self {
+            use crate::config::{OutputDevice, OutputTargetKind};
+
+            crate::io::tests::open_made_up_devices();
+            let mut config = VoxidConfig::default();
+            config.inputs.extend(ids.iter().map(|id| device_input(id)));
+            config.outputs.push(OutputDevice {
+                target_kind: OutputTargetKind::PhysicalDevice,
+                driver_device: Some("uid-speakers".to_string()),
+                ..OutputDevice::new("speakers", "speakers")
+            });
+            let mode = crate::engine::RuntimeMode::HeadlessDaemon;
+            let mut runtime = AudioEngineRuntime::new_in_process(config, mode).unwrap();
+            let graph = runtime.take_graph().unwrap();
+            let driver = crate::io::tests::driver_on_open_devices(graph, runtime.config());
+            let dir = std::env::temp_dir().join(format!("vx279-watched-{}", std::process::id()));
+            let logger = DaemonLogger::open(runtime.config(), Some(&dir));
+            let mut watched = Self {
+                runtime,
+                driver,
+                recovery: DeviceRecovery::default(),
+                logger,
+                now: Instant::now(),
+            };
+            assert_eq!(watched.turn_after(0), DeviceRecoveryTurn::default());
+            watched
+        }
+
+        fn turn_after(&mut self, ms: u64) -> DeviceRecoveryTurn {
+            self.now += Duration::from_millis(ms);
+            // In place of the thread that looks at the devices of this machine.
+            self.recovery.probe.get_or_insert_with(|| probe_of(None));
+            self.recovery
+                .turn(&mut self.driver, self.now, &mut self.logger)
+        }
+
+        fn commit(&mut self, change: impl FnOnce(&mut VoxidConfig)) {
+            let mut next = self.runtime.config().clone();
+            change(&mut next);
+            let mut io = crate::io::Driven::new(
+                &mut self.driver,
+                PlatformAudioIoDriver::run_master_callback,
+            );
+            crate::engine::commit_config_on_runtime(&mut self.runtime, next, Some(&mut io))
+                .unwrap();
+        }
+
+        /// The devices of `ids` can be used.
+        fn plug_in(&mut self, ids: &[&str]) {
+            let devices = UsableDevices {
+                uids: ids.iter().map(|id| format!("uid-{id}")).collect(),
+                ..UsableDevices::default()
+            };
+            self.recovery.probe = Some(probe_of(Some((self.now, devices))));
+        }
+
+        fn waits_for(&self, id: &str) -> bool {
+            self.recovery.watch.is_missing(id)
+        }
+
+        /// Open inputs by number, and the ones that are at fault.
+        fn state(&self) -> (Vec<Option<String>>, Vec<&str>) {
+            let faults = self.driver.faulted_devices().iter();
+            (
+                self.driver.opened_inputs(),
+                faults.map(|fault| fault.device_id.as_str()).collect(),
+            )
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn probe_of(observation: Option<(Instant, UsableDevices)>) -> DeviceProbe {
+        let (tx, observations) = std::sync::mpsc::channel();
+        observation
+            .into_iter()
+            .for_each(|seen| tx.send(seen).unwrap());
+        DeviceProbe {
+            stop: Arc::default(),
+            observations,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn device_input(id: &str) -> crate::config::InputDevice {
+        crate::config::InputDevice {
+            source_kind: crate::config::InputSourceKind::PhysicalDevice,
+            driver_device: Some(format!("uid-{id}")),
+            ..crate::config::InputDevice::new(id, id)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn uids(ids: &[Option<&str>]) -> Vec<Option<String>> {
+        ids.iter().map(|id| id.map(str::to_string)).collect()
+    }
+
+    /// While the devices of `b` and `c` are away, `c` is removed and `a` is added before `b`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0279_i4_i6_lost_input_comes_back_under_its_new_number() {
+        let mut watched = Watched::new(&["b", "c", "d"]);
+        watched.driver.lose("b");
+        watched.driver.lose("c");
+        assert_eq!(watched.turn_after(100), DeviceRecoveryTurn::default());
+        assert!(watched.turn_after(3_000).closed_lost_streams);
+        let open = uids(&[None, None, Some("opened-in-2")]);
+        assert_eq!(watched.state(), (open, vec!["b", "c"]));
+
+        // Nobody waits for `c` any more.
+        watched.commit(|config| config.inputs.retain(|input| input.id != "c"));
+        watched.turn_after(100);
+        assert!(watched.waits_for("b") && !watched.waits_for("c"));
+
+        watched.commit(|config| config.inputs.push(device_input("a")));
+        let open = uids(&[Some("uid-a"), None, Some("opened-in-2")]);
+        assert_eq!(watched.state(), (open, vec!["b"]));
+        assert_eq!(watched.turn_after(100), DeviceRecoveryTurn::default());
+        watched.plug_in(&["b", "c"]);
+        watched.turn_after(1_500);
+        watched.plug_in(&["b", "c"]);
+        let turn = watched.turn_after(100);
+        assert!(turn.reopened && turn.restart.is_none(), "{turn:?}");
+        let open = uids(&[Some("uid-a"), Some("uid-b"), Some("opened-in-2")]);
+        assert_eq!(watched.state(), (open, vec![]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0279_i6_new_input_that_goes_away_at_once_faults_alone() {
+        let mut watched = Watched::new(&["b", "c"]);
+        watched.commit(|config| config.inputs.push(device_input("a")));
+        watched.driver.lose("a");
+        assert_eq!(watched.turn_after(1), DeviceRecoveryTurn::default());
+        let turn = watched.turn_after(3_000);
+        assert!(
+            turn.closed_lost_streams && turn.restart.is_none(),
+            "{turn:?}"
+        );
+        let open = uids(&[None, Some("opened-in-0"), Some("opened-in-1")]);
+        assert_eq!(watched.state(), (open, vec!["a"]));
+    }
+
     #[test]
     fn adr0259_i11_missing_devices_are_reported_while_restarting() {
         use crate::engine::{FaultedDeviceDirection, FaultedDeviceEntry, RuntimeMode};

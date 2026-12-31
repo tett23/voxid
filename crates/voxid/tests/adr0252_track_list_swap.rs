@@ -561,9 +561,8 @@ fn adr0252_i8_rebuild_discards_older_swaps() {
     }
 }
 
-/// While the driver keeps the graph, even a change that needs a rebuild reaches it by commands.
-/// The lists must follow, or the next swap would take one track for another.
-/// The change is refused, because another thread has the graph (root ADR 0279).
+/// While another thread has the graph, a change that needs a rebuild is refused (root ADR 0279). The
+/// lists must stay as they are, or the next swap would take one track for another.
 #[test]
 fn adr0252_i6_combined_change_without_the_graph_keeps_the_lists_in_step() {
     let assets = Assets::new();
