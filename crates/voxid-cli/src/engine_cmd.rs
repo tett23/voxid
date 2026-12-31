@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Subcommand, ValueEnum};
 use voxid::edit::{self, DeviceKind};
-use voxid::engine::IpcRequest;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use voxid::engine::{
     EngineError, IpcResponse, default_runtime_dir, engine_endpoint, send_ipc_request,
 };
+use voxid::engine::{IoDiagnosticsSnapshot, IpcRequest};
 use voxid::telemetry::AudioEngineStatus;
 
 pub type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -125,6 +125,24 @@ pub fn query_live_status() -> Option<AudioEngineStatus> {
 #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
 #[must_use]
 pub fn query_live_status() -> Option<AudioEngineStatus> {
+    None
+}
+
+/// Asks the running engine about its audio devices, if available (root ADR 0289).
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[must_use]
+pub fn query_live_io_diagnostics() -> Option<IoDiagnosticsSnapshot> {
+    let sock = engine_endpoint(&default_runtime_dir());
+    match send_ipc_request(&sock, &IpcRequest::IoDiagnostics) {
+        Ok(IpcResponse::IoDiagnostics(diagnostics)) => Some(diagnostics),
+        _ => None,
+    }
+}
+
+/// Asks the running engine about its audio devices, if available (root ADR 0289).
+#[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+#[must_use]
+pub fn query_live_io_diagnostics() -> Option<IoDiagnosticsSnapshot> {
     None
 }
 
