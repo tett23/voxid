@@ -579,16 +579,9 @@ fn samples_after(
     }
     stop(&mut cfg);
     let result = commit_config_on_runtime_with_crossfade(&mut rt, cfg, None, crossfade_ms);
-    match result {
-        // A scene does not fit in a full queue, because of the commands that set its fade. Its
-        // stops are applied, whether or not the answer says that something is missing.
-        Err(reason) if way == Way::FullQueue && crossfade_ms.is_some() => {
-            assert_eq!(reason, only_stops());
-        }
-        result => {
-            result.unwrap();
-        }
-    }
+    // A scene does not fit in a full queue, because of the commands that set its fade. Its stops
+    // are all it changes, so nothing is missing once they are applied.
+    result.unwrap();
     let mut graph = graph.or_else(|| rt.take_graph()).unwrap();
     let heard = play(&mut graph);
     rt.stop_recording().unwrap();
