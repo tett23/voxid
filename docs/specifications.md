@@ -973,7 +973,7 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 復旧中であることだけを理由に断る `io_recovering` は、まだ無い（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
 
 - 待つシーン: 最後に断られたか、`config.toml` の後に届いた一つだけを覚える。新しいシーンが適用されるか、待つことになれば、それに替わる。シーンの OFF とミュートは、待たせるときに適用する。
-- シーンの後の変更: 待つ間に受け付けた変更は、最後の値を控え（`config_merge/changes.rs`）、シーンを今の設定から組み立て直した上に重ねる。シーンが構成プロファイルを替えるときは、入出力はプロファイルの値にし、OFF とミュートだけを重ねる。
+- シーンの後の変更: 待つ間に受け付けた変更は、最後の値を控え（`config_merge/changes.rs`）、シーンを今の設定から組み立て直した上に重ねる。シーンが構成プロファイルを替えるときは、入出力はプロファイルの値にし、OFF とミュートだけを重ねる。CLI の `DevicesGain` のように一つの値を指す要求は、CLI が先に書いたファイルと一緒に値が入っても、また今と同じ値でも、控える。ファイルのほかの値は控えない。
 - 待つ `config.toml`: 一つだけ待ち、始めるときのファイルを読む。エンジンの変更を要しない差は、待たずに取り込む。IPC の要求がファイルを読み直すときも待たない。
 - 止めたもの: `config.toml` が待つ間に受け付けた OFF とミュートは、指令やシーンのものも含めて控え（`host/stop_items.rs`）、取り込む設定に重ねる。後から受け付けた ON とミュートの解除は、控えから除く。デーモンは `config.toml` に書かないので、ファイルには ON のまま残ることがある。
 - 順序: ドライバーが戻った周回か、失ったストリームを閉じた周回で、OFF の当て直し、待つシーン、残りの当て直しの順に行う。`config.toml` のほうが先に変わっていれば、キューに空きがあっても、シーンはその取り込みの後に適用し、もう一度当て直す。復旧していないときに、`config.toml` が 50 ms のデバウンスを待つ間も同じである。
@@ -1151,7 +1151,7 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 復旧の終わりを待つ間は、次のように動く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`bridge/deck_commit/recovery.rs`）。
 
 - 終わりの判定: `IoDiagnostics` を 1 秒ごとに読み、`io_state` が `recovering` でも `stalled` でもなくなったら、溜めた変更を合わせて一度だけ送り直す。それも断られたら、理由によらず、断られたときと同じに戻す。戻った機器は OFF のままである。
-- 待つ上限: `recovering` を最初に見てから 65 秒たっても続くか、断られてから 65 秒たっても `io_state` が分からなければ、溜めた変更を戻し、`Audio devices have not recovered for over a minute, so the change was undone.` と示す。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
+- 待つ上限: GUI がその復旧を最初に見た時（変更を断られた時か、`recovering` を読んだ時の早いほう）から数えて、65 秒たっても終わらなければ、溜めた変更を戻し、`Audio devices have not recovered for over a minute, so the change was undone.` と示す。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
 - 今この待ちに入る場面: 今のデーモンが返す理由は `only_stops_applied` だけである。復旧中でも、キューに空きがあれば変更は認められ、OFF もミュートも含まない変更は、空きが無いと `command_queue_full` で断られてすぐに戻る。どちらの場合も待ちにならない。
 - 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す。`stalled` を返すデーモンは、まだ無い（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 - 待たないもの: ミュート、OFF、録音と再生の停止はすぐに送る。元に戻して差が無くなれば、送らずに待ちを終える。
