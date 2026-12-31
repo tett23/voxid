@@ -204,7 +204,7 @@ BGM を `Fade` で停止すると、そのとき鳴っている音量から、�
 また、コンパイル済みグラフ上の DSP ノード（`VoiceConversion`、`VoiceProfile`、`BinauralPanner`、`Reverb`、`VoiceIsolation`、`GainPan`、`Delay`、`Equalizer`、`Compressor`、`Limiter`、`NoiseGate`、`NoiseSuppressor`）および `CompiledDuckingRule` の有効・無効・バイパス切替は、共通の `SmoothedParam` と `crossfade_wet_dry` による 10 ms（48 kHz で 480 サンプル）ランプで遷移し、フェードアウト整定後に内部リングバッファとフィルタ状態をゼロクリアする（[ADR 0133](adr/0133-click-free-dsp-node-enable-and-bypass-crossfade.md)、[ADR 0163](adr/0163-reverb-dsp-node.md)、[ADR 0193](adr/0193-voice-isolation-ns-and-aec-node.md)）。
 さらに、起動時・停止時・グラフ差し替え時・グループ遷移時・キャプチャプライミング時のポップおよびクリックノイズを防ぐため、`DirectCallbackProcessor` と `CaptureProducer` は起動時に `SmoothedParam` で 20 ms（48 kHz で 960 サンプル）のフェードインを行い（`AudioGraph` 単体の 1 ブロック決定論的処理は初期減衰なしで維持）、`CompiledStep::Group`（`CompiledNodeGroup`）はメンバーおよびグループのバイパス（`!group.enabled || group.bypass` での入力素通りを含む、[ADR 0104](adr/0104-node-group-off-bypasses-remove-byp-button.md)）遷移を `SmoothedParam` でクロスフェードする。`VoiceConversionProcessor` は `bypass: true -> false` または `enabled: false -> true` 時に `fft_size` サンプルのウォームアップ充填後にランプを開始し、STFT 合成出力へソフトクリップのピークガードを適用する。また、`switch_snapshot` の同一スナップショット no-op、グラフまたはダッキングのみの変更時のストリーム維持 `SwapCompiledGraph`（10 ms フェード付き）、ドライバ `stop()` 前の 10 ms フェードアウト、ならびに `CaptureBridgePool`（`asrc.enabled == true` の実機 ASRC スロット限定）と `MacOsOutputStream` の 512 フレームバースト対応ウォーターマークとプライミング待機後の 10 ms フェードインを実施する（[ADR 0134](adr/0134-startup-master-and-bus-fade-in-ramp.md)、[ADR 0140](adr/0140-fix-fullduplex-sample-rate-disabled-capture-and-low-latency.md)）。さらに、`PrimedOutputRingReader::read_interleaved` はプライミング完了後のアンダーラン時に `SharedRing::read_frames` の契約を変更せず、`RING_BOUNDARY_FADE_MS`（`3.0 ms`、`48,000 Hz` で `144` フレーム、`ring_boundary_fade_frames_for_rate` で算出）かけて半余弦フェードアウトし（完了後は厳密な `[0.0, 0.0]`）、復帰時は減衰後フレームから新データへ半余弦フェードインする（[ADR 0188](adr/0188-macos-tap-buffer-metrics-and-output-ring-fade.md)）。
 
-ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。監視するファイルの更新時刻は IPC 要求を適用する直前にも確かめる。ファイルの内容が稼働中の設定と同じか、エンジンの変更を要しない差だけであれば、50 ms を待たずに取り込んで読み直しを予約しない。これにより、GUI が保存した編集の読み直しが、その直後に IPC で届いた編集を取り消すことを防ぐ（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、[ADR 0162](adr/0162-resident-daemon-lifecycle-and-headless-persistence.md)）。起動中に保存された `config.toml` は、起動を終えたと示す前に読み直す。基準にする更新時刻は、起動の初めに設定を読む直前に取る。`GetConfig` には、変わったファイルを 50 ms を待たずに読み直してから答える。GUI がつなぎ直すときに古い設定を受け取り、保存した変更を次の操作で消すことを防ぐためである（[root ADR 0260](adr/0260-wait-for-starting-daemon.md)）。
+ネイティブの制御スレッドは `config.toml` と適用中スナップショットの更新を 50 ms のデバウンスで監視し、検証に成功した場合のみ設定をホットリロードする。監視するファイルの更新時刻は IPC 要求を適用する直前にも確かめる。ファイルの内容が稼働中の設定と同じか、エンジンの変更を要しない差だけであれば、50 ms を待たずに取り込んで読み直しを予約しない。これにより、GUI が保存した編集の読み直しが、その直後に IPC で届いた編集を取り消すことを防ぐ（[ADR 0005](adr/0005-audio-engine-runtime-and-control-plane.md)、[ADR 0162](adr/0162-resident-daemon-lifecycle-and-headless-persistence.md)）。起動中に保存された `config.toml` は、起動を終えたと示す前に読み直す。基準にする更新時刻は、起動の初めに設定を読む直前に取る。`GetConfig` には、変わったファイルを 50 ms を待たずに読み直してから答える。GUI がつなぎ直すときに古い設定を受け取り、保存した変更を次の操作で消すことを防ぐためである（[root ADR 0260](adr/0260-wait-for-starting-daemon.md)）。音声の復旧中は、どちらの読み直しも復旧の終わりまで待つ。OBS のシーンが別のスナップショットに替えただけでは、ファイルの保存とみなさず、読み直さない（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
 
 デーモンは、IPC で受けてまだ `config.toml` に無い編集（未保存の編集）を、読み直しで残す（[root ADR 0241](adr/0241-merge-unsaved-gui-edits-with-external-config-changes.md)）。
 読んだファイルの設定をそのまま使わず、`voxid::config_merge::merge_unsaved` で未保存の編集を重ねた結果を適用する。
@@ -688,12 +688,14 @@ OFF とミュートの音は、当て直しを待たず、指令のキューを�
 
 - 時機: ドライバーが戻った周回か、失ったストリームを閉じた周回で、次の IPC の要求を処理する前に行う。閉じた後に全体を開き直すときは、開き直しが今の設定を使う。
 - 差: ドライバーの設定と今の設定を `id` で比べ、`enabled` が違う入力と出力だけを、OFF、ON の順に開け閉めする。差が無ければ、機器に触れない。
-- 時計の計画が変わるときは、一つずつ開け閉めせず、差をすべて当てた設定で全体を一度だけ開き直す。
+- 差を順に当てる途中で一度でも時計の計画が変わるときは、一つずつ開け閉めせず、差をすべて当てた設定で全体を一度だけ開き直す。
 - 開けなかった機器は、当て直しでは試さず、上の「開き直す」に任せる。その機器が OFF になっていれば、待つのをやめる。
 - 待つ間: 開いているストリームの喪失の印が一つでも真なら、ON/OFF の変更も当て直しも、機器に触れない。印は、機器を開け閉めする直前に毎回見る。
 - 記録: 切り替わった機器だけを、`io_recovery` の行に `resynced inputs_off=mic inputs_on=line outputs_off= outputs_on=` のように書く。
 
-開き直す間に届いた、入力の追加のような構造の変更は、グラフには入るが、機器には届かない。空きの不足で断られた OBS の場面は、OFF とミュートのほかは失われる。どちらも、[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に直す。
+開き直す間に届いた、入力の追加のような構造の変更は、グラフには入るが、機器には届かない。[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に直す。
+待たせた OBS のシーンと `config.toml` は、当て直しと合わせて適用する（「復旧の終わりを待つ変更」）。
+
 さらに `PlatformAudioIoDriver::set_block_frames` は停止中（`Idle`）に限って `block_frames` を `MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES` へクランプ更新して `latency_metrics.actual_buffer_frames` を同期し（稼働中は `Err(EngineError::AlreadyRunning)`）、`commit_config_on_runtime_with_crossfade` の `requires_stream_rebuild == true` 経路は再起動前にこれを呼び出してドライバ層とグラフ層のブロック長を一致させる（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 あわせて `CaptureBridgePool::process_graph_block_with_direct` は消費フレーム数を `graph.max_block_frames()` で制限し、`DirectCallbackProcessor::process_callback` および `process_callback_interleaved` は `chunk_limit = self.max_block_frames.min(self.graph.max_block_frames())` でチャンク分割（`chunk_limit == 0` 時は対象範囲をゼロ埋めして打ち切り）し、`process_single_chunk` は `processed < frames` の末尾をフェードおよび共有メモリ・追加出力リング転送前にゼロ埋めすることで、残留サンプル混入・入力リング過剰消費・無限ループを多層に防ぐ（[ADR 0180](adr/0180-buffer-size-switch-crackling-and-degraded-io.md)）。
 
@@ -962,6 +964,22 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 `SendCommand` で届いた OFF とミュートは、設定に入らないが、設定からグラフかスナップショットを作り直しても残る（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 ランタイムは、入力の OFF、グループの OFF、入力、出力、グループのミュートを、`SendCommand` の `ApplySnapshot` に含まれる値も合わせて、設定の `id` ごとに控える（`CommandOnlyStops`）。`reload_config` は、設定に控えを重ねてからグラフかスナップショットを作るので、最初のブロックから無音になる。`GetConfig` が返す設定と版番号は変わらない。
 
+#### 復旧の終わりを待つ変更
+
+空きの不足で断られた OBS のシーンと、復旧中に変わった `config.toml` は、捨てずに待たせ、復旧の後に適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`host/waiting.rs`）。
+復旧中とは、`IoDiagnostics` の `io_state` が `recovering` の間である。
+
+- 待つシーン: 最後に断られた一つだけを覚える。新しいシーンが適用されるか、待つことになれば、それに替わる。シーンの OFF とミュートは、断ったときに適用してある。
+- シーンの後の変更: 待つ間に受け付けた変更は、最後の値を控え（`config_merge/changes.rs`）、シーンを今の設定から組み立て直した上に重ねる。シーンが構成プロファイルを替えるときは、入出力はプロファイルの値にし、OFF とミュートだけを重ねる。
+- 待つ `config.toml`: 一つだけ待ち、始めるときのファイルを読む。エンジンの変更を要しない差は、待たずに取り込む。IPC の要求がファイルを読み直すときも待たない。
+- 止めたもの: `config.toml` が待つ間に受け付けた OFF とミュートは、指令やシーンのものも含めて控え（`host/stop_items.rs`）、取り込む設定に重ねる。後から受け付けた ON とミュートの解除は、控えから除く。デーモンは `config.toml` に書かないので、ファイルには ON のまま残ることがある。
+- 順序: ドライバーが戻った周回か、失ったストリームを閉じた周回で、OFF の当て直し、待つシーン、残りの当て直しの順に行う。`config.toml` のほうが先に変わっていれば、シーンはその取り込みの後に適用し、もう一度当て直す。
+- 空きの不足: 復旧の後もキューに空きが無ければ待ち続け、空きが増えるたびに、IPC の要求を処理する前にやり直す。復旧していないときの `config.toml` の読み直しも、同じように空きを待つ。
+- 終わり: キューが空でも入らない変更と、ほかの理由で失敗した変更は、警告を書いて捨てる。`config.toml` で OBS の接続の設定が変わったときは、つなぎ直した OBS が今のシーンを送るので、待つシーンを捨てる。
+- 記録: シーンを待たせると ``INFO obs_ws: scene `Live` waits for audio recovery``、適用すると ``INFO obs_ws: applied waiting scene `Live` `` と `daemon.log` に書く。
+
+開き直すスレッドが異常終了すると、`io_state` は `recovering` のままになり、待つシーンと `config.toml` はデーモンの再起動まで適用されない。[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md) の実装で直す。
+
 #### 止める指令の空き
 
 音を止める指令は、復旧が長引いて指令のキューが埋まっても断られない（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
@@ -973,7 +991,7 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 - 空きが 512 件以下の間は、同じ対象の同じ止める指令を二度積まない（`engine/stops.rs` の `CommandSender`）。
 - 設定の変更は、必要な件数を、機器と設定に触れる前に数える。足りなければ、何も変えずに断る。
 - 断る変更に、今ある `id` の OFF かミュートが含まれていれば、それだけを適用し、残りを断って `EngineError::OnlyStopsApplied` を返す。設定が変わるので、版番号は一つ進む（設定を変えない `SendCommand` では進まない）。入力と出力の削除は、OFF として扱う。`CommitConfig`、`LiveCommit`、OBS の場面、`ApplySnapshot` の `SendCommand`、ファイルを読み直す IPC の要求が、これに当たる。
-- デーモンが `config.toml` の変更を見つけて読み直すときだけは、分けずに丸ごと断る。
+- デーモンが `config.toml` の変更を見つけて読み直すときだけは、分けずに丸ごと断り、空きができてからやり直す。
 
 IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
 控えは項目ごとに、逆向きの指令を受け付けたとき、設定の変更でその項目が変わったとき、対象が設定から消えたときに捨てる。指令の列が満ちるなどして断った指令では、控えは変わらない。
@@ -1015,6 +1033,7 @@ OBS WebSocket v5 連携によるシーン連動プリセット切替は、`[obs_
 非ループバックの平文 `ws://` URL は `allow_insecure_remote = true` が無い限り設定検証で拒否し、リモート `wss://` は TLS 未同梱エラー `EngineError::UnsupportedTarget` として安全に失敗させる。
 `password` は `Debug` 出力、ログ、GUI、および `voxid obs status` のいずれでも `[REDACTED]` にマスクし、`password_env` は環境変数名と設定有無のみを表示する。
 シーン変更（初期 `GetCurrentProgramScene` 応答および `CurrentProgramSceneChanged` イベント）は `EngineReconciler::diff_with_crossfade` と `commit_config_on_runtime_with_crossfade` を経由し、`EngineCommand::SetSmoothingMs` で `crossfade_ms`（`0.0..=500.0` ms）の線形ランプ長を適用して `SwapCompiledGraph` を伴わず切り替える。
+指令のキューの空きの不足で断られたシーンは、「復旧の終わりを待つ変更」のとおり、待ってから適用する（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
 GUI の設定モーダルは `SettingsTab::Obs`（`OBS` タブ）で接続状態、マスク済みパスワード、非ループバック警告、切断時ポリシー、および `scene_bindings` 編集を提供し、CLI は `voxid obs`（`status`、`set`、`bind`、`unbind`、`list-bindings`、`--password` 引数なし）を提供する。
 
 デスクトップ常駐時のメニューバー（macOS）とシステムトレイ（Windows、Linux `ksni`）は、`voxid-gui` の任意 feature `system-tray` 配下（`tray_native.rs`）に分離し、`wasm32` および既定ビルドへ OS トレイ依存（`tray-icon`、`muda`）を含めない（[ADR 0164](adr/0164-system-tray-menubar-status-and-bypass.md)）。
@@ -1119,9 +1138,16 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 | 結果 | 扱い |
 | --- | --- |
 | 認められた | 溜めた変更が残っていれば、上の順で送る |
-| 断られた | 送った分だけを戻し、理由を示して、取り消しとやり直しの記録を消す。後の変更は残して送る |
+| 残りの段が、復旧を理由に断られた（`io_recovering`、`io_recovery_stalled`、`only_stops_applied`） | 変更を画面に残し、デーモンの設定を読み直して、復旧の終わりを待つ（後述） |
+| ほかの理由で断られた | 送った分だけを戻し、理由を示して、取り消しとやり直しの記録を消す。後の変更は残して送る |
 | 版番号か、デーモンの PID が違う | 適用されていないので、デーモンの設定を読み、変更を重ねて送り直す。3 回送り直しても違えば、断られたときと同じに扱う |
 | 分からない（時間切れ、切断） | 失敗とは示さない。ほかの要求に応答が届いてからデーモンの設定を読み、足りない変更があれば一度だけ送り直す。送り直しても適用されなければ、断られたときと同じに扱う |
+
+復旧の終わりを待つ間は、次のように動く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`bridge/deck_commit/recovery.rs`）。
+
+- 終わりの判定: `IoDiagnostics` を 1 秒ごとに読み、`io_state` が `recovering` でも `stalled` でもなくなったら、溜めた変更を合わせて一度だけ送り直す。それも断られたら、理由によらず、断られたときと同じに戻す。戻った機器は OFF のままである。
+- 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す。`stalled` を返すデーモンは、まだ無い（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
+- 待たないもの: ミュート、OFF、録音と再生の停止はすぐに送る。元に戻して差が無くなれば、送らずに待ちを終える。
 
 OFF とミュートは、断られても、結果が分からなくても、画面と `config.toml` の値を戻さない。
 3 回送り直しても適用されなければ、その機器に `Not applied` と示して返事待ちを終え、次の変更の前にもう一度送る。
@@ -1131,7 +1157,7 @@ OFF とミュートは、断られても、結果が分からなくても、画�
 録音を止めている間に GUI を終了しようとすると、止まったことを確かめてから終わる。`NOT RESPONDING` のときと、デーモンにつながらないか再起動しているまま 3 秒たったときは、録音を止めずに終わるかを終了の確認で選ぶ。
 Dock やログアウトから GUI が直接終わるときは、録音の停止をデーモンに送り、返事を最長 1 秒待って終わる。デーモンは、読み込みを終えてから録音を止める。
 
-OFF、ミュート、機器の削除を溜めている間に GUI を終了しようとすると、`Turning off inputs and outputs before quitting...` と示し、デーモンに認められてから終わる。待つ間は、`Quit Anyway` と `Cancel` を選べる。
+OFF、ミュート、機器の削除を溜めている間に GUI を終了しようとすると、`Turning off inputs and outputs before quitting...` と示し、デーモンに認められてから終わる。削除した機器がデーモンで OFF になっていれば、待たない。待つ間は、`Quit Anyway` と `Cancel` を選べる。
 `Quit Anyway` と、確認を出せない終了では、設定を保存し、対象を無音にする要求（`SetInputEnabled`、`SetBusMute`、`SetGroupMute`）を送って、返事を待たずに終わる。送るのにかける時間は、全部で 1 秒までである。
 
 `Restart Daemon` と GUI だけの終了は、デーモンに尋ねずに画面の設定を保存してから進む。再起動に失敗すると、溜めた停止と変更を戻し、動き続けているデーモンに送る。再起動の間に機器を変えると、画面に示して残し、再起動の後のデーモンに送る。

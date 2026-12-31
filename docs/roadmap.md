@@ -27,12 +27,8 @@ UI 品質と動作安定性の改善を進める。
 - **GUI 表示切替時の CPU 使用率最適化**：波形表示、ノードエディタ、および各パネルの表示切替時に発生する不要な再描画と計算負荷を削減し、配信ソフトとの同時稼働を妨げないようにする。
 - **GUI 全体のリファクタリングおよびパーツカタログ化**：肥大化した描画コードを共通コンポーネントへ整理し、見た目と操作規則を確認できるパーツカタログを整備する。
 - **デーモン IPC のイベント駆動待機**：常駐デーモンとの IPC 通信におけるポーリング待ちをイベント駆動待機へ置き換え、待機中の CPU 消費と応答遅延を低減する。
-- **復旧中に届いた場面と編集の扱い（未実装）**：音声の復旧中に空きの不足で断られた OBS の場面を覚えて復旧の後に適用し、`config.toml` の取り込みと、断られた GUI の編集を、復旧の終わりまで待たせる（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md) の残り）。入力の追加や削除を復旧中に断る [root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md) の実装と一緒に入れる。
-  同じ変更で、次の四つも直す。
-  - GUI は、`only_stops_applied` の後にデーモンの設定を読み直さず、次の送信までは消したはずの機器を ON と示す。
-  - デーモンが自分で見つけた `config.toml` の変更は、指令のキューの空きが足りないと、警告だけを残して捨てる。
-  - 開き直すスレッドが異常終了すると、`io_state` は `recovering` のままになる（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
-  - 同じ機器を使う二つの入力の ON と OFF を入れ替えると、当て直しが全体を二度開き直すことがある（推測）。
+- **復旧のスレッドを失った後の作り直し（未実装）**：機器を開き直すスレッドが異常終了すると、`io_state` は `recovering` のままになり、待たせた OBS のシーンと `config.toml` は、デーモンを再起動するまで適用されない。音声を作り直し、待つ変更も反映する（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)、[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
+- **復旧中の入力の追加と削除を断る（未実装）**：復旧中の構造の変更を `io_recovering` で断り、設定だけが先に変わらないようにする。断られたシーンと GUI の編集を待たせる側は実装してある（[root ADR 0279](adr/0279-add-inputs-without-stopping-other-streams.md)）。
 
 ## v1.0.0-rc.3
 
@@ -86,6 +82,7 @@ UI 品質と動作安定性の改善を進める。
 - **仮想出力を消した後の OBS の音（`v1.0.0-rc.2` または `v1.0.0` で確かめる）**：仮想出力を三つ作り、OBS で二つ目を選んだまま一つ目を消し、続けてデーモンを再起動する。どの時点でも、OBS に二つ目の音が届くことを聞く（[root ADR 0288](adr/0288-pin-virtual-device-shared-memory-slots.md)）。
 - **仮想機器の ON/OFF と、開いた直後の古い音（`v1.0.0-rc.2` または `v1.0.0` で確かめる）**：OFF でデーモンを起動した仮想出力を OBS で開き、ON にすると音が届くこと、10 秒 OFF にして ON に戻しても遅れが増えないことを聞く。続けて、OBS で仮想出力を閉じて 1 秒より長く待ち、開き直した直後に閉じる前の音が鳴らないことを聞く（[root ADR 0290](adr/0290-align-virtual-device-toggles-and-drop-stale-audio.md)）。
 - **復旧中の ON/OFF（`v1.0.0-rc.2` または `v1.0.0` で確かめる）**：物理機器を開いた状態で全体の開き直しを起こし、その間に、OFF の入力を ON に、別の入力を OFF にする。戻った後に ON の入力の音が出て、OFF の入力の機器が閉じ、`daemon.log` に `resynced` の行が一つ出ることを見る。続けて、USB マイクを抜いた直後の 1 秒の間に別の入力を ON にし、マイクが閉じた後に音が出ることを聞く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
+- **復旧中の `config.toml` と、OBS のシーン（`v1.0.0-rc.2` または `v1.0.0` で確かめる）**：全体の開き直しの間に、`config.toml` のゲインを書き換えて保存し、戻った後にそのゲインになることを聞く。続けて、復旧していないときに、入力を一つ OFF にするスナップショットを結び付けた OBS のシーンに切り替え、1 秒たってもその入力が鳴らないことを聞く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。
 - **GUI、CLI、および Wasm ブラウザ試用の手動確認（`v1.0.0-rc.2` で確かめる）**：デスクトップ GUI 上の 2D 波形とメーター表示、空状態と非ブロッキング読み込み、アセットブラウザと外部ファイルドロップ、CLI ミキサーコマンド、およびブラウザ上での WebAssembly 試用動作を確認する（[ADR 0004](adr/0004-gpui-shell-and-2d-waveform-view.md)、[ADR 0006](adr/0006-level-and-loudness-metering.md)、[ADR 0007](adr/0007-wasm-browser-trial-and-wasi-build.md)、[ADR 0009](adr/0009-gui-engine-and-metering-integration.md)、[ADR 0010](adr/0010-cli-mixer-group-send-commands.md)、[ADR 0016](adr/0016-ui-empty-state-design-principle.md)、[ADR 0018](adr/0018-non-blocking-ui-and-loading-threshold.md)、[ADR 0019](adr/0019-audio-asset-browser-and-drag-to-input.md)、[ADR 0020](adr/0020-external-file-drop-copy-to-assets.md)）。
 - **32-bit float 録音と通常 CI 予算の実運用確認（`v1.0.0-rc.2` で確かめる）**：実機環境での 32-bit float WAV 連続録音、保存先フォルダ選択ダイアログ、`REC` と `Stop` で録音した音声の `Recorded` タブ表示と再生、ブラウザ試用モードにおける録音ボタンの無効化案内、GitHub Actions 上での通常 CI 300 秒予算の達成、および `release-and-nightly.yml`（`schedule` または `v*` タグ実行）に 300 秒上限が課されないことを確認する（[ADR 0026](adr/0026-audio-recording-and-output-directory.md)、[ADR 0027](adr/0027-standard-ci-duration-budget.md)）。
 - **常駐デーモン終了耐性と再接続の実機確認（`v1.0.0` のリリースで確かめる）**：macOS 実機で `voxid daemon install` と `voxid daemon start` 後に `voxid-gui` を `Cmd+Q` で終了しても音声が途切れず、再起動後に設定とライブ波形が復帰することを確認する（[ADR 0162](adr/0162-resident-daemon-lifecycle-and-headless-persistence.md) `A3`）。前セッションで指示者確認済みだが、`docs/audits/` の記録が未作成のため本節に残す。
