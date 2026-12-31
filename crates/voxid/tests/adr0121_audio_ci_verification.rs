@@ -41,6 +41,8 @@ fn adr0121_i2_windows_wasapi_catalog_enumerates_without_panic() {
 #[cfg(target_os = "windows")]
 #[test]
 fn adr0121_i3_windows_default_shm_runtime_sync() {
+    use std::time::{Duration, Instant};
+
     use voxid::backend::{
         AudioBackend, DeviceDirection, DeviceId, SHM_DEVICE_NAME_MAX_BYTES,
         WindowsVirtualAudioBackend,
@@ -135,6 +137,9 @@ fn adr0121_i3_windows_default_shm_runtime_sync() {
     runtime
         .reload_config_str(&toml::to_string(&next).unwrap())
         .unwrap();
+    assert!(runtime.take_backend_warnings().is_empty());
+    // An OFF reaches the device one second later (root ADR 0290).
+    runtime.sync_virtual_toggles(Instant::now() + Duration::from_secs(1));
     assert!(runtime.take_backend_warnings().is_empty());
 
     let after = runtime.virtual_backend_devices();
