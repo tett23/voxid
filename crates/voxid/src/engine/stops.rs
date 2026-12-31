@@ -26,6 +26,8 @@ pub(super) enum StopTarget {
         instant: bool,
     },
     FoleyTrack(usize),
+    /// Sounds that wait in a queue of sound effects. The one that plays goes on.
+    SeQueue(usize),
     Preview,
 }
 
@@ -50,6 +52,7 @@ impl StopTarget {
                 track_idx,
                 playing: false,
             } => Some(Self::FoleyTrack(track_idx)),
+            EngineCommand::SeClearQueue { queue_idx } => Some(Self::SeQueue(queue_idx)),
             EngineCommand::StopPreview => Some(Self::Preview),
             _ => None,
         }
