@@ -888,6 +888,10 @@ impl AudioEngineRuntime {
     /// those in replaced track lists. Returns how many came back outside of a list.
     pub fn drain_returned_clips(&mut self) -> usize {
         self.track_lists_in_flight -= self.track_list_return_rx.drain_drop();
+        if self.cmd_tx.has_lost_graph() {
+            // None of them comes back.
+            self.track_lists_in_flight = 0;
+        }
         let drained = self.file_return_rx.drain_drop();
         if let Some(locks) = self.clip_locks.as_mut() {
             locks.release_unused();

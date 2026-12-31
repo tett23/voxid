@@ -3963,7 +3963,7 @@ impl IoStallMonitor {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::{
         AudioBackend, AudioFormat, DeviceDirection, DeviceId, MacOsShmAudioBackend,
@@ -4119,7 +4119,7 @@ mod tests {
     /// A driver with two microphones, a master output and an extra output, all open on made-up
     /// devices.
     #[cfg(target_os = "macos")]
-    fn driver_with_open_devices(cfg: &VoxidConfig) -> PlatformAudioIoDriver {
+    pub(crate) fn driver_with_open_devices(cfg: &VoxidConfig) -> PlatformAudioIoDriver {
         use crate::io_macos::{
             MacOsCaptureStream, MacOsDirectOutputDriver, MacOsInputStream, MacOsOutputStream,
         };
@@ -4162,7 +4162,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn physical_devices_config() -> VoxidConfig {
+    pub(crate) fn physical_devices_config() -> VoxidConfig {
         let mut cfg = VoxidConfig::default();
         for id in ["mic", "guitar"] {
             let mut inp = InputDevice::new(id, id);
@@ -4188,7 +4188,7 @@ mod tests {
             stream.run_callback();
         }
 
-        fn lose(&self, id: &str) {
+        pub(crate) fn lose(&self, id: &str) {
             let IoDriverBackend::MacOsDirect {
                 keep_inputs,
                 keep_extra_outputs,

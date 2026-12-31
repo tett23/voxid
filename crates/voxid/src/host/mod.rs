@@ -47,10 +47,9 @@ use config_watch::{
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
 use io_health::{
-    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart, is_recovering,
+    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart, has_to_wait,
     prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
-use io_resync::{ResyncPart, resync_driver};
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
 use virtual_slots::{VirtualSlots, sync_virtual_toggles};
@@ -571,9 +570,8 @@ pub fn run_headless_daemon_with(
                 .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
             // A restart opens the devices as configured now. Otherwise the changes that waited for
             // the lost streams reach the devices here (root ADR 0287).
-            if trigger.is_none()
-                && turn.closed_lost_streams
-                && waiting.end_recovery(
+            if trigger.is_none() && turn.closed_lost_streams {
+                waiting.end_closing(
                     driver,
                     &mut Host {
                         path,
@@ -583,12 +581,7 @@ pub fn run_headless_daemon_with(
                         recent_io_warnings: &mut recent_io_warnings,
                         logger: &mut logger,
                     },
-                )
-            {
-                io_stall_monitor.reset(
-                    restart_generation,
-                    driver.stats().callbacks_processed,
-                    Instant::now(),
+                    &mut io_stall_monitor,
                 );
             }
             if let Some(trigger) = trigger
@@ -603,34 +596,21 @@ pub fn run_headless_daemon_with(
         }
 
         // What waited goes before the requests (root ADR 0287).
-        if waiting.is_any() || config_watch.reload_at().is_some() {
-            let revision = runtime.config_revision();
-            let is_away = is_recovering(io_driver_opt.as_ref());
-            adopted_before_requests |= waiting.run(
-                &mut Host {
-                    path,
-                    runtime: &mut runtime,
-                    watch: &mut config_watch,
-                    edits: &mut unsaved_edits,
-                    recent_io_warnings: &mut recent_io_warnings,
-                    logger: &mut logger,
-                },
-                io_driver_opt.as_mut(),
-                is_away,
-                Instant::now(),
-            );
-            // What did not switch at the end of the recovery may do so after another change.
-            if runtime.config_revision() != revision
-                && let Some(driver) = io_driver_opt.as_mut()
-                && resync_driver(driver, &mut runtime, &mut logger, ResyncPart::All)
-            {
-                io_stall_monitor.reset(
-                    crate::io::coreaudio_restart_generation(),
-                    driver.stats().callbacks_processed,
-                    Instant::now(),
-                );
-            }
-        }
+        let is_away = has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref());
+        adopted_before_requests |= waiting.run_before_requests(
+            &mut Host {
+                path,
+                runtime: &mut runtime,
+                watch: &mut config_watch,
+                edits: &mut unsaved_edits,
+                recent_io_warnings: &mut recent_io_warnings,
+                logger: &mut logger,
+            },
+            io_driver_opt.as_mut(),
+            is_away,
+            &mut io_stall_monitor,
+            Instant::now(),
+        );
 
         drain_io_driver_warnings(io_driver_opt.as_mut(), &mut recent_io_warnings, &mut logger);
 
@@ -697,7 +677,8 @@ pub fn run_headless_daemon_with(
                 Instant::now(),
             );
             if matches!(req, crate::engine::IpcRequest::GetConfig)
-                && waiting.lets_file_in(is_recovering(io_driver_opt.as_ref()))
+                && waiting
+                    .lets_file_in(has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref()))
             {
                 config_adopted |= reload_changed_file(
                     path,
@@ -754,7 +735,8 @@ pub fn run_headless_daemon_with(
                     Instant::now(),
                 );
                 if matches!(req, crate::engine::IpcRequest::GetConfig)
-                    && waiting.lets_file_in(is_recovering(io_driver_opt.as_ref()))
+                    && waiting
+                        .lets_file_in(has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref()))
                 {
                     config_adopted |= reload_changed_file(
                         path,
@@ -812,14 +794,17 @@ pub fn run_headless_daemon_with(
             client.poll(|ev| events.push(ev));
             for ev in events {
                 handle_daemon_obs_event(
-                    path,
-                    &mut runtime,
+                    &mut Host {
+                        path,
+                        runtime: &mut runtime,
+                        watch: &mut config_watch,
+                        edits: &mut unsaved_edits,
+                        recent_io_warnings: &mut recent_io_warnings,
+                        logger: &mut logger,
+                    },
                     io_driver_opt.as_mut(),
                     ev,
-                    &mut unsaved_edits,
                     &mut waiting,
-                    config_watch.reload_at().is_some(),
-                    &mut logger,
                 );
             }
         }
@@ -833,7 +818,7 @@ pub fn run_headless_daemon_with(
             &mut logger,
             now,
         );
-        let is_away = is_recovering(io_driver_opt.as_ref());
+        let is_away = has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref());
         let config_reloaded = waiting.run(
             &mut Host {
                 path,

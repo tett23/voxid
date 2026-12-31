@@ -59,7 +59,10 @@ impl FileStamps {
     }
 
     pub(super) fn read(path: &Path, config: &VoxidConfig) -> Self {
-        let snapshot_path = active_snapshot_path(path, config);
+        let snapshot_path = config
+            .active_snapshot
+            .as_deref()
+            .map(|id| snapshot_path(path, id));
         Self {
             config: file_mtime(path),
             snapshot: snapshot_path.as_deref().and_then(file_mtime),
@@ -72,6 +75,23 @@ impl FileStamps {
     fn is_save_after(&self, earlier: &Self) -> bool {
         self.config != earlier.config
             || (self.snapshot_path == earlier.snapshot_path && self.snapshot != earlier.snapshot)
+    }
+}
+
+/// Modification time that a snapshot file had just before it was read.
+#[derive(Debug)]
+pub(super) struct SnapshotStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl SnapshotStamp {
+    pub(super) fn read(config_path: &Path, id: &str) -> Self {
+        let path = snapshot_path(config_path, id);
+        Self {
+            modified: file_mtime(&path),
+            path,
+        }
     }
 }
 
@@ -106,6 +126,24 @@ impl ConfigWatch {
         self.reload_at = (!settled).then(|| now + RELOAD_DEBOUNCE);
         self.refused_at = None;
         settled
+    }
+
+    /// An OBS scene was applied and may have selected the snapshot of `stamp`. A save of it since it
+    /// was read is a change, although nobody has looked at the files yet.
+    pub(super) fn snapshot_selected(
+        &mut self,
+        path: &Path,
+        config: &VoxidConfig,
+        stamp: &SnapshotStamp,
+    ) {
+        let is_selected = config
+            .active_snapshot
+            .as_deref()
+            .is_some_and(|id| snapshot_path(path, id) == stamp.path);
+        if is_selected && self.seen.snapshot_path.as_ref() != Some(&stamp.path) {
+            self.seen.snapshot_path = Some(stamp.path.clone());
+            self.seen.snapshot = stamp.modified;
+        }
     }
 
     /// Whether the scheduled reload is due and may fit into a queue with `room`.
@@ -306,10 +344,9 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-fn active_snapshot_path(config_path: &Path, config: &VoxidConfig) -> Option<PathBuf> {
-    let id = config.active_snapshot.as_deref()?;
+fn snapshot_path(config_path: &Path, id: &str) -> PathBuf {
     let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
-    Some(parent.join("snapshots").join(format!("{id}.toml")))
+    parent.join("snapshots").join(format!("{id}.toml"))
 }
 
 #[cfg(test)]
@@ -322,7 +359,7 @@ mod tests {
         DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request,
     };
     use super::super::preview::PreviewHost;
-    use super::super::waiting::Waiting;
+    use super::super::waiting::{Host as LoopHost, Waiting};
     use super::*;
     use crate::config::{InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap};
     use crate::engine::{
@@ -513,14 +550,17 @@ mod tests {
 
         fn obs_event(&mut self, event: ObsInboundEvent) {
             handle_daemon_obs_event(
-                &self.path,
-                &mut self.runtime,
+                &mut LoopHost {
+                    path: &self.path,
+                    runtime: &mut self.runtime,
+                    watch: &mut self.watch,
+                    edits: &mut self.edits,
+                    recent_io_warnings: &mut VecDeque::new(),
+                    logger: &mut self.logger,
+                },
                 None,
                 event,
-                &mut self.edits,
                 &mut self.waiting,
-                self.watch.reload_at().is_some(),
-                &mut self.logger,
             );
         }
 

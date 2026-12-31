@@ -94,8 +94,15 @@ pub(super) fn spawn_io_restart(
 /// Whether another thread opens the devices, or a lost stream waits to be closed. `io_driver` is
 /// `None` while it is on that thread (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
+fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
     io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream)
+}
+
+/// Whether changes have to wait, because that thread works or a lost stream is not closed yet. A
+/// driver that was lost with its thread never comes back, so nothing waits for it (root ADR 0287).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_to_wait(is_restarting: bool, io_driver: Option<&PlatformAudioIoDriver>) -> bool {
+    is_restarting || io_driver.is_some_and(PlatformAudioIoDriver::has_lost_stream)
 }
 
 /// Takes the driver and the graph back from the thread of [`spawn_io_restart`]. `end_recovery` brings
@@ -819,6 +826,75 @@ mod tests {
             cfg.outputs.push(output);
         }
         cfg
+    }
+
+    #[test]
+    fn adr0287_i5_changes_wait_only_for_what_ends() {
+        assert!(has_to_wait(true, None));
+        // The thread is gone, and has taken the driver along.
+        assert!(!has_to_wait(false, None));
+        assert!(!has_to_wait(false, Some(&PlatformAudioIoDriver::new(128))));
+    }
+
+    /// What waits must not wait forever, so every lost stream is closed or restarted in time,
+    /// whatever else happens meanwhile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0287_i10_lost_streams_do_not_stay_open() {
+        use crate::io::tests::{driver_with_open_devices, physical_devices_config};
+
+        // `headphones` is the master output, `speakers` an extra one.
+        for (first, second) in [("mic", "guitar"), ("mic", "speakers"), ("speakers", "mic")] {
+            let cfg = physical_devices_config().normalized();
+            let mut runtime = AudioEngineRuntime::new_in_process(
+                cfg.clone(),
+                crate::engine::RuntimeMode::HeadlessDaemon,
+            )
+            .unwrap();
+            let mut driver = driver_with_open_devices(&cfg);
+            let dir = std::env::temp_dir().join(format!("vx287-lost-{}", std::process::id()));
+            let mut logger = DaemonLogger::open(&cfg, Some(&dir));
+            // No real device is asked for: neither the thread nor the periodic check runs.
+            let (_devices, observations) = std::sync::mpsc::channel();
+            let start = Instant::now();
+            let mut recovery = DeviceRecovery {
+                probe: Some(DeviceProbe {
+                    stop: Arc::new(AtomicBool::new(false)),
+                    observations,
+                }),
+                seen_stream_epoch: Some(driver.stream_epoch()),
+                ..DeviceRecovery::default()
+            };
+            driver.lose(first);
+            let mut closed_at = None;
+            for step in 0..40_u32 {
+                let now = start + Duration::from_millis(100) * step;
+                if step == 8 {
+                    driver.lose(second);
+                }
+                // A client goes on turning devices off and on.
+                let mut next = runtime.config().clone();
+                for input in &mut next.inputs {
+                    input.enabled = step % 2 == 1;
+                }
+                crate::engine::commit_config_on_runtime(&mut runtime, next, Some(&mut driver))
+                    .unwrap();
+                recovery.checked_at = Some(now);
+                let turn = recovery.turn(&mut driver, now, &mut logger);
+                assert_eq!(turn.restart, None);
+                if turn.closed_lost_streams {
+                    closed_at = Some(step);
+                    break;
+                }
+                assert!(has_to_wait(false, Some(&driver)));
+            }
+            assert!(
+                closed_at.is_some_and(|step| step <= 30),
+                "{first}, {second}: {closed_at:?}"
+            );
+            assert!(!driver.has_lost_stream(), "{first}, {second}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

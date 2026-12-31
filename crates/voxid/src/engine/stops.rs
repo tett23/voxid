@@ -79,9 +79,16 @@ impl CommandSender {
         (sender, rx)
     }
 
+    /// Whether the audio graph is gone together with its end of the queue, as after a panic of the
+    /// thread that opens the devices. Commands are then dropped, and there is always room: only the
+    /// configuration counts for the next graph (root ADR 0287).
+    pub(super) fn has_lost_graph(&self) -> bool {
+        self.tx.is_abandoned()
+    }
+
     /// Whether `count` commands fit without the places of the stops.
     pub(super) fn has_room_for(&self, count: usize) -> bool {
-        self.tx.free() >= count + STOP_COMMAND_RESERVE
+        self.has_lost_graph() || self.tx.free() >= count + STOP_COMMAND_RESERVE
     }
 
     pub(super) fn free(&self) -> usize {
@@ -89,7 +96,7 @@ impl CommandSender {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.tx.is_empty()
+        self.has_lost_graph() || self.tx.is_empty()
     }
 
     /// Queues `cmd`, and returns whether it did. A stop that is on its way already is not queued
@@ -99,6 +106,9 @@ impl CommandSender {
         cmd: EngineCommand,
         stop: Option<StopTarget>,
     ) -> Result<bool, EngineError> {
+        if self.has_lost_graph() {
+            return Ok(false);
+        }
         if self.has_room_for(1) {
             self.stops_in_reserve.clear();
         } else {
@@ -155,6 +165,19 @@ pub fn with_stops_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0287_i5_queue_without_a_graph_takes_everything() {
+        let (mut sender, rx) = CommandSender::with_queue();
+        let other = || EngineCommand::SetMasterBypass(false);
+        while sender.push_other(other()).is_ok() {}
+        assert!(!sender.has_lost_graph() && !sender.has_room_for(1) && !sender.is_empty());
+        drop(rx);
+        assert!(sender.has_lost_graph() && sender.has_room_for(1000) && sender.is_empty());
+        let free = sender.free();
+        assert_eq!(sender.push(other(), None), Ok(false), "not queued");
+        assert_eq!(sender.free(), free);
+    }
 
     #[test]
     fn adr0300_i3_second_clearing_of_a_queue_takes_no_place() {

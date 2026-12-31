@@ -9,8 +9,9 @@ use crate::config::{ObsWebSocketConfig, VoxidConfig};
 use crate::config_merge::{ChangedValues, with_profile_of};
 use crate::engine::{
     AudioEngineRuntime, CommandRoom, EngineError, IpcRequest, IpcResponse, ObsInboundEvent,
+    with_stops_of,
 };
-use crate::io::PlatformAudioIoDriver;
+use crate::io::{AudioIoDriver, IoStallMonitor, PlatformAudioIoDriver};
 
 use super::config_watch::{ConfigWatch, UnsavedEdits};
 use super::dispatch::{LoadedScene, commit_scene};
@@ -31,6 +32,14 @@ pub(super) struct Host<'a> {
 impl Host<'_> {
     fn file_waits(&self) -> bool {
         self.watch.reload_at().is_some()
+    }
+
+    /// Call after `scene` was applied.
+    fn note_snapshot_of(&mut self, scene: &LoadedScene) {
+        if let Some(stamp) = scene.snapshot_stamp() {
+            self.watch
+                .snapshot_selected(self.path, self.runtime.config(), stamp);
+        }
     }
 }
 
@@ -53,7 +62,8 @@ struct WaitingScene {
     /// The connection to OBS in the file then. After another one, the client is made anew and gets
     /// the scene again by itself.
     obs: ObsWebSocketConfig,
-    refused_at: CommandRoom,
+    /// `None` before the first try.
+    refused_at: Option<CommandRoom>,
 }
 
 impl WaitingScene {
@@ -96,6 +106,13 @@ fn may_fit_later(err: &EngineError) -> bool {
     }
 }
 
+/// The callbacks of `driver` paused while its devices were opened or closed. A restart of coreaudiod
+/// meanwhile still counts.
+fn excuse_pause(monitor: &mut IoStallMonitor, driver: &PlatformAudioIoDriver) {
+    let callbacks = driver.stats().callbacks_processed;
+    monitor.reset(monitor.last_generation, callbacks, Instant::now());
+}
+
 #[derive(Default)]
 pub(super) struct Waiting {
     scene: Option<WaitingScene>,
@@ -104,12 +121,13 @@ pub(super) struct Waiting {
 impl Waiting {
     /// Call before `request` is handled, and [`Self::after_request`] with the result after it.
     pub(super) fn before_request(
-        &self,
+        &mut self,
         request: &IpcRequest,
         host: &mut Host<'_>,
     ) -> Option<RequestNote> {
         // Only the files taken in from now on count.
         let _ = host.edits.take_config_after_file();
+        self.note_file_taken_in(host);
         if request.is_read_only() || (self.scene.is_none() && !host.file_waits()) {
             return None;
         }
@@ -131,6 +149,8 @@ impl Waiting {
             // The request took in the file that waited.
             host.watch.cancel_reload();
         }
+        let was_after_file = self.scene.as_ref().is_some_and(|scene| scene.after_file);
+        self.note_file_taken_in(host);
         let Some(note) = note else {
             return;
         };
@@ -149,7 +169,6 @@ impl Waiting {
             let now = stop_values(after);
             values.retain(|item, is_stopped| *is_stopped && now.get(item) == Some(&true));
         }
-        let was_after_file = self.scene.as_ref().is_some_and(|scene| scene.after_file);
         // What a file brings that came before the scene is no change after it.
         let before_scene_changes = match &after_file {
             Some(config) if was_after_file => config,
@@ -172,59 +191,81 @@ impl Waiting {
         }
     }
 
-    /// Applies the scene of `event`, or lets it wait. `file_waits` tells that a change of
-    /// `config.toml` came before it and is not taken in yet.
-    #[allow(clippy::too_many_arguments)]
+    /// Applies the scene of `event`, or lets it wait. While a changed `config.toml` waits, which
+    /// came first, only the OFF and mutes of the scene are applied.
     pub(super) fn receive_scene(
         &mut self,
-        path: &Path,
-        runtime: &mut AudioEngineRuntime,
+        host: &mut Host<'_>,
         io_driver: Option<&mut PlatformAudioIoDriver>,
         event: ObsInboundEvent,
-        edits: &mut UnsavedEdits,
-        file_waits: bool,
-        logger: &mut DaemonLogger,
     ) {
-        let Some(scene) = LoadedScene::load(path, runtime.config(), &event, logger) else {
+        let before = host.runtime.config().clone();
+        let Some(scene) = LoadedScene::load(host.path, &before, &event, host.logger) else {
             return;
         };
-        let desired = match scene.apply(runtime.config()) {
+        let after_file = host.file_waits();
+        let built = scene.apply(&before).and_then(|desired| {
+            desired
+                .map(|desired| {
+                    if after_file {
+                        with_stops_of(&before, &desired)
+                    } else {
+                        Ok(desired)
+                    }
+                })
+                .transpose()
+        });
+        let desired = match built {
             Ok(Some(desired)) => desired,
             Ok(None) => return,
             Err(err) => {
-                scene.warn_not_built(&err, logger);
+                scene.warn_not_built(&err, host.logger);
                 return;
             }
         };
-        let before = runtime.config().clone();
         let stops = stops_of_scene(&before, |audible| scene.apply(audible));
-        let room = runtime.command_room();
+        let room = host.runtime.command_room();
         let crossfade_ms = before.obs_websocket.crossfade_ms;
-        match commit_scene(runtime, desired, io_driver, crossfade_ms, edits) {
+        let committed = commit_scene(host.runtime, desired, io_driver, crossfade_ms, host.edits);
+        let refused_at = match committed {
+            Ok(()) if after_file => None,
             Ok(()) => {
                 self.scene = None;
-                edits
-                    .stopped
-                    .receive_undone(&changed_stops(&before, runtime.config()));
-                if file_waits {
-                    edits.stopped.receive(&stops, false);
-                }
+                let undone = changed_stops(&before, host.runtime.config());
+                host.edits.stopped.receive_undone(&undone);
+                host.note_snapshot_of(&scene);
+                return;
             }
-            Err(err) if may_fit_later(&err) && !room.is_whole => {
-                let name = scene.name();
-                logger.info("obs_ws", &format!("{name} waits for audio recovery"));
-                // They are applied already.
-                edits.stopped.receive(&stops, false);
-                self.scene = Some(WaitingScene {
-                    event,
-                    later: ChangedValues::default(),
-                    later_stops: StopValues::new(),
-                    after_file: file_waits,
-                    obs: edits.file().obs_websocket.clone(),
-                    refused_at: room,
-                });
+            Err(err) if may_fit_later(&err) && (after_file || !room.is_whole) => Some(room),
+            Err(err) => {
+                scene.warn_not_applied(&err, host.logger);
+                return;
             }
-            Err(err) => scene.warn_not_applied(&err, logger),
+        };
+        let reason = if after_file {
+            "config.toml"
+        } else {
+            "audio recovery"
+        };
+        let line = format!("{} waits for {reason}", scene.name());
+        host.logger.info("obs_ws", &line);
+        // They are applied already.
+        host.edits.stopped.receive(&stops, false);
+        self.scene = Some(WaitingScene {
+            event,
+            later: ChangedValues::default(),
+            later_stops: StopValues::new(),
+            after_file,
+            obs: host.edits.file().obs_websocket.clone(),
+            refused_at,
+        });
+    }
+
+    /// Notes when the file that came before the scene does not wait any more. A file that comes from
+    /// now on is a later one.
+    fn note_file_taken_in(&mut self, host: &Host<'_>) {
+        if let Some(scene) = &mut self.scene {
+            scene.after_file &= host.file_waits();
         }
     }
 
@@ -232,20 +273,13 @@ impl Waiting {
     fn is_scene_next(&mut self, host: &Host<'_>) -> bool {
         let obs = &host.edits.file().obs_websocket;
         self.scene = self.scene.take().filter(|scene| scene.obs == *obs);
-        self.scene.as_mut().is_some_and(|scene| {
-            // A file that comes from now on is a later one.
-            scene.after_file &= host.file_waits();
-            !scene.after_file
-        })
+        self.note_file_taken_in(host);
+        self.scene.as_ref().is_some_and(|scene| !scene.after_file)
     }
 
     /// Whether `config.toml` may be taken in now, before the scene.
     pub(super) fn lets_file_in(&self, is_recovering: bool) -> bool {
         !is_recovering && self.scene.as_ref().is_none_or(|scene| scene.after_file)
-    }
-
-    pub(super) const fn is_any(&self) -> bool {
-        self.scene.is_some()
     }
 
     /// Brings the devices to the changes made while the driver was away or had a lost stream: first
@@ -267,6 +301,43 @@ impl Waiting {
         has_touched | resync_driver(driver, host.runtime, host.logger, ResyncPart::All)
     }
 
+    /// Same as [`Self::end_recovery`], in a turn in which `monitor` has looked at `driver`.
+    pub(super) fn end_closing(
+        &mut self,
+        driver: &mut PlatformAudioIoDriver,
+        host: &mut Host<'_>,
+        monitor: &mut IoStallMonitor,
+    ) {
+        if self.end_recovery(driver, host) {
+            excuse_pause(monitor, driver);
+        }
+    }
+
+    /// Runs what waits before the requests of a turn, and brings the devices to it. Returns whether
+    /// `config.toml` was taken in.
+    pub(super) fn run_before_requests(
+        &mut self,
+        host: &mut Host<'_>,
+        mut io_driver: Option<&mut PlatformAudioIoDriver>,
+        is_recovering: bool,
+        monitor: &mut IoStallMonitor,
+        now: Instant,
+    ) -> bool {
+        if self.scene.is_none() && !host.file_waits() {
+            return false;
+        }
+        let revision = host.runtime.config_revision();
+        let has_file = self.run(host, io_driver.as_deref_mut(), is_recovering, now);
+        // What did not switch at the end of the recovery may do so after another change.
+        if host.runtime.config_revision() != revision
+            && let Some(driver) = io_driver
+            && resync_driver(driver, host.runtime, host.logger, ResyncPart::All)
+        {
+            excuse_pause(monitor, driver);
+        }
+        has_file
+    }
+
     /// Applies what waits, in the order in which it arrived. Returns whether `config.toml` was
     /// taken in.
     pub(super) fn run(
@@ -277,6 +348,7 @@ impl Waiting {
         now: Instant,
     ) -> bool {
         let mut has_file = false;
+        self.note_file_taken_in(host);
         if !is_recovering {
             if self.is_scene_next(host) {
                 self.apply_scene(host, io_driver.as_deref_mut());
@@ -334,7 +406,7 @@ impl Waiting {
         let room = host.runtime.command_room();
         let Some(mut waiting) = self
             .scene
-            .take_if(|scene| room.is_worth_a_try_after(Some(scene.refused_at)))
+            .take_if(|scene| room.is_worth_a_try_after(scene.refused_at))
         else {
             return;
         };
@@ -359,6 +431,7 @@ impl Waiting {
         let crossfade_ms = running.obs_websocket.crossfade_ms;
         match commit_scene(host.runtime, desired, io_driver, crossfade_ms, host.edits) {
             Ok(()) => {
+                host.note_snapshot_of(&scene);
                 let name = scene.name();
                 host.logger
                     .info("obs_ws", &format!("applied waiting {name}"));
@@ -373,7 +446,7 @@ impl Waiting {
                 }
             }
             Err(err) if may_fit_later(&err) && !room.is_whole => {
-                waiting.refused_at = room;
+                waiting.refused_at = Some(room);
                 self.scene = Some(waiting);
             }
             Err(err) => scene.warn_not_applied(&err, host.logger),

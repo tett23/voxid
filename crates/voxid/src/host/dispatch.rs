@@ -15,14 +15,14 @@ use crate::engine::{
 };
 use crate::io::{AudioIoDriver, PlatformAudioIoDriver};
 
-use super::config_watch::UnsavedEdits;
+use super::config_watch::{SnapshotStamp, UnsavedEdits};
 use super::io_health::{
     build_io_diagnostics_snapshot, drain_io_driver_warnings,
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
 use super::stop_items::changed_stops;
-use super::waiting::Waiting;
+use super::waiting::{Host, Waiting};
 use super::{DaemonLogger, file_applied, read_merged_file, reload_from_disk};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -527,18 +527,34 @@ fn reload_for_client(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct StampedSnapshot {
+    snapshot: MixerSnapshot,
+    /// Read before the file.
+    stamp: SnapshotStamp,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StampedSnapshot {
+    fn load(path: &Path, id: &str) -> Result<Box<Self>, crate::fs::FsError> {
+        let stamp = SnapshotStamp::read(path, id);
+        let snapshot = crate::fs::load_snapshot(path, id)?;
+        Ok(Box::new(Self { snapshot, stamp }))
+    }
+}
+
 /// What an OBS event selects, read from its files.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) enum LoadedScene {
     Program {
         scene_name: String,
         config_profile: Option<Box<ConfigProfile>>,
-        snapshot: Option<Box<MixerSnapshot>>,
+        snapshot: Option<Box<StampedSnapshot>>,
         profile: Option<Box<VoiceProfileConfig>>,
     },
     Fallback {
         reason: String,
-        snapshot: Box<MixerSnapshot>,
+        snapshot: Box<StampedSnapshot>,
     },
 }
 
@@ -560,12 +576,12 @@ impl LoadedScene {
                 if obs.on_disconnect != ObsDisconnectPolicy::FallbackSnapshot {
                     return None;
                 }
-                crate::fs::load_snapshot(path, obs.fallback_snapshot.as_ref()?)
+                StampedSnapshot::load(path, obs.fallback_snapshot.as_ref()?)
                     .map_err(|err| failed(format!("OBS fallback snapshot: {err}")))
                     .ok()
                     .map(|snapshot| Self::Fallback {
                         reason: reason.clone(),
-                        snapshot: Box::new(snapshot),
+                        snapshot,
                     })
             }
             ObsInboundEvent::ProgramSceneChanged { scene_name } => {
@@ -589,7 +605,7 @@ impl LoadedScene {
                 let mut snapshot = None;
                 if let Some(id) = &binding.snapshot_id {
                     snapshot = Some(
-                        crate::fs::load_snapshot(path, id)
+                        StampedSnapshot::load(path, id)
                             .map_err(|err| failed(format!("OBS bound snapshot `{id}`: {err}")))
                             .ok()?,
                     );
@@ -605,7 +621,7 @@ impl LoadedScene {
                 Some(Self::Program {
                     scene_name: scene_name.clone(),
                     config_profile: config_profile.map(Box::new),
-                    snapshot: snapshot.map(Box::new),
+                    snapshot,
                     profile: profile.map(Box::new),
                 })
             }
@@ -624,12 +640,20 @@ impl LoadedScene {
                 config,
                 scene_name,
                 config_profile.as_deref(),
-                snapshot.as_deref(),
+                snapshot.as_deref().map(|stamped| &stamped.snapshot),
                 profile.as_deref(),
             ),
             Self::Fallback { snapshot, .. } => {
-                crate::engine::apply_obs_disconnect_policy(config, Some(snapshot))
+                crate::engine::apply_obs_disconnect_policy(config, Some(&snapshot.snapshot))
             }
+        }
+    }
+
+    /// The snapshot that was read.
+    pub(super) fn snapshot_stamp(&self) -> Option<&SnapshotStamp> {
+        match self {
+            Self::Program { snapshot, .. } => snapshot.as_ref().map(|stamped| &stamped.stamp),
+            Self::Fallback { snapshot, .. } => Some(&snapshot.stamp),
         }
     }
 
@@ -637,7 +661,9 @@ impl LoadedScene {
     pub(super) fn name(&self) -> String {
         match self {
             Self::Program { scene_name, .. } => format!("scene `{scene_name}`"),
-            Self::Fallback { snapshot, .. } => format!("fallback snapshot `{}`", snapshot.id),
+            Self::Fallback { snapshot, .. } => {
+                format!("fallback snapshot `{}`", snapshot.snapshot.id)
+            }
         }
     }
 
@@ -666,27 +692,20 @@ impl LoadedScene {
     }
 }
 
-/// `file_waits` tells that a change of `config.toml` came before `event` and is not taken in yet.
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_daemon_obs_event(
-    path: &Path,
-    runtime: &mut AudioEngineRuntime,
+    host: &mut Host<'_>,
     io_driver: Option<&mut PlatformAudioIoDriver>,
     event: ObsInboundEvent,
-    edits: &mut UnsavedEdits,
     waiting: &mut Waiting,
-    file_waits: bool,
-    logger: &mut DaemonLogger,
 ) {
     match event {
         ObsInboundEvent::StateChanged(st) => {
-            logger.info("obs_ws", &format!("state -> {}", st.label()));
+            host.logger
+                .info("obs_ws", &format!("state -> {}", st.label()));
         }
-        ObsInboundEvent::Warning { message } => logger.warn("obs_ws", &message),
-        event => {
-            waiting.receive_scene(path, runtime, io_driver, event, edits, file_waits, logger);
-        }
+        ObsInboundEvent::Warning { message } => host.logger.warn("obs_ws", &message),
+        event => waiting.receive_scene(host, io_driver, event),
     }
 }
 

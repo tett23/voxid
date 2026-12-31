@@ -287,18 +287,10 @@ impl Daemon {
 
     fn scene(&mut self, name: &str) {
         self.observe();
-        handle_daemon_obs_event(
-            &self.path,
-            &mut self.runtime,
-            None,
-            ObsInboundEvent::ProgramSceneChanged {
-                scene_name: name.to_string(),
-            },
-            &mut self.edits,
-            &mut self.waiting,
-            self.watch.reload_at().is_some(),
-            &mut self.logger,
-        );
+        let event = ObsInboundEvent::ProgramSceneChanged {
+            scene_name: name.to_string(),
+        };
+        self.with_host(|waiting, host| handle_daemon_obs_event(host, None, event, waiting));
     }
 
     fn file(&self) -> VoxidConfig {
@@ -313,11 +305,16 @@ impl Daemon {
     }
 
     fn write(&mut self, text: &str) {
-        self.saves += 1;
         fs::write(&self.path, text).unwrap();
+        self.touch("config.toml");
+    }
+
+    /// Gives a file of the daemon a later time than any before.
+    fn touch(&mut self, name: &str) {
+        self.saves += 1;
         fs::File::options()
             .write(true)
-            .open(&self.path)
+            .open(self.dir.join(name))
             .unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(self.saves))
             .unwrap();
@@ -567,53 +564,206 @@ fn adr0287_i6_stops_after_the_scene_stay() {
 
 #[test]
 fn adr0287_i5_scene_and_file_apply_in_order() {
-    // The file comes first.
-    let mut daemon = Daemon::new();
-    daemon.lose_the_graph(0);
-    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
-    daemon.turn_after(10);
-    daemon.scene("mic");
-    daemon.turn_after(100);
-    // Saved again, but its place does not change.
-    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -4.0);
-    daemon.turn_after(10);
-    daemon.recover();
-    assert_eq!(daemon.gains(), (-20.0, 0.0));
-
-    // The scene comes first.
-    let mut daemon = Daemon::new();
-    daemon.lose_the_graph(0);
-    daemon.scene("mic");
-    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
-    daemon.turn_after(10);
-    daemon.recover();
-    assert_eq!(daemon.gains(), (-3.0, 0.0));
-    assert_eq!(daemon.count_in_log("applied waiting scene `mic`"), 1);
-
-    // An invalid file does not hold up the scene.
-    let mut daemon = Daemon::new();
-    daemon.lose_the_graph(0);
-    daemon.write("inputs = [");
-    daemon.turn_after(10);
-    daemon.scene("mic");
-    daemon.recover();
-    assert_eq!(daemon.gains(), (-20.0, 0.0));
-
-    // The OFF of the scene stays in both orders, although the file has the input on.
-    for is_file_first in [true, false] {
+    // Without and with room in the queue for the scene.
+    for room in [0, 200] {
+        // The file comes first.
         let mut daemon = Daemon::new();
-        daemon.lose_the_graph(0);
-        if !is_file_first {
-            daemon.scene("off");
-        }
+        daemon.lose_the_graph(room);
         daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
         daemon.turn_after(10);
-        if is_file_first {
-            daemon.scene("off");
-        }
+        daemon.scene("mic");
+        daemon.turn_after(100);
+        // Saved again, but its place does not change.
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -4.0);
+        daemon.turn_after(10);
         daemon.recover();
-        assert!(!daemon.is_on("line"), "file first {is_file_first}");
-        assert!(daemon.file().inputs.iter().all(|input| input.enabled));
+        assert_eq!(daemon.gains(), (-20.0, 0.0), "room {room}");
+
+        // What a client changes after the scene stays.
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(room.max(1));
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.scene("both");
+        daemon.commit(|cfg| input_mut(cfg, "line").gain_db = -6.0);
+        daemon.recover();
+        assert_eq!(daemon.gains(), (-20.0, -6.0), "room {room}");
+
+        // The profile of the scene, too.
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(room);
+        daemon.save(|cfg| input_mut(cfg, "line").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.scene("profile");
+        daemon.recover();
+        assert_eq!(daemon.gains(), (0.0, -9.0), "room {room}");
+        let profile = daemon.runtime.config().active_config_profile.as_deref();
+        assert_eq!(profile, Some("profile"), "room {room}");
+
+        // The scene comes first.
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(room);
+        daemon.scene("mic");
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.recover();
+        assert_eq!(daemon.gains(), (-3.0, 0.0), "room {room}");
+        let applied = daemon.count_in_log("applied waiting scene `mic`");
+        assert_eq!(applied, usize::from(room == 0));
+
+        // An invalid file does not hold up the scene.
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(room);
+        daemon.write("inputs = [");
+        daemon.turn_after(10);
+        daemon.scene("mic");
+        daemon.recover();
+        assert_eq!(daemon.gains(), (-20.0, 0.0), "room {room}");
+
+        // The OFF of the scene stays in both orders, although the file has the input on.
+        for is_file_first in [true, false] {
+            let mut daemon = Daemon::new();
+            daemon.lose_the_graph(room);
+            if !is_file_first {
+                daemon.scene("off");
+            }
+            daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+            daemon.turn_after(10);
+            if is_file_first {
+                daemon.scene("off");
+                assert!(!daemon.is_on("line"), "at once, room {room}");
+            }
+            daemon.recover();
+            let is_applied_before = !is_file_first && room > 0;
+            assert_eq!(
+                daemon.is_on("line"),
+                is_applied_before,
+                "file first {is_file_first}, room {room}"
+            );
+            assert!(daemon.file().inputs.iter().all(|input| input.enabled));
+        }
+    }
+}
+
+/// The file rests for a moment before it is taken in, also without a recovery.
+#[test]
+fn adr0287_i5_scene_after_a_file_that_rests_stays() {
+    let mut daemon = Daemon::new();
+    daemon.play();
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
+    daemon.scene("mute");
+    assert!(daemon.input("line").mute);
+    daemon.turn_after(100);
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+    assert!(daemon.input("line").mute);
+    assert_eq!(daemon.watch.reload_at(), None);
+}
+
+/// The scene waits for one file. A file that is saved after that one was taken in is later.
+#[test]
+fn adr0287_i5_scene_does_not_wait_for_a_later_file() {
+    type Settle = fn(&mut Daemon);
+    let ways: [(&str, usize, Settle); 3] = [
+        ("equivalent save", 0, |daemon| {
+            daemon.save(|cfg| input_mut(cfg, "mic").gain_db = 0.0);
+            daemon.turn_after(10);
+        }),
+        ("equivalent save before a request", 0, |daemon| {
+            daemon.save(|cfg| input_mut(cfg, "mic").gain_db = 0.0);
+            daemon.accept(IpcRequest::Status);
+        }),
+        ("request", 200, |daemon| {
+            daemon.accept(IpcRequest::DevicesGain {
+                id: "line".to_string(),
+                db: 0.0,
+            });
+            assert_eq!(daemon.watch.reload_at(), None);
+        }),
+    ];
+    for (way, room, settle) in ways {
+        let mut daemon = Daemon::new();
+        daemon.lose_the_graph(room);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+        daemon.turn_after(10);
+        daemon.scene("both");
+        settle(&mut daemon);
+        daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -5.0);
+        daemon.turn_after(10);
+        daemon.recover();
+        assert_eq!(daemon.gains(), (-5.0, 0.0), "{way}");
+        assert_eq!(
+            daemon.count_in_log("applied waiting scene `both`"),
+            1,
+            "{way}"
+        );
+    }
+}
+
+/// The thread that opens the devices ends without an answer, and the audio graph is gone with it.
+#[test]
+fn adr0287_i5_nothing_waits_after_the_worker_is_lost() {
+    let mut daemon = Daemon::new();
+    daemon.lose_the_graph(0);
+    daemon.save(|cfg| {
+        input_mut(cfg, "mic").gain_db = -3.0;
+    });
+    daemon.turn_after(10);
+    daemon.scene("voice");
+    daemon.commit(|cfg| input_mut(cfg, "mic").mute = true);
+    daemon.turn_after(100);
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+
+    drop(daemon.away.take());
+    daemon.turn_after(10);
+    assert_eq!(daemon.gains(), (-3.0, 0.0));
+    assert_eq!(daemon.count_in_log("applied waiting scene `voice`"), 1);
+    assert!(daemon.input("mic").mute);
+    assert_eq!(daemon.watch.reload_at(), None);
+
+    // Later changes do not wait either, and nothing that was stopped is kept over a later file.
+    for turn in 1..2000_u16 {
+        let gain_db = -f32::from(turn % 40);
+        daemon.commit(|cfg| input_mut(cfg, "line").gain_db = gain_db);
+    }
+    daemon.scene("mic");
+    assert_eq!(daemon.gains().0, -20.0);
+    daemon.turn_after(61_000);
+    daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -6.0);
+    daemon.turn_after(10);
+    daemon.turn_after(100);
+    assert_eq!(daemon.gains(), (-6.0, 0.0));
+    assert!(!daemon.input("mic").mute);
+}
+
+/// The snapshot of a scene is saved again after the scene has read it and before the daemon looks
+/// at the files.
+#[test]
+fn adr0287_i5_save_of_the_snapshot_right_after_the_scene_is_seen() {
+    for waits in [false, true] {
+        for is_saved in [false, true] {
+            let mut daemon = Daemon::new();
+            if waits {
+                daemon.lose_the_graph(0);
+            }
+            daemon.scene("mic");
+            if waits {
+                daemon.return_the_graph();
+                daemon.play();
+                let now = daemon.now;
+                daemon.with_host(|waiting, host| waiting.run(host, None, false, now));
+            }
+            assert_eq!(daemon.gains(), (-20.0, 0.0));
+            if is_saved {
+                daemon.touch("snapshots/mic.toml");
+            }
+            daemon.turn_after(10);
+            assert_eq!(
+                daemon.watch.reload_at().is_some(),
+                is_saved,
+                "waits {waits}"
+            );
+        }
     }
 }
 
@@ -765,4 +915,148 @@ fn adr0287_i12_stops_outlive_a_file_that_a_request_takes_in() {
     assert!(!daemon.input("line").mute);
     daemon.recover();
     assert!(!daemon.input("line").mute);
+}
+
+/// The devices are virtual, so the driver opens no hardware.
+fn virtual_config() -> VoxidConfig {
+    let mut cfg = config();
+    for input in &mut cfg.inputs {
+        input.source_kind = crate::config::InputSourceKind::Virtual;
+    }
+    for output in &mut cfg.outputs {
+        output.target_kind = crate::config::OutputTargetKind::Virtual;
+    }
+    cfg.normalized()
+}
+
+impl Daemon {
+    /// Starts the I/O with the graph that is away, and lets it empty the queue.
+    fn start_the_driver(&mut self) -> PlatformAudioIoDriver {
+        let mut driver = PlatformAudioIoDriver::new(FRAMES);
+        let started = driver.start_timer_fallback(self.away.take().unwrap(), &virtual_config());
+        assert!(started.is_ok());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.runtime.command_room().is_whole {
+            assert!(Instant::now() < deadline, "nobody empties the queue");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        driver
+    }
+}
+
+fn is_line_open(driver: &PlatformAudioIoDriver) -> bool {
+    let inputs = &driver.running_config().unwrap().inputs;
+    inputs.iter().find(|i| i.id == "line").unwrap().enabled
+}
+
+/// The loop hands the driver that is back to what waits, and then runs the rest before the requests.
+#[test]
+fn adr0287_i1_i5_what_waited_reaches_the_returned_driver() {
+    for has_file in [false, true] {
+        let mut cfg = virtual_config();
+        input_mut(&mut cfg, "line").enabled = false;
+        let mut daemon = Daemon::with_config(cfg);
+        daemon.lose_the_graph(0);
+        if has_file {
+            daemon.save(|cfg| {
+                input_mut(cfg, "mic").gain_db = -3.0;
+                input_mut(cfg, "line").gain_db = -6.0;
+            });
+            daemon.turn_after(10);
+        }
+        // Turns `line` on.
+        daemon.scene("on");
+        daemon.turn_after(100);
+        assert!(!daemon.is_on("line"));
+
+        let mut driver = daemon.start_the_driver();
+        daemon.with_host(|waiting, host| waiting.end_recovery(&mut driver, host));
+        // With a file before it, the scene goes on waiting.
+        assert_eq!(daemon.is_on("line"), !has_file);
+        assert_eq!(is_line_open(&driver), !has_file);
+
+        let now = daemon.now;
+        let mut monitor = IoStallMonitor::new(7, 0, now);
+        let took_file = daemon.with_host(|waiting, host| {
+            waiting.run_before_requests(host, Some(&mut driver), false, &mut monitor, now)
+        });
+        assert_eq!(took_file, has_file);
+        assert!(daemon.is_on("line") && is_line_open(&driver));
+        // A snapshot holds the gains of both inputs.
+        assert_eq!(daemon.gains(), (-20.0, 0.0));
+        assert_eq!(monitor.last_generation, 7);
+        assert_eq!(daemon.watch.reload_at(), None);
+        let revision = daemon.runtime.config_revision();
+        daemon.with_host(|waiting, host| {
+            waiting.run_before_requests(host, Some(&mut driver), false, &mut monitor, now)
+        });
+        assert_eq!(daemon.runtime.config_revision(), revision);
+        let _ = driver.stop();
+    }
+}
+
+/// The devices did not follow a change, as when another stream was lost during the resync. The next
+/// change that waited brings them along, and the pause is no stall.
+#[test]
+fn adr0287_i1_devices_follow_after_a_change_that_waited() {
+    let mut daemon = Daemon::with_config(virtual_config());
+    daemon.lose_the_graph(200);
+    daemon.commit(|cfg| input_mut(cfg, "line").enabled = false);
+    daemon.save(|cfg| cfg.sends[0].level_db = -3.0);
+    daemon.turn_after(10);
+    let mut driver = daemon.start_the_driver();
+    assert!(is_line_open(&driver));
+
+    let now = daemon.now + Duration::from_millis(100);
+    let mut monitor = IoStallMonitor::new(7, u64::MAX, daemon.now);
+    let mut run = |daemon: &mut Daemon, is_recovering| {
+        daemon.with_host(|waiting, host| {
+            waiting.run_before_requests(host, Some(&mut driver), is_recovering, &mut monitor, now)
+        });
+        (is_line_open(&driver), monitor.last_callbacks_processed)
+    };
+    assert_eq!(run(&mut daemon, true), (true, u64::MAX));
+    let (is_open, callbacks) = run(&mut daemon, false);
+    assert!(!is_open);
+    assert_ne!(callbacks, u64::MAX, "the monitor starts anew");
+    let _ = driver.stop();
+}
+
+/// The lost input is closed without a restart, and what waited is applied in the same turn.
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0287_i5_what_waited_is_applied_when_the_lost_stream_is_closed() {
+    use crate::io::tests::driver_with_open_devices;
+
+    let mut cfg = config();
+    for input in &mut cfg.inputs {
+        input.source_kind = crate::config::InputSourceKind::PhysicalDevice;
+        input.driver_device = Some(format!("uid-{}", input.id));
+    }
+    cfg.outputs[0].target_kind = crate::config::OutputTargetKind::PhysicalDevice;
+    cfg.outputs[0].driver_device = Some("uid-main".to_string());
+    let cfg = cfg.normalized();
+    let mut daemon = Daemon::with_config(cfg.clone());
+    let mut driver = driver_with_open_devices(&cfg);
+    driver.lose("line");
+    daemon.play();
+    daemon.fill_queue(0);
+    daemon.scene("mic");
+    let now = daemon.now;
+    let mut monitor = IoStallMonitor::new(7, 0, now);
+    daemon.with_host(|waiting, host| {
+        waiting.run_before_requests(host, Some(&mut driver), true, &mut monitor, now)
+    });
+    daemon.play();
+    assert_eq!(daemon.gains(), (0.0, 0.0));
+
+    let lost = driver.take_new_losses();
+    assert_eq!(lost.len(), 1);
+    driver.close_lost_stream(&lost[0].key);
+    let epoch = driver.stream_epoch();
+    daemon.with_host(|waiting, host| waiting.end_closing(&mut driver, host, &mut monitor));
+    assert_eq!(daemon.gains(), (-20.0, 0.0));
+    // Nothing differs in ON or OFF, so no device is touched.
+    assert_eq!(driver.stream_epoch(), epoch);
+    assert_eq!(monitor.last_progress_at, now);
 }
