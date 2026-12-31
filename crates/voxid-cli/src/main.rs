@@ -29,7 +29,7 @@ use voxid::config::{
     BgmDeckConfig, BgmTransitionMode, InputSourceKind, RecordingTarget, VoxidConfig,
 };
 use voxid::edit::{self, DeviceKind, TrackDeck};
-use voxid::engine::{IpcRequest, IpcResponse};
+use voxid::engine::{IoDiagnosticsSnapshot, IpcRequest, IpcResponse, RECORDING_CLOSED_TEXT};
 use voxid::fs as vfs;
 use voxid::telemetry::AudioEngineStatus;
 
@@ -533,6 +533,9 @@ fn run_command(path: &Path, command: Command) -> CliResultAlias<()> {
             let (config, exists) = load_or_default(path)?;
             let live = engine_cmd::query_live_status();
             print!("{}", render_status(path, &config, exists, live.as_ref()));
+            if let Some(diagnostics) = live.and_then(|_| engine_cmd::query_live_io_diagnostics()) {
+                println!("{}", render_audio_state(&diagnostics));
+            }
             Ok(())
         }
         Command::Devices { command } => run_devices(path, command),
@@ -1232,6 +1235,21 @@ fn load_or_default(path: &Path) -> CliResult<(VoxidConfig, bool)> {
     })
 }
 
+/// The state of the audio, with what to do when it has stopped (root ADR 0289).
+fn render_audio_state(diagnostics: &IoDiagnosticsSnapshot) -> String {
+    let state = diagnostics.io_state;
+    let closed = diagnostics
+        .recording_closed
+        .then_some(RECORDING_CLOSED_TEXT);
+    let texts: Vec<&str> = state.stopped_text().into_iter().chain(closed).collect();
+    let name = state.name();
+    if texts.is_empty() {
+        format!("audio_state: {name}")
+    } else {
+        format!("audio_state: {name} ({})", texts.join(" "))
+    }
+}
+
 fn render_status(
     path: &Path,
     config: &VoxidConfig,
@@ -1381,5 +1399,32 @@ fn run_record(path: &Path, command: RecordCommand) -> CliResult<()> {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxid::engine::IoState;
+
+    #[test]
+    fn adr0289_i9_status_tells_why_there_is_no_audio() {
+        let line = |io_state, recording_closed| {
+            render_audio_state(&IoDiagnosticsSnapshot {
+                io_state,
+                recording_closed,
+                ..IoDiagnosticsSnapshot::default()
+            })
+        };
+        assert_eq!(line(IoState::Running, false), "audio_state: running");
+        assert_eq!(
+            line(IoState::Running, true),
+            "audio_state: running (Recording stopped because audio stopped.)"
+        );
+        assert_eq!(
+            line(IoState::Rebuilding, true),
+            "audio_state: rebuilding (Audio stopped unexpectedly. Voxid is starting it again. \
+             Recording stopped because audio stopped.)"
+        );
     }
 }

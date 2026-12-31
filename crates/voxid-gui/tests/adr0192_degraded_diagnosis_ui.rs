@@ -369,6 +369,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
     // 7. FaultedCaptureSlots with secret in warning
     let fault_diag = IoDiagnosticsSnapshot {
         io_state: voxid::engine::IoState::Running,
+        recording_closed: false,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 1,
         recent_warnings: vec![
@@ -409,6 +410,7 @@ fn adr0192_i1_i2_a1_diagnosis_reasons_redaction_and_no_sudo() {
     // 8. BufferOrSampleRateMismatch
     let mismatch_diag = IoDiagnosticsSnapshot {
         io_state: voxid::engine::IoState::Running,
+        recording_closed: false,
         clock_mode: IoClockMode::OutputCallbackDirect,
         faulted_slots: 0,
         recent_warnings: vec![
@@ -733,6 +735,7 @@ fn adr0192_i6_a2_a6_attached_client_cached_degraded_and_ipc_diagnostics_fallback
     let diag_state = Arc::new(Mutex::new(Ok::<IoDiagnosticsSnapshot, ()>(
         IoDiagnosticsSnapshot {
             io_state: voxid::engine::IoState::Running,
+            recording_closed: false,
             clock_mode: IoClockMode::TimerFallback,
             faulted_slots: 1,
             recent_warnings: vec![

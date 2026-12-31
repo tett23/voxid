@@ -250,9 +250,9 @@ fn adr0287_i8_quit_does_not_wait_for_a_removal(cx: &mut TestAppContext) {
 }
 
 const NOT_RECOVERED: &str =
-    "Audio devices have not recovered for over a minute, so the change was undone.";
+    "Audio devices have not recovered for over two minutes, so the change was undone.";
 
-/// The daemon may go on saying `Recovering`, such as after the thread that opens the devices died.
+/// The daemon may go on saying `Recovering`, although it calls a long one a standstill.
 #[gpui::test]
 fn adr0287_i11_wait_for_an_endless_recovery_ends(cx: &mut TestAppContext) {
     with_app_of(cx, &device_config(), |driver, dir| {
@@ -263,13 +263,13 @@ fn adr0287_i11_wait_for_an_endless_recovery_ends(cx: &mut TestAppContext) {
         driver.tick_until("the mute arrives", |_, daemon| {
             input(&daemon.shared.config(), "mic-a").unwrap().mute
         });
-        // As long as a daemon may take to call it a standstill.
-        driver.tick_at(driver.now_ms + 60_000);
+        // As long as a daemon may take to call it a standstill, when it makes the audio anew.
+        driver.tick_at(driver.now_ms + 124_000);
         tick_for(driver, 1_000);
         assert!(has_added(&driver.app.desired_config));
         assert_eq!(driver.app.last_error, None);
 
-        driver.tick_at(driver.now_ms + 5_000);
+        driver.tick_at(driver.now_ms + 6_000);
         let cfg = driver.settle(dir);
         assert!(!has_added(&cfg) && !has_added(&driver.app.desired_config));
         assert!(gain_db(&cfg).abs() < 1e-6);

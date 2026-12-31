@@ -17,6 +17,7 @@ mod device_watch;
 mod dispatch;
 mod io_health;
 mod io_resync;
+mod io_supervisor;
 mod logger;
 mod preview;
 mod stop_items;
@@ -46,9 +47,9 @@ use config_watch::{
     ConfigWatch, FileStamps, UnsavedEdits, log_dropped_edits, observe_config_files,
 };
 use dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
-use io_health::{
-    DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart, has_to_wait,
-    prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
+use io_health::drain_io_driver_warnings;
+use io_supervisor::{
+    IoSupervisor, OpenDevices, Opening, WAIT_AT_THE_END, daemon_driver_maker, open_devices,
 };
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
@@ -180,6 +181,15 @@ pub fn run_headless_daemon_with(
     path: &Path,
     options: DaemonRunOptions,
     hooks: HeadlessDaemonHooks,
+) -> HostResult<()> {
+    run_daemon(path, options, hooks, Arc::new(open_devices))
+}
+
+fn run_daemon(
+    path: &Path,
+    options: DaemonRunOptions,
+    hooks: HeadlessDaemonHooks,
+    open: OpenDevices,
 ) -> HostResult<()> {
     let DaemonRunOptions {
         runtime_dir,
@@ -329,7 +339,7 @@ pub fn run_headless_daemon_with(
         }
     };
     #[cfg(target_os = "linux")]
-    let (virtual_ring_arena, virtual_device_ids) = {
+    let virtual_ring_arena = {
         let LinuxVirtualBackend {
             backend,
             ring_arena: arena,
@@ -343,7 +353,7 @@ pub fn run_headless_daemon_with(
         for w in runtime.take_backend_warnings() {
             logger.warn("backend", &w);
         }
-        (Some(arena), runtime.virtual_backend_device_ids().clone())
+        Some(arena)
     };
     #[cfg(target_os = "windows")]
     let virtual_shm_arena: Option<crate::backend::SharedShmArena> = {
@@ -379,26 +389,15 @@ pub fn run_headless_daemon_with(
         startup_warnings.push(msg);
     }
     let block_frames = runtime.config().audio.buffer_frames.max(64) as usize;
-    let mut io_driver = prepare_daemon_io_driver(
-        block_frames,
-        virtual_shm_arena.as_ref(),
+    let make_driver = daemon_driver_maker(
+        virtual_shm_arena,
         #[cfg(target_os = "linux")]
-        virtual_ring_arena.as_ref(),
-        #[cfg(target_os = "linux")]
-        &virtual_device_ids,
+        virtual_ring_arena,
+        process_taps,
     );
-    #[cfg(target_os = "macos")]
-    io_driver.set_process_taps_enabled(process_taps);
-    #[cfg(not(target_os = "macos"))]
-    let _ = process_taps;
-    #[cfg(any(unix, target_os = "windows"))]
-    io_driver.set_virtual_slots(runtime.virtual_slot_map());
+    let mut io_driver = make_driver(&runtime);
     if let Some(graph) = runtime.take_graph() {
-        let outcome = io_driver.start_with_config_and_fallback(
-            graph,
-            runtime.config(),
-            "audio driver startup",
-        );
+        let outcome = open(&mut io_driver, graph, runtime.config(), Opening::Startup);
         // Driver start fallbacks also go to `IoDiagnostics.recent_warnings`, which the GUI
         // shows (ADR 0111, root ADR 0226).
         for warning in outcome.warnings {
@@ -412,16 +411,7 @@ pub fn run_headless_daemon_with(
     #[cfg(target_os = "macos")]
     crate::io_macos::ensure_service_restarted_listener_registered();
     let initial_stats = io_driver.stats();
-    let mut io_driver_opt = Some(io_driver);
-    let mut io_restart_rx: Option<std::sync::mpsc::Receiver<IoRestartOutcome>> = None;
-    let mut pending_recovery: Option<(crate::diagnostics::IoRecoveryTrigger, Instant)> = None;
-    let mut device_recovery = DeviceRecovery::default();
-    let mut faults_before_restart = Vec::new();
-    let mut io_stall_monitor = crate::io::IoStallMonitor::new(
-        crate::io::coreaudio_restart_generation(),
-        initial_stats.callbacks_processed,
-        Instant::now(),
-    );
+    let mut io = IoSupervisor::new(io_driver, make_driver, open, Instant::now());
     let mut metrics_tracker = crate::diagnostics::DiagnosticMetricsTracker::new(
         crate::diagnostics::IoDiagnosticSnapshot::from_driver_stats(initial_stats),
     );
@@ -484,7 +474,7 @@ pub fn run_headless_daemon_with(
             path,
             &mut config_watch,
             &mut runtime,
-            io_driver_opt.as_mut(),
+            io.driver.as_mut(),
             &mut unsaved_edits,
             &mut recent_io_warnings,
             &mut logger,
@@ -496,108 +486,7 @@ pub fn run_headless_daemon_with(
 
     state_file.mark_ready();
     while !stop_flag.load(Ordering::SeqCst) {
-        if let Some(rx) = &io_restart_rx {
-            match rx.try_recv() {
-                Ok(outcome) => {
-                    io_restart_rx = None;
-                    let recovery_info = pending_recovery.take();
-                    io_driver_opt = Some(finish_io_restart(
-                        outcome,
-                        recovery_info,
-                        &mut runtime,
-                        &mut io_stall_monitor,
-                        &mut recent_io_warnings,
-                        &mut logger,
-                        |driver, runtime, recent_io_warnings, logger| {
-                            waiting.end_recovery(
-                                driver,
-                                &mut Host {
-                                    path,
-                                    runtime,
-                                    watch: &mut config_watch,
-                                    edits: &mut unsaved_edits,
-                                    recent_io_warnings,
-                                    logger,
-                                },
-                            );
-                        },
-                    ));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    io_restart_rx = None;
-                    pending_recovery = None;
-                    logger.warn(
-                        "io_recovery",
-                        "I/O recovery worker disconnected unexpectedly",
-                    );
-                }
-            }
-        }
-
-        if io_restart_rx.is_none()
-            && let Some(driver) = io_driver_opt.as_mut()
-        {
-            let now = Instant::now();
-            let restart_generation = crate::io::coreaudio_restart_generation();
-            let turn = device_recovery.turn(driver, now, &mut logger);
-            let stats = driver.stats();
-            if turn.reopened
-                && should_clear_recent_io_warnings(
-                    !runtime.file_source_faults().is_empty(),
-                    Some(stats),
-                    runtime.config(),
-                )
-            {
-                recent_io_warnings.clear();
-            }
-            // The callbacks pause while AUHAL leaves a lost device. In timer mode the monitor
-            // looks only for a coreaudiod restart, which must not wait (root ADR 0259).
-            let monitored_mode = if device_recovery.waits_to_close() {
-                crate::telemetry::IoClockMode::TimerFallback
-            } else {
-                stats.clock_mode
-            };
-            let trigger = io_stall_monitor
-                .evaluate_with_reason(
-                    monitored_mode,
-                    stats.callbacks_processed,
-                    restart_generation,
-                    now,
-                    false,
-                )
-                .or(turn.restart)
-                .or_else(|| device_recovery.timing_restart(|| driver.output_timing_changed(now)));
-            // A restart opens the devices as configured now. Otherwise the changes that waited for
-            // the lost streams reach the devices here (root ADR 0287).
-            if trigger.is_none() && turn.closed_lost_streams {
-                waiting.end_closing(
-                    driver,
-                    &mut Host {
-                        path,
-                        runtime: &mut runtime,
-                        watch: &mut config_watch,
-                        edits: &mut unsaved_edits,
-                        recent_io_warnings: &mut recent_io_warnings,
-                        logger: &mut logger,
-                    },
-                    &mut io_stall_monitor,
-                );
-            }
-            if let Some(trigger) = trigger
-                && let Some(mut driver) = io_driver_opt.take()
-            {
-                #[cfg(any(unix, target_os = "windows"))]
-                driver.set_virtual_slots(runtime.virtual_slot_map());
-                faults_before_restart = driver.faulted_devices().to_vec();
-                pending_recovery = Some((trigger, Instant::now()));
-                io_restart_rx = Some(spawn_io_restart(driver, runtime.config().clone()));
-            }
-        }
-
-        // What waited goes before the requests (root ADR 0287).
-        let is_away = has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref());
-        adopted_before_requests |= waiting.run_before_requests(
+        adopted_before_requests |= io.turn(
             &mut Host {
                 path,
                 runtime: &mut runtime,
@@ -606,18 +495,17 @@ pub fn run_headless_daemon_with(
                 recent_io_warnings: &mut recent_io_warnings,
                 logger: &mut logger,
             },
-            io_driver_opt.as_mut(),
-            is_away,
-            &mut io_stall_monitor,
+            &mut waiting,
+            &mut preview,
             Instant::now(),
         );
 
-        drain_io_driver_warnings(io_driver_opt.as_mut(), &mut recent_io_warnings, &mut logger);
+        drain_io_driver_warnings(io.driver.as_mut(), &mut recent_io_warnings, &mut logger);
 
         let metrics_interval = Duration::from_millis(runtime.config().logging.metrics_interval_ms);
         if last_metrics_eval_at.elapsed() >= metrics_interval {
             last_metrics_eval_at = Instant::now();
-            if let Some(driver) = io_driver_opt.as_mut() {
+            if let Some(driver) = io.driver.as_mut() {
                 drain_io_driver_warnings(Some(driver), &mut recent_io_warnings, &mut logger);
                 let snap =
                     crate::diagnostics::IoDiagnosticSnapshot::from_driver_stats(driver.stats());
@@ -677,14 +565,13 @@ pub fn run_headless_daemon_with(
                 Instant::now(),
             );
             if matches!(req, crate::engine::IpcRequest::GetConfig)
-                && waiting
-                    .lets_file_in(has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref()))
+                && waiting.lets_file_in(io.has_to_wait())
             {
                 config_adopted |= reload_changed_file(
                     path,
                     &mut config_watch,
                     &mut runtime,
-                    io_driver_opt.as_mut(),
+                    io.driver.as_mut(),
                     &mut unsaved_edits,
                     &mut recent_io_warnings,
                     &mut logger,
@@ -699,10 +586,11 @@ pub fn run_headless_daemon_with(
                 logger: &mut logger,
             };
             let note = waiting.before_request(&req, &mut host);
+            let (io_driver, io_report) = io.driver_and_report(Instant::now());
             let answer = handle_ipc_request(
                 path,
                 &mut runtime,
-                io_driver_opt.as_mut(),
+                io_driver,
                 req,
                 &stop_flag,
                 &ipc_context,
@@ -710,7 +598,7 @@ pub fn run_headless_daemon_with(
                 Instant::now(),
                 &mut logger,
                 &mut recent_io_warnings,
-                &faults_before_restart,
+                io_report,
                 &mut preview,
             );
             let mut host = Host {
@@ -735,14 +623,13 @@ pub fn run_headless_daemon_with(
                     Instant::now(),
                 );
                 if matches!(req, crate::engine::IpcRequest::GetConfig)
-                    && waiting
-                        .lets_file_in(has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref()))
+                    && waiting.lets_file_in(io.has_to_wait())
                 {
                     config_adopted |= reload_changed_file(
                         path,
                         &mut config_watch,
                         &mut runtime,
-                        io_driver_opt.as_mut(),
+                        io.driver.as_mut(),
                         &mut unsaved_edits,
                         &mut recent_io_warnings,
                         &mut logger,
@@ -757,10 +644,11 @@ pub fn run_headless_daemon_with(
                     logger: &mut logger,
                 };
                 let note = waiting.before_request(&req, &mut host);
+                let (io_driver, io_report) = io.driver_and_report(Instant::now());
                 let answer = handle_ipc_request(
                     path,
                     &mut runtime,
-                    io_driver_opt.as_mut(),
+                    io_driver,
                     req,
                     &stop_flag,
                     &telemetry_ctx,
@@ -768,7 +656,7 @@ pub fn run_headless_daemon_with(
                     Instant::now(),
                     &mut logger,
                     &mut recent_io_warnings,
-                    &faults_before_restart,
+                    io_report,
                     &mut preview,
                 );
                 let mut host = Host {
@@ -782,6 +670,11 @@ pub fn run_headless_daemon_with(
                 waiting.after_request(note, &answer, &mut host);
                 answer
             });
+        }
+        if stop_flag.load(Ordering::SeqCst) {
+            // The scene and the file that wait are for the next start (root ADR 0289).
+            virtual_slots.save(&runtime, &mut logger);
+            break;
         }
         // After both request sources, so a `PreviewStatus` that waited behind a long pause of
         // this loop renews the lease before it is checked (root ADR 0230).
@@ -802,7 +695,7 @@ pub fn run_headless_daemon_with(
                         recent_io_warnings: &mut recent_io_warnings,
                         logger: &mut logger,
                     },
-                    io_driver_opt.as_mut(),
+                    io.driver.as_mut(),
                     ev,
                     &mut waiting,
                 );
@@ -818,7 +711,7 @@ pub fn run_headless_daemon_with(
             &mut logger,
             now,
         );
-        let is_away = has_to_wait(io_restart_rx.is_some(), io_driver_opt.as_ref());
+        let is_away = io.has_to_wait();
         let config_reloaded = waiting.run(
             &mut Host {
                 path,
@@ -828,7 +721,7 @@ pub fn run_headless_daemon_with(
                 recent_io_warnings: &mut recent_io_warnings,
                 logger: &mut logger,
             },
-            io_driver_opt.as_mut(),
+            io.driver.as_mut(),
             is_away,
             now,
         );
@@ -873,16 +766,9 @@ pub fn run_headless_daemon_with(
         }
     }
 
-    if let Some(rx) = io_restart_rx.take()
-        && let Ok(outcome) = rx.recv()
-    {
-        if let Some(graph) = outcome.restored_graph {
-            runtime.restore_graph(graph);
-        }
-        io_driver_opt = Some(outcome.driver);
-    }
-    let final_stats = io_driver_opt.as_ref().map(|d| d.stats());
-    if let Some(mut io_driver) = io_driver_opt.take() {
+    let io_driver = io.end(&mut runtime, &mut logger, WAIT_AT_THE_END);
+    let final_stats = io_driver.as_ref().map(|d| d.stats());
+    if let Some(mut io_driver) = io_driver {
         drain_io_driver_warnings(Some(&mut io_driver), &mut recent_io_warnings, &mut logger);
         if let Ok(Some(graph)) = io_driver.stop() {
             runtime.restore_graph(graph);
@@ -1204,6 +1090,7 @@ mod tests {
         use crate::config::{InputDevice, OutputDevice};
         use crate::edit::TrackDeck;
         use crate::host::io_health::build_io_diagnostics_snapshot;
+        use crate::host::io_supervisor::IoReport;
 
         let dir = std::env::temp_dir().join(format!("vx192-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1240,7 +1127,8 @@ mod tests {
                 &mut logger,
             )
             .unwrap();
-            build_io_diagnostics_snapshot(runtime, None, &[], &recent).recent_warnings
+            build_io_diagnostics_snapshot(runtime, None, IoReport::default(), &recent)
+                .recent_warnings
         };
 
         let mut warnings = Vec::new();

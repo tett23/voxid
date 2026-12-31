@@ -421,7 +421,7 @@ CLI バイナリ `voxid` は、`voxid [--config <PATH>] <COMMAND>` の形で呼�
 
 | コマンド | 振る舞い |
 | --- | --- |
-| `voxid status` | 設定ファイルのパス、`schema_version`、音声設定、選択中のスナップショットとプロファイル、各配列の件数、およびデバイスの一覧を表示する |
+| `voxid status` | 設定ファイルのパス、`schema_version`、音声設定、選択中のスナップショットとプロファイル、各配列の件数、およびデバイスの一覧を表示する。デーモンが動いていれば、音声の状態を `audio_state` に出す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。Windows では `audio_state` を出さない |
 | `voxid devices list [--kind input\|output]` | デバイスを 1 行に 1 件ずつ、種類、`id`、有効か無効か、ゲイン、名前のタブ区切りで表示する |
 | `voxid devices discover [--json]` | OS 上の物理入出力デバイス（`NativeAudioSourceCatalog::snapshot()`）と仮想オーディオバックエンド状態を表示する。macOS では `MacOsShmAudioBackend::inspect_default` / `inspect_file` により SHM を初期化・`peer_alive` 変更せず非破壊 read-only で検査し、バンドル導入確認と SHM ヘッダ/`peer_alive` 有効性で `driver_attached` を判定する（`--json` で JSON 出力、[ADR 0121](adr/0121-ci-verify-windows-linux-audio-devices.md)、[ADR 0146](adr/0146-readonly-shm-discovery-for-cli.md)） |
 | `voxid devices add --kind input\|output --id <ID> [--name <NAME>]` | 中立のパラメータを持つ有効なデバイスを追加する。`--name` を省くと `id` を名前に使う |
@@ -595,7 +595,7 @@ GUI は、`config.toml` の直前の読み込みから、`config.toml` と使用
 
 診断ロジックは `crates/voxid-gui/src/degraded.rs`（`diagnose_degraded_status`、`describe_faulted_device`、および `voxid::diagnostics::redact_log_message` へ委譲する `redact_diagnostic_text`）に分離し、見出しと件数要約と各カードの見出しが重複しない平易な表示を提供する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。主画面には失敗デバイスやファイルソースごとの平易なカードと 1 クリック復旧アクション（`Turn Off "<name>"` は `Input` と `OutputBus` のみ、`Choose Another Device` は既存チャンネルを置換、`Choose Audio File` は `AudioFilePicker` 経由で再選択、`Use Found Files`、`Remove from Deck`、`Remove Pad` は[移した音声ファイルのつなぎ直し](#移した音声ファイルのつなぎ直し)のとおり、`Use Safer Buffer (512)` は `configured_buffer_frames < 512` かつバッファ関連劣化時のみ表示、権限不足は `os_settings_supported` 対応時のみ設定ボタンを表示、`Retry` / `Reconnect Audio Service`、`Install Audio Driver` / `Update Audio Driver`）を配置し、開発者向けの操作と技術情報（`Restart Daemon` / `Retry Audio I/O`、`Open Driver Settings`、`Open Logs`、`Copy Diagnostic Summary`、およびマスク済み `raw_error`・`device_id`・`driver_device`）は初期折りたたみの `Details / Advanced` セクションへ格納する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 診断モーダルのカードは、幅が文字の倍率に比例し（倍率 1.0 で `540.0 px`、ウィンドウの幅まで）、高さが `640.0 px` とウィンドウの高さから余白を引いた値の小さいほうを超えない。警告が増えても、見出しと閉じるボタン、直前の操作の結果、操作ボタン（`Details / Advanced` を開いている間は開発者向けのボタンも含む）は動かず、その間の文の並び（`degraded-diagnosis-scroll`）がスクロールする。`320 × 640 px` に文字の倍率 2.0 のように、ボタンが収まらない大きさでは、カードの全体がスクロールする（[root ADR 0199](adr/0199-wcag-target-size-text-scaling-spacing-and-reflow.md)）。
-`IoDiagnosticsSnapshot` は `#[serde(default)]` 付き `faulted_devices: Vec<FaultedDeviceEntry>` を備え、`PlatformAudioIoDriver` のキャプチャ・追加出力・マスター出力の開通失敗および `AudioEngineRuntime::load_file_sources` の BGM トラック（`BgmTrack`）・フォーリーループ（`FoleyTrack`）・SE ボタンのファイル欠損を構造化して `IpcRequest::IoDiagnostics` 経由で返却する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。欄 `io_state`（`IoState`）は、別のスレッドが全体を開き直す間と、失ったストリームを閉じるのを待つ間が `recovering`、ほかは `running` である（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。欄の無い応答は `running` と読む。残りの値 `stalled`、`rebuilding`、`gave_up` は、まだ返さない。`AttachedClient` モードでは 70 バイトの `StatusResp` と `IPC_PROTOCOL_VERSION = 1` を変更せず、オンデマンドの `IpcRequest::IoDiagnostics` と `GuiEngineBridge` 内の `last_attached_status`・`last_attached_io_diagnostics` キャッシュ（最大 32 件の `recent_io_warnings` リング保持を含む）を用いて描画パスでの同期 IPC なしに `DEGRADED` 判定と詳細診断を行い、`faulted_devices` を欠く旧デーモン応答でもエラーにならず平易な案内と `Retry` を提示する（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)、[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
+`IoDiagnosticsSnapshot` は `#[serde(default)]` 付き `faulted_devices: Vec<FaultedDeviceEntry>` を備え、`PlatformAudioIoDriver` のキャプチャ・追加出力・マスター出力の開通失敗および `AudioEngineRuntime::load_file_sources` の BGM トラック（`BgmTrack`）・フォーリーループ（`FoleyTrack`）・SE ボタンのファイル欠損を構造化して `IpcRequest::IoDiagnostics` 経由で返却する（[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。欄 `io_state`（`IoState`）は、別のスレッドが全体を開き直す間と、失ったストリームを閉じるのを待つ間が `recovering`、音声が動いている間が `running` である（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)）。`stalled`、`rebuilding`、`gave_up` は、[音声の喪失と作り直し](#音声の喪失と作り直し)の状態を表す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。欄の無い応答は `running` と読む。`AttachedClient` モードでは 70 バイトの `StatusResp` と `IPC_PROTOCOL_VERSION = 1` を変更せず、オンデマンドの `IpcRequest::IoDiagnostics` と `GuiEngineBridge` 内の `last_attached_status`・`last_attached_io_diagnostics` キャッシュ（最大 32 件の `recent_io_warnings` リング保持を含む）を用いて描画パスでの同期 IPC なしに `DEGRADED` 判定と詳細診断を行い、`faulted_devices` を欠く旧デーモン応答でもエラーにならず平易な案内と `Retry` を提示する（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)、[root ADR 0197](adr/0197-human-readable-degraded-diagnosis-and-recovery-actions.md)）。
 `recent_warnings` に入る音声ファイルの読み込みの警告は、最後の読み込みで失敗したものだけを 1 回ずつ含む。読み直して読めたファイルの警告は消える。`Details / Advanced` では、`faulted_devices` の行と同じ失敗の警告を重ねて出さない（[ADR 0192](adr/0192-degraded-status-diagnosis-and-recovery-ui.md)）。
 右ペインは `v1.0.0-rc.2` 以降の変換パイプライン編集用スロットとして既定で折りたたまれた状態を保つ。
 
@@ -982,8 +982,68 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 - 終わり: キューが空でも入らない変更と、ほかの理由で失敗した変更は、警告を書いて捨てる。`config.toml` で OBS の接続の設定が変わったときは、つなぎ直した OBS が今のシーンを送るので、待つシーンを捨てる。
 - 記録: シーンを待たせると ``INFO obs_ws: scene `Live` waits for audio recovery``（`config.toml` の後なら `waits for config.toml`）、適用すると ``INFO obs_ws: applied waiting scene `Live` `` と `daemon.log` に書く。
 
-開き直すスレッドが結果を返さずに終わると、音声グラフも失われ、デーモンの再起動まで音は出ない。待つ `config.toml` とシーンは、終わったことが分かった周回で設定に入れ、後の変更も待たせず、空きの不足でも断らない。`io_state` は `recovering` のままである。音声の作り直しは [root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md) の実装で行う。
-スレッドが終わらなければ、待つ変更は待ったままになる。
+スレッドが終わらない間は、待つ変更も待ったままになる。スレッドが異常終了したときは、待つ変更を次の節のとおり設定に入れる。
+
+#### 音声の喪失と作り直し
+
+機器を開き直すスレッドが戻らなくても、デーモンは音声の状態を見分け、失った音声を自動で作り直す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)、`host/io_supervisor.rs`）。
+状態は `IoState` で表し、主ループの周回ごとに決める。
+
+| `IoState` | 条件 |
+| --- | --- |
+| `Running` | ドライバーが動いている。主の出力が無くてタイマーで動くときも含む |
+| `Recovering` | 失ったストリームを閉じるのを待っているか、スレッドが機器を開いていて、始めてから 60 秒たっていない |
+| `Stalled` | スレッドが、始めてから 60 秒たっても終わらない |
+| `Rebuilding` | 音声を失い、次の作り直しを待っている |
+| `GaveUp` | 作り直しの上限に達した。時間がたっても、自動では作り直さない |
+
+喪失とみなすのは、次のどれかのときである。
+
+- 開き直すスレッドがパニックで終わったか、スレッドを作れなかった。
+- ドライバーが動いていない状態で戻った。
+- 開き直していないのにドライバーが動いていない。タイマーの音声スレッドが終わっているときも同じである。
+
+喪失を見つけた周回で、録音のファイルを閉じ、残ったドライバーとグラフを捨て、待つシーンと、デバウンスを過ぎた `config.toml` を、受けた順に設定へ入れる。
+作り直しでは、今の設定に `CommandOnlyStops` を重ねてグラフを作り、グラフとランタイムの間のキューもすべて新しくする。
+そのうえで新しいドライバーを作り、開き直すスレッドで機器を開く。その間は `Recovering` で、結果は普通の復旧と同じに扱う。
+設定、設定の版番号、展開済みの音声ファイル、仮想機器の共有メモリ、`System Default` で開いた機器の記憶は引き継ぐ。
+BGM、フォーリー、SE、試聴は止まった状態で始まり、録音も再開しない。
+
+作り直しは、直近の 10 分に 3 回までである。
+
+- 間隔: 1 回目はすぐに、2 回目は 5 秒後、3 回目は 30 秒後に始める。4 回目が要れば `GaveUp` になる。機器が開いた後にまた失ったときも、10 分以内なら数に入れる。
+- `GaveUp` の後: 入出力の追加、削除、選び直し、ON/OFF か、全体の開き直しが要る設定の変更を受けるたびに、一度だけ作り直す。失敗すれば、すぐに `GaveUp` に戻る。
+- 終わらないスレッド: 終わるまで作り直しを始めない。遅れて戻れば、普通の復旧の終わりとして扱い、回数に数えない。
+
+状態によって、変更と要求を次のように扱う。
+
+| 状態 | 全体の開き直しが要る変更 | ほかの設定の変更 | 再生、SE、試聴、録音の開始 |
+| --- | --- | --- | --- |
+| `Running`、`Recovering` | 適用する。`Recovering` では設定だけが先に変わる | 適用する | 受け付ける |
+| `Stalled` | `io_recovery_stalled` で断る。含まれる OFF とミュートは適用し、`only_stops_applied` を返す。`config.toml` とシーンは待たせる | `Recovering` と同じ | `io_recovery_stalled` で断る |
+| `Rebuilding`、`GaveUp` | 設定に入れる | 設定に入れる | `audio_stopped` で断る |
+
+`Rebuilding` と `GaveUp` では指令をキューに積まないので、変更は何度でも受け付ける。止める要求には成功を返す。
+`recording_closed` が真の間の `StopRecording` にも、音声が戻った後を含めて成功を返す。録音はもう止まっているからである。ただし、閉じるときにファイルの書き込みに失敗していれば、その誤りを返す。
+
+`Shutdown` を受けると、待つシーンも `config.toml` も適用せずに主ループを抜ける。開き直すスレッドがあれば、録音を閉じてから最長 2 秒待ち、終わらなければそのまま終了する。
+
+`Status` の `running` は、`Running` と `Recovering` だけで真になる。`IoDiagnostics` は、状態を `io_state` で、喪失で録音を閉じたことを `recording_closed` で返す。`recording_closed` は、音声が戻っても真のままで、次の録音の開始が成功すると偽に戻る。
+`daemon.log` には、喪失（`ERROR io_recovery: lost reason=worker_panicked message="..." attempt=1 retry_in_ms=0`）、`stalled`、`gave_up`、`rebuilding`、開き直しの開始（`started`）と終わり（`completed`）を 1 行ずつ書く。
+
+GUI は、接続中のデーモンが `Rebuilding`、`Stalled`、`GaveUp` のどれかを返すと、診断に `Audio stopped` と次の文を出し、`Restart Daemon` を案内する。
+`voxid status` も、`audio_state:` の行に状態の名前と同じ文を出す。
+
+| 状態 | 文 |
+| --- | --- |
+| `Rebuilding` | `Audio stopped unexpectedly. Voxid is starting it again.` |
+| `Stalled` | `Audio devices are not responding. If audio does not come back, press Restart Daemon.` |
+| `GaveUp` | `Audio could not be started again. Turn off or change the device that fails, or press Restart Daemon.` |
+
+喪失で録音を閉じたときは、`Recording stopped because audio stopped.` も出す。すぐに作り直せて音声が動いているときも同じである。
+
+- GUI: 上の文に続ける。加えて、`recording_closed` が真になったのを初めて見たときに、誤りとして一度だけ出し、上部の表示を `DEGRADED` にして、診断に `Recording stopped` の項目を置く。後から接続した GUI も一度は出す。上の文に続けて出ている間は、項目を重ねない。
+- `voxid status`: `recording_closed` が偽に戻るまで、`audio_state:` の行に出す。
 
 #### 止める指令の空き
 
@@ -998,9 +1058,8 @@ BGM デッキとフォーリーループの曲の一覧（`id` と `path` の並
 - 断る変更に、今ある `id` の OFF かミュートが含まれていれば、それだけを適用し、残りを断って `EngineError::OnlyStopsApplied` を返す。設定が変わるので、版番号は一つ進む（設定を変えない `SendCommand` では進まない）。入力と出力の削除は、OFF として扱う。`CommitConfig`、`LiveCommit`、OBS の場面、`ApplySnapshot` の `SendCommand`、ファイルを読み直す IPC の要求が、これに当たる。
 - デーモンが `config.toml` の変更を見つけて読み直すときだけは、分けずに丸ごと断り、空きができてからやり直す。
 
-IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
+IPC の `code` は、`OnlyStopsApplied` が `only_stops_applied`、`CommandQueueFull` が `command_queue_full`、`IoRecoveryStalled` が `io_recovery_stalled`、`AudioStopped` が `audio_stopped` である。ファイルを読み直す要求でも同じで、ほかの失敗は `reload_failed` のままである。
 控えは項目ごとに、逆向きの指令を受け付けたとき、設定の変更でその項目が変わったとき、対象が設定から消えたときに捨てる。指令の列が満ちるなどして断った指令では、控えは変わらない。
-同じ ADR の、音声グラフを失った後の作り直しは、まだ実装していない。
 
 下部 EQ パネルは `Master EQ` 専用を維持したまま、`has_active_legacy_eq` が真となるレガシーデバイス別 EQ（`inputs[i].eq` または `outputs[i].eq`）が存在する場合はサイドバー行の `EQ` バッジ（`sb-eq-badge-{cid}`）、左インスペクタの警告行と `Clear EQ` ボタン（`insp-clear-device-eq`）、および `Master EQ` ヘッダの `Device EQ Active (N)` バッジ（`eq-legacy-device-badge`）と `Clear` ボタン（`eq-legacy-device-clear`）を表示する（[ADR 0159](adr/0159-surface-active-legacy-device-eq-indicator.md)）。
 解除操作は `EngineReconciler` 経由のライブ更新と単一ステップ Undo に対応する。
@@ -1151,9 +1210,9 @@ CI の `windows-gui-test` ジョブでは `cargo check -p voxid-gui --features s
 復旧の終わりを待つ間は、次のように動く（[root ADR 0287](adr/0287-apply-changes-made-during-io-recovery.md)、`bridge/deck_commit/recovery.rs`）。
 
 - 終わりの判定: `IoDiagnostics` を 1 秒ごとに読み、`io_state` が `recovering` でも `stalled` でもなくなったら、溜めた変更を合わせて一度だけ送り直す。それも断られたら、理由によらず、断られたときと同じに戻す。戻った機器は OFF のままである。
-- 待つ上限: GUI がその復旧を最初に見た時（変更を断られた時か、`recovering` を読んだ時の早いほう）から数えて、65 秒たっても終わらなければ、溜めた変更を戻し、`Audio devices have not recovered for over a minute, so the change was undone.` と示す。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
+- 待つ上限: GUI がその復旧を最初に見た時（変更を断られた時か、`recovering` を読んだ時の早いほう）から数えて、130 秒たっても終わらなければ、溜めた変更を戻し、`Audio devices have not recovered for over two minutes, so the change was undone.` と示す。130 秒は、失ったストリームを閉じる 3 秒、開き直しを停滞とみなす 60 秒、直後の作り直しを停滞とみなす 60 秒の和に、読む間隔などの余裕を足した値である（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。同じ復旧が続く間に次に断られた変更は、`recovering` と分かればすぐに戻す。`stalled` には上限が無い。
 - 今この待ちに入る場面: 今のデーモンが返す理由は `only_stops_applied` だけである。復旧中でも、キューに空きがあれば変更は認められ、OFF もミュートも含まない変更は、空きが無いと `command_queue_full` で断られてすぐに戻る。どちらの場合も待ちにならない。
-- 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す。`stalled` を返すデーモンは、まだ無い（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
+- 表示: `Applying audio device changes...` の代わりに、`recovering` なら `Audio devices are recovering. Your changes take effect after this.`、`stalled` なら `Audio devices are not responding. If audio does not come back, press Restart Daemon.` と示す（[root ADR 0289](adr/0289-rebuild-audio-after-lost-recovery.md)）。
 - 待たないもの: ミュート、OFF、録音と再生の停止はすぐに送る。元に戻して差が無くなれば、送らずに待ちを終える。
 
 OFF とミュートは、断られても、結果が分からなくても、画面と `config.toml` の値を戻さない。

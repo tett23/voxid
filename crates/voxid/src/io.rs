@@ -28,7 +28,7 @@ pub mod old_sound;
 #[cfg(target_os = "macos")]
 pub(crate) use lost_devices::LossDetection;
 #[cfg(all(feature = "ipc", not(target_arch = "wasm32")))]
-pub(crate) use lost_devices::{AbsentDevice, OpenDevice};
+pub(crate) use lost_devices::{AbsentDevice, DefaultDevices, OpenDevice};
 #[cfg(any(target_os = "macos", all(feature = "ipc", not(target_arch = "wasm32"))))]
 pub(crate) use lost_devices::{DeviceKey, UsableDevices};
 
@@ -2112,10 +2112,16 @@ impl PlatformAudioIoDriver {
         }
     }
 
-    /// Returns `true` when the driver backend is active (not `Idle`).
+    /// Returns `true` when the driver backend is active (not `Idle`). A timer thread that has ended,
+    /// as after a panic, does not count (root ADR 0289).
     #[must_use]
-    pub const fn is_running(&self) -> bool {
-        !matches!(self.backend, IoDriverBackend::Idle)
+    pub fn is_running(&self) -> bool {
+        match &self.backend {
+            IoDriverBackend::Idle => false,
+            IoDriverBackend::TimerThread { handle, .. } => !handle.is_finished(),
+            #[cfg(target_os = "macos")]
+            IoDriverBackend::MacOsDirect { .. } | IoDriverBackend::MacOsFullDuplex { .. } => true,
+        }
     }
 
     /// Returns the number of faulted capture slots detected during the last start.
@@ -3777,7 +3783,12 @@ impl AudioIoDriver for PlatformAudioIoDriver {
                 self.stop_flag.store(true, Ordering::Release);
                 match handle.join() {
                     Ok(graph) => Ok(Some(graph)),
-                    Err(_) => Err(EngineError::Ipc("audio I/O thread panicked".to_string())),
+                    Err(payload) => {
+                        let message = crate::diagnostics::panic_message(payload.as_ref());
+                        let message = format!("audio I/O thread panicked: {message}");
+                        self.warnings.push(message.clone());
+                        Err(EngineError::Ipc(message))
+                    }
                 }
             }
             #[cfg(target_os = "macos")]
@@ -3960,6 +3971,22 @@ impl IoStallMonitor {
         )
         .is_some()
     }
+}
+
+/// A driver whose audio thread has ended with a panic.
+#[cfg(all(test, feature = "ipc"))]
+pub(crate) fn driver_with_panicked_thread() -> PlatformAudioIoDriver {
+    let mut driver = PlatformAudioIoDriver::new(128);
+    let handle = std::thread::spawn(|| -> AudioGraph { panic!("the test breaks the graph") });
+    while !handle.is_finished() {
+        std::thread::yield_now();
+    }
+    driver.backend = IoDriverBackend::TimerThread {
+        handle,
+        #[cfg(target_os = "macos")]
+        keep_inputs: Vec::new(),
+    };
+    driver
 }
 
 #[cfg(all(test, unix))]
@@ -4158,6 +4185,14 @@ pub(crate) mod tests {
             keep_inputs,
             keep_extra_outputs,
         };
+        driver
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn driver_with_remembered_devices(cfg: &VoxidConfig) -> PlatformAudioIoDriver {
+        let mut driver = driver_with_open_devices(cfg);
+        driver.remember_default_devices();
+        driver.remember_master_device(cfg);
         driver
     }
 

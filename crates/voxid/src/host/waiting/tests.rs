@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use super::super::config_watch::{FileStamps, observe_config_files};
 use super::super::dispatch::{DaemonTelemetryContext, handle_daemon_obs_event, handle_ipc_request};
+use super::super::io_supervisor::IoReport;
 use super::super::preview::PreviewHost;
 use super::*;
 use crate::config::{
@@ -20,18 +21,21 @@ type Edit = fn(&mut VoxidConfig);
 
 /// A daemon without its loop and without devices. The test holds the audio graph during a recovery
 /// and decides what happens and when.
-struct Daemon {
-    dir: PathBuf,
-    path: PathBuf,
-    watch: ConfigWatch,
-    runtime: AudioEngineRuntime,
-    edits: UnsavedEdits,
-    waiting: Waiting,
-    logger: DaemonLogger,
+pub(in crate::host) struct Daemon {
+    pub(in crate::host) dir: PathBuf,
+    pub(in crate::host) path: PathBuf,
+    pub(in crate::host) watch: ConfigWatch,
+    pub(in crate::host) runtime: AudioEngineRuntime,
+    pub(in crate::host) edits: UnsavedEdits,
+    pub(in crate::host) waiting: Waiting,
+    pub(in crate::host) preview: PreviewHost,
+    pub(in crate::host) logger: DaemonLogger,
     /// The graph, while a recovery runs.
     away: Option<AudioGraph>,
     saves: u64,
-    now: Instant,
+    pub(in crate::host) now: Instant,
+    /// What the requests are told about the I/O driver.
+    pub(in crate::host) io: IoReport<'static>,
 }
 
 impl Drop for Daemon {
@@ -79,7 +83,7 @@ fn config() -> VoxidConfig {
     cfg.normalized()
 }
 
-fn input_mut<'a>(cfg: &'a mut VoxidConfig, id: &str) -> &'a mut InputDevice {
+pub(in crate::host) fn input_mut<'a>(cfg: &'a mut VoxidConfig, id: &str) -> &'a mut InputDevice {
     cfg.inputs.iter_mut().find(|input| input.id == id).unwrap()
 }
 
@@ -88,7 +92,7 @@ impl Daemon {
         Self::with_config(config())
     }
 
-    fn with_config(cfg: VoxidConfig) -> Self {
+    pub(in crate::host) fn with_config(cfg: VoxidConfig) -> Self {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "vx287-wait-{}-{}",
@@ -152,10 +156,12 @@ impl Daemon {
             watch: ConfigWatch::new(FileStamps::read(&path, runtime.config())),
             edits: UnsavedEdits::new(runtime.config().clone()),
             waiting: Waiting::default(),
+            preview: PreviewHost::new(),
             logger: DaemonLogger::open(&cfg, Some(&dir.join("logs"))),
             away: None,
             saves: 0,
             now: Instant::now(),
+            io: IoReport::default(),
             dir,
             path,
             runtime,
@@ -183,7 +189,7 @@ impl Daemon {
         }
     }
 
-    fn fill_queue_up(&mut self) {
+    pub(in crate::host) fn fill_queue_up(&mut self) {
         let bypass = EngineCommand::SetMasterBypass(false);
         while self.runtime.send_command(bypass.clone()).is_ok() {}
     }
@@ -202,7 +208,10 @@ impl Daemon {
             .process_block(&inputs, &mut [&mut main], &mut monitor, FRAMES);
     }
 
-    fn with_host<T>(&mut self, run: impl FnOnce(&mut Waiting, &mut Host<'_>) -> T) -> T {
+    pub(in crate::host) fn with_host<T>(
+        &mut self,
+        run: impl FnOnce(&mut Waiting, &mut Host<'_>) -> T,
+    ) -> T {
         run(
             &mut self.waiting,
             &mut Host {
@@ -216,7 +225,7 @@ impl Daemon {
         )
     }
 
-    fn observe(&mut self) {
+    pub(in crate::host) fn observe(&mut self) {
         observe_config_files(
             &self.path,
             &mut self.watch,
@@ -235,7 +244,7 @@ impl Daemon {
         self.with_host(|waiting, host| waiting.run(host, None, is_recovering, now));
     }
 
-    fn request(&mut self, request: IpcRequest) -> IpcResponse {
+    pub(in crate::host) fn request(&mut self, request: IpcRequest) -> IpcResponse {
         self.observe();
         let note = self.with_host(|waiting, host| waiting.before_request(&request, host));
         let history = crate::engine::TelemetryHistoryBuffer::new(1, 1);
@@ -254,14 +263,14 @@ impl Daemon {
             self.now,
             &mut self.logger,
             &mut VecDeque::new(),
-            &[],
-            &mut PreviewHost::new(),
+            self.io,
+            &mut self.preview,
         );
         self.with_host(|waiting, host| waiting.after_request(note, &answer, host));
         answer
     }
 
-    fn accept(&mut self, request: IpcRequest) {
+    pub(in crate::host) fn accept(&mut self, request: IpcRequest) {
         let answer = self.request(request);
         assert!(
             !matches!(
@@ -273,7 +282,7 @@ impl Daemon {
     }
 
     /// A client sends its whole configuration with `edit`.
-    fn commit(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
+    pub(in crate::host) fn commit(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
         let mut cfg = self.runtime.config().clone();
         edit(&mut cfg);
         self.accept(IpcRequest::CommitConfig {
@@ -281,11 +290,11 @@ impl Daemon {
         });
     }
 
-    fn command(&mut self, command: EngineCommand) {
+    pub(in crate::host) fn command(&mut self, command: EngineCommand) {
         self.accept(IpcRequest::SendCommand(command));
     }
 
-    fn scene(&mut self, name: &str) {
+    pub(in crate::host) fn scene(&mut self, name: &str) {
         self.observe();
         let event = ObsInboundEvent::ProgramSceneChanged {
             scene_name: name.to_string(),
@@ -298,7 +307,7 @@ impl Daemon {
     }
 
     /// Another program changes `config.toml`.
-    fn save(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
+    pub(in crate::host) fn save(&mut self, edit: impl FnOnce(&mut VoxidConfig)) {
         let mut cfg = self.file();
         edit(&mut cfg);
         self.write(&cfg.to_toml_string().unwrap());
@@ -320,31 +329,31 @@ impl Daemon {
             .unwrap();
     }
 
-    fn index(&self, id: &str) -> InputId {
+    pub(in crate::host) fn index(&self, id: &str) -> InputId {
         let inputs = &self.runtime.config().inputs;
         InputId(inputs.iter().position(|i| i.id == id).unwrap() as u32)
     }
 
-    fn input(&self, id: &str) -> &InputDevice {
+    pub(in crate::host) fn input(&self, id: &str) -> &InputDevice {
         &self.runtime.config().inputs[self.index(id).0 as usize]
     }
 
-    fn gains(&self) -> (f32, f32) {
+    pub(in crate::host) fn gains(&self) -> (f32, f32) {
         (self.input("mic").gain_db, self.input("line").gain_db)
     }
 
-    fn is_on(&self, id: &str) -> bool {
+    pub(in crate::host) fn is_on(&self, id: &str) -> bool {
         self.input(id).enabled
     }
 
-    fn log(&self) -> String {
+    pub(in crate::host) fn log(&self) -> String {
         fs::read_dir(self.dir.join("logs"))
             .unwrap()
             .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect()
     }
 
-    fn count_in_log(&self, line: &str) -> usize {
+    pub(in crate::host) fn count_in_log(&self, line: &str) -> usize {
         self.log().matches(line).count()
     }
 
@@ -1028,7 +1037,7 @@ fn adr0287_i6_value_of_a_request_stays_when_it_comes_with_the_file() {
 }
 
 /// The devices are virtual, so the driver opens no hardware.
-fn virtual_config() -> VoxidConfig {
+pub(in crate::host) fn virtual_config() -> VoxidConfig {
     let mut cfg = config();
     for input in &mut cfg.inputs {
         input.source_kind = crate::config::InputSourceKind::Virtual;

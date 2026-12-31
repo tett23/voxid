@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 use crate::config::VoxidConfig;
 use crate::diagnostics::IoRecoveryTrigger;
 use crate::engine::{AudioEngineRuntime, IoDiagnosticsSnapshot, IoState};
-use crate::engine::{FaultReasonKind, FaultedDeviceEntry, FaultedSourceKind};
+use crate::engine::{FaultReasonKind, FaultedSourceKind};
 use crate::io::{AudioIoDriver, DeviceKey, OpenDevice, PlatformAudioIoDriver, UsableDevices};
 use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
 use super::device_watch::{DeviceAction, DeviceChange, DeviceWatch, ReopenedDevice};
+use super::io_supervisor::{IoReport, IoRestartOutcome};
+use super::waiting::Host;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
@@ -43,139 +45,61 @@ pub(super) fn prepare_daemon_io_driver(
     driver
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) struct IoRestartOutcome {
-    pub(super) driver: PlatformAudioIoDriver,
-    pub(super) restored_graph: Option<crate::engine::AudioGraph>,
-    pub(super) warnings: Vec<String>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn_io_restart(
-    mut driver: PlatformAudioIoDriver,
-    config: VoxidConfig,
-) -> std::sync::mpsc::Receiver<IoRestartOutcome> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut warnings = Vec::new();
-        let mut restored_graph = None;
-        if let Ok(Some(graph)) = driver.stop() {
-            #[cfg(target_os = "macos")]
-            let device_ready = crate::io_macos::wait_for_default_output_device().is_some();
-            #[cfg(not(target_os = "macos"))]
-            let device_ready = true;
-
-            if device_ready {
-                let outcome =
-                    driver.start_with_config_and_fallback(graph, &config, "audio driver recovery");
-                warnings.extend(outcome.warnings);
-                restored_graph = outcome.unrecovered_graph;
-            } else {
-                warnings.push(
-                    "coreaudiod restart wait timed out; falling back to timer mode".to_string(),
-                );
-                if let Err((unrecovered, fb_err)) = driver.start_timer_fallback(graph, &config) {
-                    warnings.push(format!("audio timer fallback failed ({fb_err})"));
-                    restored_graph = Some(unrecovered);
-                }
-                driver.record_master_output_missing(&config);
-                warnings.extend(driver.take_warnings());
-            }
-        }
-        let _ = tx.send(IoRestartOutcome {
-            driver,
-            restored_graph,
-            warnings,
-        });
-    });
-    rx
-}
-
-/// Whether another thread opens the devices, or a lost stream waits to be closed. `io_driver` is
-/// `None` while it is on that thread (root ADR 0287).
-#[cfg(not(target_arch = "wasm32"))]
-fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
-    io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream)
-}
-
-/// Whether changes have to wait, because that thread works or a lost stream is not closed yet. A
-/// driver that was lost with its thread never comes back, so nothing waits for it (root ADR 0287).
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn has_to_wait(is_restarting: bool, io_driver: Option<&PlatformAudioIoDriver>) -> bool {
-    is_restarting || io_driver.is_some_and(PlatformAudioIoDriver::has_lost_stream)
-}
-
-/// Takes the driver and the graph back from the thread of [`spawn_io_restart`]. `end_recovery` brings
-/// the devices to the changes made meanwhile (root ADR 0287).
+/// Takes the driver and the graph back from the thread that opened the devices. `end_recovery`
+/// brings the devices to the changes made meanwhile (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn finish_io_restart(
     outcome: IoRestartOutcome,
-    recovery_info: Option<(IoRecoveryTrigger, Instant)>,
-    runtime: &mut AudioEngineRuntime,
+    (trigger, elapsed): (IoRecoveryTrigger, Duration),
+    host: &mut Host<'_>,
     io_stall_monitor: &mut crate::io::IoStallMonitor,
-    recent_io_warnings: &mut VecDeque<String>,
-    logger: &mut DaemonLogger,
-    end_recovery: impl FnOnce(
-        &mut PlatformAudioIoDriver,
-        &mut AudioEngineRuntime,
-        &mut VecDeque<String>,
-        &mut DaemonLogger,
-    ),
+    now: Instant,
+    end_recovery: impl FnOnce(&mut PlatformAudioIoDriver, &mut Host<'_>),
 ) -> PlatformAudioIoDriver {
     for warning in &outcome.warnings {
-        logger.warn("io_recovery", warning);
-        crate::diagnostics::push_recent_io_warning(recent_io_warnings, warning.clone());
+        host.logger.warn("io_recovery", warning);
+        crate::diagnostics::push_recent_io_warning(host.recent_io_warnings, warning.clone());
     }
     if let Some(graph) = outcome.restored_graph {
-        runtime.restore_graph(graph);
+        host.runtime.restore_graph(graph);
     }
     let mut recovered_driver = outcome.driver;
     let recovered_stats = recovered_driver.stats();
     maybe_clear_recent_io_warnings_after_restart(
         &mut recovered_driver,
-        runtime.config(),
+        host.runtime.config(),
         &outcome.warnings,
-        recent_io_warnings,
-        logger,
+        host.recent_io_warnings,
+        host.logger,
     );
     let new_gen = crate::io::coreaudio_restart_generation();
-    let (trigger_desc, elapsed_ms) = match recovery_info {
-        Some((trigger, started_at)) => (
-            match trigger {
-                IoRecoveryTrigger::OutputTimingChanged => {
-                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                }
-                IoRecoveryTrigger::CoreAudioGenerationBump { from, to } => {
-                    format!("trigger={} old_gen={from} new_gen={to}", trigger.kind_str())
-                }
-                IoRecoveryTrigger::CallbackStall {
-                    stalled_ms,
-                    callbacks_processed,
-                } => format!(
-                    "trigger={} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}",
-                    trigger.kind_str()
-                ),
-                IoRecoveryTrigger::DeviceLost | IoRecoveryTrigger::DeviceReturned => {
-                    format!("trigger={} new_gen={new_gen}", trigger.kind_str())
-                }
-            },
-            started_at.elapsed().as_millis() as u64,
+    let kind = trigger.kind_str();
+    let trigger_desc = match trigger {
+        IoRecoveryTrigger::CoreAudioGenerationBump { from, to } => {
+            format!("trigger={kind} old_gen={from} new_gen={to}")
+        }
+        IoRecoveryTrigger::CallbackStall {
+            stalled_ms,
+            callbacks_processed,
+        } => format!(
+            "trigger={kind} stalled_ms={stalled_ms} callbacks={callbacks_processed} new_gen={new_gen}"
         ),
-        None => (format!("trigger=unknown new_gen={new_gen}"), 0),
+        IoRecoveryTrigger::OutputTimingChanged
+        | IoRecoveryTrigger::DeviceLost
+        | IoRecoveryTrigger::DeviceReturned
+        | IoRecoveryTrigger::Rebuild => format!("trigger={kind} new_gen={new_gen}"),
     };
-    logger.info(
+    host.logger.info(
         "io_recovery",
         &format!(
-            "completed {trigger_desc} elapsed_ms={elapsed_ms} callbacks={} clock_mode={:?}",
-            recovered_stats.callbacks_processed, recovered_stats.clock_mode
+            "completed {trigger_desc} elapsed_ms={} callbacks={} clock_mode={:?}",
+            elapsed.as_millis(),
+            recovered_stats.callbacks_processed,
+            recovered_stats.clock_mode
         ),
     );
-    end_recovery(&mut recovered_driver, runtime, recent_io_warnings, logger);
-    io_stall_monitor.reset(
-        new_gen,
-        recovered_driver.stats().callbacks_processed,
-        Instant::now(),
-    );
+    end_recovery(&mut recovered_driver, host);
+    io_stall_monitor.reset(new_gen, recovered_driver.stats().callbacks_processed, now);
     recovered_driver
 }
 
@@ -241,6 +165,11 @@ impl DeviceRecovery {
     /// Whether the silence of a lost stream explains a callback pause.
     pub(super) const fn waits_to_close(&self) -> bool {
         self.watch.waits_to_close()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) const fn has_seen_a_driver(&self) -> bool {
+        self.seen_stream_epoch.is_some()
     }
 
     /// Restart for a changed output period (root ADR 0285). A pending loss closes its streams
@@ -403,7 +332,10 @@ fn log_reopened(logger: &mut DaemonLogger, device: &ReopenedDevice) {
 pub(super) fn merge_io_driver_stats(
     mut status: AudioEngineStatus,
     io_driver_state: Option<(crate::io::IoDriverStats, bool)>,
+    io_state: IoState,
 ) -> AudioEngineStatus {
+    // A stream that is lost or opened again is back soon (root ADR 0289).
+    status.running &= matches!(io_state, IoState::Running | IoState::Recovering);
     if let Some((stats, is_running)) = io_driver_state {
         status.clock_mode = stats.clock_mode;
         if !is_running {
@@ -513,14 +445,15 @@ pub(super) fn maybe_clear_recent_io_warnings_after_commit(
 pub(super) fn build_io_diagnostics_snapshot(
     runtime: &AudioEngineRuntime,
     io_driver: Option<&PlatformAudioIoDriver>,
-    faults_before_restart: &[FaultedDeviceEntry],
+    io: IoReport<'_>,
     recent_warnings: &VecDeque<String>,
 ) -> IoDiagnosticsSnapshot {
     let (clock_mode, faulted_slots, capture_stream_metrics, mut faulted_devices) = io_driver
         .map_or_else(
             || {
                 // The driver is restarting on another thread; its faults are not over yet.
-                let faulted_slots = faults_before_restart
+                let faulted_slots = io
+                    .faults_before_restart
                     .iter()
                     .filter(|e| e.source_kind == FaultedSourceKind::Input)
                     .count() as u32;
@@ -528,7 +461,7 @@ pub(super) fn build_io_diagnostics_snapshot(
                     crate::telemetry::IoClockMode::default(),
                     faulted_slots,
                     Vec::new(),
-                    faults_before_restart.to_vec(),
+                    io.faults_before_restart.to_vec(),
                 )
             },
             |driver| {
@@ -547,11 +480,8 @@ pub(super) fn build_io_diagnostics_snapshot(
         faulted_devices.push(entry.clone());
     }
     IoDiagnosticsSnapshot {
-        io_state: if is_recovering(io_driver) {
-            IoState::Recovering
-        } else {
-            IoState::Running
-        },
+        io_state: io.state,
+        recording_closed: runtime.is_recording_closed_by_loss(),
         clock_mode,
         faulted_slots,
         recent_warnings: crate::diagnostics::current_io_warnings(
@@ -565,7 +495,6 @@ pub(super) fn build_io_diagnostics_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::super::io_resync::{ResyncPart, resync_driver};
     use super::*;
     #[cfg(unix)]
     use crate::backend::MacOsShmAudioBackend;
@@ -670,7 +599,7 @@ mod tests {
         };
 
         // Running driver with all 6 non-zero latency fields.
-        let merged = merge_io_driver_stats(base.clone(), Some((stats, true)));
+        let merged = merge_io_driver_stats(base.clone(), Some((stats, true)), IoState::Running);
         assert!(merged.running);
         assert_eq!(merged.clock_mode, IoClockMode::OutputCallbackDirect);
         assert_eq!(merged.block_size_frames, 256);
@@ -680,7 +609,7 @@ mod tests {
         assert!((merged.estimated_latency_ms - (608.0 * 1000.0 / 48_000.0)).abs() < 1e-3);
 
         // Stopped driver sets `running = false`.
-        let stopped = merge_io_driver_stats(base.clone(), Some((stats, false)));
+        let stopped = merge_io_driver_stats(base.clone(), Some((stats, false)), IoState::Running);
         assert!(!stopped.running);
         assert_eq!(stopped.clock_mode, IoClockMode::OutputCallbackDirect);
         assert_eq!(stopped.block_size_frames, 256);
@@ -692,7 +621,8 @@ mod tests {
             latency_metrics: DeviceLatencyMetrics::default(),
             ..IoDriverStats::default()
         };
-        let zero_buf = merge_io_driver_stats(base.clone(), Some((zero_buf_stats, true)));
+        let zero_buf =
+            merge_io_driver_stats(base.clone(), Some((zero_buf_stats, true)), IoState::Running);
         assert!(zero_buf.running);
         assert_eq!(zero_buf.clock_mode, IoClockMode::OutputCallbackDirect);
         assert_eq!(zero_buf.block_size_frames, 512);
@@ -700,7 +630,7 @@ mod tests {
         assert!((zero_buf.estimated_latency_ms - base.estimated_latency_ms).abs() < 1e-4);
 
         // `None` leaves status untouched.
-        let none_merged = merge_io_driver_stats(base.clone(), None);
+        let none_merged = merge_io_driver_stats(base.clone(), None, IoState::Recovering);
         assert_eq!(none_merged, base);
     }
 
@@ -720,7 +650,7 @@ mod tests {
 
     #[test]
     fn adr0259_i11_missing_devices_are_reported_while_restarting() {
-        use crate::engine::{FaultedDeviceDirection, RuntimeMode};
+        use crate::engine::{FaultedDeviceDirection, FaultedDeviceEntry, RuntimeMode};
 
         let runtime =
             AudioEngineRuntime::new_in_process(VoxidConfig::default(), RuntimeMode::HeadlessDaemon)
@@ -739,14 +669,18 @@ mod tests {
             fault("mic", FaultedSourceKind::Input),
         ];
 
-        let restarting = build_io_diagnostics_snapshot(&runtime, None, &faults, &VecDeque::new());
+        let io = IoReport {
+            faults_before_restart: &faults,
+            ..IoReport::default()
+        };
+        let restarting = build_io_diagnostics_snapshot(&runtime, None, io, &VecDeque::new());
         assert_eq!(restarting.faulted_devices, faults);
         assert_eq!(restarting.faulted_slots, 1);
 
         // Once the driver is back, only its own faults count.
         let driver = PlatformAudioIoDriver::new(128);
         let restarted =
-            build_io_diagnostics_snapshot(&runtime, Some(&driver), &faults, &VecDeque::new());
+            build_io_diagnostics_snapshot(&runtime, Some(&driver), io, &VecDeque::new());
         assert_eq!(restarted.faulted_devices, []);
     }
 
@@ -812,30 +746,6 @@ mod tests {
         ));
     }
 
-    /// Two virtual devices, so no hardware is opened.
-    fn virtual_config() -> VoxidConfig {
-        let mut cfg = VoxidConfig::default();
-        for id in ["a", "b"] {
-            let mut input = crate::config::InputDevice::new(id, id);
-            input.source_kind = crate::config::InputSourceKind::Virtual;
-            cfg.inputs.push(input);
-        }
-        for id in ["x", "y"] {
-            let mut output = crate::config::OutputDevice::new(id, id);
-            output.target_kind = crate::config::OutputTargetKind::Virtual;
-            cfg.outputs.push(output);
-        }
-        cfg
-    }
-
-    #[test]
-    fn adr0287_i5_changes_wait_only_for_what_ends() {
-        assert!(has_to_wait(true, None));
-        // The thread is gone, and has taken the driver along.
-        assert!(!has_to_wait(false, None));
-        assert!(!has_to_wait(false, Some(&PlatformAudioIoDriver::new(128))));
-    }
-
     /// What waits must not wait forever, so every lost stream is closed or restarted in time,
     /// whatever else happens meanwhile.
     #[cfg(target_os = "macos")]
@@ -886,7 +796,7 @@ mod tests {
                     closed_at = Some(step);
                     break;
                 }
-                assert!(has_to_wait(false, Some(&driver)));
+                assert!(driver.has_lost_stream());
             }
             assert!(
                 closed_at.is_some_and(|step| step <= 30),
@@ -895,59 +805,5 @@ mod tests {
             assert!(!driver.has_lost_stream(), "{first}, {second}");
             let _ = std::fs::remove_dir_all(dir);
         }
-    }
-
-    #[test]
-    fn adr0287_i1_changes_made_during_a_restart_are_in_the_returned_driver() {
-        let cfg = virtual_config();
-        let mut runtime = AudioEngineRuntime::new_in_process(
-            cfg.clone(),
-            crate::engine::RuntimeMode::HeadlessDaemon,
-        )
-        .unwrap();
-        let mut driver = PlatformAudioIoDriver::new(128);
-        let graph = runtime.take_graph().unwrap();
-        assert!(driver.start_timer_fallback(graph, &cfg).is_ok());
-
-        let mut wanted = cfg.clone();
-        wanted.inputs[0].enabled = false;
-        wanted.outputs[1].enabled = false;
-        crate::engine::commit_config_on_runtime(&mut runtime, wanted.clone(), None).unwrap();
-
-        let dir = std::env::temp_dir().join(format!("vx287-{}", std::process::id()));
-        let mut logger = DaemonLogger::open(&cfg, Some(&dir));
-        let outcome = IoRestartOutcome {
-            driver,
-            warnings: Vec::new(),
-            restored_graph: None,
-        };
-        let mut monitor = crate::io::IoStallMonitor::new(0, 0, Instant::now());
-        let mut driver = finish_io_restart(
-            outcome,
-            None,
-            &mut runtime,
-            &mut monitor,
-            &mut VecDeque::new(),
-            &mut logger,
-            |driver, runtime, _, logger| {
-                resync_driver(driver, runtime, logger, ResyncPart::All);
-            },
-        );
-        let diagnose = |driver| {
-            build_io_diagnostics_snapshot(&runtime, driver, &[], &VecDeque::new()).io_state
-        };
-        assert_eq!(diagnose(None), IoState::Recovering);
-        assert_eq!(diagnose(Some(&driver)), IoState::Running);
-        let running = driver.running_config().unwrap();
-        let switches = |cfg: &VoxidConfig| {
-            let inputs = cfg.inputs.iter().map(|i| i.enabled);
-            let all: Vec<bool> = inputs
-                .chain(cfg.outputs.iter().map(|o| o.enabled))
-                .collect();
-            all
-        };
-        assert_eq!(switches(running), switches(&wanted));
-        let _ = driver.stop();
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
