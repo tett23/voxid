@@ -248,3 +248,57 @@ fn adr0287_i8_quit_does_not_wait_for_a_removal(cx: &mut TestAppContext) {
         assert!(!is_on(&driver.daemon.shared.config(), "mic-b"));
     });
 }
+
+const NOT_RECOVERED: &str =
+    "Audio devices have not recovered for over a minute, so the change was undone.";
+
+/// The daemon may go on saying `Recovering`, such as after the thread that opens the devices died.
+#[gpui::test]
+fn adr0287_i11_wait_for_an_endless_recovery_ends(cx: &mut TestAppContext) {
+    with_app_of(cx, &device_config(), |driver, dir| {
+        refuse_an_addition(driver, RECOVERING);
+        let mic = channel(driver.app, "mic");
+        driver.app.apply_channel_gain_db(mic, -6.0);
+        mute(driver.app, "mic-a");
+        driver.tick_until("the mute arrives", |_, daemon| {
+            input(&daemon.shared.config(), "mic-a").unwrap().mute
+        });
+        // As long as a daemon may take to call it a standstill.
+        driver.tick_at(driver.now_ms + 60_000);
+        tick_for(driver, 1_000);
+        assert!(has_added(&driver.app.desired_config));
+        assert_eq!(driver.app.last_error, None);
+
+        driver.tick_at(driver.now_ms + 5_000);
+        let cfg = driver.settle(dir);
+        assert!(!has_added(&cfg) && !has_added(&driver.app.desired_config));
+        assert!(gain_db(&cfg).abs() < 1e-6);
+        assert!(input(&cfg, "mic-a").unwrap().mute, "what is silent stays");
+        assert_eq!(driver.app.last_error.as_deref(), Some(NOT_RECOVERED));
+        assert_eq!(driver.daemon.shared.commit_count(), 2);
+
+        // It still goes on, so the next refusal is undone as soon as that is known.
+        driver.app.last_error = None;
+        driver.daemon.plan([Commit::OnlyStops(RECOVERING)]);
+        add(driver.app);
+        let before = driver.now_ms;
+        let cfg = driver.settle(dir);
+        assert!(!has_added(&cfg));
+        assert!(driver.now_ms - before < 10_000);
+        assert_eq!(driver.app.last_error.as_deref(), Some(NOT_RECOVERED));
+
+        // Another recovery has its own time.
+        driver.app.last_error = None;
+        driver.daemon.set_io_state(IoState::Running);
+        tick_for(driver, 3_000);
+        driver.daemon.set_io_state(IoState::Recovering);
+        driver.daemon.plan([Commit::OnlyStops(RECOVERING)]);
+        add(driver.app);
+        wait_for_label(driver, RECOVERING_LABEL);
+        tick_for(driver, 3_000);
+        assert!(has_added(&driver.app.desired_config));
+        driver.daemon.set_io_state(IoState::Running);
+        assert!(has_added(&driver.settle(dir)));
+        assert_eq!(driver.app.last_error, None);
+    });
+}

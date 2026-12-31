@@ -1088,7 +1088,7 @@ impl GuiEngineBridge {
             }
             Some(CommitOutcome::Refused { code, message }) => {
                 let settled = commit.settled.clone();
-                if commit.waits_for_recovery(code.as_deref()) {
+                if commit.waits_for_recovery(code.as_deref(), self.poll.now_ms()) {
                     self.begin_recovery_wait();
                 } else if commit.step == Step::Rest {
                     news.refused = Some(message);
