@@ -175,6 +175,8 @@ pub use runtime::{
     AudioEngineRuntime, commit_config_on_runtime, commit_config_on_runtime_with_crossfade,
     config_to_snapshot,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use runtime::{ChannelKind, CommandRoom, StopValue, stop_changes};
 #[cfg(feature = "ipc")]
 pub use runtime::{apply_live_commit_on_runtime, config_after_live_commit};
 pub use smoothing::{DEFAULT_SMOOTHING_MS, DEFAULT_SMOOTHING_SAMPLES, SmoothedParam};

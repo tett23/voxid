@@ -19,10 +19,12 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::config::VoxidConfig;
 use crate::config_merge::{MergeOutcome, merge_unsaved};
 use crate::engine::{
-    AudioEngineRuntime, EngineError, EngineReconciler, ReconcilePlan, commit_config_on_runtime,
+    AudioEngineRuntime, CommandRoom, EngineError, EngineReconciler, ReconcilePlan,
+    commit_config_on_runtime,
 };
 
 use super::DaemonLogger;
+use super::stop_items::StopsOverFile;
 
 /// How long a changed file must rest before it is reloaded (ADR 0005 section 4).
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -78,6 +80,8 @@ impl FileStamps {
 pub(super) struct ConfigWatch {
     seen: FileStamps,
     reload_at: Option<Instant>,
+    /// The room in the command queue when it was too little for the reload (root ADR 0287).
+    refused_at: Option<CommandRoom>,
 }
 
 impl ConfigWatch {
@@ -85,6 +89,7 @@ impl ConfigWatch {
         Self {
             seen,
             reload_at: None,
+            refused_at: None,
         }
     }
 
@@ -99,20 +104,32 @@ impl ConfigWatch {
         }
         let settled = settle();
         self.reload_at = (!settled).then(|| now + RELOAD_DEBOUNCE);
+        self.refused_at = None;
         settled
     }
 
-    /// Returns `true` once when the scheduled reload is due.
-    pub(super) fn take_due(&mut self, now: Instant) -> bool {
-        let due = self.reload_at.is_some_and(|deadline| now >= deadline);
-        if due {
-            self.reload_at = None;
-        }
-        due
+    /// Whether the scheduled reload is due and may fit into a queue with `room`.
+    pub(super) fn is_due(&self, now: Instant, room: CommandRoom) -> bool {
+        self.reload_at.is_some_and(|deadline| now >= deadline)
+            && room.is_worth_a_try_after(self.refused_at)
+    }
+
+    /// The reload did not fit into a queue with `room`, and waits for more.
+    pub(super) const fn wait_for_room(&mut self, room: CommandRoom) {
+        self.refused_at = Some(room);
     }
 
     pub(super) const fn cancel_reload(&mut self) {
         self.reload_at = None;
+        self.refused_at = None;
+    }
+
+    /// When the loop has to run for the reload, unless something else has to happen first.
+    pub(super) const fn wakes_at(&self) -> Option<Instant> {
+        if self.refused_at.is_some() {
+            return None;
+        }
+        self.reload_at
     }
 
     pub(super) const fn reload_at(&self) -> Option<Instant> {
@@ -129,6 +146,10 @@ pub(super) struct UnsavedEdits {
     /// The active profile in that file. An OBS scene can change the one in `base`.
     file_profile: Option<String>,
     last_client_edit_at: Option<Instant>,
+    /// What the next file must not undo (root ADR 0287).
+    pub(super) stopped: StopsOverFile,
+    /// The configuration after a file was taken in, until [`Self::take_config_after_file`].
+    config_after_file: Option<VoxidConfig>,
 }
 
 impl UnsavedEdits {
@@ -137,6 +158,8 @@ impl UnsavedEdits {
             file_profile: file.active_config_profile.clone(),
             base: file,
             last_client_edit_at: None,
+            stopped: StopsOverFile::default(),
+            config_after_file: None,
         }
     }
 
@@ -157,8 +180,19 @@ impl UnsavedEdits {
         Ok(())
     }
 
-    /// Lays the unsaved edits in `running` over `file`.
+    /// Lays the unsaved edits in `running` over `file`, and what was stopped while it waited.
     pub(super) fn merge_into(
+        &self,
+        file: &VoxidConfig,
+        running: &VoxidConfig,
+        now: Instant,
+    ) -> Result<MergeOutcome, EngineError> {
+        let mut merged = self.merge_edits_into(file, running, now)?;
+        self.stopped.lay_over(&mut merged.config);
+        Ok(merged)
+    }
+
+    fn merge_edits_into(
         &self,
         file: &VoxidConfig,
         running: &VoxidConfig,
@@ -188,13 +222,22 @@ impl UnsavedEdits {
             .map_err(|e| EngineError::InvalidConfig(e.to_string()))
     }
 
-    /// Records that the running configuration now contains `file`.
-    pub(super) fn file_taken_in(&mut self, file: VoxidConfig) {
+    /// Records that the `running` configuration now contains `file`.
+    pub(super) fn file_taken_in(&mut self, file: VoxidConfig, running: &VoxidConfig) {
         self.file_profile.clone_from(&file.active_config_profile);
         self.base = file;
+        self.stopped.lay_over_without_edits(&mut self.base);
+        self.stopped.clear();
+        self.config_after_file = Some(running.clone());
     }
 
-    /// The configuration in the file. Only a scene since the last read makes it differ.
+    /// Returns the configuration right after the last file was taken in, once.
+    pub(super) const fn take_config_after_file(&mut self) -> Option<VoxidConfig> {
+        self.config_after_file.take()
+    }
+
+    /// The configuration in the file. Only a scene makes it differ, or a command that stopped
+    /// something while the file waited.
     pub(super) const fn file(&self) -> &VoxidConfig {
         &self.base
     }
@@ -241,7 +284,7 @@ fn adopt_equivalent_file(
     {
         return false;
     }
-    edits.file_taken_in(file);
+    edits.file_taken_in(file, runtime.config());
     log_dropped_edits(logger, &merged.dropped_keys);
     logger.sync_from_config(runtime.config());
     true

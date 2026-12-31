@@ -17,7 +17,6 @@ use crate::telemetry::AudioEngineStatus;
 
 use super::DaemonLogger;
 use super::device_watch::{DeviceAction, DeviceChange, DeviceWatch, ReopenedDevice};
-use super::io_resync::resync_driver;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn prepare_daemon_io_driver(
@@ -99,8 +98,8 @@ pub(super) fn is_recovering(io_driver: Option<&PlatformAudioIoDriver>) -> bool {
     io_driver.is_none_or(PlatformAudioIoDriver::has_lost_stream)
 }
 
-/// Takes the driver and the graph back from the thread of [`spawn_io_restart`], and brings the
-/// devices to the changes made meanwhile (root ADR 0287).
+/// Takes the driver and the graph back from the thread of [`spawn_io_restart`]. `end_recovery` brings
+/// the devices to the changes made meanwhile (root ADR 0287).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn finish_io_restart(
     outcome: IoRestartOutcome,
@@ -109,6 +108,12 @@ pub(super) fn finish_io_restart(
     io_stall_monitor: &mut crate::io::IoStallMonitor,
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
+    end_recovery: impl FnOnce(
+        &mut PlatformAudioIoDriver,
+        &mut AudioEngineRuntime,
+        &mut VecDeque<String>,
+        &mut DaemonLogger,
+    ),
 ) -> PlatformAudioIoDriver {
     for warning in &outcome.warnings {
         logger.warn("io_recovery", warning);
@@ -158,7 +163,7 @@ pub(super) fn finish_io_restart(
             recovered_stats.callbacks_processed, recovered_stats.clock_mode
         ),
     );
-    resync_driver(&mut recovered_driver, runtime, logger);
+    end_recovery(&mut recovered_driver, runtime, recent_io_warnings, logger);
     io_stall_monitor.reset(
         new_gen,
         recovered_driver.stats().callbacks_processed,
@@ -553,6 +558,7 @@ pub(super) fn build_io_diagnostics_snapshot(
 
 #[cfg(test)]
 mod tests {
+    use super::super::io_resync::{ResyncPart, resync_driver};
     use super::*;
     #[cfg(unix)]
     use crate::backend::MacOsShmAudioBackend;
@@ -847,6 +853,9 @@ mod tests {
             &mut monitor,
             &mut VecDeque::new(),
             &mut logger,
+            |driver, runtime, _, logger| {
+                resync_driver(driver, runtime, logger, ResyncPart::All);
+            },
         );
         let diagnose = |driver| {
             build_io_diagnostics_snapshot(&runtime, driver, &[], &VecDeque::new()).io_state

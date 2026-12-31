@@ -19,6 +19,7 @@ mod io_health;
 mod io_resync;
 mod logger;
 mod preview;
+mod stop_items;
 mod virtual_slots;
 mod waiting;
 
@@ -49,7 +50,7 @@ use io_health::{
     DeviceRecovery, IoRestartOutcome, drain_io_driver_warnings, finish_io_restart, is_recovering,
     prepare_daemon_io_driver, should_clear_recent_io_warnings, spawn_io_restart,
 };
-use io_resync::resync_driver;
+use io_resync::{ResyncPart, resync_driver};
 pub use logger::DaemonLogger;
 use preview::PreviewHost;
 use virtual_slots::{VirtualSlots, sync_virtual_toggles};
@@ -470,9 +471,9 @@ pub fn run_headless_daemon_with(
 
     // A front end takes over what the first `GetConfig` returns, so a save during the start must be
     // in there (root ADR 0260 I5).
-    let mut adopted_during_start = false;
+    let mut adopted_before_requests = false;
     for _ in 0..MAX_RELOADS_BEFORE_READY {
-        adopted_during_start |= observe_config_files(
+        adopted_before_requests |= observe_config_files(
             path,
             &mut config_watch,
             &mut runtime,
@@ -491,7 +492,7 @@ pub fn run_headless_daemon_with(
         ) {
             break;
         }
-        adopted_during_start = true;
+        adopted_before_requests = true;
     }
 
     state_file.mark_ready();
@@ -508,6 +509,19 @@ pub fn run_headless_daemon_with(
                         &mut io_stall_monitor,
                         &mut recent_io_warnings,
                         &mut logger,
+                        |driver, runtime, recent_io_warnings, logger| {
+                            waiting.end_recovery(
+                                driver,
+                                &mut Host {
+                                    path,
+                                    runtime,
+                                    watch: &mut config_watch,
+                                    edits: &mut unsaved_edits,
+                                    recent_io_warnings,
+                                    logger,
+                                },
+                            );
+                        },
                     ));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -559,7 +573,17 @@ pub fn run_headless_daemon_with(
             // the lost streams reach the devices here (root ADR 0287).
             if trigger.is_none()
                 && turn.closed_lost_streams
-                && resync_driver(driver, &mut runtime, &mut logger)
+                && waiting.end_recovery(
+                    driver,
+                    &mut Host {
+                        path,
+                        runtime: &mut runtime,
+                        watch: &mut config_watch,
+                        edits: &mut unsaved_edits,
+                        recent_io_warnings: &mut recent_io_warnings,
+                        logger: &mut logger,
+                    },
+                )
             {
                 io_stall_monitor.reset(
                     restart_generation,
@@ -575,6 +599,36 @@ pub fn run_headless_daemon_with(
                 faults_before_restart = driver.faulted_devices().to_vec();
                 pending_recovery = Some((trigger, Instant::now()));
                 io_restart_rx = Some(spawn_io_restart(driver, runtime.config().clone()));
+            }
+        }
+
+        // What waited goes before the requests (root ADR 0287).
+        if waiting.is_any() || config_watch.reload_at().is_some() {
+            let revision = runtime.config_revision();
+            let is_away = is_recovering(io_driver_opt.as_ref());
+            adopted_before_requests |= waiting.run(
+                &mut Host {
+                    path,
+                    runtime: &mut runtime,
+                    watch: &mut config_watch,
+                    edits: &mut unsaved_edits,
+                    recent_io_warnings: &mut recent_io_warnings,
+                    logger: &mut logger,
+                },
+                io_driver_opt.as_mut(),
+                is_away,
+                Instant::now(),
+            );
+            // What did not switch at the end of the recovery may do so after another change.
+            if runtime.config_revision() != revision
+                && let Some(driver) = io_driver_opt.as_mut()
+                && resync_driver(driver, &mut runtime, &mut logger, ResyncPart::All)
+            {
+                io_stall_monitor.reset(
+                    crate::io::coreaudio_restart_generation(),
+                    driver.stats().callbacks_processed,
+                    Instant::now(),
+                );
             }
         }
 
@@ -608,7 +662,7 @@ pub fn run_headless_daemon_with(
         };
         // The front end saves an edit before it sends the next one, so looking at the files
         // before each request keeps that save from undoing the next edit later.
-        let mut config_adopted = std::mem::take(&mut adopted_during_start);
+        let mut config_adopted = std::mem::take(&mut adopted_before_requests);
         let _ = server.poll(|req| {
             let stream_shm = if matches!(
                 req,
@@ -642,7 +696,9 @@ pub fn run_headless_daemon_with(
                 &mut logger,
                 Instant::now(),
             );
-            if matches!(req, crate::engine::IpcRequest::GetConfig) {
+            if matches!(req, crate::engine::IpcRequest::GetConfig)
+                && waiting.lets_file_in(is_recovering(io_driver_opt.as_ref()))
+            {
                 config_adopted |= reload_changed_file(
                     path,
                     &mut config_watch,
@@ -697,7 +753,9 @@ pub fn run_headless_daemon_with(
                     &mut logger,
                     Instant::now(),
                 );
-                if matches!(req, crate::engine::IpcRequest::GetConfig) {
+                if matches!(req, crate::engine::IpcRequest::GetConfig)
+                    && waiting.lets_file_in(is_recovering(io_driver_opt.as_ref()))
+                {
                     config_adopted |= reload_changed_file(
                         path,
                         &mut config_watch,
@@ -775,7 +833,7 @@ pub fn run_headless_daemon_with(
             &mut logger,
             now,
         );
-        let is_recovering = is_recovering(io_driver_opt.as_ref());
+        let is_away = is_recovering(io_driver_opt.as_ref());
         let config_reloaded = waiting.run(
             &mut Host {
                 path,
@@ -786,7 +844,7 @@ pub fn run_headless_daemon_with(
                 logger: &mut logger,
             },
             io_driver_opt.as_mut(),
-            is_recovering,
+            is_away,
             now,
         );
         if (config_adopted || config_reloaded) && runtime.config().obs_websocket != last_obs_config
@@ -818,7 +876,12 @@ pub fn run_headless_daemon_with(
             log_clip_locks(report, &mut logged_clip_locks, &mut logger);
         }
 
-        let wait_timeout = compute_daemon_wait_timeout(config_watch.reload_at(), Instant::now());
+        let wait_timeout = compute_daemon_wait_timeout(
+            config_watch
+                .wakes_at()
+                .filter(|_| waiting.lets_file_in(is_away)),
+            Instant::now(),
+        );
         if let Err(err) = server.wait_for_readiness(wait_timeout, None) {
             logger.warn("ipc", &format!("wait failed: {err}"));
             std::thread::sleep(wait_timeout);
@@ -950,7 +1013,7 @@ fn file_applied(
     recent_io_warnings: &mut VecDeque<String>,
     logger: &mut DaemonLogger,
 ) {
-    edits.file_taken_in(file);
+    edits.file_taken_in(file, runtime.config());
     log_dropped_edits(logger, dropped_keys);
     logger.sync_from_config(runtime.config());
     // A reload may rebuild the I/O; its driver warnings go to `IoDiagnostics` too

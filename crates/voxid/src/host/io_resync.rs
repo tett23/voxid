@@ -81,6 +81,14 @@ struct Switch {
     enabled: bool,
 }
 
+/// Which switches a resync makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResyncPart {
+    /// Only what turns off. A scene that waits may turn off what is to turn on.
+    Off,
+    All,
+}
+
 /// What a resync did.
 #[derive(Default)]
 pub(super) struct Resync {
@@ -174,8 +182,13 @@ fn needs_switch(
 
 /// Opens and closes the devices whose ON or OFF differs from `wanted`: first every OFF, because an
 /// open takes seconds at times. Stops as soon as a stream is lost; the caller comes again when that
-/// stream is closed.
-pub(super) fn resync_switches(io: &mut impl SwitchableIo, wanted: &VoxidConfig) -> Resync {
+/// stream is closed. When any of the switches takes a restart of all streams, one restart makes them
+/// all, whatever `part` says.
+pub(super) fn resync_switches(
+    io: &mut impl SwitchableIo,
+    wanted: &VoxidConfig,
+    part: ResyncPart,
+) -> Resync {
     let mut resync = Resync::default();
     let switches = differing_switches(io, wanted);
     let Some(mut next) = io.running_config().cloned() else {
@@ -184,14 +197,20 @@ pub(super) fn resync_switches(io: &mut impl SwitchableIo, wanted: &VoxidConfig) 
     if switches.is_empty() || io.has_lost_stream() {
         return resync;
     }
-    for switch in &switches {
-        if switch.kind == FaultedSourceKind::Input {
-            next.inputs[switch.index].enabled = switch.enabled;
-        } else {
-            next.outputs[switch.index].enabled = switch.enabled;
+    // All together may need no restart although one on the way does, such as when the only capture
+    // of the system audio moves to another input.
+    let mut needs_restart = false;
+    for enabled in [false, true] {
+        for switch in switches.iter().filter(|switch| switch.enabled == enabled) {
+            if switch.kind == FaultedSourceKind::Input {
+                next.inputs[switch.index].enabled = enabled;
+            } else {
+                next.outputs[switch.index].enabled = enabled;
+            }
+            needs_restart = needs_restart || io.needs_restart_for(&next);
         }
     }
-    if io.needs_restart_for(&next) {
+    if needs_restart {
         // A device that did not open or was lost is not tried again here.
         let faults: Vec<FaultedDeviceEntry> = io
             .faulted_devices()
@@ -213,7 +232,11 @@ pub(super) fn resync_switches(io: &mut impl SwitchableIo, wanted: &VoxidConfig) 
         }
         return resync;
     }
-    for enabled in [false, true] {
+    let stages: &[bool] = match part {
+        ResyncPart::Off => &[false],
+        ResyncPart::All => &[false, true],
+    };
+    for &enabled in stages {
         for switch in differing_switches(io, wanted) {
             if switch.enabled != enabled {
                 continue;
@@ -280,8 +303,9 @@ pub(super) fn resync_driver(
     driver: &mut PlatformAudioIoDriver,
     runtime: &mut AudioEngineRuntime,
     logger: &mut DaemonLogger,
+    part: ResyncPart,
 ) -> bool {
-    let mut resync = resync_switches(driver, runtime.config());
+    let mut resync = resync_switches(driver, runtime.config(), part);
     if let Some(graph) = resync.unrecovered_graph.take() {
         runtime.restore_graph(graph);
     }
@@ -308,6 +332,8 @@ mod tests {
         fails_to_open: Vec<&'static str>,
         /// The device whose ON or OFF changes the clock plan.
         clock_device: Option<&'static str>,
+        /// Devices with one capture in common, whose start or end restarts all streams.
+        shares_capture: Vec<&'static str>,
         /// How many calls come before a stream is lost.
         calls_until_loss: Option<usize>,
         /// The restart gets no graph back, and does nothing.
@@ -322,6 +348,7 @@ mod tests {
                 calls: Vec::new(),
                 fails_to_open: Vec::new(),
                 clock_device: None,
+                shares_capture: Vec::new(),
                 calls_until_loss: None,
                 has_no_graph: false,
             }
@@ -365,8 +392,10 @@ mod tests {
         }
 
         fn needs_restart_for(&self, next: &VoxidConfig) -> bool {
+            let captures = |cfg| self.shares_capture.iter().any(|id| is_enabled(cfg, id));
             self.clock_device
                 .is_some_and(|id| is_enabled(&self.config, id) != is_enabled(next, id))
+                || captures(&self.config) != captures(next)
         }
 
         fn set_input_enabled(&mut self, index: usize, enabled: bool) -> Result<(), EngineError> {
@@ -439,7 +468,7 @@ mod tests {
     fn adr0287_i1_toggles_during_recovery_reach_the_driver() {
         let mut io = FakeIo::new(config());
         let wanted = with(&[("a", false), ("c", true), ("x", false), ("y", true)]);
-        let resync = resync_switches(&mut io, &wanted);
+        let resync = resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.config, wanted);
         assert_eq!(
             resync.log_line().as_deref(),
@@ -450,29 +479,66 @@ mod tests {
     #[test]
     fn adr0287_i1_i2_only_changed_devices_are_touched() {
         let mut io = FakeIo::new(config());
-        assert_eq!(resync_switches(&mut io, &config()).log_line(), None);
+        assert_eq!(
+            resync_switches(&mut io, &config(), ResyncPart::All).log_line(),
+            None
+        );
         assert_eq!(io.calls, Vec::<String>::new());
 
         // The order and the other settings of the devices do not matter.
         let mut wanted = with(&[("c", true)]);
         wanted.inputs.reverse();
         wanted.inputs[1].gain_db = -3.0;
-        resync_switches(&mut io, &wanted);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.calls, ["on c"]);
 
         let mut io = FakeIo::new(config());
         io.clock_device = Some("b");
         let wanted = with(&[("a", false), ("b", false), ("c", true)]);
-        resync_switches(&mut io, &wanted);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
+        assert_eq!(io.calls, ["restart"]);
+        assert_eq!(io.config, wanted);
+    }
+
+    /// Turning `a` off ends the shared capture, and turning `c` on starts it again.
+    #[test]
+    fn adr0287_i2_restart_on_the_way_is_made_once() {
+        let mut io = FakeIo::new(config());
+        io.shares_capture = vec!["a", "c"];
+        let wanted = with(&[("a", false), ("c", true)]);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.calls, ["restart"]);
         assert_eq!(io.config, wanted);
     }
 
     #[test]
-    fn adr0287_i3_off_is_applied_before_on_and_scene() {
-        // Waiting scenes come with root ADR 0279.
+    fn adr0287_i1_scene_changes_are_compared_again() {
+        // The client turned `c` on and `a` off. The scene that waited turns `c` off again.
         let mut io = FakeIo::new(config());
-        resync_switches(&mut io, &with(&[("b", false), ("c", true), ("x", false)]));
+        let wanted = with(&[("a", false), ("c", true)]);
+        resync_switches(&mut io, &wanted, ResyncPart::Off);
+        assert_eq!(io.calls, ["off a"]);
+        let after_scene = with(&[("a", false)]);
+        resync_switches(&mut io, &after_scene, ResyncPart::All);
+        assert_eq!(io.calls, ["off a"]);
+
+        // The scene has the devices in another order and turns `y` on.
+        let mut io = FakeIo::new(config());
+        resync_switches(&mut io, &wanted, ResyncPart::Off);
+        let mut after_scene = with(&[("a", false), ("c", true), ("y", true)]);
+        after_scene.inputs.reverse();
+        resync_switches(&mut io, &after_scene, ResyncPart::All);
+        assert_eq!(io.calls, ["off a", "on c", "on y"]);
+    }
+
+    #[test]
+    fn adr0287_i3_off_is_applied_before_on_and_scene() {
+        let mut io = FakeIo::new(config());
+        resync_switches(
+            &mut io,
+            &with(&[("b", false), ("c", true), ("x", false)]),
+            ResyncPart::All,
+        );
         assert_eq!(io.calls, ["off b", "off x", "on c"]);
     }
 
@@ -481,14 +547,18 @@ mod tests {
         let mut io = FakeIo::new(config());
         io.fails_to_open = vec!["c"];
         let wanted = with(&[("c", true)]);
-        resync_switches(&mut io, &wanted);
-        resync_switches(&mut io, &wanted);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.calls, ["on c"]);
         assert_eq!(io.faults.len(), 1);
 
         // Neither does the restart for another device try it, and its fault stays.
         io.clock_device = Some("b");
-        resync_switches(&mut io, &with(&[("b", false), ("c", true)]));
+        resync_switches(
+            &mut io,
+            &with(&[("b", false), ("c", true)]),
+            ResyncPart::All,
+        );
         assert_eq!(io.calls, ["on c", "restart"]);
         assert!(!is_enabled(&io.config, "c"));
         assert_eq!(io.faults.len(), 1);
@@ -498,7 +568,7 @@ mod tests {
     fn adr0287_i1_device_turned_off_after_it_failed_is_not_waited_for() {
         let mut io = FakeIo::new(config());
         io.fault("c", FaultedSourceKind::Input);
-        resync_switches(&mut io, &config());
+        resync_switches(&mut io, &config(), ResyncPart::All);
         assert_eq!(io.calls, ["off c"]);
         assert_eq!(io.faults, []);
     }
@@ -510,17 +580,20 @@ mod tests {
             let mut io = FakeIo::new(config());
             io.clock_device = clock_device;
             io.calls_until_loss = Some(0);
-            assert_eq!(resync_switches(&mut io, &wanted).log_line(), None);
+            assert_eq!(
+                resync_switches(&mut io, &wanted, ResyncPart::All).log_line(),
+                None
+            );
             assert_eq!(io.calls, Vec::<String>::new());
         }
 
         // A stream is lost after the first device.
         let mut io = FakeIo::new(config());
         io.calls_until_loss = Some(1);
-        resync_switches(&mut io, &wanted);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.calls, ["off a"]);
         io.calls_until_loss = None;
-        resync_switches(&mut io, &wanted);
+        resync_switches(&mut io, &wanted, ResyncPart::All);
         assert_eq!(io.calls, ["off a", "off b", "on c"]);
     }
 
@@ -528,7 +601,11 @@ mod tests {
     fn adr0287_i1_log_names_only_devices_that_switched() {
         let mut io = FakeIo::new(config());
         io.fails_to_open = vec!["c"];
-        let resync = resync_switches(&mut io, &with(&[("a", false), ("c", true)]));
+        let resync = resync_switches(
+            &mut io,
+            &with(&[("a", false), ("c", true)]),
+            ResyncPart::All,
+        );
         assert_eq!(io.calls, ["off a", "on c"]);
         assert_eq!(
             resync.log_line().as_deref(),
@@ -537,14 +614,18 @@ mod tests {
 
         let mut io = FakeIo::new(config());
         io.fails_to_open = vec!["c"];
-        let resync = resync_switches(&mut io, &with(&[("c", true)]));
+        let resync = resync_switches(&mut io, &with(&[("c", true)]), ResyncPart::All);
         assert_eq!(resync.log_line(), None);
 
         // The restart opens the others.
         let mut io = FakeIo::new(config());
         io.clock_device = Some("b");
         io.fails_to_open = vec!["c"];
-        let resync = resync_switches(&mut io, &with(&[("b", false), ("c", true)]));
+        let resync = resync_switches(
+            &mut io,
+            &with(&[("b", false), ("c", true)]),
+            ResyncPart::All,
+        );
         assert_eq!(
             resync.log_line().as_deref(),
             Some("resynced inputs_off=b inputs_on= outputs_off= outputs_on=")
@@ -553,7 +634,7 @@ mod tests {
         let mut io = FakeIo::new(config());
         io.clock_device = Some("b");
         io.has_no_graph = true;
-        let resync = resync_switches(&mut io, &with(&[("b", false)]));
+        let resync = resync_switches(&mut io, &with(&[("b", false)]), ResyncPart::All);
         assert_eq!(resync.log_line(), None);
     }
 }

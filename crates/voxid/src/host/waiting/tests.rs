@@ -9,7 +9,7 @@ use super::super::preview::PreviewHost;
 use super::*;
 use crate::config::{
     ChannelGroup, ConfigProfile, InputDevice, MixerSend, ObsSceneBinding, OutputDevice, SendTap,
-    VoxidConfig,
+    VoiceProfileConfig, VoxidConfig,
 };
 use crate::engine::{AudioGraph, EngineCommand, LiveCommitPayload, RuntimeMode};
 use crate::mixer::InputId;
@@ -62,6 +62,12 @@ fn config() -> VoxidConfig {
             profile_id: None,
         });
     }
+    cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
+        scene_name: "voice".to_string(),
+        config_profile_id: None,
+        snapshot_id: None,
+        profile_id: Some("voice".to_string()),
+    });
     cfg.obs_websocket.scene_bindings.push(ObsSceneBinding {
         scene_name: "profile".to_string(),
         config_profile_id: Some("profile".to_string()),
@@ -118,6 +124,18 @@ impl Daemon {
             let snapshot = crate::edit::capture_snapshot(&scene, name, name).unwrap();
             crate::fs::save_snapshot(&path, &snapshot).unwrap();
         }
+        let voice = VoiceProfileConfig {
+            schema_version: crate::config::SCHEMA_VERSION,
+            id: "voice".to_string(),
+            name: "Voice".to_string(),
+            description: None,
+            mode: Default::default(),
+            params: Default::default(),
+            target_f0_hz: None,
+            baseline: None,
+            stages: Vec::new(),
+        };
+        crate::fs::save_profile(&path, &voice).unwrap();
         let mut profile = cfg.clone();
         input_mut(&mut profile, "line").gain_db = -9.0;
         input_mut(&mut profile, "line").enabled = true;
@@ -556,6 +574,7 @@ fn adr0287_i5_scene_and_file_apply_in_order() {
     daemon.turn_after(100);
     // Saved again, but its place does not change.
     daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -4.0);
+    daemon.turn_after(10);
     daemon.recover();
     assert_eq!(daemon.gains(), (-20.0, 0.0));
 
@@ -564,6 +583,7 @@ fn adr0287_i5_scene_and_file_apply_in_order() {
     daemon.lose_the_graph(0);
     daemon.scene("mic");
     daemon.save(|cfg| input_mut(cfg, "mic").gain_db = -3.0);
+    daemon.turn_after(10);
     daemon.recover();
     assert_eq!(daemon.gains(), (-3.0, 0.0));
     assert_eq!(daemon.count_in_log("applied waiting scene `mic`"), 1);
@@ -647,7 +667,8 @@ fn adr0287_i12_stops_outlive_a_waiting_file() {
         ("refused scene that is replaced", |daemon, _| {
             daemon.fill_queue_up();
             daemon.scene("off");
-            daemon.scene("mic");
+            // It has no inputs of its own, unlike a snapshot.
+            daemon.scene("voice");
         }),
         ("refused scene that is dropped", |daemon, _| {
             daemon.fill_queue_up();

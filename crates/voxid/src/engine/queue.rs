@@ -79,6 +79,12 @@ impl EngineCommandProducer {
         (head + capacity - tail - 1) % capacity
     }
 
+    /// Whether the consumer has taken every command.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.free() + 1 == self.inner.capacity
+    }
+
     /// Pushes a command without blocking or allocating.
     ///
     /// Returns [`EngineError::CommandQueueFull`] when the queue is at capacity.

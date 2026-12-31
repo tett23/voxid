@@ -21,6 +21,7 @@ use super::io_health::{
     maybe_clear_recent_io_warnings_after_commit, merge_io_driver_stats,
 };
 use super::preview::{PreviewHost, monitor_audible};
+use super::stop_items::changed_stops;
 use super::waiting::Waiting;
 use super::{DaemonLogger, file_applied, read_merged_file, reload_from_disk};
 
@@ -383,6 +384,12 @@ fn apply_requested_value(
     logger: &mut DaemonLogger,
     recent_io_warnings: &mut VecDeque<String>,
 ) -> IpcResponse {
+    let mut requested = runtime.config().clone();
+    // The file cannot undo a stop that came while it waited, but this request does (root ADR 0287).
+    let undoes_a_stop = (value.set)(&mut requested)
+        && edits
+            .stopped
+            .is_undone_by(&changed_stops(runtime.config(), &requested));
     let file_is_current = reload_from_disk(
         config_path,
         runtime,
@@ -398,7 +405,7 @@ fn apply_requested_value(
         return value.not_found;
     }
     let mut file = edits.file().clone();
-    if file_is_current && (value.set)(&mut file) && file == *edits.file() {
+    if file_is_current && !undoes_a_stop && (value.set)(&mut file) && file == *edits.file() {
         return IpcResponse::Ok;
     }
     if let Err(err) = crate::engine::commit_config_on_runtime(runtime, next, io_driver) {

@@ -9,6 +9,10 @@ use toml::{Table, Value};
 
 use crate::config::{ConfigProfile, TomlError, VoxidConfig, merge_config_profile};
 
+mod changes;
+
+pub use changes::ChangedValues;
+
 /// Fields that identify a table in an array; the first set that a table has in full applies.
 const ELEMENT_KEYS: [&[&str]; 5] = [
     &["id"],
@@ -71,7 +75,7 @@ pub fn merge_unsaved(
 }
 
 /// `config` with everything that a configuration profile holds taken from `source`.
-fn with_profile_of(config: &VoxidConfig, source: &VoxidConfig) -> VoxidConfig {
+pub fn with_profile_of(config: &VoxidConfig, source: &VoxidConfig) -> VoxidConfig {
     let profile = ConfigProfile::from_config("", "", None, true, source);
     VoxidConfig {
         active_config_profile: source.active_config_profile.clone(),

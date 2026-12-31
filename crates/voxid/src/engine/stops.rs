@@ -84,6 +84,14 @@ impl CommandSender {
         self.tx.free() >= count + STOP_COMMAND_RESERVE
     }
 
+    pub(super) fn free(&self) -> usize {
+        self.tx.free()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.tx.is_empty()
+    }
+
     /// Queues `cmd`, and returns whether it did. A stop that is on its way already is not queued
     /// twice into the reserve, so the stops of all targets fit in there.
     pub(super) fn push(
