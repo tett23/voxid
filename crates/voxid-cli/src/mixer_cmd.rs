@@ -307,7 +307,17 @@ impl<'a> ConfigChange<'a> {
     /// Sends `request` to the live engine without the lock, and undoes the change on failure. The
     /// OFF and mutes stay when the engine has applied them (root ADR 0287).
     pub fn notify_or_undo(self, request: IpcRequest) -> CliResult<()> {
-        let Err(err) = engine_cmd::notify_live_engine(request) else {
+        let has_older_form = matches!(request, IpcRequest::DevicesEnabled { .. });
+        let mut answer = engine_cmd::notify_live_engine(request);
+        // A daemon from before root ADR 0301 does not know the request, but reads the file.
+        if has_older_form
+            && let Err(err) = &answer
+            && let Some(refusal) = err.downcast_ref::<EngineRefusal>()
+            && refusal.code == "invalid_request"
+        {
+            answer = engine_cmd::notify_live_engine(IpcRequest::ReloadConfig);
+        }
+        let Err(err) = answer else {
             return Ok(());
         };
         let refusal = err.downcast_ref::<EngineRefusal>();

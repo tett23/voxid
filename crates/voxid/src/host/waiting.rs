@@ -1,7 +1,7 @@
 //! Changes that wait for the end of an audio recovery or for room in the command queue: the last
 //! refused OBS scene and the changed `config.toml` (root ADR 0287).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ use crate::engine::{
 use crate::io::{AudioIoDriver, IoStallMonitor, PlatformAudioIoDriver};
 
 use super::config_watch::{ConfigWatch, UnsavedEdits};
-use super::dispatch::{LoadedScene, RequestedChange, commit_scene, requested_change};
+use super::dispatch::{LoadedScene, commit_scene, has_send_ends, names_a_value, requested_change};
 use super::io_resync::{ResyncPart, resync_driver};
 use super::stop_items::{StopValues, changed_stops, commanded_stops, stop_values, stops_of_scene};
 use super::{DaemonLogger, reload_from_disk};
@@ -48,9 +48,9 @@ pub(super) struct RequestNote {
     before: VoxidConfig,
     commanded: StopValues,
     is_command: bool,
-    /// The value that the request names. It may come in with the file, whose values do not count as
-    /// changes after the scene.
-    requested: Option<RequestedChange>,
+    /// The request, if it names a value. That may come in with the file, whose values do not count
+    /// as changes after the scene.
+    requested: Option<IpcRequest>,
 }
 
 /// The last scene that was refused.
@@ -58,6 +58,9 @@ struct WaitingScene {
     event: ObsInboundEvent,
     /// What was changed after the scene, which stays when the scene is applied.
     later: ChangedValues,
+    /// The input and the output of the sends that were set after the scene, which may not have
+    /// them (root ADR 0301).
+    later_sends: BTreeSet<(String, String)>,
     /// The OFF and mutes among that, also those of commands, which change no configuration.
     later_stops: StopValues,
     /// A change of `config.toml` came before the scene and is not taken in yet.
@@ -76,9 +79,21 @@ impl WaitingScene {
         running: &VoxidConfig,
         scene: &VoxidConfig,
     ) -> Result<(VoxidConfig, Vec<String>), EngineError> {
+        let mut with_sends = scene.clone();
+        for (input_id, output_id) in &self.later_sends {
+            let send_in = |cfg: &VoxidConfig| {
+                let mut sends = cfg.sends.iter();
+                sends
+                    .find(|send| send.input_id == *input_id && send.output_id == *output_id)
+                    .cloned()
+            };
+            if has_send_ends(scene, input_id, output_id) && send_in(scene).is_none() {
+                with_sends.sends.extend(send_in(running));
+            }
+        }
         let laid = self
             .later
-            .lay_over(scene)
+            .lay_over(&with_sends)
             .map_err(|err| EngineError::InvalidConfig(err.to_string()))?;
         let mut config = laid.config;
         // A switch of the profile replaces everything that a profile holds, but turns nothing on
@@ -150,7 +165,7 @@ impl Waiting {
             before: host.runtime.config().clone(),
             commanded: commanded_stops(request, host.runtime.config()),
             is_command: matches!(request, IpcRequest::SendCommand(_)),
-            requested: requested_change(request, host.runtime.config()),
+            requested: names_a_value(request).then(|| request.clone()),
         })
     }
 
@@ -185,8 +200,11 @@ impl Waiting {
             let now = stop_values(after);
             values.retain(|item, is_stopped| *is_stopped && now.get(item) == Some(&true));
         }
-        let requested = note.requested.filter(|_| is_accepted);
-        if let Some(change) = &requested {
+        let requested = note
+            .requested
+            .filter(|_| is_accepted)
+            .and_then(|request| Some((requested_change(&request, after)?, request)));
+        if let Some((change, _)) = &requested {
             values.extend(changed_stops(&change.before, &change.after));
         }
         // What a file brings that came before the scene is no change after it.
@@ -198,11 +216,23 @@ impl Waiting {
             let mut stops = changed_stops(before_scene_changes, after);
             stops.extend(values.clone());
             scene.later_stops.extend(stops);
+            if let Some((
+                _,
+                IpcRequest::SendSet {
+                    input_id,
+                    output_id,
+                    ..
+                },
+            )) = &requested
+            {
+                let ends = (input_id.clone(), output_id.clone());
+                scene.later_sends.insert(ends);
+            }
             let recorded = scene
                 .later
                 .record(before_scene_changes, after)
                 .and_then(|()| {
-                    requested.map_or(Ok(()), |change| {
+                    requested.map_or(Ok(()), |(change, _)| {
                         scene.later.record(&change.before, &change.after)
                     })
                 });
@@ -285,6 +315,7 @@ impl Waiting {
         self.scene = Some(WaitingScene {
             event,
             later: ChangedValues::default(),
+            later_sends: BTreeSet::new(),
             later_stops: StopValues::new(),
             after_file,
             obs: host.edits.file().obs_websocket.clone(),

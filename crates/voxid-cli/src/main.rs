@@ -816,6 +816,25 @@ fn send_live_ipc_or_ok(_req: IpcRequest) -> CliResult<()> {
     Err("live IPC is not supported on this target".into())
 }
 
+fn set_device_enabled(path: &Path, target: &Target, enabled: bool) -> CliResult<()> {
+    modify_and_sync(
+        path,
+        |config| {
+            Ok(edit::set_enabled(
+                config,
+                target.kind.map(Into::into),
+                &target.id,
+                enabled,
+            )?)
+        },
+        IpcRequest::DevicesEnabled {
+            id: target.id.clone(),
+            kind: target.kind.map(|kind| kind.as_str().to_string()),
+            enabled,
+        },
+    )
+}
+
 fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
     match command {
         DevicesCommand::List { kind } => {
@@ -902,30 +921,8 @@ fn run_devices(path: &Path, command: DevicesCommand) -> CliResult<()> {
             );
             Ok(())
         }
-        DevicesCommand::Enable(target) => modify_and_sync(
-            path,
-            |config| {
-                Ok(edit::set_enabled(
-                    config,
-                    target.kind.map(Into::into),
-                    &target.id,
-                    true,
-                )?)
-            },
-            IpcRequest::ReloadConfig,
-        ),
-        DevicesCommand::Disable(target) => modify_and_sync(
-            path,
-            |config| {
-                Ok(edit::set_enabled(
-                    config,
-                    target.kind.map(Into::into),
-                    &target.id,
-                    false,
-                )?)
-            },
-            IpcRequest::ReloadConfig,
-        ),
+        DevicesCommand::Enable(target) => set_device_enabled(path, &target, true),
+        DevicesCommand::Disable(target) => set_device_enabled(path, &target, false),
         DevicesCommand::Gain { target, db } => modify_and_sync(
             path,
             |config| {
